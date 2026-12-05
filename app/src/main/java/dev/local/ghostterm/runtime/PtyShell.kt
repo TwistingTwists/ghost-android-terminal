@@ -2,6 +2,7 @@ package dev.local.ghostterm.runtime
 
 import android.content.Context
 import dev.local.ghostterm.core.Cell
+import dev.local.ghostterm.core.CellRange
 import dev.local.ghostterm.core.CursorStyle
 import dev.local.ghostterm.core.Environment
 import dev.local.ghostterm.core.Frame
@@ -236,6 +237,14 @@ private class PtyShell(
         if (handle == 0L || stopping) null else Native.selectionText(handle)?.decodeToString()
     }
 
+    override fun selectRange(frame: Frame, range: CellRange): Boolean = synchronized(lock) {
+        if (handle == 0L || stopping || latest.value !== frame) return false
+        val (start, end) = range
+        val selected = Native.selectRange(handle, start.first, start.second, end.first, end.second)
+        if (selected) publish()
+        selected
+    }
+
     private fun active(action: () -> Unit) = synchronized(lock) {
         check(handle != 0L && !stopping && !ended) { "This session has ended." }
         action()
@@ -259,17 +268,26 @@ private class PtyShell(
         }
         val selectionStart = endpoint()
         val selectionEnd = endpoint()
-        val cells = List(rows) {
+        val links = List(number()) { ByteArray(number()) { number().toByte() }.decodeToString() }
+        val continuedRows = mutableSetOf<Int>()
+        var lastRowWraps = false
+        val cells = List(rows) { row ->
+            val wrap = number()
+            if (wrap and 2 != 0) continuedRows.add(row)
+            if (row == rows - 1) lastRowWraps = wrap and 1 != 0
             List(columns) {
                 val fg = color()
                 val bg = color()
                 val style = number()
                 val span = number()
+                val link = links.getOrNull(number() - 1)
                 val length = number()
                 val text = if (length == 0) "" else CharArray(length).also { chars.get(it) }.concatToString()
-                Cell(text, fg, bg, style, span)
+                Cell(text, fg, bg, style, span, link)
             }
         }
-        latest.value = Frame(cells, background, if (x < columns && y < rows) x to y else null, cursorStyle, cursorBlinking, selectionStart, selectionEnd)
+        val cursor = if (x < columns && y < rows) x to y else null
+        latest.value = Frame(cells, background, cursor, cursorStyle, cursorBlinking,
+            selectionStart, selectionEnd, continuedRows, lastRowWraps)
     }
 }

@@ -53,6 +53,7 @@ internal fun FocusTerminal(
     onClose: () -> Unit,
     onCopy: (String) -> Unit,
     onPaste: () -> ClipData?,
+    onOpenLink: (Uri) -> Unit,
     onSystemBars: (fullscreen: Boolean, reader: Boolean) -> Unit,
     errorBanner: @Composable () -> Unit,
     onError: (String) -> Unit,
@@ -235,7 +236,16 @@ internal fun FocusTerminal(
                     terminalView.onSelect = { column, row, edit ->
                         session.selectCell(column, row, edit).also { selecting = it }
                     }
+                    terminalView.onSelectRange = { displayed, range ->
+                        session.selectRange(displayed, range).also { selecting = it }
+                    }
                     terminalView.onCopySelection = { session.selectionText()?.let(onCopy) }
+                    terminalView.onOpenLink = { uri ->
+                        if (snapshot == null) {
+                            ctrl = false
+                            perform { onOpenLink(uri) }
+                        }
+                    }
                     terminalView.ctrlLatched = ctrl
                     terminalView.onPaste = ::pasteClipboard
                     terminalView.onImage = { content, flags ->

@@ -2,6 +2,7 @@
 #include "command_selection.h"
 #include <ghostty/vt.h>
 #include <algorithm>
+#include <array>
 #include <cerrno>
 #include <cstdint>
 #include <csignal>
@@ -13,6 +14,7 @@
 #include <sys/ioctl.h>
 #include <sys/wait.h>
 #include <unistd.h>
+#include <unordered_map>
 #include <vector>
 
 #define JNI(name) Java_dev_local_ghostterm_runtime_Native_##name
@@ -306,6 +308,14 @@ extern "C" JNIEXPORT jboolean JNICALL JNI(scrollInput)(
     return true;
 }
 
+static bool viewport_cell(GhosttyTerminal terminal, uint16_t column, uint32_t row, GhosttyGridRef& cell) {
+    cell.size = sizeof(cell);
+    GhosttyPoint point{};
+    point.tag = GHOSTTY_POINT_TAG_VIEWPORT;
+    point.value.coordinate = {column, row};
+    return ghostty_terminal_grid_ref(terminal, point, &cell) == GHOSTTY_SUCCESS;
+}
+
 extern "C" JNIEXPORT jboolean JNICALL JNI(selectCell)(
     JNIEnv*, jobject, jlong handle, jint col, jint row, jint operation
 ) {
@@ -319,11 +329,7 @@ extern "C" JNIEXPORT jboolean JNICALL JNI(selectCell)(
     GhosttySelection selection{};
     selection.size = sizeof(selection);
     GhosttyGridRef cell{};
-    cell.size = sizeof(cell);
-    GhosttyPoint point{};
-    point.tag = GHOSTTY_POINT_TAG_VIEWPORT;
-    point.value.coordinate = {static_cast<uint16_t>(col), static_cast<uint32_t>(row)};
-    if (ghostty_terminal_grid_ref(term, point, &cell) != GHOSTTY_SUCCESS) return false;
+    if (!viewport_cell(term, col, row, cell)) return false;
     if (operation == 0) {
         engine.automaticCommand = terminal_selection::begin(term, cell, selection);
     } else {
@@ -339,6 +345,19 @@ extern "C" JNIEXPORT jbyteArray JNICALL JNI(selectionText)(JNIEnv* env, jobject,
     auto result = env->NewByteArray(text.size());
     if (result && !text.empty()) env->SetByteArrayRegion(result, 0, text.size(), reinterpret_cast<const jbyte*>(text.data()));
     return result;
+}
+
+extern "C" JNIEXPORT jboolean JNICALL JNI(selectRange)(
+    JNIEnv*, jobject, jlong handle, jint start_col, jint start_row, jint end_col, jint end_row
+) {
+    auto& engine = *reinterpret_cast<Engine*>(handle);
+    GhosttySelection selection{};
+    selection.size = sizeof(selection);
+    if (!viewport_cell(engine.terminal, start_col, start_row, selection.start) ||
+        !viewport_cell(engine.terminal, end_col, end_row, selection.end) ||
+        ghostty_terminal_set(engine.terminal, GHOSTTY_TERMINAL_OPT_SELECTION, &selection) != GHOSTTY_SUCCESS) return false;
+    engine.automaticCommand = false;
+    return true;
 }
 
 extern "C" JNIEXPORT jint JNICALL JNI(reap)(JNIEnv*, jobject, jint fd, jint pid, jboolean stop) {
@@ -408,9 +427,24 @@ extern "C" JNIEXPORT jbyteArray JNICALL JNI(frame)(JNIEnv* env, jobject, jlong h
         output.push_back(shown ? coord.x : UINT16_MAX);
         output.push_back(shown ? coord.y : UINT16_MAX);
     }
+    const size_t header_end = output.size();
+    std::vector<jchar> link_table{0};
+    std::unordered_map<std::string, jchar> link_ids;
+    std::array<uint8_t, 8192> uri_buffer;
     ghostty_render_state_get(engine.render, GHOSTTY_RENDER_STATE_DATA_ROW_ITERATOR, &engine.rows);
     std::vector<uint32_t> points;
+    uint32_t row = 0;
     while (ghostty_render_state_row_iterator_next(engine.rows)) {
+        GhosttyGridRef first_cell{};
+        GhosttyRow raw_row{};
+        bool wraps = false, continued = false, row_has_links = false;
+        if (viewport_cell(engine.terminal, 0, row, first_cell) &&
+            ghostty_grid_ref_row(&first_cell, &raw_row) == GHOSTTY_SUCCESS) {
+            ghostty_row_get(raw_row, GHOSTTY_ROW_DATA_WRAP, &wraps);
+            ghostty_row_get(raw_row, GHOSTTY_ROW_DATA_WRAP_CONTINUATION, &continued);
+            ghostty_row_get(raw_row, GHOSTTY_ROW_DATA_HYPERLINK, &row_has_links);
+        }
+        output.push_back(wraps | (continued << 1));
         ghostty_render_state_row_get(engine.rows, GHOSTTY_RENDER_STATE_ROW_DATA_CELLS, &engine.cells);
         GhosttyRenderStateRowSelection range{};
         range.size = sizeof(range);
@@ -437,10 +471,28 @@ extern "C" JNIEXPORT jbyteArray JNICALL JNI(frame)(JNIEnv* env, jobject, jlong h
                 (style.strikethrough << 3) | (style.invisible << 4) | (style.faint << 5));
             GhosttyCell raw{};
             auto wide = GHOSTTY_CELL_WIDE_NARROW;
+            bool has_link = false;
             if (ghostty_render_state_row_cells_get(engine.cells, GHOSTTY_RENDER_STATE_ROW_CELLS_DATA_RAW, &raw) == GHOSTTY_SUCCESS) {
                 ghostty_cell_get(raw, GHOSTTY_CELL_DATA_WIDE, &wide);
+                if (row_has_links) ghostty_cell_get(raw, GHOSTTY_CELL_DATA_HAS_HYPERLINK, &has_link);
             }
             output.push_back(wide == GHOSTTY_CELL_WIDE_SPACER_TAIL ? 0 : wide == GHOSTTY_CELL_WIDE_WIDE ? 2 : 1);
+            jchar link_id = 0;
+            GhosttyGridRef cell{};
+            size_t uri_length = 0;
+            if (has_link && viewport_cell(engine.terminal, column, row, cell) &&
+                ghostty_grid_ref_hyperlink_uri(&cell, uri_buffer.data(), uri_buffer.size(), &uri_length) == GHOSTTY_SUCCESS &&
+                uri_length > 0) {
+                std::string uri(reinterpret_cast<const char*>(uri_buffer.data()), uri_length);
+                auto [link, added] = link_ids.try_emplace(std::move(uri), link_ids.size() + 1);
+                link_id = link->second;
+                if (added) {
+                    ++link_table.front();
+                    link_table.push_back(uri_length);
+                    link_table.insert(link_table.end(), uri_buffer.begin(), uri_buffer.begin() + uri_length);
+                }
+            }
+            output.push_back(link_id);
             uint32_t count = 0;
             ghostty_render_state_row_cells_get(engine.cells, GHOSTTY_RENDER_STATE_ROW_CELLS_DATA_GRAPHEMES_LEN, &count);
             const size_t length_index = output.size();
@@ -459,7 +511,9 @@ extern "C" JNIEXPORT jbyteArray JNICALL JNI(frame)(JNIEnv* env, jobject, jlong h
                 output[length_index] = output.size() - length_index - 1;
             }
         }
+        ++row;
     }
+    output.insert(output.begin() + header_end, link_table.begin(), link_table.end());
     auto result = env->NewByteArray(output.size() * sizeof(jchar));
     if (result) env->SetByteArrayRegion(result, 0, output.size() * sizeof(jchar), reinterpret_cast<const jbyte*>(output.data()));
     return result;

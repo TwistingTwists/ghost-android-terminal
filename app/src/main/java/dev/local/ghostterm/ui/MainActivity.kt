@@ -259,6 +259,7 @@ class MainActivity : ComponentActivity() {
                         onClose = { terminal.sessions.close(current.id) },
                         onCopy = { copy("Terminal", it) },
                         onPaste = { clipboard.primaryClip?.takeIf { it.itemCount > 0 } },
+                        onOpenLink = ::openInBrowser,
                         onSystemBars = ::setTerminalSystemBars,
                         errorBanner = errorBanner,
                         onError = { error = it },
@@ -331,6 +332,30 @@ class MainActivity : ComponentActivity() {
         controller.systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
         if (fullscreen) controller.hide(WindowInsetsCompat.Type.systemBars())
         else controller.show(WindowInsetsCompat.Type.systemBars())
+    }
+
+    private fun openInBrowser(uri: Uri) {
+        val webIntent = Intent(Intent.ACTION_VIEW).addCategory(Intent.CATEGORY_BROWSABLE)
+        val browserQuery = Intent(webIntent).setData(Uri.parse("https:"))
+        val flags = PackageManager.MATCH_DEFAULT_ONLY
+        val browsers = packageManager.queryIntentActivities(browserQuery, flags)
+            .map { it.activityInfo.packageName }.distinct()
+        val resolved = packageManager.resolveActivity(browserQuery, flags)?.activityInfo?.packageName
+        val defaultPackage = resolved?.takeIf { it in browsers } ?: browsers.singleOrNull()
+        webIntent.data = uri
+        try {
+            if (defaultPackage != null) {
+                startActivity(webIntent.setPackage(defaultPackage))
+            } else {
+                if (browsers.isEmpty()) throw ActivityNotFoundException()
+                val choices = browsers.map { Intent(webIntent).setPackage(it) }
+                val chooser = Intent.createChooser(choices.first(), null)
+                    .putExtra(Intent.EXTRA_INITIAL_INTENTS, choices.drop(1).toTypedArray())
+                startActivity(chooser)
+            }
+        } catch (_: ActivityNotFoundException) {
+            error("No browser is available to open this link.")
+        }
     }
 
     private fun copy(label: String, text: String, sensitive: Boolean = false) {

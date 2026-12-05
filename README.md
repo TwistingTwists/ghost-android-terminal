@@ -44,6 +44,8 @@ To move SSH into the background, stop any foreground SSH listener first. Run `gh
 
 Tap the session name to switch between running shells or start a new one. The Connections sheet also opens distro management and programmatic control.
 
+Ctrl-click a web link, or tap **Ctrl** and then the link, to open it in your phone’s browser. Long-press a printed URL to select it across wrapped rows and copy it as one string.
+
 Long-press a shell command to select it across wrapped rows and recognized continuation prompts. Long-press other output to select its line. Drag either handle to adjust the range, including after lifting your finger. Hold at the top or bottom edge to scroll. Tap **Copy** or **Paste** in the floating menu. To interrupt a foreground job, press **Ctrl-C**, tap **Ctrl** followed by **C**, or tap **^C**.
 
 Choose **Paste** in terminal options, press **Ctrl-Shift-V**, or select an image from a keyboard that supports image insertion. Ghost Terminal copies the image into app-private storage and inserts its path at the cursor. Alpine and Ubuntu expose the files under `/mnt/pasted-images`. The files stay available after the session ends and can be removed from the shell.

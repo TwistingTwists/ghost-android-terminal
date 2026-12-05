@@ -13,6 +13,7 @@ internal object Native {
     external fun bracketedPaste(handle: Long): Boolean
     external fun resize(handle: Long, columns: Int, rows: Int, width: Int, height: Int)
     external fun selectCell(handle: Long, column: Int, row: Int, operation: Int): Boolean
+    external fun selectRange(handle: Long, startColumn: Int, startRow: Int, endColumn: Int, endRow: Int): Boolean
     external fun selectionText(handle: Long): ByteArray?
     external fun scroll(handle: Long, lines: Int)
     external fun scrollInput(handle: Long, lines: Int, x: Float, y: Float): Boolean

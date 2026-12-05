@@ -14,7 +14,12 @@ data class Grid(val columns: Int, val rows: Int, val cellWidth: Int = 0, val cel
     }
 }
 
-data class Cell(val text: String, val foreground: Int, val background: Int, val style: Int, val columns: Int = 1)
+data class Cell(
+    val text: String, val foreground: Int, val background: Int, val style: Int, val columns: Int = 1,
+    val hyperlink: String? = null,
+)
+
+data class CellRange(val start: Pair<Int, Int>, val end: Pair<Int, Int>)
 
 enum class SelectionEdit { Begin, MoveStart, MoveEnd, Clear }
 
@@ -27,6 +32,8 @@ data class Frame(
     val cursorBlinking: Boolean = true,
     val selectionStart: Pair<Int, Int>? = null,
     val selectionEnd: Pair<Int, Int>? = null,
+    val continuedRows: Set<Int> = emptySet(),
+    val lastRowWraps: Boolean = false,
 ) {
     fun text(): String = rows.joinToString("\n") { row ->
         row.joinToString("") { if (it.columns == 0) "" else it.text.ifEmpty { " " } }.trimEnd()
@@ -50,6 +57,7 @@ interface TerminalSession {
     fun paste(text: String)
     fun resize(grid: Grid)
     fun selectCell(column: Int, row: Int, edit: SelectionEdit): Boolean
+    fun selectRange(frame: Frame, range: CellRange): Boolean
     fun selectionText(): String?
     fun scroll(lines: Int)
     fun scrollAt(lines: Int, x: Float, y: Float)

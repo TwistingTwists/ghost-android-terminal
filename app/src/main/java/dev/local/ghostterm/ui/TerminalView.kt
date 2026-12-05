@@ -5,6 +5,7 @@ import android.graphics.Canvas
 import android.graphics.Paint
 import android.graphics.PointF
 import android.graphics.Rect
+import android.net.Uri
 import android.view.ActionMode
 import android.view.Menu
 import android.view.MenuItem
@@ -20,6 +21,7 @@ import android.view.inputmethod.InputContentInfo
 import android.view.inputmethod.EditorInfo
 import android.view.inputmethod.InputMethodManager
 import dev.local.ghostterm.core.Frame
+import dev.local.ghostterm.core.CellRange
 import dev.local.ghostterm.core.SelectionEdit
 import dev.local.ghostterm.core.Grid
 import dev.local.ghostterm.core.KeyModifiers
@@ -32,7 +34,9 @@ internal class TerminalView(context: Context) : View(context) {
     var onScroll: (Int) -> Unit = {}
     var onTouchScroll: (Int, Float, Float) -> Unit = { _, _, _ -> }
     var onSelect: (Int, Int, SelectionEdit) -> Boolean = { _, _, _ -> false }
+    var onSelectRange: (Frame, CellRange) -> Boolean = { _, _ -> false }
     var onCopySelection: () -> Unit = {}
+    var onOpenLink: (Uri) -> Unit = {}
     private var toolbar: ActionMode? = null
     private var selected = false
     private var activeHandle: SelectionEdit? = null
@@ -191,16 +195,24 @@ internal class TerminalView(context: Context) : View(context) {
         }
 
         override fun onSingleTapUp(event: MotionEvent): Boolean {
+            val ctrl = ctrlLatched || KeyEvent.normalizeMetaState(event.metaState) and KeyEvent.META_CTRL_ON != 0
+            val link = if (ctrl && event.x >= 0 && event.y >= 0) {
+                frame?.linkAt((event.x / cellWidth).toInt(), (event.y / cellHeight).toInt())
+            } else null
             if (selected) {
                 onSelect(0, 0, SelectionEdit.Clear)
                 selectionCleared()
-            } else performClick()
+            } else if (link == null) performClick()
+            link?.let(onOpenLink)
             return true
         }
 
         override fun onLongPress(event: MotionEvent) {
             position(event.x, event.y)
-            selected = onSelect(dragColumn, dragRow, SelectionEdit.Begin)
+            val displayed = frame
+            val link = displayed?.printedLinkAt(dragColumn, dragRow)
+            selected = (displayed != null && link != null && onSelectRange(displayed, link.range)) ||
+                onSelect(dragColumn, dragRow, SelectionEdit.Begin)
             if (selected) {
                 dragging = true
                 touchX = event.x
@@ -232,7 +244,7 @@ internal class TerminalView(context: Context) : View(context) {
     init {
         isFocusableInTouchMode = true
         isClickable = true
-        contentDescription = "Terminal output. Tap for keyboard or swipe to scroll. Long press to select a command or line. Drag either handle to adjust."
+        contentDescription = "Terminal output. Tap for keyboard or swipe to scroll. Ctrl and tap to open a link. Long press to select text. Drag either handle to adjust."
     }
 
     override fun onAttachedToWindow() {
