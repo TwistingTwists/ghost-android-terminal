@@ -11,7 +11,8 @@ root = Path(__file__).resolve().parent.parent / "native-deps"
 ghostty = root / "ghostty"
 libraries = root / "jniLibs" / "arm64-v8a"
 notices = root / "notices"
-for folder in (ghostty, libraries, notices):
+distro_assets = root / "distro-assets"
+for folder in (ghostty, libraries, notices, distro_assets):
     folder.mkdir(parents=True, exist_ok=True)
 
 def download(url, digest):
@@ -79,3 +80,11 @@ for package, path, checksum, artifacts in packages:
                 f"{package} license: {Path(license_member.linkname).name}\n"
                 "Source recipes: https://github.com/termux/termux-packages\n"
             )
+
+oxmgr = download(
+    "https://github.com/Vladimir-Urik/OxMgr/releases/download/v0.7.0/"
+    "oxmgr-v0.7.0-aarch64-unknown-linux-musl.tar.gz",
+    "e44dc90e224a97e52cbf8ae3376086798106b9f543f9befc0afaf5348aaa1c0d",
+)
+with tarfile.open(fileobj=BytesIO(oxmgr), mode="r:gz") as files:
+    (distro_assets / "oxmgr-bin").write_bytes(files.extractfile("oxmgr").read())

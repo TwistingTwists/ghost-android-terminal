@@ -22,7 +22,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 
 internal class LocalShells(
-    context: Context,
+    private val context: Context,
     private val distros: DistroStore,
     private val phoneStorage: PhoneStorage,
 ) : ShellProvider {
@@ -30,22 +30,51 @@ internal class LocalShells(
     private val home = File(context.filesDir, "home").apply { mkdirs() }
     private val pastedImages = File(context.filesDir, PastedImages.DIRECTORY).apply { mkdirs() }
     private val temp = File(context.cacheDir, "proot").apply { mkdirs() }
-    private val alpineSshScript by lazy {
-        val script = File(context.filesDir, "ghost-ssh")
-        val staged = File.createTempFile("ghost-ssh-", ".tmp", context.filesDir)
+    private val sshTool by lazy { "--bind=${stageExecutable("ghost-ssh").path}:/usr/local/bin/ghost-ssh!" }
+    private val serviceManagerTools by lazy {
+        mapOf(
+            "oxmgr-cli" to "oxmgr",
+            "oxmgr-bin" to ".ghost-oxmgr",
+        ).map { (asset, executable) ->
+            "--bind=${stageExecutable(asset).path}:/usr/local/bin/$executable!"
+        }
+    }
+    private val servicePorts = mapOf(Environment.Alpine to 4750)
+    private val serviceDirectories by lazy {
+        servicePorts.mapValues { (environment, port) ->
+            File(context.filesDir, "services/${environment.name.lowercase()}").apply {
+                mkdirs()
+                File(this, "port").writeText("$port\n")
+            }
+        }
+    }
+
+    fun backgroundServices(): Map<Environment, BackgroundServices> =
+        serviceDirectories.mapValues { (environment, directory) ->
+            BackgroundServices(directory) {
+                launch(environment, Grid(120, 12), listOf("/usr/local/bin/oxmgr", "--ghost-terminal-service"))
+            }
+        }
+
+    private fun stageExecutable(asset: String): File {
+        val executable = File(context.filesDir, asset)
+        val staged = File.createTempFile("$asset-", ".tmp", context.filesDir)
         try {
-            context.assets.open("ghost-ssh").use { source ->
+            context.assets.open(asset).use { source ->
                 staged.outputStream().use { source.copyTo(it) }
             }
-            check(staged.setExecutable(true, true)) { "Could not make ghost-ssh executable." }
-            Files.move(staged.toPath(), script.toPath(), ATOMIC_MOVE, REPLACE_EXISTING)
+            check(staged.setExecutable(true, true)) { "Could not make $asset executable." }
+            Files.move(staged.toPath(), executable.toPath(), ATOMIC_MOVE, REPLACE_EXISTING)
         } finally {
             staged.delete()
         }
-        script
+        return executable
     }
 
-    override fun create(environment: Environment, grid: Grid): Shell {
+    override fun create(environment: Environment, grid: Grid): Shell =
+        launch(environment, grid, listOf("/bin/sh", "-l"))
+
+    private fun launch(environment: Environment, grid: Grid, guestCommand: List<String>): Shell {
         val command: List<String>
         val variables = mutableMapOf(
             "TERM" to "xterm-256color",
@@ -80,11 +109,16 @@ internal class LocalShells(
                 addAll(listOf(proot.path, "--kill-on-exit", "--link2symlink", "-0", "-r", root.path))
                 addAll(listOf("-b", "/dev", "-b", "/proc", "-b", "/sys"))
                 add("--bind=${pastedImages.path}:${PastedImages.GUEST_PATH}!")
+                serviceDirectories[environment]?.let { directory ->
+                    addAll(serviceManagerTools)
+                    add("--bind=${directory.path}:/run/ghost-terminal-services!")
+                }
                 if (environment == Environment.Alpine) {
-                    add("--bind=${alpineSshScript.path}:/usr/local/bin/ghost-ssh!")
+                    add(sshTool)
                     phoneStorage.sharedDirectory()?.let { add("--bind=${it.path}:${PhoneStorage.ALPINE_PATH}!") }
                 }
-                addAll(listOf("-w", "/root", "/bin/sh", "-l"))
+                addAll(listOf("-w", "/root"))
+                addAll(guestCommand)
             }
         }
         val (fd, pid) = Native.spawn(command.toTypedArray(), variables.map { "${it.key}=${it.value}" }.toTypedArray(),

@@ -1,0 +1,47 @@
+#!/bin/sh
+set -eu
+
+config=/run/ghost-terminal-services
+IFS= read -r port < "$config/port"
+export OXMGR_HOME=/root/.local/share/oxmgr
+export OXMGR_DAEMON_ADDR="127.0.0.1:$port"
+export OXMGR_API_ADDR=127.0.0.1:0
+export OXMGR_DASHBOARD=0
+binary=/usr/local/bin/.ghost-oxmgr
+
+case "${1:-}" in
+    --ghost-terminal-service) exec "$binary" daemon run ;;
+    enable)
+        : > "$config/enabled"
+        for attempt in $(seq 1 50); do
+            if nc -z -w 1 127.0.0.1 "$port"; then
+                printf 'Oxmgr background services are enabled.\n'
+                exit 0
+            fi
+            sleep .1
+        done
+        printf 'Oxmgr could not start.\n' >&2
+        if [ -s "$config/error" ]; then cat "$config/error" >&2; fi
+        exit 1
+        ;;
+    disable)
+        rm -f "$config/enabled"
+        printf 'Oxmgr background services are disabled.\n'
+        exit 0
+        ;;
+    -h|--help|help|'')
+        printf 'Ghost Terminal: oxmgr enable starts background services. oxmgr disable stops them.\n\n'
+        exec "$binary" "$@"
+        ;;
+    -V|--version|doctor|validate|convert) exec "$binary" "$@" ;;
+    daemon|service|startup)
+        printf 'Use oxmgr enable or oxmgr disable to control the Ghost Terminal daemon.\n' >&2
+        exit 2
+        ;;
+esac
+
+if [ ! -f "$config/enabled" ] || ! nc -z -w 1 127.0.0.1 "$port"; then
+    printf 'Run oxmgr enable in this distro to start background services.\n' >&2
+    exit 1
+fi
+exec "$binary" "$@"

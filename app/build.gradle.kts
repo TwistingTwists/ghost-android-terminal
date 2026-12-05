@@ -13,8 +13,8 @@ android {
         applicationId = "dev.local.ghostterm"
         minSdk = 26
         targetSdk = 36
-        versionCode = 9
-        versionName = "0.1.8"
+        versionCode = 10
+        versionName = "0.1.9"
         ndk { abiFilters += "arm64-v8a" }
         externalNativeBuild.cmake {
             arguments += "-DGHOSTTY_HOME=${rootProject.file("native-deps/ghostty")}"
@@ -27,6 +27,7 @@ android {
     buildFeatures { compose = true }
     externalNativeBuild.cmake { path = file("src/main/cpp/CMakeLists.txt"); version = "3.22.1" }
     sourceSets["main"].jniLibs.srcDir(rootProject.file("native-deps/jniLibs"))
+    sourceSets["main"].assets.srcDir(rootProject.file("native-deps/distro-assets"))
     packaging.jniLibs {
         useLegacyPackaging = true
         keepDebugSymbols += setOf("**/libproot.so", "**/libproot-loader.so", "**/libtalloc.so", "**/libandroid-shmem.so")

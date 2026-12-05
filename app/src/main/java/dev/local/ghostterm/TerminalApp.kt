@@ -1,5 +1,6 @@
 package dev.local.ghostterm
 
+import android.app.Activity
 import android.app.Application
 import android.app.Notification
 import android.app.NotificationChannel
@@ -7,12 +8,14 @@ import android.app.NotificationManager
 import android.app.PendingIntent
 import android.app.Service
 import android.content.Intent
+import android.os.Bundle
 import android.os.IBinder
 import dev.local.ghostterm.control.ControlServer
 import dev.local.ghostterm.core.Distros
 import dev.local.ghostterm.core.Installation
 import dev.local.ghostterm.core.SessionStore
 import dev.local.ghostterm.core.Sessions
+import dev.local.ghostterm.runtime.BackgroundServices
 import dev.local.ghostterm.runtime.DistroStore
 import dev.local.ghostterm.runtime.LocalShells
 import dev.local.ghostterm.runtime.PhoneStorage
@@ -20,6 +23,7 @@ import dev.local.ghostterm.ui.MainActivity
 import java.io.File
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
@@ -32,14 +36,34 @@ internal class TerminalApp : Application() {
     private val localDistros by lazy { DistroStore(File(filesDir, "distros"), scope) }
     val distros: Distros get() = localDistros
     val phoneStorage by lazy { PhoneStorage(this) }
-    val sessions: Sessions by lazy { SessionStore(LocalShells(this, localDistros, phoneStorage)) }
+    private val localShells by lazy { LocalShells(this, localDistros, phoneStorage) }
+    val sessions: Sessions by lazy { SessionStore(localShells) }
+    val backgroundServices by lazy { localShells.backgroundServices().values }
     val control by lazy { ControlServer(sessions, distros) }
+
+    override fun onCreate() {
+        super.onCreate()
+        registerActivityLifecycleCallbacks(object : ActivityLifecycleCallbacks {
+            override fun onActivityResumed(activity: Activity) {
+                if (backgroundServices.any { it.enabled }) {
+                    startForegroundService(Intent(this@TerminalApp, TerminalService::class.java))
+                }
+            }
+            override fun onActivityCreated(activity: Activity, state: Bundle?) = Unit
+            override fun onActivityStarted(activity: Activity) = Unit
+            override fun onActivityPaused(activity: Activity) = Unit
+            override fun onActivityStopped(activity: Activity) = Unit
+            override fun onActivitySaveInstanceState(activity: Activity, state: Bundle) = Unit
+            override fun onActivityDestroyed(activity: Activity) = Unit
+        })
+    }
 }
 
 internal class TerminalService : Service() {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private val terminal get() = application as TerminalApp
     private var idle = false
+    private var serviceManager: Job? = null
 
     override fun onBind(intent: Intent?): IBinder? = null
 
@@ -49,8 +73,12 @@ internal class TerminalService : Service() {
             NotificationChannel(CHANNEL, "Terminal sessions", NotificationManager.IMPORTANCE_LOW),
         )
         scope.launch {
-            combine(terminal.sessions.list, terminal.distros.installations, terminal.control.token) { sessions, distros, token ->
+            val background = combine(terminal.backgroundServices.map { it.status }) { it.toSet() }
+            combine(terminal.sessions.list, terminal.distros.installations, terminal.control.token,
+                background) { sessions, distros, token, services ->
                 when {
+                    BackgroundServices.Status.Starting in services -> "Starting background services"
+                    BackgroundServices.Status.Running in services -> "Background services running"
                     token != null -> "Programmatic control is on"
                     distros.values.any { it is Installation.Installing } -> "Installing Linux"
                     else -> sessions.count { it.exitCode == null }.takeIf { it > 0 }?.let { "$it running sessions" }
@@ -69,8 +97,14 @@ internal class TerminalService : Service() {
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         startForeground(ID, notification("Terminal sessions"))
-        if (intent?.action == "stop") stopSelf()
-        return START_NOT_STICKY
+        if (intent?.action == "stop") {
+            stopSelf()
+            return START_NOT_STICKY
+        }
+        if (serviceManager == null) serviceManager = scope.launch {
+            terminal.backgroundServices.forEach { launch { it.supervise() } }
+        }
+        return if (terminal.backgroundServices.any { it.enabled }) START_STICKY else START_NOT_STICKY
     }
 
     override fun onDestroy() {

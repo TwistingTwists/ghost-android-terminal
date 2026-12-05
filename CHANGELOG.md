@@ -1,5 +1,9 @@
 # Ghost Terminal changelog
 
+## 0.1.9
+
+- Enable Oxmgr in Alpine with `oxmgr enable`. It keeps services running after you close the terminal and restores them when you reopen Ghost Terminal. Register SSH with `ghost-ssh --background PHONE_IP`.
+
 ## 0.1.8
 
 - Fullscreen keeps the terminal clear of the camera notch and fills the cutout area with black in portrait and landscape.

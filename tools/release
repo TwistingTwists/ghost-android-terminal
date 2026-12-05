@@ -58,6 +58,8 @@ def verify(apk, version, code, tools):
         for library in ("libghostterm.so", *PROOT_LIBRARIES):
             if f"lib/arm64-v8a/{library}" not in archive.namelist():
                 raise ValueError(f"The APK is missing {library}.")
+        if "assets/oxmgr-bin" not in archive.namelist():
+            raise ValueError("The APK is missing Oxmgr.")
 
 
 def changelog_notes(version):
@@ -139,7 +141,10 @@ def release(args):
             native = ROOT / "native-deps"
             ghostty = native / "ghostty/arm64-v8a/libghostty-vt.a"
             proot = native / "jniLibs/arm64-v8a"
-            if not ghostty.is_file() or any(not (proot / library).is_file() for library in PROOT_LIBRARIES):
+            oxmgr = native / "distro-assets/oxmgr-bin"
+            if not ghostty.is_file() or not oxmgr.is_file() or any(
+                not (proot / library).is_file() for library in PROOT_LIBRARIES
+            ):
                 subprocess.run([sys.executable, "tools/prepare-native.py"], cwd=ROOT, check=True)
             subprocess.run(["./gradlew", ":app:assembleDebug", "--console=plain"], cwd=ROOT, check=True)
             built = APK_DIR / "app-debug.apk"

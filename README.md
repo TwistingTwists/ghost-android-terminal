@@ -32,6 +32,14 @@ Connect your Mac and phone to the same network. Open a new Alpine session in Gho
 
 On the Mac, run `ssh -p 2222 root@PHONE_IP`. Compare the host-key fingerprint in the SSH prompt with the one printed in Ghost Terminal. Keep the Alpine session open while using SSH. Press Ctrl-C in that session to stop the listener.
 
+## Run services in the background
+
+In Alpine, run `oxmgr enable` once. Ghost Terminal keeps the manager running when you close the terminal tab. It restores enabled services when you reopen the app.
+
+Run any command with `oxmgr start 'COMMAND' --name NAME`. Use `oxmgr list`, `oxmgr logs NAME`, `oxmgr stop NAME`, and `oxmgr restart NAME` to manage services.
+
+To move SSH into the background, stop any foreground SSH listener first. Run `ghost-ssh --background PHONE_IP` after enabling Oxmgr. It reuses your existing SSH keys and registers the `ghost-ssh` service. Use `oxmgr stop ghost-ssh` to stop SSH or `oxmgr disable` to turn off the manager.
+
 ## Terminal workspace
 
 Tap the session name to switch between running shells or start a new one. The Connections sheet also opens distro management and programmatic control.
