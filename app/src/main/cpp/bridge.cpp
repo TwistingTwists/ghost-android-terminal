@@ -1,6 +1,7 @@
 #include <jni.h>
 #include "command_selection.h"
 #include <ghostty/vt.h>
+#include <algorithm>
 #include <cerrno>
 #include <cstdint>
 #include <csignal>
@@ -107,11 +108,13 @@ static void write_pty(GhosttyTerminal, void* context, const uint8_t* data, size_
 }
 
 struct Engine {
-    explicit Engine(int fd) : master(fd) {}
+    explicit Engine(int fd) : master(fd) { mouseSize.size = sizeof(mouseSize); }
     ~Engine() {
         ghostty_render_state_row_cells_free(cells);
         ghostty_render_state_row_iterator_free(rows);
         ghostty_render_state_free(render);
+        ghostty_mouse_event_free(mouseEvent);
+        ghostty_mouse_encoder_free(mouseEncoder);
         ghostty_key_event_free(event);
         ghostty_key_encoder_free(encoder);
         ghostty_terminal_free(terminal);
@@ -124,6 +127,9 @@ struct Engine {
     GhosttyRenderStateRowCells cells = nullptr;
     GhosttyKeyEncoder encoder = nullptr;
     GhosttyKeyEvent event = nullptr;
+    GhosttyMouseEncoder mouseEncoder = nullptr;
+    GhosttyMouseEvent mouseEvent = nullptr;
+    GhosttyMouseEncoderSize mouseSize{};
 };
 
 extern "C" JNIEXPORT jlong JNICALL JNI(create)(JNIEnv* env, jobject, jint fd, jint columns, jint rows) {
@@ -134,11 +140,14 @@ extern "C" JNIEXPORT jlong JNICALL JNI(create)(JNIEnv* env, jobject, jint fd, ji
         ghostty_render_state_row_iterator_new(nullptr, &engine->rows) != GHOSTTY_SUCCESS ||
         ghostty_render_state_row_cells_new(nullptr, &engine->cells) != GHOSTTY_SUCCESS ||
         ghostty_key_encoder_new(nullptr, &engine->encoder) != GHOSTTY_SUCCESS ||
-        ghostty_key_event_new(nullptr, &engine->event) != GHOSTTY_SUCCESS) {
+        ghostty_key_event_new(nullptr, &engine->event) != GHOSTTY_SUCCESS ||
+        ghostty_mouse_encoder_new(nullptr, &engine->mouseEncoder) != GHOSTTY_SUCCESS ||
+        ghostty_mouse_event_new(nullptr, &engine->mouseEvent) != GHOSTTY_SUCCESS) {
         delete engine;
         fail(env, "Could not start the Ghostty terminal.");
         return 0;
     }
+    ghostty_mouse_event_set_action(engine->mouseEvent, GHOSTTY_MOUSE_ACTION_PRESS);
     const auto default_cursor = GHOSTTY_TERMINAL_CURSOR_STYLE_BAR;
     const bool default_blink = true;
     ghostty_terminal_set(engine->terminal, GHOSTTY_TERMINAL_OPT_DEFAULT_CURSOR_STYLE, &default_cursor);
@@ -230,9 +239,14 @@ extern "C" JNIEXPORT void JNICALL JNI(resize)(
 ) {
     auto& engine = *reinterpret_cast<Engine*>(handle);
     ghostty_terminal_resize(engine.terminal, columns, rows, width, height);
+    engine.mouseSize.screen_width = columns * width;
+    engine.mouseSize.screen_height = rows * height;
+    engine.mouseSize.cell_width = width;
+    engine.mouseSize.cell_height = height;
     struct winsize size{
         static_cast<unsigned short>(rows), static_cast<unsigned short>(columns),
-        static_cast<unsigned short>(columns * width), static_cast<unsigned short>(rows * height)
+        static_cast<unsigned short>(engine.mouseSize.screen_width),
+        static_cast<unsigned short>(engine.mouseSize.screen_height),
     };
     ioctl(engine.master, TIOCSWINSZ, &size);
 }
@@ -243,6 +257,53 @@ extern "C" JNIEXPORT void JNICALL JNI(scroll)(JNIEnv*, jobject, jlong handle, ji
     scroll.tag = lines == 0 ? GHOSTTY_SCROLL_VIEWPORT_BOTTOM : GHOSTTY_SCROLL_VIEWPORT_DELTA;
     scroll.value.delta = lines;
     ghostty_terminal_scroll_viewport(engine.terminal, scroll);
+}
+
+extern "C" JNIEXPORT jboolean JNICALL JNI(scrollInput)(
+    JNIEnv*, jobject, jlong handle, jint lines, jfloat x, jfloat y
+) {
+    auto& engine = *reinterpret_cast<Engine*>(handle);
+    if (engine.mouseSize.cell_width == 0 || engine.mouseSize.cell_height == 0) return false;
+
+    bool tracking = false;
+    ghostty_terminal_get(engine.terminal, GHOSTTY_TERMINAL_DATA_MOUSE_TRACKING, &tracking);
+    char data[64];
+    size_t length = 0;
+    if (tracking) {
+        ghostty_mouse_encoder_setopt_from_terminal(engine.mouseEncoder, engine.terminal);
+        ghostty_mouse_encoder_setopt(engine.mouseEncoder, GHOSTTY_MOUSE_ENCODER_OPT_SIZE, &engine.mouseSize);
+        ghostty_mouse_event_set_position(engine.mouseEvent, {
+            std::clamp(x, 0.0f, static_cast<float>(engine.mouseSize.screen_width - 1)),
+            std::clamp(y, 0.0f, static_cast<float>(engine.mouseSize.screen_height - 1)),
+        });
+        ghostty_mouse_event_set_button(engine.mouseEvent,
+            lines < 0 ? GHOSTTY_MOUSE_BUTTON_FOUR : GHOSTTY_MOUSE_BUTTON_FIVE);
+        if (ghostty_mouse_encoder_encode(engine.mouseEncoder, engine.mouseEvent, data, sizeof(data), &length)
+            != GHOSTTY_SUCCESS || length == 0) return true;
+    } else {
+        GhosttyTerminalScreen screen = GHOSTTY_TERMINAL_SCREEN_PRIMARY;
+        ghostty_terminal_get(engine.terminal, GHOSTTY_TERMINAL_DATA_ACTIVE_SCREEN, &screen);
+        if (screen != GHOSTTY_TERMINAL_SCREEN_ALTERNATE) return false;
+
+        bool alternateScroll = false;
+        ghostty_terminal_mode_get(engine.terminal, GHOSTTY_MODE_ALT_SCROLL, &alternateScroll);
+        if (!alternateScroll) return false;
+
+        bool applicationCursor = false;
+        ghostty_terminal_mode_get(engine.terminal, GHOSTTY_MODE_DECCKM, &applicationCursor);
+        data[0] = '\x1b';
+        data[1] = applicationCursor ? 'O' : '[';
+        data[2] = lines < 0 ? 'A' : 'B';
+        length = 3;
+    }
+
+    const int visibleRows = engine.mouseSize.screen_height / engine.mouseSize.cell_height;
+    const int ticks = std::abs(std::clamp(lines, -visibleRows, visibleRows));
+    std::string input;
+    input.reserve(length * ticks);
+    for (int tick = 0; tick < ticks; ++tick) input.append(data, length);
+    write_pty(engine.terminal, &engine.master, reinterpret_cast<const uint8_t*>(input.data()), input.size());
+    return true;
 }
 
 extern "C" JNIEXPORT jboolean JNICALL JNI(selectCell)(

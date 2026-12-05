@@ -52,6 +52,7 @@ interface TerminalSession {
     fun selectCell(column: Int, row: Int, edit: SelectionEdit): Boolean
     fun selectionText(): String?
     fun scroll(lines: Int)
+    fun scrollAt(lines: Int, x: Float, y: Float)
 }
 
 interface Sessions {

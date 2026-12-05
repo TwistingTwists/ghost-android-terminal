@@ -1,5 +1,10 @@
 # Ghost Terminal changelog
 
+## 0.1.10
+
+- Fullscreen extends the terminal to the screen edges and keeps the Esc, Ctrl, Tab, and arrow keys visible above the keyboard. Use Android Back to exit fullscreen.
+- Touch swipes follow standard terminal mouse and alternate-screen scroll modes. Shell sessions use local scrollback.
+
 ## 0.1.9
 
 - Enable Oxmgr in Alpine with `oxmgr enable`. It keeps services running after you close the terminal and restores them when you reopen Ghost Terminal. Register SSH with `ghost-ssh --background PHONE_IP`.

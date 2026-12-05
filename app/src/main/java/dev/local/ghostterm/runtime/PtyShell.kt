@@ -219,6 +219,12 @@ private class PtyShell(
         }
     }
 
+    override fun scrollAt(lines: Int, x: Float, y: Float) = synchronized(lock) {
+        if (lines == 0 || handle == 0L || stopping) return@synchronized
+        if (!ended && Native.scrollInput(handle, lines, x, y)) return@synchronized
+        scroll(lines)
+    }
+
     override fun selectCell(column: Int, row: Int, edit: SelectionEdit): Boolean = synchronized(lock) {
         if (handle == 0L || stopping) return false
         val selected = Native.selectCell(handle, column, row, edit.ordinal)

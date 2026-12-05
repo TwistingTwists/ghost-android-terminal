@@ -73,6 +73,7 @@ internal fun FocusTerminal(
     var readerKeyboardHeight by rememberSaveable { mutableIntStateOf(0) }
     var restoringKeyboard by remember { mutableStateOf(false) }
     val immersive = fullscreen && snapshot == null
+    val terminalInsets = if (immersive) WindowInsets.ime.only(WindowInsetsSides.Bottom) else WindowInsets.safeDrawing
 
     DisposableEffect(immersive, snapshot != null) {
         onSystemBars(immersive, snapshot != null)
@@ -158,16 +159,14 @@ internal fun FocusTerminal(
         if (snapshot != null) closeReader() else if (selecting) clearSelection() else fullscreen = false
     }
 
-    Box(Modifier.fillMaxSize().background(if (immersive) Color.Black else Color.Transparent)) {
+    Box(Modifier.fillMaxSize()) {
         Column(
             Modifier.fillMaxSize()
-                .displayCutoutPadding()
                 .background(MaterialTheme.colorScheme.surface)
-                .safeDrawingPadding()
-                .imePadding(),
+                .windowInsetsPadding(terminalInsets),
         ) {
-            if (snapshot == null) errorBanner()
-            Row(
+            if (!immersive && snapshot == null) errorBanner()
+            if (!immersive) Row(
                 Modifier.fillMaxWidth().heightIn(min = 48.dp).padding(horizontal = 8.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
@@ -177,9 +176,6 @@ internal fun FocusTerminal(
                         clearSelection()
                     }) { Text("Copy selection") }
                     TextButton(onClick = ::clearSelection) { Text("Cancel") }
-                } else if (fullscreen) {
-                    Spacer(Modifier.weight(1f))
-                    TextButton(onClick = { fullscreen = false }) { Text("Exit fullscreen") }
                 } else {
                     Box(Modifier.weight(1f)) {
                         Surface(onClick = onSwitchSession, color = MaterialTheme.colorScheme.surfaceVariant,
@@ -217,13 +213,13 @@ internal fun FocusTerminal(
                 }
             }
 
-            if (info.exitCode != null) {
+            if (!immersive && info.exitCode != null) {
                 Text("Exited (${info.exitCode})", Modifier.padding(start = 12.dp),
                     color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.labelSmall)
             }
             AndroidView(
                 modifier = Modifier.weight(1f).fillMaxWidth().background(Color(0xff101214))
-                    .padding(horizontal = if (fullscreen) 4.dp else 8.dp),
+                    .padding(horizontal = if (immersive) 0.dp else 8.dp),
                 factory = { TerminalView(it).also { terminalView -> view = terminalView } },
                 update = { terminalView ->
                     terminalView.importantForAccessibility = if (snapshot == null) android.view.View.IMPORTANT_FOR_ACCESSIBILITY_AUTO
@@ -235,6 +231,7 @@ internal fun FocusTerminal(
                     terminalView.onKey = { key, modifiers -> if (snapshot == null) press(key, modifiers) }
                     terminalView.onGrid = { grid -> if (snapshot == null && !restoringKeyboard) session.resize(grid) }
                     terminalView.onScroll = { if (snapshot == null) session.scroll(it) }
+                    terminalView.onTouchScroll = { lines, x, y -> if (snapshot == null) session.scrollAt(lines, x, y) }
                     terminalView.onSelect = { column, row, edit ->
                         session.selectCell(column, row, edit).also { selecting = it }
                     }
@@ -260,21 +257,28 @@ internal fun FocusTerminal(
                     terminalView.reportGrid()
                 },
             )
-            if (!fullscreen || keyboardVisible) {
-                Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 6.dp)) {
-                    RailKey("Esc", "Escape") { press(TerminalKey.Escape) }
-                    RailKey("Ctrl", "Control", selected = ctrl) { ctrl = !ctrl }
-                    RailKey("^C", "Interrupt foreground process") { enter("\u0003") }
-                    RailKey("Tab", "Tab") { press(TerminalKey.Tab) }
-                    RailKey("←", "Left arrow") { press(TerminalKey.Left) }
-                    RailKey("↓", "Down arrow") { press(TerminalKey.Down) }
-                    RailKey("↑", "Up arrow") { press(TerminalKey.Up) }
-                    RailKey("→", "Right arrow") { press(TerminalKey.Right) }
-                    RailKey(if (keyboardVisible) "⌄" else "⌨", if (keyboardVisible) "Hide keyboard" else "Show keyboard") {
-                        if (keyboardVisible) view?.hideKeyboard() else view?.performClick()
-                    }
+            val railInsets = if (immersive) {
+                Modifier.windowInsetsPadding(WindowInsets.displayCutout.only(WindowInsetsSides.Horizontal + WindowInsetsSides.Bottom))
+            } else Modifier
+            Row(
+                Modifier.fillMaxWidth().then(railInsets)
+                    .horizontalScroll(rememberScrollState()).padding(horizontal = 6.dp),
+            ) {
+                RailKey("Esc", "Escape") { press(TerminalKey.Escape) }
+                RailKey("Ctrl", "Control", selected = ctrl) { ctrl = !ctrl }
+                RailKey("^C", "Interrupt foreground process") { enter("\u0003") }
+                RailKey("Tab", "Tab") { press(TerminalKey.Tab) }
+                RailKey("←", "Left arrow") { press(TerminalKey.Left) }
+                RailKey("↓", "Down arrow") { press(TerminalKey.Down) }
+                RailKey("↑", "Up arrow") { press(TerminalKey.Up) }
+                RailKey("→", "Right arrow") { press(TerminalKey.Right) }
+                RailKey(if (keyboardVisible) "⌄" else "⌨", if (keyboardVisible) "Hide keyboard" else "Show keyboard") {
+                    if (keyboardVisible) view?.hideKeyboard() else view?.performClick()
                 }
             }
+        }
+        if (immersive) {
+            Box(Modifier.align(Alignment.TopStart).displayCutoutPadding()) { errorBanner() }
         }
         snapshot?.let { captured ->
             Surface(Modifier.fillMaxSize(), color = Color(0xfff8f7f3), contentColor = Color(0xff222b34)) {

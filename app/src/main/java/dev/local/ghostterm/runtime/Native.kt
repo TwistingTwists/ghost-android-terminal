@@ -15,6 +15,7 @@ internal object Native {
     external fun selectCell(handle: Long, column: Int, row: Int, operation: Int): Boolean
     external fun selectionText(handle: Long): ByteArray?
     external fun scroll(handle: Long, lines: Int)
+    external fun scrollInput(handle: Long, lines: Int, x: Float, y: Float): Boolean
     external fun frame(handle: Long): ByteArray?
     external fun reap(fd: Int, pid: Int, stop: Boolean): Int
 }

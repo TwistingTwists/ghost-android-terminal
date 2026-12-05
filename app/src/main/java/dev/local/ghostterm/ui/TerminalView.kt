@@ -30,6 +30,7 @@ internal class TerminalView(context: Context) : View(context) {
     var onKey: (TerminalKey, KeyModifiers) -> Unit = { _, _ -> }
     var onGrid: (Grid) -> Unit = {}
     var onScroll: (Int) -> Unit = {}
+    var onTouchScroll: (Int, Float, Float) -> Unit = { _, _, _ -> }
     var onSelect: (Int, Int, SelectionEdit) -> Boolean = { _, _, _ -> false }
     var onCopySelection: () -> Unit = {}
     private var toolbar: ActionMode? = null
@@ -216,11 +217,13 @@ internal class TerminalView(context: Context) : View(context) {
         }
 
         override fun onScroll(first: MotionEvent?, last: MotionEvent, dx: Float, dy: Float): Boolean {
-            scrollOffset -= dy
-            val lines = (-scrollOffset / cellHeight).toInt()
+            scrollOffset += dy
+            val lines = (scrollOffset / cellHeight).toInt()
             if (lines != 0) {
-                scrollOffset += lines * cellHeight
-                onScroll(lines)
+                scrollOffset -= lines * cellHeight
+                // Keep the whole swipe in the pane where the finger landed.
+                val start = first ?: last
+                onTouchScroll(lines, start.x, start.y)
             }
             return true
         }
@@ -229,7 +232,7 @@ internal class TerminalView(context: Context) : View(context) {
     init {
         isFocusableInTouchMode = true
         isClickable = true
-        contentDescription = "Terminal output. Tap for keyboard or swipe for scrollback. Long press to select a command or line. Drag either handle to adjust."
+        contentDescription = "Terminal output. Tap for keyboard or swipe to scroll. Long press to select a command or line. Drag either handle to adjust."
     }
 
     override fun onAttachedToWindow() {
