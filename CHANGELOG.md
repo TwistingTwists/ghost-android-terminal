@@ -1,5 +1,9 @@
 # Ghost Terminal changelog
 
+## 0.1.8
+
+- Fullscreen keeps the terminal clear of the camera notch and fills the cutout area with black in portrait and landscape.
+
 ## 0.1.7
 
 - Run `ghost-ssh PHONE_IP` from Alpine to accept public-key SSH logins on port 2222, including interactive terminals, on unrooted Android.

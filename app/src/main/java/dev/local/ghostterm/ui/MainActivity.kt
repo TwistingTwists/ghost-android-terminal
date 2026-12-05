@@ -17,6 +17,7 @@ import androidx.activity.compose.setContent
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.toggleable
@@ -172,7 +173,19 @@ class MainActivity : ComponentActivity() {
             }
         }
 
-        val workspace = if (tab == "Sessions" && current != null) Modifier else Modifier.safeDrawingPadding().imePadding()
+        val showTerminal = tab == "Sessions" && current != null
+        val workspace = if (showTerminal) Modifier else Modifier.safeDrawingPadding().imePadding()
+        val errorBanner: @Composable () -> Unit = {
+            error?.let { message ->
+                Row(
+                    Modifier.background(MaterialTheme.colorScheme.surface).padding(horizontal = 16.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(message, Modifier.weight(1f), color = MaterialTheme.colorScheme.error)
+                    TextButton(onClick = { error = null }) { Text("Dismiss") }
+                }
+            }
+        }
         Column(Modifier.fillMaxSize().then(workspace)) {
             if (tab != "Sessions") {
                 Row(Modifier.fillMaxWidth().padding(horizontal = 8.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -180,13 +193,7 @@ class MainActivity : ComponentActivity() {
                     Text(tab, style = MaterialTheme.typography.titleLarge, modifier = Modifier.padding(start = 8.dp))
                 }
             }
-            error?.let { message ->
-                val inset = if (tab == "Sessions" && current != null) Modifier.statusBarsPadding() else Modifier
-                Row(inset.padding(horizontal = 16.dp), verticalAlignment = Alignment.CenterVertically) {
-                    Text(message, Modifier.weight(1f), color = MaterialTheme.colorScheme.error)
-                    TextButton(onClick = { error = null }) { Text("Dismiss") }
-                }
-            }
+            if (!showTerminal) errorBanner()
 
             when (tab) {
                 "Distros" -> Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp),
@@ -253,6 +260,7 @@ class MainActivity : ComponentActivity() {
                         onCopy = { copy("Terminal", it) },
                         onPaste = { clipboard.primaryClip?.takeIf { it.itemCount > 0 } },
                         onSystemBars = ::setTerminalSystemBars,
+                        errorBanner = errorBanner,
                         onError = { error = it },
                     )
                 }

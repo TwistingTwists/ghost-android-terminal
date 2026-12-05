@@ -54,6 +54,7 @@ internal fun FocusTerminal(
     onCopy: (String) -> Unit,
     onPaste: () -> ClipData?,
     onSystemBars: (fullscreen: Boolean, reader: Boolean) -> Unit,
+    errorBanner: @Composable () -> Unit,
     onError: (String) -> Unit,
 ) {
     val frame by session.frame.collectAsStateWithLifecycle()
@@ -71,9 +72,10 @@ internal fun FocusTerminal(
     var takenAt by rememberSaveable { mutableStateOf("") }
     var readerKeyboardHeight by rememberSaveable { mutableIntStateOf(0) }
     var restoringKeyboard by remember { mutableStateOf(false) }
+    val immersive = fullscreen && snapshot == null
 
-    DisposableEffect(fullscreen, snapshot != null) {
-        onSystemBars(fullscreen && snapshot == null, snapshot != null)
+    DisposableEffect(immersive, snapshot != null) {
+        onSystemBars(immersive, snapshot != null)
         onDispose { onSystemBars(false, false) }
     }
 
@@ -156,8 +158,15 @@ internal fun FocusTerminal(
         if (snapshot != null) closeReader() else if (selecting) clearSelection() else fullscreen = false
     }
 
-    Box(Modifier.fillMaxSize()) {
-        Column(Modifier.fillMaxSize().safeDrawingPadding().imePadding()) {
+    Box(Modifier.fillMaxSize().background(if (immersive) Color.Black else Color.Transparent)) {
+        Column(
+            Modifier.fillMaxSize()
+                .displayCutoutPadding()
+                .background(MaterialTheme.colorScheme.surface)
+                .safeDrawingPadding()
+                .imePadding(),
+        ) {
+            if (snapshot == null) errorBanner()
             Row(
                 Modifier.fillMaxWidth().heightIn(min = 48.dp).padding(horizontal = 8.dp),
                 verticalAlignment = Alignment.CenterVertically,
@@ -270,6 +279,7 @@ internal fun FocusTerminal(
         snapshot?.let { captured ->
             Surface(Modifier.fillMaxSize(), color = Color(0xfff8f7f3), contentColor = Color(0xff222b34)) {
                 Column(Modifier.safeDrawingPadding().padding(horizontal = 16.dp, vertical = 10.dp)) {
+                    errorBanner()
                     val actions = ButtonDefaults.textButtonColors(contentColor = Color(0xff254e42))
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                         TextButton(onClick = ::closeReader, colors = actions) { Text("‹ Back to live") }
