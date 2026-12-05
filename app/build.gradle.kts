@@ -1,0 +1,43 @@
+plugins {
+    id("com.android.application")
+    id("org.jetbrains.kotlin.android")
+    id("org.jetbrains.kotlin.plugin.compose")
+}
+
+android {
+    namespace = "dev.local.ghostterm"
+    compileSdk = 36
+    ndkVersion = "28.2.13676358"
+
+    defaultConfig {
+        applicationId = "dev.local.ghostterm"
+        minSdk = 26
+        targetSdk = 36
+        versionCode = 8
+        versionName = "0.1.7"
+        ndk { abiFilters += "arm64-v8a" }
+        externalNativeBuild.cmake {
+            arguments += "-DGHOSTTY_HOME=${rootProject.file("native-deps/ghostty")}"
+        }
+    }
+    compileOptions {
+        sourceCompatibility = JavaVersion.VERSION_17
+        targetCompatibility = JavaVersion.VERSION_17
+    }
+    buildFeatures { compose = true }
+    externalNativeBuild.cmake { path = file("src/main/cpp/CMakeLists.txt"); version = "3.22.1" }
+    sourceSets["main"].jniLibs.srcDir(rootProject.file("native-deps/jniLibs"))
+    packaging.jniLibs {
+        useLegacyPackaging = true
+        keepDebugSymbols += setOf("**/libproot.so", "**/libproot-loader.so", "**/libtalloc.so", "**/libandroid-shmem.so")
+    }
+}
+
+dependencies {
+    implementation(platform("androidx.compose:compose-bom:2025.10.01"))
+    implementation("androidx.activity:activity-compose:1.11.0")
+    implementation("androidx.compose.material3:material3")
+    implementation("androidx.lifecycle:lifecycle-runtime-compose:2.9.4")
+    implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.10.2")
+    implementation("org.apache.commons:commons-compress:1.28.0")
+}

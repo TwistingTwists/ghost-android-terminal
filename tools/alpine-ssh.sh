@@ -1,0 +1,1 @@
+../app/src/main/assets/ghost-ssh

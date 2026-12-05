@@ -1,0 +1,405 @@
+#include <jni.h>
+#include "command_selection.h"
+#include <ghostty/vt.h>
+#include <cerrno>
+#include <cstdint>
+#include <csignal>
+#include <cstdlib>
+#include <cstring>
+#include <fcntl.h>
+#include <poll.h>
+#include <string>
+#include <sys/ioctl.h>
+#include <sys/wait.h>
+#include <unistd.h>
+#include <vector>
+
+#define JNI(name) Java_dev_local_ghostterm_runtime_Native_##name
+
+static void fail(JNIEnv* env, const char* message) {
+    env->ThrowNew(env->FindClass("java/io/IOException"), message);
+}
+
+static std::vector<std::string> strings(JNIEnv* env, jobjectArray input) {
+    std::vector<std::string> output;
+    for (jsize index = 0; index < env->GetArrayLength(input); ++index) {
+        auto str = static_cast<jstring>(env->GetObjectArrayElement(input, index));
+        const char* chars = env->GetStringUTFChars(str, nullptr);
+        output.emplace_back(chars);
+        env->ReleaseStringUTFChars(str, chars);
+        env->DeleteLocalRef(str);
+    }
+    return output;
+}
+
+static std::vector<char*> cstrings(std::vector<std::string>& input) {
+    std::vector<char*> output;
+    for (auto& item : input) output.push_back(item.data());
+    output.push_back(nullptr);
+    return output;
+}
+
+extern "C" JNIEXPORT jintArray JNICALL JNI(spawn)(
+    JNIEnv* env, jobject, jobjectArray command, jobjectArray environment, jint columns, jint rows
+) {
+    auto arguments = strings(env, command);
+    auto variables = strings(env, environment);
+    auto argv = cstrings(arguments);
+    auto envp = cstrings(variables);
+    const char* executable = argv[0];
+    char slave[128];
+    const int master = posix_openpt(O_RDWR | O_NOCTTY | O_CLOEXEC | O_NONBLOCK);
+    if (master < 0 || grantpt(master) < 0 || unlockpt(master) < 0 ||
+        ptsname_r(master, slave, sizeof(slave)) != 0) {
+        if (master >= 0) close(master);
+        fail(env, "Could not open a pseudoterminal.");
+        return nullptr;
+    }
+    const int tty = open(slave, O_RDWR | O_NOCTTY | O_CLOEXEC);
+    if (tty < 0) {
+        close(master);
+        fail(env, "Could not open the PTY slave.");
+        return nullptr;
+    }
+    struct winsize size{static_cast<unsigned short>(rows), static_cast<unsigned short>(columns), 0, 0};
+    ioctl(tty, TIOCSWINSZ, &size);
+    const pid_t pid = fork();
+    if (pid == 0) {
+        close(master);
+        if (setsid() == -1 || ioctl(tty, TIOCSCTTY, 0) == -1) _exit(125);
+        for (int fd = 0; fd <= 2; ++fd) {
+            if (dup2(tty, fd) == -1) _exit(125);
+        }
+        if (tty > 2) close(tty);
+        // Android runtime threads inherit blocked signals. Start the interactive
+        // shell with normal job-control dispositions and an empty signal mask.
+        for (int sig : {SIGINT, SIGQUIT, SIGTSTP, SIGTTIN, SIGTTOU, SIGPIPE, SIGCHLD, SIGHUP})
+            signal(sig, SIG_DFL);
+        sigset_t mask;
+        sigemptyset(&mask);
+        sigprocmask(SIG_SETMASK, &mask, nullptr);
+        execve(executable, argv.data(), envp.data());
+        constexpr char message[] = "Could not execute shell or PRoot.\r\n";
+        write(2, message, sizeof(message) - 1);
+        _exit(126);
+    }
+    close(tty);
+    if (pid < 0) {
+        close(master);
+        fail(env, "Could not fork a shell.");
+        return nullptr;
+    }
+    jint pair[] = {master, pid};
+    auto output = env->NewIntArray(2);
+    env->SetIntArrayRegion(output, 0, 2, pair);
+    return output;
+}
+
+static void write_pty(GhosttyTerminal, void* context, const uint8_t* data, size_t length) {
+    auto fd = *static_cast<int*>(context);
+    while (length > 0) {
+        const auto count = write(fd, data, length);
+        if (count < 0 && errno == EINTR) continue;
+        if (count <= 0) return;
+        data += count;
+        length -= count;
+    }
+}
+
+struct Engine {
+    explicit Engine(int fd) : master(fd) {}
+    ~Engine() {
+        ghostty_render_state_row_cells_free(cells);
+        ghostty_render_state_row_iterator_free(rows);
+        ghostty_render_state_free(render);
+        ghostty_key_event_free(event);
+        ghostty_key_encoder_free(encoder);
+        ghostty_terminal_free(terminal);
+    }
+    int master;
+    bool automaticCommand = false;
+    GhosttyTerminal terminal = nullptr;
+    GhosttyRenderState render = nullptr;
+    GhosttyRenderStateRowIterator rows = nullptr;
+    GhosttyRenderStateRowCells cells = nullptr;
+    GhosttyKeyEncoder encoder = nullptr;
+    GhosttyKeyEvent event = nullptr;
+};
+
+extern "C" JNIEXPORT jlong JNICALL JNI(create)(JNIEnv* env, jobject, jint fd, jint columns, jint rows) {
+    auto engine = new Engine(fd);
+    GhosttyTerminalOptions options{static_cast<uint16_t>(columns), static_cast<uint16_t>(rows), 5000};
+    if (ghostty_terminal_new(nullptr, &engine->terminal, options) != GHOSTTY_SUCCESS ||
+        ghostty_render_state_new(nullptr, &engine->render) != GHOSTTY_SUCCESS ||
+        ghostty_render_state_row_iterator_new(nullptr, &engine->rows) != GHOSTTY_SUCCESS ||
+        ghostty_render_state_row_cells_new(nullptr, &engine->cells) != GHOSTTY_SUCCESS ||
+        ghostty_key_encoder_new(nullptr, &engine->encoder) != GHOSTTY_SUCCESS ||
+        ghostty_key_event_new(nullptr, &engine->event) != GHOSTTY_SUCCESS) {
+        delete engine;
+        fail(env, "Could not start the Ghostty terminal.");
+        return 0;
+    }
+    const auto default_cursor = GHOSTTY_TERMINAL_CURSOR_STYLE_BAR;
+    const bool default_blink = true;
+    ghostty_terminal_set(engine->terminal, GHOSTTY_TERMINAL_OPT_DEFAULT_CURSOR_STYLE, &default_cursor);
+    ghostty_terminal_set(engine->terminal, GHOSTTY_TERMINAL_OPT_DEFAULT_CURSOR_BLINK, &default_blink);
+    ghostty_terminal_set(engine->terminal, GHOSTTY_TERMINAL_OPT_USERDATA, &engine->master);
+    ghostty_terminal_set(engine->terminal, GHOSTTY_TERMINAL_OPT_WRITE_PTY, reinterpret_cast<const void*>(write_pty));
+    return reinterpret_cast<jlong>(engine);
+}
+
+extern "C" JNIEXPORT void JNICALL JNI(destroy)(JNIEnv*, jobject, jlong handle) {
+    delete reinterpret_cast<Engine*>(handle);
+}
+
+extern "C" JNIEXPORT jint JNICALL JNI(pump)(JNIEnv*, jobject, jlong handle) {
+    auto& engine = *reinterpret_cast<Engine*>(handle);
+    struct pollfd input{engine.master, POLLIN, 0};
+    const int ready = poll(&input, 1, 33);
+    if (ready < 0) return errno == EINTR ? 0 : -1;
+    if (ready == 0) return 0;
+    return 1;
+}
+
+extern "C" JNIEXPORT jint JNICALL JNI(consume)(JNIEnv*, jobject, jlong handle) {
+    auto& engine = *reinterpret_cast<Engine*>(handle);
+    uint8_t buffer[8192];
+    bool received = false;
+    for (int chunk = 0; chunk < 16; ++chunk) {
+        const auto count = read(engine.master, buffer, sizeof(buffer));
+        if (count < 0 && errno == EINTR) continue;
+        if (count < 0 && errno == EAGAIN) return received ? 1 : 0;
+        if (count <= 0) return -1;
+        ghostty_terminal_vt_write(engine.terminal, buffer, count);
+        received = true;
+    }
+    return 1;
+}
+
+extern "C" JNIEXPORT void JNICALL JNI(send)(JNIEnv* env, jobject, jlong handle, jbyteArray payload) {
+    auto& engine = *reinterpret_cast<Engine*>(handle);
+    std::vector<jbyte> input(env->GetArrayLength(payload));
+    env->GetByteArrayRegion(payload, 0, input.size(), input.data());
+    size_t offset = 0;
+    while (offset < input.size()) {
+        const auto count = write(engine.master, input.data() + offset, input.size() - offset);
+        if (count < 0 && errno == EINTR) continue;
+        if (count > 0) {
+            offset += count;
+            continue;
+        }
+        if (count < 0 && errno == EAGAIN) {
+            struct pollfd output{engine.master, POLLOUT, 0};
+            if (poll(&output, 1, 100) > 0 && (output.revents & POLLOUT)) continue;
+        }
+        fail(env, "The shell could not accept all of the input.");
+        return;
+    }
+}
+
+extern "C" JNIEXPORT void JNICALL JNI(key)(JNIEnv*, jobject, jlong handle, jint index, jboolean shift, jboolean ctrl, jboolean alt) {
+    auto& engine = *reinterpret_cast<Engine*>(handle);
+    constexpr GhosttyKey keys[] = {
+        GHOSTTY_KEY_ESCAPE, GHOSTTY_KEY_TAB, GHOSTTY_KEY_ENTER, GHOSTTY_KEY_BACKSPACE,
+        GHOSTTY_KEY_ARROW_UP, GHOSTTY_KEY_ARROW_DOWN, GHOSTTY_KEY_ARROW_LEFT, GHOSTTY_KEY_ARROW_RIGHT,
+        GHOSTTY_KEY_HOME, GHOSTTY_KEY_END, GHOSTTY_KEY_PAGE_UP, GHOSTTY_KEY_PAGE_DOWN, GHOSTTY_KEY_DELETE,
+    };
+    if (index < 0 || static_cast<size_t>(index) >= sizeof(keys) / sizeof(keys[0])) return;
+    ghostty_key_encoder_setopt_from_terminal(engine.encoder, engine.terminal);
+    ghostty_key_event_set_action(engine.event, GHOSTTY_KEY_ACTION_PRESS);
+    ghostty_key_event_set_key(engine.event, keys[index]);
+    const GhosttyMods modifiers = (shift ? GHOSTTY_MODS_SHIFT : 0) |
+        (ctrl ? GHOSTTY_MODS_CTRL : 0) | (alt ? GHOSTTY_MODS_ALT : 0);
+    ghostty_key_event_set_mods(engine.event, modifiers);
+    char data[128];
+    size_t length = 0;
+    if (ghostty_key_encoder_encode(engine.encoder, engine.event, data, sizeof(data), &length) == GHOSTTY_SUCCESS) {
+        write_pty(engine.terminal, &engine.master, reinterpret_cast<uint8_t*>(data), length);
+    }
+}
+
+extern "C" JNIEXPORT jboolean JNICALL JNI(bracketedPaste)(JNIEnv*, jobject, jlong handle) {
+    auto& engine = *reinterpret_cast<Engine*>(handle);
+    bool enabled = false;
+    ghostty_terminal_mode_get(engine.terminal, GHOSTTY_MODE_BRACKETED_PASTE, &enabled);
+    return enabled;
+}
+
+extern "C" JNIEXPORT void JNICALL JNI(resize)(
+    JNIEnv*, jobject, jlong handle, jint columns, jint rows, jint width, jint height
+) {
+    auto& engine = *reinterpret_cast<Engine*>(handle);
+    ghostty_terminal_resize(engine.terminal, columns, rows, width, height);
+    struct winsize size{
+        static_cast<unsigned short>(rows), static_cast<unsigned short>(columns),
+        static_cast<unsigned short>(columns * width), static_cast<unsigned short>(rows * height)
+    };
+    ioctl(engine.master, TIOCSWINSZ, &size);
+}
+
+extern "C" JNIEXPORT void JNICALL JNI(scroll)(JNIEnv*, jobject, jlong handle, jint lines) {
+    auto& engine = *reinterpret_cast<Engine*>(handle);
+    GhosttyTerminalScrollViewport scroll{};
+    scroll.tag = lines == 0 ? GHOSTTY_SCROLL_VIEWPORT_BOTTOM : GHOSTTY_SCROLL_VIEWPORT_DELTA;
+    scroll.value.delta = lines;
+    ghostty_terminal_scroll_viewport(engine.terminal, scroll);
+}
+
+extern "C" JNIEXPORT jboolean JNICALL JNI(selectCell)(
+    JNIEnv*, jobject, jlong handle, jint col, jint row, jint operation
+) {
+    auto& engine = *reinterpret_cast<Engine*>(handle);
+    auto term = engine.terminal;
+    engine.automaticCommand = false;
+    if (operation == 3) {
+        ghostty_terminal_set(term, GHOSTTY_TERMINAL_OPT_SELECTION, nullptr);
+        return false;
+    }
+    GhosttySelection selection{};
+    selection.size = sizeof(selection);
+    GhosttyGridRef cell{};
+    cell.size = sizeof(cell);
+    GhosttyPoint point{};
+    point.tag = GHOSTTY_POINT_TAG_VIEWPORT;
+    point.value.coordinate = {static_cast<uint16_t>(col), static_cast<uint32_t>(row)};
+    if (ghostty_terminal_grid_ref(term, point, &cell) != GHOSTTY_SUCCESS) return false;
+    if (operation == 0) {
+        engine.automaticCommand = terminal_selection::begin(term, cell, selection);
+    } else {
+        if (ghostty_terminal_get(term, GHOSTTY_TERMINAL_DATA_SELECTION, &selection) != GHOSTTY_SUCCESS) return false;
+        (operation == 1 ? selection.start : selection.end) = cell;
+    }
+    return ghostty_terminal_set(term, GHOSTTY_TERMINAL_OPT_SELECTION, &selection) == GHOSTTY_SUCCESS;
+}
+
+extern "C" JNIEXPORT jbyteArray JNICALL JNI(selectionText)(JNIEnv* env, jobject, jlong handle) {
+    auto& engine = *reinterpret_cast<Engine*>(handle);
+    auto text = terminal_selection::text(engine.terminal, engine.automaticCommand);
+    auto result = env->NewByteArray(text.size());
+    if (result && !text.empty()) env->SetByteArrayRegion(result, 0, text.size(), reinterpret_cast<const jbyte*>(text.data()));
+    return result;
+}
+
+extern "C" JNIEXPORT jint JNICALL JNI(reap)(JNIEnv*, jobject, jint fd, jint pid, jboolean stop) {
+    close(fd);
+    int status = 0;
+    if (stop) {
+        if (kill(-pid, SIGKILL) < 0 && errno == ESRCH) kill(pid, SIGKILL);
+    }
+    pid_t result = 0;
+    for (int attempt = 0; attempt < 20 && result == 0; ++attempt) {
+        do { result = waitpid(pid, &status, WNOHANG); } while (result < 0 && errno == EINTR);
+        if (result == 0) usleep(10000);
+    }
+    if (result == 0) {
+        kill(-pid, SIGKILL);
+        kill(pid, SIGKILL);
+        do { result = waitpid(pid, &status, 0); } while (result < 0 && errno == EINTR);
+    }
+    if (result < 0) return 125;
+    if (WIFSIGNALED(status)) return 128 + WTERMSIG(status);
+    return WEXITSTATUS(status);
+}
+
+static jchar channel(GhosttyColorRgb color) {
+    return static_cast<jchar>((color.r << 8) | color.g);
+}
+
+static void color(std::vector<jchar>& output, GhosttyColorRgb value) {
+    output.push_back(channel(value));
+    output.push_back(value.b);
+}
+
+extern "C" JNIEXPORT jbyteArray JNICALL JNI(frame)(JNIEnv* env, jobject, jlong handle) {
+    auto& engine = *reinterpret_cast<Engine*>(handle);
+    if (ghostty_render_state_update(engine.render, engine.terminal) != GHOSTTY_SUCCESS) return nullptr;
+    GhosttyColorRgb fg{}, bg{};
+    uint16_t columns = 0, rows = 0, x = 0, y = 0;
+    bool visible = false, has_cursor = false, cursor_blinking = false;
+    ghostty_render_state_get(engine.render, GHOSTTY_RENDER_STATE_DATA_COLOR_BACKGROUND, &bg);
+    ghostty_render_state_get(engine.render, GHOSTTY_RENDER_STATE_DATA_COLOR_FOREGROUND, &fg);
+    ghostty_render_state_get(engine.render, GHOSTTY_RENDER_STATE_DATA_COLS, &columns);
+    ghostty_render_state_get(engine.render, GHOSTTY_RENDER_STATE_DATA_ROWS, &rows);
+    ghostty_render_state_get(engine.render, GHOSTTY_RENDER_STATE_DATA_CURSOR_VISIBLE, &visible);
+    ghostty_render_state_get(engine.render, GHOSTTY_RENDER_STATE_DATA_CURSOR_VIEWPORT_HAS_VALUE, &has_cursor);
+    if (has_cursor && visible) {
+        ghostty_render_state_get(engine.render, GHOSTTY_RENDER_STATE_DATA_CURSOR_VIEWPORT_X, &x);
+        ghostty_render_state_get(engine.render, GHOSTTY_RENDER_STATE_DATA_CURSOR_VIEWPORT_Y, &y);
+        bool wide_tail = false;
+        ghostty_render_state_get(engine.render, GHOSTTY_RENDER_STATE_DATA_CURSOR_VIEWPORT_WIDE_TAIL, &wide_tail);
+        if (wide_tail && x > 0) --x;
+    } else {
+        x = y = UINT16_MAX;
+    }
+    auto cursor_style = GHOSTTY_RENDER_STATE_CURSOR_VISUAL_STYLE_BLOCK;
+    ghostty_render_state_get(engine.render, GHOSTTY_RENDER_STATE_DATA_CURSOR_VISUAL_STYLE, &cursor_style);
+    ghostty_render_state_get(engine.render, GHOSTTY_RENDER_STATE_DATA_CURSOR_BLINKING, &cursor_blinking);
+    std::vector<jchar> output{columns, rows, x, y, static_cast<jchar>(cursor_style), static_cast<jchar>(cursor_blinking)};
+    output.reserve(8 + rows * columns * 8);
+    color(output, bg);
+    GhosttySelection selection{};
+    selection.size = sizeof(selection);
+    const bool selected = ghostty_terminal_get(engine.terminal, GHOSTTY_TERMINAL_DATA_SELECTION, &selection) == GHOSTTY_SUCCESS;
+    for (const auto* ref : {&selection.start, &selection.end}) {
+        GhosttyPointCoordinate coord{};
+        const bool shown = selected && ghostty_terminal_point_from_grid_ref(engine.terminal, ref,
+            GHOSTTY_POINT_TAG_VIEWPORT, &coord) == GHOSTTY_SUCCESS;
+        output.push_back(shown ? coord.x : UINT16_MAX);
+        output.push_back(shown ? coord.y : UINT16_MAX);
+    }
+    ghostty_render_state_get(engine.render, GHOSTTY_RENDER_STATE_DATA_ROW_ITERATOR, &engine.rows);
+    std::vector<uint32_t> points;
+    while (ghostty_render_state_row_iterator_next(engine.rows)) {
+        ghostty_render_state_row_get(engine.rows, GHOSTTY_RENDER_STATE_ROW_DATA_CELLS, &engine.cells);
+        GhosttyRenderStateRowSelection range{};
+        range.size = sizeof(range);
+        bool selected = ghostty_render_state_row_get(engine.rows, GHOSTTY_RENDER_STATE_ROW_DATA_SELECTION, &range) == GHOSTTY_SUCCESS;
+        int column = -1;
+        while (ghostty_render_state_row_cells_next(engine.cells)) {
+            ++column;
+            auto cell_fg = fg;
+            auto cell_bg = bg;
+            GhosttyColorRgb resolved{};
+            if (ghostty_render_state_row_cells_get(engine.cells, GHOSTTY_RENDER_STATE_ROW_CELLS_DATA_FG_COLOR, &resolved) == GHOSTTY_SUCCESS) cell_fg = resolved;
+            if (ghostty_render_state_row_cells_get(engine.cells, GHOSTTY_RENDER_STATE_ROW_CELLS_DATA_BG_COLOR, &resolved) == GHOSTTY_SUCCESS) cell_bg = resolved;
+            GhosttyStyle style{};
+            style.size = sizeof(style);
+            ghostty_render_state_row_cells_get(engine.cells, GHOSTTY_RENDER_STATE_ROW_CELLS_DATA_STYLE, &style);
+            if (style.inverse) std::swap(cell_fg, cell_bg);
+            if (selected && column >= range.start_x && column <= range.end_x) {
+                cell_bg = {0x32, 0x65, 0x59};
+                cell_fg = {0xff, 0xff, 0xff};
+            }
+            color(output, cell_fg);
+            color(output, cell_bg);
+            output.push_back(style.bold | (style.italic << 1) | ((style.underline != 0) << 2) |
+                (style.strikethrough << 3) | (style.invisible << 4) | (style.faint << 5));
+            GhosttyCell raw{};
+            auto wide = GHOSTTY_CELL_WIDE_NARROW;
+            if (ghostty_render_state_row_cells_get(engine.cells, GHOSTTY_RENDER_STATE_ROW_CELLS_DATA_RAW, &raw) == GHOSTTY_SUCCESS) {
+                ghostty_cell_get(raw, GHOSTTY_CELL_DATA_WIDE, &wide);
+            }
+            output.push_back(wide == GHOSTTY_CELL_WIDE_SPACER_TAIL ? 0 : wide == GHOSTTY_CELL_WIDE_WIDE ? 2 : 1);
+            uint32_t count = 0;
+            ghostty_render_state_row_cells_get(engine.cells, GHOSTTY_RENDER_STATE_ROW_CELLS_DATA_GRAPHEMES_LEN, &count);
+            const size_t length_index = output.size();
+            output.push_back(0);
+            if (count > 0 && count < 32768) {
+                points.resize(count);
+                ghostty_render_state_row_cells_get(engine.cells, GHOSTTY_RENDER_STATE_ROW_CELLS_DATA_GRAPHEMES_BUF, points.data());
+                for (auto point : points) {
+                    if (point <= 0xffff) output.push_back(point);
+                    else {
+                        point -= 0x10000;
+                        output.push_back(0xd800 + (point >> 10));
+                        output.push_back(0xdc00 + (point & 0x3ff));
+                    }
+                }
+                output[length_index] = output.size() - length_index - 1;
+            }
+        }
+    }
+    auto result = env->NewByteArray(output.size() * sizeof(jchar));
+    if (result) env->SetByteArrayRegion(result, 0, output.size() * sizeof(jchar), reinterpret_cast<const jbyte*>(output.data()));
+    return result;
+}

@@ -1,0 +1,82 @@
+@font-face {
+  font-family: "Cascadia";
+  src: url("/excalidraw-assets/fonts/Cascadia/CascadiaCode-Regular.woff2") format("woff2");
+  font-display: swap;
+}
+@font-face {
+  font-family: "JetBrains Mono";
+  src: url("/excalidraw-assets/jetbrains_mono_regular.ttf") format("truetype");
+  font-display: swap;
+}
+:root {
+  font-family: -apple-system, BlinkMacSystemFont, "Inter", "Segoe UI", sans-serif;
+  color: #1d2827;
+  background: #f5f6f4;
+  font-synthesis: none;
+}
+* { box-sizing: border-box; }
+body { margin: 0; }
+button { font: inherit; cursor: pointer; }
+button:focus-visible, input:focus-visible { outline: 2px solid #42a88e; outline-offset: 2px; }
+.page { width: min(1512px, 100%); margin: auto; padding: 28px clamp(16px, 3.8vw, 58px) 32px; }
+.masthead { display: flex; align-items: flex-end; justify-content: space-between; gap: 14px; border-bottom: 1px solid #dce2df; padding-bottom: 23px; }
+.wordmark { color: #456052; font-size: 13px; font-weight: 650; letter-spacing: .02em; }
+h1 { font-size: clamp(29px, 4vw, 43px); margin: 4px 0 0; letter-spacing: -.054em; font-weight: 670; }
+.segmented { display: flex; align-items: center; border: 1px solid #d9e3de; background: #e9eeeb; border-radius: 12px; padding: 4px; }
+.segmented button, .mode-tabs button { border: 0; color: #466053; background: transparent; border-radius: 8px; padding: 8px 13px; white-space: nowrap; }
+.segmented button[aria-pressed=true] { background: #fff; color: #18372d; box-shadow: 0 1px 4px #203a2920; }
+.mode-tabs { display: flex; flex-wrap: wrap; gap: 5px; margin-top: 16px; }
+.mode-tabs button[aria-pressed=true] { background: #203d35; color: #f6fcf7; }
+.mode-note { font-size: 14px; line-height: 1.5; margin: 9px 0 16px; color: #52635b; }
+.mode-note code { color: #254f42; }
+.board-area { border-radius: 16px; overflow: hidden; border: 1px solid #d8dfdc; background: #edf0ee; }
+.board-tools { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 8px 13px; color: #607069; background: #fff; font-size: 12px; }
+.board-tools > div { display: flex; flex-wrap: wrap; gap: 6px; }
+.board-tools button, .background-output { border: 1px solid #d9e3de; border-radius: 8px; color: #305145; background: #f8faf8; padding: 6px 10px; }
+.editor { height: max(540px, calc(100dvh - 235px)); }
+.prototypes { display: grid; grid-template-columns: repeat(3, minmax(245px, 360px)); gap: clamp(12px, 3vw, 36px); justify-content: center; }
+.concept-title h2 { margin: 8px 0 4px; letter-spacing: -.03em; font-size: 24px; }
+.concept-title p { color: #52635b; font-size: 13px; line-height: 1.35; margin: 0 0 14px; min-height: 35px; }
+.phone { position: relative; isolation: isolate; height: 640px; border: 6px solid #39454d; border-radius: 31px; background: #101418; color: #eaf0f3; display: flex; flex-direction: column; padding: 8px 9px 21px; overflow: hidden; box-shadow: 0 10px 25px #273b271b; }
+.phone.paper { background: #f8f7f3; color: #222b34; }
+.status { display: flex; justify-content: space-between; padding: 5px 9px 8px; font-weight: 650; font-size: 11px; }
+.phone-toolbar { display: flex; align-items: center; justify-content: space-between; min-height: 39px; gap: 3px; }
+.phone-toolbar > strong { margin-left: 8px; }
+.terminal-actions { display: flex; gap: 3px; margin-left: auto; }
+.phone button { color: inherit; border: 0; border-radius: 8px; background: #263138; padding: 7px 8px; font-size: 12px; }
+.phone.paper button { background: #e1e6e3; color: #273b33; }
+.terminal-output { flex: 1; min-height: 0; overflow: auto; color: #d0dce0; padding: 9px 4px; font-family: "JetBrains Mono", Consolas, monospace; font-size: 12px; line-height: 1.65; }
+.terminal-output pre, .reader pre { margin: 0; font: inherit; white-space: pre; }
+.prompt { display: flex; align-items: baseline; gap: 8px; }
+.prompt span { white-space: nowrap; color: #a1e3cd; }
+.prompt input { color: inherit; background: transparent; border: 0; min-width: 50px; width: 100%; font: inherit; padding: 2px; caret-color: #a1e3cd; }
+.prompt input:focus { outline: none; }
+.thumb-row, .keyboard > div, .dock { display: flex; justify-content: center; gap: 4px; }
+.phone .thumb-row button, .phone .dock button { flex: 1; padding-inline: 4px; color: #eaf0f3; background: #263138; }
+.phone button[aria-pressed=true] { color: #a1e3cd; background: #344849; }
+.keyboard { display: grid; gap: 5px; background: #242c35; border-radius: 12px; padding: 7px 4px; margin-top: 6px; }
+.phone .keyboard button { flex: 0 1 10%; padding: 8px 4px; min-width: 18px; font-size: 13px; background: #39434d; }
+.phone .keyboard button.space { flex: 1; }
+.phone .keyboard button.return { flex-basis: 24%; background: #a1e3cd; color: #192d25; }
+.dock { padding: 5px 0 7px; }
+.reader { flex: 1; min-height: 0; display: flex; flex-direction: column; }
+.reader h3 { font-size: 22px; margin: 18px 3px 1px; }
+.reader small { color: #5d6f64; margin-inline: 4px; }
+.reader pre { margin: 16px 4px 0; padding-top: 14px; border-top: 1px solid #d6dfd7; overflow: auto; font: 12px/1.8 "JetBrains Mono", Consolas, monospace; }
+.sheet { position: absolute; z-index: 2; inset: auto 0 0; padding: 15px 12px 27px; border-radius: 19px 19px 0 0; background: #1c252b; }
+.phone .scrim { position: absolute; inset: 32px 0 0; z-index: 1; background: #0007; border-radius: 0; width: 100%; }
+.connection-page { flex: 1; overflow: auto; padding: 7px 0; }
+.connections-title { display: flex; align-items: center; justify-content: space-between; margin: 6px 5px 12px; font-size: 22px; letter-spacing: -.035em; }
+.connection-page > small, .sheet > small { color: #9caeb9; display: block; margin: 9px 5px 4px; }
+.phone .connection { display: flex; align-items: center; justify-content: space-between; width: 100%; text-align: left; gap: 6px; padding: 10px 12px; margin-bottom: 5px; }
+.connection small { display: block; color: #a9bbc3; margin-top: 4px; }
+.connection > span:last-child { font-size: 11px; color: #a1e3cd; }
+.phone .add { background: #a1e3cd; color: #192d25; margin-top: 7px; }
+.home-indicator { height: 4px; border-radius: 4px; width: 86px; background: #788791; position: absolute; z-index: 3; bottom: 7px; left: calc(50% - 43px); }
+.feedback { position: absolute; z-index: 4; inset: auto 14px 24px; padding: 8px; background: #1d3a32; color: #dcf9e9; border-radius: 8px; font-size: 12px; }
+.background-output { margin-top: 10px; font-size: 12px; }
+@media (max-width: 850px) {
+  .prototypes { grid-template-columns: minmax(245px, 375px); }
+  .masthead { align-items: flex-start; flex-direction: column; }
+  .board-tools { align-items: flex-start; }
+}

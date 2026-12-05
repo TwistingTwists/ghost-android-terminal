@@ -1,0 +1,30 @@
+# Offline dictation for Ghost Terminal
+
+A microphone button on the bottom bar lets the user dictate into the active terminal. Audio stays on the phone. The terminal always offers the same recording and review controls, whether the selected model runs through whisper.cpp, sherpa-onnx, or a future engine.
+
+## What the user does
+
+1. Tap **Dictate**. On first use, request Android microphone permission. Start recording only after permission is granted and a usable local model is available. Keep the button reachable with the keyboard open and in fullscreen.
+2. Speak, then tap **Stop**. Show a recording indicator once the microphone is capturing. Release the microphone immediately on Stop, and show **Transcribing** with a Cancel action while the model finishes.
+3. Review or edit the transcript. **Insert** pastes it once at the cursor of the session that started dictation. **Discard** returns to the terminal. Enter remains a separate action. The same interaction works for a shell prompt, an editor, or a terminal chat client.
+
+Use an editable single-line draft for the first release. Normalize newlines and tabs to spaces and remove control characters before insertion, including in edited text. This matters for shells with bracketed paste disabled. The destination program retains its normal paste behavior. Empty or silent recordings return to idle with “No speech detected.” Keep a draft intact if insertion fails.
+
+## What to take from Handy
+
+The local Handy checkout at revision `4a15bd4` separates capture, model installation, and transcription. Its catalog associates each model with an engine type, files, languages, and download metadata. The transcription manager loads the corresponding runtime and exposes one transcription operation over audio samples. Its custom-file discovery specifically recognizes Whisper GGML files. Supporting another model family requires a compatible decoder and its assets. [Model catalog and imports](../../../../Downloads/experiments/2026-06/handy/src-tauri/src/managers/model.rs) · [Engine dispatch](../../../../Downloads/experiments/2026-06/handy/src-tauri/src/managers/transcription.rs) · [Audio capture](../../../../Downloads/experiments/2026-06/handy/src-tauri/src/managers/audio.rs)
+
+## Android implementation
+
+- **Capture.** A foreground dictation controller owns Android AudioRecord, the current session ID and a unique recording ID. Capture mono PCM, resampling to 16 kHz if the device requires a different rate. Bound each recording, initially to 60 seconds. At the limit, stop capture and transcribe what was recorded. Release the recorder on every exit. Keep audio in memory and exclude audio and transcripts from logs.
+- **Recognition.** Give the controller one cancellable operation, `transcribe(samples, sampleRate, model) -> transcript`. A runtime adapter owns model loading, tokenization, decoding, and native resources. Run capture and inference off the main thread. Load at most one model at a time. Pin the selected model for the duration of a recording and suppress late results from cancelled work.
+- **Model selection.** A catalog entry identifies the runtime, supported architecture, model revision, required files and hashes, languages, size, and license. A separate settings screen manages the active model. On install, stage files in app-private storage, verify the full pack, and test that the runtime can load it before activation. Failed imports or interrupted downloads leave the previous model selected. Offer Android’s file picker for compatible custom packs. Record their local hash and label them as user imports. Keep the microphone flow independent of model settings.
+- **Terminal integration.** Keep the microphone control fixed beside the scrollable key row in FocusTerminal. Only Insert calls TerminalSession.paste. Cancel capture or inference on backgrounding, leaving the terminal, switching sessions, or closing the originating session. Ignore a late result even if the user has already started another recording. If microphone access is denied or revoked, keep keyboard input available. [Terminal UI](../app/src/main/java/dev/local/ghostterm/ui/FocusTerminal.kt) · [Session paste](../app/src/main/java/dev/local/ghostterm/runtime/PtyShell.kt)
+
+## Build order and release checks
+
+1. **Ship one complete offline path first.** Prototype ARM64 CPU dictation with whisper.cpp and a bundled quantized Whisper tiny English model. Pin the engine and checkpoint, verify redistribution terms and build for the app’s API 26 minimum. Measure installed size and recognition quality on terminal vocabulary before choosing the release default. Offer a multilingual pack independently. [whisper.cpp](https://github.com/ggml-org/whisper.cpp)
+2. **Prove model and engine swaps separately.** Run the same recorded clips with Whisper tiny and base through the same adapter. Then run them through a second adapter using sherpa-onnx and a compatible Moonshine English pack. In all three configurations, exercise Dictate, Stop, edit, Insert and Discard through the same UI. Tokenizers and model graphs travel with their own pack. [sherpa-onnx Moonshine models and Android examples](https://k2-fsa.github.io/sherpa/onnx/moonshine/index.html)
+3. **Test on a physical ARM64 phone in airplane mode.** Dictate short commands, flags, file paths, identifiers, noisy speech and silence. Record exact-match results for commands, word error rate for prose, cold and warm stop-to-draft latency, peak memory and installed bytes per pack. Check microphone denial, cancellation during load and decoding, session changes, and rapid stop/restart. Verify the PTY receives zero bytes before Insert and receives exactly the reviewed text once after Insert, with bracketed paste both on and off. Confirm an interrupted model update leaves dictation usable.
+
+The first decision after the phone trial is which pack to bundle. Compare correction rate and stop-to-draft latency on the same clips and phone. Streaming previews can follow if final-only recognition leaves users waiting.

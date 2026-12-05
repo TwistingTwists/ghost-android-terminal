@@ -1,0 +1,38 @@
+# Ghost Terminal changelog
+
+## 0.1.7
+
+- Run `ghost-ssh PHONE_IP` from Alpine to accept public-key SSH logins on port 2222, including interactive terminals, on unrooted Android.
+
+## 0.1.6
+
+- Long-press a shell command to select it across wrapped rows and recognized continuation prompts. Copy omits those prompts. On other output, long-press selects the line.
+- After lifting your finger, drag either handle to extend or shrink the selection. Hold at the edge to select through scrollback.
+- Tap Copy or Paste in the floating menu beside the selection.
+
+## 0.1.5
+
+- Paste an image from the clipboard or keyboard as a file path in Android, Alpine, or Ubuntu.
+- Long-press and drag to select text across scrollback.
+- Interrupt a foreground job with the new `^C` button, latched Ctrl, or a hardware keyboard.
+
+## 0.1.4
+
+- Switch sessions from the Connections sheet, use terminal shortcuts with the keyboard open, and enter fullscreen.
+- Read or copy a frozen snapshot in Reader while the live shell retains its grid.
+
+## 0.1.3
+
+- Mount shared phone storage at `/mnt/phone` in Alpine after granting file access. The mount can be disabled in the distro settings.
+
+## 0.1.2
+
+- Show a blinking vertical cursor by default and honor applications’ requests for a steady bar or a cursor reset.
+
+## 0.1.1
+
+- Added the Chuchu-based terminal renderer, pinch-to-zoom, and text-size controls.
+
+## 0.1.0
+
+- Open Android shells, install Alpine or Ubuntu, and control local Ghostty sessions through the device-local API.

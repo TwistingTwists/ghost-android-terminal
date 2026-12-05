@@ -1,0 +1,80 @@
+# Ghost Terminal
+
+Native Kotlin Android terminal manager with Ghostty VT, interactive PTYs, Alpine and Ubuntu LTS, and a device-local control API. See [the PRD](PRD.md) for the release criteria and roadmap.
+
+## Build
+
+Use JDK 17, Python 3, and the Android SDK with platform 36, NDK 28.2.13676358, and CMake 3.22.1.
+
+```sh
+./tools/prepare-native.py
+./gradlew :app:assembleDebug
+adb install -r app/build/outputs/apk/debug/app-debug.apk
+```
+
+The debug APK targets ARM64. The preparation script checks the hashes of the Ghostty static library and Termux runtime packages. Runtime sources are [Ghostty at the packaged revision](https://github.com/ghostty-org/ghostty/tree/b0947378349eff70f7030dda0e6d022fae1e6fbd), [Termux PRoot](https://github.com/termux/proot/tree/v5.1.107.104), [Termux package recipes](https://github.com/termux/termux-packages/tree/master/packages), [talloc](https://talloc.samba.org/), and [libandroid-shmem](https://github.com/termux/libandroid-shmem). The distro importer uses pinned official ARM64 root filesystem archives and packages Termux's PRoot plus its loader. It implements the two-distro install workflow in Kotlin.
+
+## Release to Slack
+
+Add a version heading and release notes to the [local changelog](CHANGELOG.md). Run `./tools/release` to bump the patch version and Android version code, build and verify the ARM64 APK, and upload it to `your-release-channel`. The Slack post uses that version’s changelog entry by default. Pass `--notes` to override the post text. The script uses the local Android SDK, JDK, and authenticated `slackcli`. The versioned APK and Slack receipt are under `app/build/outputs/apk/debug/`.
+
+Use `./tools/release --build-only` to build the bumped version for device testing, then `./tools/release --publish-current` to upload that exact APK. Use `--publish-current` to retry if an upload fails after the APK builds.
+
+## Phone storage in Alpine
+
+New Alpine sessions mount the phone’s primary shared storage at `/mnt/phone` after you grant Android file access. That includes folders such as `Download` and `DCIM`. The first Alpine launch offers the permission or lets you continue without storage.
+
+Use **Distros → Alpine → Mount phone storage** to opt out for new sessions. After changing the switch or granting access, open a new Alpine session to apply the setting. UI and API sessions use the same setting.
+
+## SSH into Alpine
+
+Connect your Mac and phone to the same network. Open a new Alpine session in Ghost Terminal and run `ghost-ssh PHONE_IP` with the phone’s Wi-Fi address. The first run installs OpenSSH. If Alpine has no authorized keys yet, paste the contents of `~/.ssh/id_ed25519.pub` from the Mac when prompted.
+
+On the Mac, run `ssh -p 2222 root@PHONE_IP`. Compare the host-key fingerprint in the SSH prompt with the one printed in Ghost Terminal. Keep the Alpine session open while using SSH. Press Ctrl-C in that session to stop the listener.
+
+## Terminal workspace
+
+Tap the session name to switch between running shells or start a new one. The Connections sheet also opens distro management and programmatic control.
+
+Long-press a shell command to select it across wrapped rows and recognized continuation prompts. Long-press other output to select its line. Drag either handle to adjust the range, including after lifting your finger. Hold at the top or bottom edge to scroll. Tap **Copy** or **Paste** in the floating menu. To interrupt a foreground job, press **Ctrl-C**, tap **Ctrl** followed by **C**, or tap **^C**.
+
+Choose **Paste** in terminal options, press **Ctrl-Shift-V**, or select an image from a keyboard that supports image insertion. Ghost Terminal copies the image into app-private storage and inserts its path at the cursor. Alpine and Ubuntu expose the files under `/mnt/pasted-images`. The files stay available after the session ends and can be removed from the shell.
+
+**Reader** captures the visible terminal text in a selectable snapshot. The shell continues to run with its current grid while you read. **Back to live** returns to the same session. The fullscreen button hides the system bars and trims the terminal controls.
+
+## Terminal rendering
+
+The Android renderer adapts the drawing passes, glyph fallback, and cursor shapes from [Chuchu’s TerminalCanvas](https://github.com/jossephus/chuchu/blob/d224458331894c7741b6e1d8fb3c75d7b6729e94/android/app/src/main/java/com/jossephus/chuchu/ui/terminal/TerminalCanvas.kt) to Ghost Terminal’s local sessions. Pinch to change text size or use the size buttons above the terminal. The terminal uses JetBrains Mono and falls back to Android system fonts and Noto Sans Symbols 2. The default cursor is a blinking vertical bar. The APK includes the renderer and font license notices.
+
+## Control from a script
+
+In the app, open **Control**, tap **Enable control**, and copy the access token. For access from an ADB-connected computer:
+
+```sh
+adb forward tcp:4739 tcp:4739
+read -rs GHOSTTERM_TOKEN
+export GHOSTTERM_TOKEN
+./tools/ghostterm ping
+./tools/ghostterm distro.install '{"environment":"alpine"}'
+./tools/ghostterm distro.list
+./tools/ghostterm session.open '{"environment":"alpine","title":"Alpine work"}'
+./tools/ghostterm session.list
+```
+
+Paste the token at the silent `read` prompt, then press Enter. Use the ID returned by `session.open` in subsequent calls.
+
+| Method | Fields |
+| --- | --- |
+| `ping` | None. Returns the protocol version. |
+| `session.list` | None |
+| `session.open` | `environment` (`android`, `alpine`, `ubuntu`), optional `title`, `columns`, `rows` |
+| `session.rename` | `id`, `title` |
+| `session.send`, `session.paste` | `id`, `text`. Send a carriage return with `"\r"` to submit a command. |
+| `session.key` | `id`, `key`, such as `Enter` or `Up` |
+| `session.screen`, `session.close` | `id` |
+| `session.resize` | `id`, `columns`, `rows` |
+| `session.scroll` | `id`, signed `lines`. Zero returns to the live viewport. |
+| `distro.list` | None |
+| `distro.install`, `distro.cancel` | `environment` (`alpine`, `ubuntu`) |
+
+Each TCP connection accepts one UTF-8 JSON request and returns one JSON response, both newline-terminated. The request contains `token`, `method`, and the method fields. A response contains `ok` and either `result` or `error`. The listener binds to device loopback and grants the token access to terminal input and output. Disable control in the app to revoke the token. Clear the ADB mapping with `adb forward --remove tcp:4739` when it is no longer needed.

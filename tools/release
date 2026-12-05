@@ -1,0 +1,181 @@
+#!/usr/bin/env python3
+"""Build and share a versioned Ghost Terminal debug APK."""
+import argparse
+import fcntl
+import hashlib
+import json
+import os
+from pathlib import Path
+import re
+import subprocess
+import sys
+import time
+import zipfile
+
+ROOT = Path(__file__).resolve().parent.parent
+BUILD_FILE = ROOT / "app/build.gradle.kts"
+APK_DIR = ROOT / "app/build/outputs/apk/debug"
+CHANNEL = "REDACTED_CHANNEL"
+PROOT_LIBRARIES = ("libproot.so", "libproot-loader.so", "libtalloc.so", "libandroid-shmem.so")
+VERSION = re.compile(r'^([ \t]*versionName = ")(\d+\.\d+\.\d+)(")$', re.MULTILINE)
+VERSION_CODE = re.compile(r"^([ \t]*versionCode = )(\d+)$", re.MULTILINE)
+
+
+def version_of(gradle):
+    names, codes = VERSION.findall(gradle), VERSION_CODE.findall(gradle)
+    if len(names) != 1 or len(codes) != 1:
+        raise ValueError("Expected one patch version and version code in app/build.gradle.kts.")
+    return names[0][1], int(codes[0][1])
+
+
+def android_tools():
+    sdk = os.environ.get("ANDROID_HOME") or os.environ.get("ANDROID_SDK_ROOT")
+    sdk = Path(sdk) if sdk else Path.home() / "Library/Android/sdk"
+    available = [
+        folder for folder in (sdk / "build-tools").glob("*")
+        if re.fullmatch(r"\d+\.\d+\.\d+", folder.name)
+        and (folder / "aapt").is_file() and (folder / "apksigner").is_file()
+    ]
+    if not available:
+        raise ValueError("Set ANDROID_HOME to an SDK with Android Build Tools installed.")
+    return max(available, key=lambda folder: tuple(map(int, folder.name.split("."))))
+
+
+def save(path, data):
+    temporary = path.with_name(f".{path.name}.tmp")
+    temporary.write_bytes(data)
+    temporary.replace(path)
+
+
+def verify(apk, version, code, tools):
+    subprocess.run([tools / "apksigner", "verify", apk], check=True)
+    badging = subprocess.check_output([tools / "aapt", "dump", "badging", apk], text=True)
+    if f"package: name='dev.local.ghostterm' versionCode='{code}' versionName='{version}'" not in badging:
+        raise ValueError(f"The APK metadata does not match {version} (version code {code}).")
+    if "native-code: 'arm64-v8a'" not in badging:
+        raise ValueError("Expected an ARM64 APK.")
+    with zipfile.ZipFile(apk) as archive:
+        for library in ("libghostterm.so", *PROOT_LIBRARIES):
+            if f"lib/arm64-v8a/{library}" not in archive.namelist():
+                raise ValueError(f"The APK is missing {library}.")
+
+
+def changelog_notes(version):
+    changelog = ROOT / "CHANGELOG.md"
+    if not changelog.is_file():
+        return ""
+    sections = re.split(r"^## (.+)$", changelog.read_text(), flags=re.MULTILINE)
+    return next((body.strip() for title, body in zip(sections[1::2], sections[2::2])
+                 if title.strip() == version), "")
+
+
+def publish(apk, version, notes):
+    digest = hashlib.sha256(apk.read_bytes()).hexdigest()
+    receipt = apk.with_suffix(".slack.json")
+    if receipt.is_file():
+        uploaded = json.loads(receipt.read_text())
+        if uploaded["sha256"] != digest:
+            raise ValueError("This version was already published with different APK bytes.")
+        if "permalink" in uploaded:
+            print(uploaded["permalink"])
+            return
+        file_id = uploaded["file_id"]
+    else:
+        message = f"Ghost Terminal {version} for ARM64 Android."
+        if notes:
+            message += f"\n\n{notes.strip()}"
+        result = json.loads(subprocess.check_output(
+            ["slackcli", "messages", "send", "--recipient-id", CHANNEL, "--file", apk,
+             "--message-file", "-", "--json"],
+            input=message + "\n", text=True,
+        ))
+        file_id = result["file_id"]
+        if result["channel_id"] != CHANNEL:
+            raise ValueError(f"Slack returned an unexpected channel for file {file_id}.")
+        # Record the send before readback so a metadata failure can be retried without another upload.
+        uploaded = {"sha256": digest, "file_id": file_id, "channel_id": CHANNEL}
+        save(receipt, json.dumps(uploaded, indent=2).encode() + b"\n")
+    for delay in (0, 0.5, 1, 2, 4):
+        if delay:
+            time.sleep(delay)
+        try:
+            info = json.loads(subprocess.check_output(["slackcli", "files", "info", file_id, "--json"], text=True))
+        except subprocess.CalledProcessError:
+            continue
+        file = info.get("file", info)
+        if file["name"] != apk.name:
+            raise ValueError(f"Slack returned a different filename for file {file_id}.")
+        shares = file.get("groups", []) + file.get("channels", [])
+        if CHANNEL in shares:
+            uploaded["permalink"] = file["permalink"]
+            save(receipt, json.dumps(uploaded, indent=2).encode() + b"\n")
+            print(file["permalink"])
+            return
+    raise ValueError(f"Could not verify {apk.name} in the requested Slack channel yet.")
+
+
+
+def release(args):
+    tools = android_tools()
+    original = BUILD_FILE.read_bytes()
+    gradle = original.decode()
+    version, code = version_of(gradle)
+    if not args.publish_current:
+        major, minor, patch = version.split(".")
+        version, code = f"{major}.{minor}.{int(patch) + 1}", code + 1
+    apk = APK_DIR / f"Ghost-Terminal-{version}-arm64-debug.apk"
+
+    if args.publish_current:
+        if not apk.is_file():
+            raise ValueError(f"Build {version} before publishing it.")
+        verify(apk, version, code, tools)
+    else:
+        if apk.exists() or apk.with_suffix(".slack.json").exists():
+            raise ValueError(f"{apk.name} already exists. Resolve the existing artifact before bumping.")
+        updated = VERSION.sub(lambda match: f"{match[1]}{version}{match[3]}", gradle)
+        updated = VERSION_CODE.sub(lambda match: f"{match[1]}{code}", updated)
+        save(BUILD_FILE, updated.encode())
+        try:
+            native = ROOT / "native-deps"
+            ghostty = native / "ghostty/arm64-v8a/libghostty-vt.a"
+            proot = native / "jniLibs/arm64-v8a"
+            if not ghostty.is_file() or any(not (proot / library).is_file() for library in PROOT_LIBRARIES):
+                subprocess.run([sys.executable, "tools/prepare-native.py"], cwd=ROOT, check=True)
+            subprocess.run(["./gradlew", ":app:assembleDebug", "--console=plain"], cwd=ROOT, check=True)
+            built = APK_DIR / "app-debug.apk"
+            verify(built, version, code, tools)
+            save(apk, built.read_bytes())
+        except (Exception, KeyboardInterrupt):
+            save(BUILD_FILE, original)
+            raise
+
+    print(apk, flush=True)
+    if not args.build_only:
+        try:
+            publish(apk, version, args.notes or changelog_notes(version))
+        except (Exception, KeyboardInterrupt):
+            print("The versioned APK is ready. Use --publish-current to retry publishing it.", file=sys.stderr)
+            raise
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--build-only", action="store_true", help="Bump and build an APK for testing.")
+    mode.add_argument("--publish-current", action="store_true", help="Publish the current versioned APK without rebuilding.")
+    parser.add_argument("--notes", help="Release notes to include in the Slack message.")
+    args = parser.parse_args()
+    lock_path = ROOT / ".gradle/ghost-terminal-release.lock"
+    lock_path.parent.mkdir(exist_ok=True)
+    try:
+        with lock_path.open("a") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            release(args)
+    except BlockingIOError:
+        parser.exit(1, "Another Ghost Terminal release is running.\n")
+    except (ValueError, OSError, KeyError, subprocess.CalledProcessError) as failure:
+        parser.exit(1, f"{failure}\n")
+
+
+if __name__ == "__main__":
+    main()

@@ -1,0 +1,101 @@
+package dev.local.ghostterm
+
+import android.app.Application
+import android.app.Notification
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.PendingIntent
+import android.app.Service
+import android.content.Intent
+import android.os.IBinder
+import dev.local.ghostterm.control.ControlServer
+import dev.local.ghostterm.core.Distros
+import dev.local.ghostterm.core.Installation
+import dev.local.ghostterm.core.SessionStore
+import dev.local.ghostterm.core.Sessions
+import dev.local.ghostterm.runtime.DistroStore
+import dev.local.ghostterm.runtime.LocalShells
+import dev.local.ghostterm.runtime.PhoneStorage
+import dev.local.ghostterm.ui.MainActivity
+import java.io.File
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.launch
+
+internal class TerminalApp : Application() {
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+    private val localDistros by lazy { DistroStore(File(filesDir, "distros"), scope) }
+    val distros: Distros get() = localDistros
+    val phoneStorage by lazy { PhoneStorage(this) }
+    val sessions: Sessions by lazy { SessionStore(LocalShells(this, localDistros, phoneStorage)) }
+    val control by lazy { ControlServer(sessions, distros) }
+}
+
+internal class TerminalService : Service() {
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+    private val terminal get() = application as TerminalApp
+    private var idle = false
+
+    override fun onBind(intent: Intent?): IBinder? = null
+
+    override fun onCreate() {
+        super.onCreate()
+        getSystemService(NotificationManager::class.java).createNotificationChannel(
+            NotificationChannel(CHANNEL, "Terminal sessions", NotificationManager.IMPORTANCE_LOW),
+        )
+        scope.launch {
+            combine(terminal.sessions.list, terminal.distros.installations, terminal.control.token) { sessions, distros, token ->
+                when {
+                    token != null -> "Programmatic control is on"
+                    distros.values.any { it is Installation.Installing } -> "Installing Linux"
+                    else -> sessions.count { it.exitCode == null }.takeIf { it > 0 }?.let { "$it running sessions" }
+                }
+            }.collectLatest { text ->
+                if (text == null) {
+                    delay(2500)
+                    idle = true
+                    stopSelf()
+                } else {
+                    getSystemService(NotificationManager::class.java).notify(ID, notification(text))
+                }
+            }
+        }
+    }
+
+    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        startForeground(ID, notification("Terminal sessions"))
+        if (intent?.action == "stop") stopSelf()
+        return START_NOT_STICKY
+    }
+
+    override fun onDestroy() {
+        scope.cancel()
+        if (!idle) {
+            terminal.control.disable()
+            terminal.sessions.list.value.forEach { terminal.sessions.close(it.id) }
+            terminal.distros.installations.value.keys.forEach(terminal.distros::cancel)
+        }
+        super.onDestroy()
+    }
+
+    private fun notification(text: String): Notification {
+        val open = PendingIntent.getActivity(this, 0, Intent(this, MainActivity::class.java),
+            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
+        val stop = PendingIntent.getService(this, 1, Intent(this, TerminalService::class.java).setAction("stop"),
+            PendingIntent.FLAG_IMMUTABLE)
+        return Notification.Builder(this, CHANNEL)
+            .setSmallIcon(R.drawable.ic_terminal).setContentTitle("Ghost Terminal").setContentText(text)
+            .setContentIntent(open).setOngoing(true).addAction(Notification.Action.Builder(null, "Stop", stop).build())
+            .build()
+    }
+
+    companion object {
+        private const val CHANNEL = "sessions"
+        private const val ID = 1
+    }
+}

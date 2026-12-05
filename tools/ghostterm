@@ -1,0 +1,29 @@
+#!/usr/bin/env python3
+import argparse
+import json
+import os
+import socket
+import sys
+
+parser = argparse.ArgumentParser(description="Control Ghost Terminal over its local API.")
+parser.add_argument("method", help="For example, session.list or distro.install")
+parser.add_argument("fields", nargs="?", default="{}", help="JSON object of method parameters")
+parser.add_argument("--port", type=int, default=4739)
+args = parser.parse_args()
+
+try:
+    token = os.environ["GHOSTTERM_TOKEN"]
+    request = json.loads(args.fields)
+    if not isinstance(request, dict):
+        raise ValueError("Method parameters must be a JSON object.")
+    request.update(method=args.method, token=token)
+    with socket.create_connection(("127.0.0.1", args.port), timeout=5) as client:
+        client.sendall(json.dumps(request).encode() + b"\n")
+        with client.makefile("rb") as reader:
+            reply = json.loads(reader.readline(16 * 1024 * 1024))
+    if not reply["ok"]:
+        raise ValueError(reply["error"])
+    print(json.dumps(reply["result"], indent=2, ensure_ascii=False))
+except (OSError, KeyError, ValueError) as failure:
+    print(failure, file=sys.stderr)
+    sys.exit(1)

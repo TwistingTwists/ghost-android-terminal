@@ -1,0 +1,21 @@
+{
+  "name": "ghost-terminal-ui-review",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "assets": "mkdir -p public/excalidraw-assets && cp -R node_modules/@excalidraw/excalidraw/dist/prod/fonts public/excalidraw-assets/ && cp ../../app/src/main/res/font/jetbrains_mono_regular.ttf public/excalidraw-assets/",
+    "dev": "bun run assets && vite --host 127.0.0.1",
+    "build": "bun run assets && vite build"
+  },
+  "dependencies": {
+    "@excalidraw/excalidraw": "0.18.0",
+    "react": "19.1.0",
+    "react-dom": "19.1.0"
+  },
+  "devDependencies": {
+    "@types/react": "19.1.16",
+    "@types/react-dom": "19.1.9",
+    "typescript": "5.9.3",
+    "vite": "6.3.6"
+  }
+}
