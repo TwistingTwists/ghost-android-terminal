@@ -66,6 +66,7 @@ internal fun FocusTerminal(
     var fullscreen by rememberSaveable { mutableStateOf(false) }
     var snapshot by rememberSaveable { mutableStateOf<String?>(null) }
     var takenAt by rememberSaveable { mutableStateOf("") }
+    var menuKeyboardHeight by remember { mutableIntStateOf(0) }
     var readerKeyboardHeight by rememberSaveable { mutableIntStateOf(0) }
     var restoringKeyboard by remember { mutableStateOf(false) }
     val immersive = fullscreen && snapshot == null
@@ -133,21 +134,22 @@ internal fun FocusTerminal(
     fun openReader() {
         snapshot = session.frame.value.text()
         takenAt = DateFormat.getTimeInstance(DateFormat.SHORT).format(Date())
-        readerKeyboardHeight = keyboardHeight
+        readerKeyboardHeight = menuKeyboardHeight
+        view?.clearFocus()
         view?.hideKeyboard()
     }
 
     fun closeReader() {
-        val expectedHeight = readerKeyboardHeight
-        restoringKeyboard = expectedHeight > 0
+        restoringKeyboard = readerKeyboardHeight > 0
         snapshot = null
+    }
+
+    LaunchedEffect(restoringKeyboard) {
         if (restoringKeyboard) {
-            scope.launch {
-                view?.performClick()
-                withTimeoutOrNull(900) { snapshotFlow { liveKeyboardHeight }.first { it >= expectedHeight } }
-                restoringKeyboard = false
-                view?.reportGrid()
-            }
+            view?.performClick()
+            withTimeoutOrNull(900) { snapshotFlow { liveKeyboardHeight }.first { it >= readerKeyboardHeight } }
+            restoringKeyboard = false
+            view?.reportGrid()
         }
     }
 
@@ -176,6 +178,7 @@ internal fun FocusTerminal(
                         session = info,
                         onSwitchSession = onSwitchSession,
                         onFullscreen = { fullscreen = true },
+                        onOpenMenu = { menuKeyboardHeight = keyboardHeight },
                         actions = listOf(
                             TerminalMenuAction("Reader", ::openReader),
                             TerminalMenuAction("Live output") { session.scroll(0) },
@@ -195,6 +198,8 @@ internal fun FocusTerminal(
                     .padding(horizontal = if (immersive) 0.dp else 8.dp),
                 factory = { TerminalView(it).also { terminalView -> view = terminalView } },
                 update = { terminalView ->
+                    terminalView.isFocusableInTouchMode = snapshot == null
+                    terminalView.isFocusable = snapshot == null
                     terminalView.importantForAccessibility = if (snapshot == null) android.view.View.IMPORTANT_FOR_ACCESSIBILITY_AUTO
                         else android.view.View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
                     terminalView.fontSizeSp = fontSize

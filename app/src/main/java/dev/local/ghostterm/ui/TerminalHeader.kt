@@ -29,6 +29,7 @@ internal fun TerminalSessionHeader(
     session: SessionInfo,
     onSwitchSession: () -> Unit,
     onFullscreen: () -> Unit,
+    onOpenMenu: () -> Unit,
     actions: List<TerminalMenuAction>,
 ) {
     var menuOpen by remember { mutableStateOf(false) }
@@ -80,7 +81,10 @@ internal fun TerminalSessionHeader(
         }
         Box {
             IconButton(
-                onClick = { menuOpen = true },
+                onClick = {
+                    onOpenMenu()
+                    menuOpen = true
+                },
                 modifier = Modifier.semantics { contentDescription = "Terminal options" },
             ) {
                 HeaderGlyph(HeaderIcon.More, MaterialTheme.colorScheme.onSurfaceVariant)
