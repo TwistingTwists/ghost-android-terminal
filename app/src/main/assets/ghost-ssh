@@ -68,7 +68,7 @@ ssh-keygen -A
 exec 9>&-
 
 address=${1:-}
-printf 'From your Mac: ssh -p 2222 root@%s\n' "${address:-PHONE_ADDRESS}"
+printf 'From your computer:\nssh -p 2222 root@%s\n' "${address:-${GHOST_SSH_DISPLAY_ADDRESS:-PHONE_ADDRESS}}"
 printf 'Server host key: '
 ssh-keygen -lf "$host_key"
 

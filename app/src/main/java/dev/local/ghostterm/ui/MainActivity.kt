@@ -41,6 +41,7 @@ import dev.local.ghostterm.TerminalApp
 import dev.local.ghostterm.TerminalService
 import dev.local.ghostterm.control.ControlServer
 import dev.local.ghostterm.core.*
+import dev.local.ghostterm.runtime.AlpineSetup
 import dev.local.ghostterm.runtime.PhoneStorage
 
 class MainActivity : ComponentActivity() {
@@ -85,6 +86,7 @@ class MainActivity : ComponentActivity() {
     private fun Workspace() {
         val sessions by terminal.sessions.list.collectAsStateWithLifecycle()
         val installs by terminal.distros.installations.collectAsStateWithLifecycle()
+        val alpineSetup by terminal.alpineSetup.status.collectAsStateWithLifecycle()
         val token by terminal.control.token.collectAsStateWithLifecycle()
         var tab by rememberSaveable { mutableStateOf("Sessions") }
         var selected by rememberSaveable { mutableStateOf<String?>(null) }
@@ -95,6 +97,8 @@ class MainActivity : ComponentActivity() {
         BackHandler(enabled = tab != "Sessions") { tab = "Sessions" }
         var renaming by remember { mutableStateOf<SessionInfo?>(null) }
         var openingAfterInstall by rememberSaveable { mutableStateOf<String?>(null) }
+        var openingAlpineAfterSetup by rememberSaveable { mutableStateOf(false) }
+        var openedOnLaunch by rememberSaveable { mutableStateOf(false) }
         var error by remember { mutableStateOf<String?>(null) }
         var fontSize by rememberSaveable { mutableStateOf(13f) }
         var revealToken by remember { mutableStateOf(false) }
@@ -111,11 +115,19 @@ class MainActivity : ComponentActivity() {
         fun perform(action: () -> Unit) {
             runCatching(action).onFailure { error = it.message ?: "Operation failed." }
         }
-        fun openShell(environment: Environment) = perform {
+        fun openSession(create: () -> SessionId) = perform {
             keepRunning()
-            selected = terminal.sessions.open(environment).value
+            selected = create().value
             showSessions = false
             tab = "Sessions"
+        }
+
+        fun openShell(environment: Environment) = openSession { terminal.sessions.open(environment) }
+
+        fun setupAlpine() = perform {
+            keepRunning()
+            terminal.alpineSetup.start()
+            openingAlpineAfterSetup = true
         }
 
         fun storageRequestFinished() {
@@ -173,6 +185,39 @@ class MainActivity : ComponentActivity() {
             }
         }
 
+        LaunchedEffect(alpineSetup, openingAlpineAfterSetup) {
+            if (openingAlpineAfterSetup) {
+                when (alpineSetup) {
+                    AlpineSetup.Status.Ready -> {
+                        openingAlpineAfterSetup = false
+                        openShell(Environment.Alpine)
+                    }
+                    AlpineSetup.Status.Required, is AlpineSetup.Status.Failed -> openingAlpineAfterSetup = false
+                    is AlpineSetup.Status.Working -> Unit
+                }
+            }
+        }
+
+        LaunchedEffect(Unit) {
+            if (!openedOnLaunch) {
+                openedOnLaunch = true
+                if (alpineSetup == AlpineSetup.Status.Ready && sessions.isEmpty() && tab == "Sessions") {
+                    openShell(Environment.Alpine)
+                }
+            }
+        }
+
+        val alpineControls: @Composable () -> Unit = {
+            AlpineSetupControls(
+                setup = alpineSetup,
+                installation = installs[Environment.Alpine],
+                onSetup = ::setupAlpine,
+                onCancel = terminal.alpineSetup::cancel,
+                onOpen = { open(Environment.Alpine) },
+                onSsh = { openSession(terminal::connectAlpineSsh) },
+                onCodex = { openSession(terminal::launchAlpineCodex) },
+            )
+        }
         val showTerminal = tab == "Sessions" && current != null
         val workspace = if (showTerminal) Modifier else Modifier.safeDrawingPadding().imePadding()
         val errorBanner: @Composable () -> Unit = {
@@ -198,29 +243,32 @@ class MainActivity : ComponentActivity() {
             when (tab) {
                 "Distros" -> Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp),
                     verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                    installs.forEach { (environment, status) ->
-                        DistroCard(environment, status, onInstall = {
+                    Card {
+                        Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Text(Environment.Alpine.label, style = MaterialTheme.typography.titleLarge)
+                            alpineControls()
+                            PhoneStorageControls(
+                                enabled = mountPhone,
+                                hasPermission = phonePermission,
+                                onToggle = {
+                                    phoneStorage.mountEnabled = it
+                                    mountPhone = it
+                                },
+                                onGrant = { requestPhoneStorage(openAlpineAfter = false) },
+                            )
+                        }
+                    }
+                    installs[Environment.Ubuntu]?.let { status ->
+                        DistroCard(Environment.Ubuntu, status, onInstall = {
                             perform {
                                 keepRunning()
-                                terminal.distros.install(environment)
-                                openingAfterInstall = environment.name
+                                terminal.distros.install(Environment.Ubuntu)
+                                openingAfterInstall = Environment.Ubuntu.name
                             }
-                        }, onOpen = { open(environment) }, onCancel = {
-                            if (openingAfterInstall == environment.name) openingAfterInstall = null
-                            terminal.distros.cancel(environment)
-                        }) {
-                            if (environment == Environment.Alpine) {
-                                PhoneStorageControls(
-                                    enabled = mountPhone,
-                                    hasPermission = phonePermission,
-                                    onToggle = {
-                                        phoneStorage.mountEnabled = it
-                                        mountPhone = it
-                                    },
-                                    onGrant = { requestPhoneStorage(openAlpineAfter = false) },
-                                )
-                            }
-                        }
+                        }, onOpen = { open(Environment.Ubuntu) }, onCancel = {
+                            openingAfterInstall = null
+                            terminal.distros.cancel(Environment.Ubuntu)
+                        })
                     }
                 }
                 "Control" -> Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp),
@@ -239,12 +287,11 @@ class MainActivity : ComponentActivity() {
                     Text("From a connected computer, forward TCP port ${ControlServer.PORT} with ADB.")
                 }
                 "Sessions" -> if (current == null) {
-                    Column(Modifier.padding(20.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    Column(Modifier.verticalScroll(rememberScrollState()).padding(20.dp),
+                        verticalArrangement = Arrangement.spacedBy(12.dp)) {
                         Text("Ghost Terminal", style = MaterialTheme.typography.headlineMedium)
-                        Button(onClick = { showSessions = true }) { Text("Connections") }
-                        if (installs.values.none { it == Installation.Installed }) {
-                            OutlinedButton(onClick = { tab = "Distros" }) { Text("Install Linux") }
-                        }
+                        alpineControls()
+                        OutlinedButton(onClick = { showSessions = true }) { Text("Connections") }
                         TextButton(onClick = { open(Environment.Android) }) { Text("Open Android shell") }
                     }
                 } else key(current.id) {
@@ -290,6 +337,12 @@ class MainActivity : ComponentActivity() {
                         showSessions = false
                         tab = "Control"
                     },
+                    onAlpineSsh = if (alpineSetup == AlpineSetup.Status.Ready) {
+                        { openSession(terminal::connectAlpineSsh) }
+                    } else null,
+                    onAlpineCodex = if (alpineSetup == AlpineSetup.Status.Ready) {
+                        { openSession(terminal::launchAlpineCodex) }
+                    } else null,
                 )
             }
         }
@@ -378,6 +431,8 @@ private fun SessionPicker(
     onOpen: (Environment) -> Unit,
     onDistros: () -> Unit,
     onControl: () -> Unit,
+    onAlpineSsh: (() -> Unit)?,
+    onAlpineCodex: (() -> Unit)?,
 ) {
     Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).navigationBarsPadding()
         .padding(start = 20.dp, end = 20.dp, bottom = 20.dp)) {
@@ -413,6 +468,12 @@ private fun SessionPicker(
             }
         }
         HorizontalDivider(Modifier.padding(vertical = 8.dp))
+        if (onAlpineSsh != null && onAlpineCodex != null) {
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                TextButton(onClick = onAlpineSsh) { Text("Connect via SSH") }
+                TextButton(onClick = onAlpineCodex) { Text("Launch Codex") }
+            }
+        }
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
             TextButton(onClick = onDistros) { Text("Distros") }
             TextButton(onClick = onControl) { Text("Control") }
@@ -427,7 +488,6 @@ private fun DistroCard(
     onInstall: () -> Unit,
     onOpen: () -> Unit,
     onCancel: () -> Unit,
-    options: @Composable () -> Unit,
 ) {
     Card {
         Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -447,8 +507,43 @@ private fun DistroCard(
                     TextButton(onClick = onCancel) { Text("Cancel") }
                 }
             }
-            options()
         }
+    }
+}
+
+@Composable
+private fun AlpineSetupControls(
+    setup: AlpineSetup.Status,
+    installation: Installation?,
+    onSetup: () -> Unit,
+    onCancel: () -> Unit,
+    onOpen: () -> Unit,
+    onSsh: () -> Unit,
+    onCodex: () -> Unit,
+) {
+    when (setup) {
+        AlpineSetup.Status.Required -> Button(onClick = onSetup) { Text("Set up Alpine") }
+        AlpineSetup.Status.Ready -> {
+            Button(onClick = onOpen) { Text("Open Alpine") }
+            TextButton(onClick = onSsh) { Text("Connect via SSH") }
+            TextButton(onClick = onCodex) { Text("Launch Codex") }
+        }
+        is AlpineSetup.Status.Failed -> {
+            Text(setup.message, color = MaterialTheme.colorScheme.error)
+            Button(onClick = onSetup) { Text("Retry setup") }
+        }
+        is AlpineSetup.Status.Working -> {
+            val download = installation as? Installation.Installing
+            Text(download?.stage ?: setup.stage)
+            val total = download?.total
+            if (total == null) LinearProgressIndicator()
+            else LinearProgressIndicator(progress = { (download.bytes.toFloat() / total).coerceIn(0f, 1f) })
+            TextButton(onClick = onCancel) { Text("Cancel setup") }
+        }
+    }
+    if (installation == Installation.Installed &&
+        (setup == AlpineSetup.Status.Required || setup is AlpineSetup.Status.Failed)) {
+        TextButton(onClick = onOpen) { Text("Open existing Alpine shell") }
     }
 }
 

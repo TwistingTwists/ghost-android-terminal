@@ -19,11 +19,14 @@ internal class SessionStore(private val provider: ShellProvider) : Sessions {
     private val items = MutableStateFlow<List<SessionInfo>>(emptyList())
     override val list = items.asStateFlow()
 
-    override fun open(environment: Environment, title: String?, grid: Grid): SessionId = synchronized(lock) {
+    override fun open(environment: Environment, title: String?, grid: Grid): SessionId =
+        open(environment, title) { provider.create(environment, grid) }
+
+    fun open(environment: Environment, title: String?, create: () -> Shell): SessionId = synchronized(lock) {
         check(shells.size < 24) { "Close a session before opening another." }
         val name = title?.let(::sessionTitle) ?: environment.label
         val id = SessionId(UUID.randomUUID().toString())
-        val shell = provider.create(environment, grid)
+        val shell = create()
         shells[id] = shell
         items.value += SessionInfo(id, environment, name)
         try {

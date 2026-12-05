@@ -20,6 +20,12 @@ Add a version heading and release notes to the [local changelog](CHANGELOG.md). 
 
 Use `./tools/release --build-only` to build the bumped version for device testing, then `./tools/release --publish-current` to upload that exact APK. Use `--publish-current` to retry if an upload fails after the APK builds.
 
+## Set up Alpine
+
+Tap **Set up Alpine** to install Alpine and its shell tools, including Zsh, mise, Herdr, PiG, OpenSSH, and Codex. The first setup needs internet access. If interrupted, tap **Set up Alpine** or **Retry setup** to continue in the same distro. For an existing Alpine install, the setup adds tools in place and keeps your files and SSH keys.
+
+Open **Connections** and choose **Connect via SSH** to pair a public key or reuse the existing keys. Ghost Terminal runs the listener through Oxmgr and shows the connection command and host-key fingerprint. Choose **Launch Codex** to open the CLI and sign in.
+
 ## Phone storage in Alpine
 
 New Alpine sessions mount the phone’s primary shared storage at `/mnt/phone` after you grant Android file access. That includes folders such as `Download` and `DCIM`. The first Alpine launch offers the permission or lets you continue without storage.

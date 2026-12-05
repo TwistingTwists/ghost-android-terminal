@@ -1,5 +1,10 @@
 # Ghost Terminal changelog
 
+## 0.1.12
+
+- Set up Alpine in one tap. The app installs Zsh, mise, Herdr, PiG, OpenSSH, and Codex and can retry setup in the existing Alpine environment.
+- Open Codex or pair an SSH key from Connections. SSH runs in the background through Oxmgr.
+
 ## 0.1.11
 
 - Run `ghost-ssh` or `ghost-ssh --background` without an IP address. SSH listens for IPv4 and IPv6 connections as networks come and go. Existing background SSH jobs pick up this behavior on upgrade and keep their keys.

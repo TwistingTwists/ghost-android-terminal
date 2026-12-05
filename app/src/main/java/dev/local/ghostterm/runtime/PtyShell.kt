@@ -32,6 +32,9 @@ internal class LocalShells(
     private val pastedImages = File(context.filesDir, PastedImages.DIRECTORY).apply { mkdirs() }
     private val temp = File(context.cacheDir, "proot").apply { mkdirs() }
     private val sshTool by lazy { "--bind=${stageExecutable("ghost-ssh").path}:/usr/local/bin/ghost-ssh!" }
+    private val alpineBootstrap by lazy {
+        "--bind=${stageExecutable("alpine-bootstrap.sh").path}:/usr/local/bin/ghost-alpine-bootstrap!"
+    }
     private val serviceManagerTools by lazy {
         mapOf(
             "oxmgr-cli" to "oxmgr",
@@ -75,7 +78,14 @@ internal class LocalShells(
     override fun create(environment: Environment, grid: Grid): Shell =
         launch(environment, grid, listOf("/bin/sh", "-l"))
 
-    private fun launch(environment: Environment, grid: Grid, guestCommand: List<String>): Shell {
+    fun bootstrapAlpine(): Shell = launch(
+        Environment.Alpine, Grid(120, 24), listOf("/bin/sh", "/usr/local/bin/ghost-alpine-bootstrap"),
+        bootstrap = true,
+    )
+
+    fun openAlpineCommand(command: List<String>): Shell = launch(Environment.Alpine, Grid(80, 24), command)
+
+    private fun launch(environment: Environment, grid: Grid, guestCommand: List<String>, bootstrap: Boolean = false): Shell {
         val command: List<String>
         val variables = mutableMapOf(
             "TERM" to "xterm-256color",
@@ -116,7 +126,8 @@ internal class LocalShells(
                 }
                 if (environment == Environment.Alpine) {
                     add(sshTool)
-                    phoneStorage.sharedDirectory()?.let { add("--bind=${it.path}:${PhoneStorage.ALPINE_PATH}!") }
+                    if (bootstrap) add(alpineBootstrap)
+                    else phoneStorage.sharedDirectory()?.let { add("--bind=${it.path}:${PhoneStorage.ALPINE_PATH}!") }
                 }
                 addAll(listOf("-w", "/root"))
                 addAll(guestCommand)

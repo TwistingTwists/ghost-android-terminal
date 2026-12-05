@@ -8,19 +8,22 @@ import android.app.NotificationManager
 import android.app.PendingIntent
 import android.app.Service
 import android.content.Intent
+import android.net.ConnectivityManager
 import android.os.Bundle
 import android.os.IBinder
 import dev.local.ghostterm.control.ControlServer
 import dev.local.ghostterm.core.Distros
+import dev.local.ghostterm.core.Environment
 import dev.local.ghostterm.core.Installation
 import dev.local.ghostterm.core.SessionStore
-import dev.local.ghostterm.core.Sessions
+import dev.local.ghostterm.runtime.AlpineSetup
 import dev.local.ghostterm.runtime.BackgroundServices
 import dev.local.ghostterm.runtime.DistroStore
 import dev.local.ghostterm.runtime.LocalShells
 import dev.local.ghostterm.runtime.PhoneStorage
 import dev.local.ghostterm.ui.MainActivity
 import java.io.File
+import java.net.Inet4Address
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -37,9 +40,25 @@ internal class TerminalApp : Application() {
     val distros: Distros get() = localDistros
     val phoneStorage by lazy { PhoneStorage(this) }
     private val localShells by lazy { LocalShells(this, localDistros, phoneStorage) }
-    val sessions: Sessions by lazy { SessionStore(localShells) }
+    val sessions by lazy { SessionStore(localShells) }
+    val alpineSetup by lazy { AlpineSetup(localDistros, localShells, scope) }
     val backgroundServices by lazy { localShells.backgroundServices().values }
     val control by lazy { ControlServer(sessions, distros) }
+
+    fun connectAlpineSsh() = sessions.open(Environment.Alpine, "Connect via SSH") {
+        val network = getSystemService(ConnectivityManager::class.java)
+        val address = network.getLinkProperties(network.activeNetwork)?.linkAddresses
+            ?.map { it.address }?.firstOrNull { it is Inet4Address && !it.isLoopbackAddress }?.hostAddress
+        localShells.openAlpineCommand(listOf(
+            "/bin/sh", "-c", "oxmgr enable && exec ghost-ssh --background", "ghost-ssh",
+        ).let { command ->
+            if (address == null) command else listOf("/usr/bin/env", "GHOST_SSH_DISPLAY_ADDRESS=$address") + command
+        })
+    }
+
+    fun launchAlpineCodex() = sessions.open(Environment.Alpine, "Codex") {
+        localShells.openAlpineCommand(listOf("/bin/sh", "-c", "export PATH=\"\$HOME/.local/bin:\$PATH\"; exec codex"))
+    }
 
     override fun onCreate() {
         super.onCreate()
@@ -75,8 +94,9 @@ internal class TerminalService : Service() {
         scope.launch {
             val background = combine(terminal.backgroundServices.map { it.status }) { it.toSet() }
             combine(terminal.sessions.list, terminal.distros.installations, terminal.control.token,
-                background) { sessions, distros, token, services ->
+                terminal.alpineSetup.status, background) { sessions, distros, token, setup, services ->
                 when {
+                    setup is AlpineSetup.Status.Working -> setup.stage
                     BackgroundServices.Status.Starting in services -> "Starting background services"
                     BackgroundServices.Status.Running in services -> "Background services running"
                     token != null -> "Programmatic control is on"
@@ -110,6 +130,7 @@ internal class TerminalService : Service() {
     override fun onDestroy() {
         scope.cancel()
         if (!idle) {
+            terminal.alpineSetup.cancel()
             terminal.control.disable()
             terminal.sessions.list.value.forEach { terminal.sessions.close(it.id) }
             terminal.distros.installations.value.keys.forEach(terminal.distros::cancel)

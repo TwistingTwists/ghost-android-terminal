@@ -18,6 +18,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -96,6 +97,11 @@ internal class DistroStore(private val directory: File, private val scope: Corou
     @Synchronized
     override fun cancel(environment: Environment) {
         jobs[environment]?.cancel()
+    }
+
+    suspend fun cancelAndJoin(environment: Environment) {
+        val job = synchronized(this) { jobs[environment] }
+        job?.cancelAndJoin()
     }
 
     private fun update(environment: Environment, installation: Installation) {
