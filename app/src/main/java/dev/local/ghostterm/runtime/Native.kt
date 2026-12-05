@@ -17,6 +17,7 @@ internal object Native {
     external fun selectionText(handle: Long): ByteArray?
     external fun scroll(handle: Long, lines: Int)
     external fun scrollInput(handle: Long, lines: Int, x: Float, y: Float): Boolean
+    external fun tapInput(handle: Long, x: Float, y: Float, shift: Boolean, ctrl: Boolean, alt: Boolean): Boolean
     external fun frame(handle: Long): ByteArray?
     external fun reap(fd: Int, pid: Int, stop: Boolean): Int
 }

@@ -61,6 +61,7 @@ interface TerminalSession {
     fun selectionText(): String?
     fun scroll(lines: Int)
     fun scrollAt(lines: Int, x: Float, y: Float)
+    fun tap(x: Float, y: Float, modifiers: KeyModifiers): Boolean
 }
 
 interface Sessions {

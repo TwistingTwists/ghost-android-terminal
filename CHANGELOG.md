@@ -1,5 +1,11 @@
 # Ghost Terminal changelog
 
+## 0.1.13
+
+- Tap web links to open them in the phone’s browser. Taps elsewhere reach terminal apps such as Herdr when mouse reporting is on.
+- Tap **Exit** in the shortcut row to leave fullscreen.
+- After Alpine setup succeeds, use **Open Alpine** for normal sessions. Setup reruns live under **Control**.
+
 ## 0.1.12
 
 - Set up Alpine in one tap. The app installs Zsh, mise, Herdr, PiG, OpenSSH, and Codex and can retry setup in the existing Alpine environment.

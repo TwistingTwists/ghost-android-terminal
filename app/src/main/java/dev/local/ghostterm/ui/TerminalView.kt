@@ -33,6 +33,7 @@ internal class TerminalView(context: Context) : View(context) {
     var onGrid: (Grid) -> Unit = {}
     var onScroll: (Int) -> Unit = {}
     var onTouchScroll: (Int, Float, Float) -> Unit = { _, _, _ -> }
+    var onTap: (Float, Float, KeyModifiers) -> Boolean = { _, _, _ -> false }
     var onSelect: (Int, Int, SelectionEdit) -> Boolean = { _, _, _ -> false }
     var onSelectRange: (Frame, CellRange) -> Boolean = { _, _ -> false }
     var onCopySelection: () -> Unit = {}
@@ -195,15 +196,22 @@ internal class TerminalView(context: Context) : View(context) {
         }
 
         override fun onSingleTapUp(event: MotionEvent): Boolean {
-            val ctrl = ctrlLatched || KeyEvent.normalizeMetaState(event.metaState) and KeyEvent.META_CTRL_ON != 0
-            val link = if (ctrl && event.x >= 0 && event.y >= 0) {
-                frame?.linkAt((event.x / cellWidth).toInt(), (event.y / cellHeight).toInt())
-            } else null
-            if (selected) {
+            val meta = KeyEvent.normalizeMetaState(event.metaState)
+            val ctrl = ctrlLatched || meta and KeyEvent.META_CTRL_ON != 0
+            val hadSelection = selected
+            if (hadSelection) {
                 onSelect(0, 0, SelectionEdit.Clear)
                 selectionCleared()
-            } else if (link == null) performClick()
-            link?.let(onOpenLink)
+                if (!ctrl) return true
+            }
+            val tool = event.getToolType(0)
+            val touch = tool == MotionEvent.TOOL_TYPE_FINGER || tool == MotionEvent.TOOL_TYPE_STYLUS
+            val link = if ((ctrl || touch) && event.x >= 0 && event.y >= 0) {
+                frame?.linkAt((event.x / cellWidth).toInt(), (event.y / cellHeight).toInt())
+            } else null
+            val modifiers = KeyModifiers(meta and KeyEvent.META_SHIFT_ON != 0, ctrl, meta and KeyEvent.META_ALT_ON != 0)
+            if (link != null) onOpenLink(link)
+            else if (!hadSelection && !onTap(event.x, event.y, modifiers)) performClick()
             return true
         }
 
@@ -244,7 +252,7 @@ internal class TerminalView(context: Context) : View(context) {
     init {
         isFocusableInTouchMode = true
         isClickable = true
-        contentDescription = "Terminal output. Tap for keyboard or swipe to scroll. Ctrl and tap to open a link. Long press to select text. Drag either handle to adjust."
+        contentDescription = "Terminal output. Tap links to open them. Tap to interact or swipe to scroll. Long press to select text. Drag either handle to adjust."
     }
 
     override fun onAttachedToWindow() {

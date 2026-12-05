@@ -233,6 +233,11 @@ internal fun FocusTerminal(
                     terminalView.onGrid = { grid -> if (snapshot == null && !restoringKeyboard) session.resize(grid) }
                     terminalView.onScroll = { if (snapshot == null) session.scroll(it) }
                     terminalView.onTouchScroll = { lines, x, y -> if (snapshot == null) session.scrollAt(lines, x, y) }
+                    terminalView.onTap = { x, y, modifiers ->
+                        (snapshot == null && session.tap(x, y, modifiers)).also { handled ->
+                            if (handled) ctrl = false
+                        }
+                    }
                     terminalView.onSelect = { column, row, edit ->
                         session.selectCell(column, row, edit).also { selecting = it }
                     }
@@ -271,20 +276,23 @@ internal fun FocusTerminal(
                 Modifier.windowInsetsPadding(WindowInsets.displayCutout.only(WindowInsetsSides.Horizontal + WindowInsetsSides.Bottom))
             } else Modifier
             Row(
-                Modifier.fillMaxWidth().then(railInsets)
-                    .horizontalScroll(rememberScrollState()).padding(horizontal = 6.dp),
+                Modifier.fillMaxWidth().then(railInsets).padding(horizontal = 6.dp),
+                verticalAlignment = Alignment.CenterVertically,
             ) {
-                RailKey("Esc", "Escape") { press(TerminalKey.Escape) }
-                RailKey("Ctrl", "Control", selected = ctrl) { ctrl = !ctrl }
-                RailKey("^C", "Interrupt foreground process") { enter("\u0003") }
-                RailKey("Tab", "Tab") { press(TerminalKey.Tab) }
-                RailKey("←", "Left arrow") { press(TerminalKey.Left) }
-                RailKey("↓", "Down arrow") { press(TerminalKey.Down) }
-                RailKey("↑", "Up arrow") { press(TerminalKey.Up) }
-                RailKey("→", "Right arrow") { press(TerminalKey.Right) }
+                Row(Modifier.weight(1f).horizontalScroll(rememberScrollState())) {
+                    RailKey("Esc", "Escape") { press(TerminalKey.Escape) }
+                    RailKey("Ctrl", "Control", selected = ctrl) { ctrl = !ctrl }
+                    RailKey("^C", "Interrupt foreground process") { enter("\u0003") }
+                    RailKey("Tab", "Tab") { press(TerminalKey.Tab) }
+                    RailKey("←", "Left arrow") { press(TerminalKey.Left) }
+                    RailKey("↓", "Down arrow") { press(TerminalKey.Down) }
+                    RailKey("↑", "Up arrow") { press(TerminalKey.Up) }
+                    RailKey("→", "Right arrow") { press(TerminalKey.Right) }
+                }
                 RailKey(if (keyboardVisible) "⌄" else "⌨", if (keyboardVisible) "Hide keyboard" else "Show keyboard") {
                     if (keyboardVisible) view?.hideKeyboard() else view?.performClick()
                 }
+                if (immersive) RailKey("Exit", "Exit fullscreen", selected = true) { fullscreen = false }
             }
         }
         if (immersive) {

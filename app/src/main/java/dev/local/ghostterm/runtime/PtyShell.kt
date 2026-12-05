@@ -237,6 +237,11 @@ private class PtyShell(
         scroll(lines)
     }
 
+    override fun tap(x: Float, y: Float, modifiers: KeyModifiers): Boolean = synchronized(lock) {
+        handle != 0L && !stopping && !ended &&
+            Native.tapInput(handle, x, y, modifiers.shift, modifiers.ctrl, modifiers.alt)
+    }
+
     override fun selectCell(column: Int, row: Int, edit: SelectionEdit): Boolean = synchronized(lock) {
         if (handle == 0L || stopping) return false
         val selected = Native.selectCell(handle, column, row, edit.ordinal)

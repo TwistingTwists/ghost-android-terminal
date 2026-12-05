@@ -149,7 +149,6 @@ extern "C" JNIEXPORT jlong JNICALL JNI(create)(JNIEnv* env, jobject, jint fd, ji
         fail(env, "Could not start the Ghostty terminal.");
         return 0;
     }
-    ghostty_mouse_event_set_action(engine->mouseEvent, GHOSTTY_MOUSE_ACTION_PRESS);
     const auto default_cursor = GHOSTTY_TERMINAL_CURSOR_STYLE_BAR;
     const bool default_blink = true;
     ghostty_terminal_set(engine->terminal, GHOSTTY_TERMINAL_OPT_DEFAULT_CURSOR_STYLE, &default_cursor);
@@ -261,25 +260,61 @@ extern "C" JNIEXPORT void JNICALL JNI(scroll)(JNIEnv*, jobject, jlong handle, ji
     ghostty_terminal_scroll_viewport(engine.terminal, scroll);
 }
 
+static bool mouse_tracking(const Engine& engine) {
+    bool tracking = false;
+    ghostty_terminal_get(engine.terminal, GHOSTTY_TERMINAL_DATA_MOUSE_TRACKING, &tracking);
+    return tracking;
+}
+
+static void prepare_mouse(Engine& engine, float x, float y, GhosttyMouseButton button, GhosttyMods modifiers) {
+    ghostty_mouse_encoder_setopt_from_terminal(engine.mouseEncoder, engine.terminal);
+    ghostty_mouse_encoder_setopt(engine.mouseEncoder, GHOSTTY_MOUSE_ENCODER_OPT_SIZE, &engine.mouseSize);
+    ghostty_mouse_event_set_position(engine.mouseEvent, {x, y});
+    ghostty_mouse_event_set_action(engine.mouseEvent, GHOSTTY_MOUSE_ACTION_PRESS);
+    ghostty_mouse_event_set_button(engine.mouseEvent, button);
+    ghostty_mouse_event_set_mods(engine.mouseEvent, modifiers);
+}
+
+extern "C" JNIEXPORT jboolean JNICALL JNI(tapInput)(
+    JNIEnv*, jobject, jlong handle, jfloat x, jfloat y, jboolean shift, jboolean ctrl, jboolean alt
+) {
+    auto& engine = *reinterpret_cast<Engine*>(handle);
+    if (!(x >= 0 && x < engine.mouseSize.screen_width && y >= 0 && y < engine.mouseSize.screen_height) ||
+        !mouse_tracking(engine)) return false;
+
+    GhosttyTerminalScrollbar viewport{};
+    if (ghostty_terminal_get(engine.terminal, GHOSTTY_TERMINAL_DATA_SCROLLBAR, &viewport) == GHOSTTY_SUCCESS &&
+        viewport.offset + viewport.len < viewport.total) return false;
+
+    const GhosttyMods modifiers = (shift ? GHOSTTY_MODS_SHIFT : 0) |
+        (ctrl ? GHOSTTY_MODS_CTRL : 0) | (alt ? GHOSTTY_MODS_ALT : 0);
+    prepare_mouse(engine, x, y, GHOSTTY_MOUSE_BUTTON_LEFT, modifiers);
+
+    char data[128];
+    size_t press = 0;
+    if (ghostty_mouse_encoder_encode(engine.mouseEncoder, engine.mouseEvent, data, sizeof(data), &press)
+        != GHOSTTY_SUCCESS || press == 0) return false;
+    ghostty_mouse_event_set_action(engine.mouseEvent, GHOSTTY_MOUSE_ACTION_RELEASE);
+    size_t release = 0;
+    if (ghostty_mouse_encoder_encode(engine.mouseEncoder, engine.mouseEvent, data + press, sizeof(data) - press, &release)
+        != GHOSTTY_SUCCESS) release = 0;
+    write_pty(engine.terminal, &engine.master, reinterpret_cast<const uint8_t*>(data), press + release);
+    return true;
+}
+
 extern "C" JNIEXPORT jboolean JNICALL JNI(scrollInput)(
     JNIEnv*, jobject, jlong handle, jint lines, jfloat x, jfloat y
 ) {
     auto& engine = *reinterpret_cast<Engine*>(handle);
     if (engine.mouseSize.cell_width == 0 || engine.mouseSize.cell_height == 0) return false;
 
-    bool tracking = false;
-    ghostty_terminal_get(engine.terminal, GHOSTTY_TERMINAL_DATA_MOUSE_TRACKING, &tracking);
     char data[64];
     size_t length = 0;
-    if (tracking) {
-        ghostty_mouse_encoder_setopt_from_terminal(engine.mouseEncoder, engine.terminal);
-        ghostty_mouse_encoder_setopt(engine.mouseEncoder, GHOSTTY_MOUSE_ENCODER_OPT_SIZE, &engine.mouseSize);
-        ghostty_mouse_event_set_position(engine.mouseEvent, {
+    if (mouse_tracking(engine)) {
+        prepare_mouse(engine,
             std::clamp(x, 0.0f, static_cast<float>(engine.mouseSize.screen_width - 1)),
             std::clamp(y, 0.0f, static_cast<float>(engine.mouseSize.screen_height - 1)),
-        });
-        ghostty_mouse_event_set_button(engine.mouseEvent,
-            lines < 0 ? GHOSTTY_MOUSE_BUTTON_FOUR : GHOSTTY_MOUSE_BUTTON_FIVE);
+            lines < 0 ? GHOSTTY_MOUSE_BUTTON_FOUR : GHOSTTY_MOUSE_BUTTON_FIVE, 0);
         if (ghostty_mouse_encoder_encode(engine.mouseEncoder, engine.mouseEvent, data, sizeof(data), &length)
             != GHOSTTY_SUCCESS || length == 0) return true;
     } else {
