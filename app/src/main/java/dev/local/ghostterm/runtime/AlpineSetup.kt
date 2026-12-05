@@ -31,13 +31,14 @@ internal class AlpineSetup(
     }
 
     private val marker = File(distros.root(Environment.Alpine), ".ghost-terminal-setup-v1")
-    private val current = MutableStateFlow<Status>(if (marker.isFile) Status.Ready else Status.Required)
+    val hasCompleted: Boolean get() = marker.isFile
+    private val current = MutableStateFlow<Status>(if (hasCompleted) Status.Ready else Status.Required)
     val status = current.asStateFlow()
     private var job: Job? = null
 
     @Synchronized
     fun start() {
-        if (job != null || current.value == Status.Ready) return
+        if (job != null) return
         current.value = Status.Working("Preparing Alpine")
         val work = scope.launch(Dispatchers.IO, start = CoroutineStart.LAZY) {
             try {
@@ -54,7 +55,9 @@ internal class AlpineSetup(
         job = work
         work.invokeOnCompletion {
             synchronized(this) {
-                if (current.value is Status.Working) current.value = Status.Required
+                if (current.value is Status.Working) {
+                    current.value = if (hasCompleted) Status.Ready else Status.Required
+                }
                 job = null
             }
         }

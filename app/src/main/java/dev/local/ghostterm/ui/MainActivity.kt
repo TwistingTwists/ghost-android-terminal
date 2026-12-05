@@ -87,6 +87,7 @@ class MainActivity : ComponentActivity() {
         val sessions by terminal.sessions.list.collectAsStateWithLifecycle()
         val installs by terminal.distros.installations.collectAsStateWithLifecycle()
         val alpineSetup by terminal.alpineSetup.status.collectAsStateWithLifecycle()
+        val alpineReady = alpineSetup == AlpineSetup.Status.Ready || terminal.alpineSetup.hasCompleted
         val token by terminal.control.token.collectAsStateWithLifecycle()
         var tab by rememberSaveable { mutableStateOf("Sessions") }
         var selected by rememberSaveable { mutableStateOf<String?>(null) }
@@ -124,10 +125,10 @@ class MainActivity : ComponentActivity() {
 
         fun openShell(environment: Environment) = openSession { terminal.sessions.open(environment) }
 
-        fun setupAlpine() = perform {
+        fun setupAlpine(openWhenDone: Boolean) = perform {
             keepRunning()
             terminal.alpineSetup.start()
-            openingAlpineAfterSetup = true
+            openingAlpineAfterSetup = openWhenDone
         }
 
         fun storageRequestFinished() {
@@ -201,7 +202,7 @@ class MainActivity : ComponentActivity() {
         LaunchedEffect(Unit) {
             if (!openedOnLaunch) {
                 openedOnLaunch = true
-                if (alpineSetup == AlpineSetup.Status.Ready && sessions.isEmpty() && tab == "Sessions") {
+                if (alpineReady && sessions.isEmpty() && tab == "Sessions") {
                     openShell(Environment.Alpine)
                 }
             }
@@ -209,9 +210,9 @@ class MainActivity : ComponentActivity() {
 
         val alpineControls: @Composable () -> Unit = {
             AlpineSetupControls(
-                setup = alpineSetup,
+                setup = if (alpineReady) AlpineSetup.Status.Ready else alpineSetup,
                 installation = installs[Environment.Alpine],
-                onSetup = ::setupAlpine,
+                onSetup = { setupAlpine(openWhenDone = true) },
                 onCancel = terminal.alpineSetup::cancel,
                 onOpen = { open(Environment.Alpine) },
                 onSsh = { openSession(terminal::connectAlpineSsh) },
@@ -285,6 +286,25 @@ class MainActivity : ComponentActivity() {
                         OutlinedButton(onClick = { revealToken = false; terminal.control.disable() }) { Text("Disable control") }
                     }
                     Text("From a connected computer, forward TCP port ${ControlServer.PORT} with ADB.")
+                    if (alpineReady) {
+                        HorizontalDivider()
+                        Text("Alpine", style = MaterialTheme.typography.headlineSmall)
+                        when (val setup = alpineSetup) {
+                            is AlpineSetup.Status.Working -> {
+                                Text(setup.stage)
+                                LinearProgressIndicator()
+                                TextButton(onClick = terminal.alpineSetup::cancel) { Text("Cancel setup") }
+                            }
+                            else -> {
+                                if (setup is AlpineSetup.Status.Failed) {
+                                    Text(setup.message, color = MaterialTheme.colorScheme.error)
+                                }
+                                OutlinedButton(onClick = { setupAlpine(openWhenDone = false) }) {
+                                    Text("Run Alpine setup again")
+                                }
+                            }
+                        }
+                    }
                 }
                 "Sessions" -> if (current == null) {
                     Column(Modifier.verticalScroll(rememberScrollState()).padding(20.dp),
@@ -337,10 +357,10 @@ class MainActivity : ComponentActivity() {
                         showSessions = false
                         tab = "Control"
                     },
-                    onAlpineSsh = if (alpineSetup == AlpineSetup.Status.Ready) {
+                    onAlpineSsh = if (alpineReady) {
                         { openSession(terminal::connectAlpineSsh) }
                     } else null,
-                    onAlpineCodex = if (alpineSetup == AlpineSetup.Status.Ready) {
+                    onAlpineCodex = if (alpineReady) {
                         { openSession(terminal::launchAlpineCodex) }
                     } else null,
                 )
