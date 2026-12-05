@@ -23,11 +23,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalDensity
-import androidx.compose.ui.semantics.contentDescription
-import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontFamily
-import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -65,7 +61,6 @@ internal fun FocusTerminal(
     val context = LocalContext.current.applicationContext
     val scope = rememberCoroutineScope()
     var view by remember { mutableStateOf<TerminalView?>(null) }
-    var menu by remember { mutableStateOf(false) }
     var ctrl by remember { mutableStateOf(false) }
     var selecting by remember { mutableStateOf(false) }
     var fullscreen by rememberSaveable { mutableStateOf(false) }
@@ -167,57 +162,34 @@ internal fun FocusTerminal(
                 .windowInsetsPadding(terminalInsets),
         ) {
             if (!immersive && snapshot == null) errorBanner()
-            if (!immersive) Row(
-                Modifier.fillMaxWidth().heightIn(min = 48.dp).padding(horizontal = 8.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
+            if (!immersive) {
                 if (selecting) {
-                    TextButton(onClick = {
-                        session.selectionText()?.let(onCopy)
-                        clearSelection()
-                    }) { Text("Copy selection") }
-                    TextButton(onClick = ::clearSelection) { Text("Cancel") }
+                    TerminalSelectionHeader(
+                        onCopy = {
+                            session.selectionText()?.let(onCopy)
+                            clearSelection()
+                        },
+                        onCancel = ::clearSelection,
+                    )
                 } else {
-                    Box(Modifier.weight(1f)) {
-                        Surface(onClick = onSwitchSession, color = MaterialTheme.colorScheme.surfaceVariant,
-                            shape = MaterialTheme.shapes.large, modifier = Modifier.widthIn(max = 220.dp)
-                                .semantics { contentDescription = "Switch session, ${info.title}" }) {
-                            Row(Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
-                                horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
-                                Text("●", color = if (info.exitCode == null) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outline)
-                                Text(info.title, Modifier.weight(1f, fill = false), maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                Text("⌄")
-                            }
-                        }
-                    }
-                    TextButton(onClick = ::openReader) { Text("Reader") }
-                    IconButton(onClick = { fullscreen = true },
-                        modifier = Modifier.semantics { contentDescription = "Fullscreen" }) { Text("⛶") }
-                    Box {
-                        IconButton(onClick = { menu = true },
-                            modifier = Modifier.semantics { contentDescription = "Terminal options" }) { Text("⋯") }
-                        DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
-                            val actions: List<Pair<String, () -> Unit>> = listOf(
-                                "Rename session" to onRename,
-                                "Smaller text" to { onFontSizeChange((fontSize - 1).coerceAtLeast(7f)) },
-                                "Larger text" to { onFontSizeChange((fontSize + 1).coerceAtMost(26f)) },
-                                "Live output" to { session.scroll(0) },
-                                "Copy screen" to { onCopy(frame.text()) },
-                                "Paste" to ::pasteClipboard,
-                                "Close session" to onClose,
-                            )
-                            actions.forEach { (label, run) ->
-                                DropdownMenuItem(text = { Text(label) }, onClick = { menu = false; run() })
-                            }
-                        }
-                    }
+                    TerminalSessionHeader(
+                        session = info,
+                        onSwitchSession = onSwitchSession,
+                        onFullscreen = { fullscreen = true },
+                        actions = listOf(
+                            TerminalMenuAction("Reader", ::openReader),
+                            TerminalMenuAction("Live output") { session.scroll(0) },
+                            TerminalMenuAction("Smaller text") { onFontSizeChange((fontSize - 1).coerceAtLeast(7f)) },
+                            TerminalMenuAction("Larger text") { onFontSizeChange((fontSize + 1).coerceAtMost(26f)) },
+                            TerminalMenuAction("Copy screen") { onCopy(frame.text()) },
+                            TerminalMenuAction("Paste", ::pasteClipboard),
+                            TerminalMenuAction("Rename session", onRename),
+                            TerminalMenuAction("Close session", onClose),
+                        ),
+                    )
                 }
             }
 
-            if (!immersive && info.exitCode != null) {
-                Text("Exited (${info.exitCode})", Modifier.padding(start = 12.dp),
-                    color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.labelSmall)
-            }
             AndroidView(
                 modifier = Modifier.weight(1f).fillMaxWidth().background(Color(0xff101214))
                     .padding(horizontal = if (immersive) 0.dp else 8.dp),
@@ -275,25 +247,21 @@ internal fun FocusTerminal(
             val railInsets = if (immersive) {
                 Modifier.windowInsetsPadding(WindowInsets.displayCutout.only(WindowInsetsSides.Horizontal + WindowInsetsSides.Bottom))
             } else Modifier
-            Row(
-                Modifier.fillMaxWidth().then(railInsets).padding(horizontal = 6.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Row(Modifier.weight(1f).horizontalScroll(rememberScrollState())) {
-                    RailKey("Esc", "Escape") { press(TerminalKey.Escape) }
-                    RailKey("Ctrl", "Control", selected = ctrl) { ctrl = !ctrl }
-                    RailKey("^C", "Interrupt foreground process") { enter("\u0003") }
-                    RailKey("Tab", "Tab") { press(TerminalKey.Tab) }
-                    RailKey("←", "Left arrow") { press(TerminalKey.Left) }
-                    RailKey("↓", "Down arrow") { press(TerminalKey.Down) }
-                    RailKey("↑", "Up arrow") { press(TerminalKey.Up) }
-                    RailKey("→", "Right arrow") { press(TerminalKey.Right) }
-                }
-                RailKey(if (keyboardVisible) "⌄" else "⌨", if (keyboardVisible) "Hide keyboard" else "Show keyboard") {
-                    if (keyboardVisible) view?.hideKeyboard() else view?.performClick()
-                }
-                if (immersive) RailKey("Exit", "Exit fullscreen", selected = true) { fullscreen = false }
-            }
+            TerminalShortcutBar(
+                ctrlLatched = ctrl,
+                keyboardVisible = keyboardVisible,
+                fullscreen = immersive,
+                modifier = railInsets,
+                onShortcut = { shortcut ->
+                    when (shortcut) {
+                        is TerminalShortcut.Key -> press(shortcut.key)
+                        TerminalShortcut.ToggleCtrl -> ctrl = !ctrl
+                        TerminalShortcut.Interrupt -> enter("\u0003")
+                        TerminalShortcut.ToggleKeyboard -> if (keyboardVisible) view?.hideKeyboard() else view?.performClick()
+                        TerminalShortcut.ExitFullscreen -> fullscreen = false
+                    }
+                },
+            )
         }
         if (immersive) {
             Box(Modifier.align(Alignment.TopStart).displayCutoutPadding()) { errorBanner() }
@@ -320,17 +288,5 @@ internal fun FocusTerminal(
                 }
             }
         }
-    }
-}
-
-@Composable
-private fun RailKey(label: String, description: String, selected: Boolean = false, onClick: () -> Unit) {
-    val colors = ButtonDefaults.textButtonColors(
-        containerColor = if (selected) MaterialTheme.colorScheme.surfaceVariant else Color.Transparent,
-        contentColor = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
-    )
-    TextButton(onClick = onClick, modifier = Modifier.widthIn(min = 40.dp)
-        .semantics { contentDescription = description }, colors = colors, contentPadding = PaddingValues(horizontal = 7.dp)) {
-        Text(label, fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium)
     }
 }

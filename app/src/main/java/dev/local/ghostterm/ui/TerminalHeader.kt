@@ -1,0 +1,150 @@
+package dev.local.ghostterm.ui
+
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.StrokeJoin
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import dev.local.ghostterm.core.SessionInfo
+
+internal data class TerminalMenuAction(val label: String, val run: () -> Unit)
+
+@Composable
+internal fun TerminalSessionHeader(
+    session: SessionInfo,
+    onSwitchSession: () -> Unit,
+    onFullscreen: () -> Unit,
+    actions: List<TerminalMenuAction>,
+) {
+    var menuOpen by remember { mutableStateOf(false) }
+    HeaderRow {
+        val detail = session.exitCode?.let { "Exited ($it)" }
+            ?: if (session.title == session.environment.label) "Running" else session.environment.label
+        Surface(
+            onClick = onSwitchSession,
+            color = Color.Transparent,
+            shape = MaterialTheme.shapes.small,
+            modifier = Modifier.weight(1f).heightIn(min = 56.dp)
+                .semantics { contentDescription = "Switch session, ${session.title}" },
+        ) {
+            Row(
+                Modifier.padding(horizontal = 6.dp, vertical = 7.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Column(Modifier.weight(1f, fill = false)) {
+                    Text(
+                        session.title,
+                        style = MaterialTheme.typography.titleMedium.copy(
+                            fontSize = 18.sp, lineHeight = 22.sp, fontWeight = FontWeight.SemiBold,
+                        ),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(5.dp),
+                    ) {
+                        val statusColor = if (session.exitCode == null) MaterialTheme.colorScheme.primary
+                            else MaterialTheme.colorScheme.outline
+                        Box(Modifier.size(5.dp).background(statusColor, CircleShape))
+                        Text(
+                            detail,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                }
+                HeaderGlyph(HeaderIcon.Chevron, MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+        }
+        IconButton(onClick = onFullscreen, modifier = Modifier.semantics { contentDescription = "Fullscreen" }) {
+            HeaderGlyph(HeaderIcon.Fullscreen, MaterialTheme.colorScheme.onSurface)
+        }
+        Box {
+            IconButton(
+                onClick = { menuOpen = true },
+                modifier = Modifier.semantics { contentDescription = "Terminal options" },
+            ) {
+                HeaderGlyph(HeaderIcon.More, MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+            DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
+                actions.forEach { action ->
+                    DropdownMenuItem(text = { Text(action.label) }, onClick = {
+                        menuOpen = false
+                        action.run()
+                    })
+                }
+            }
+        }
+    }
+}
+
+@Composable
+internal fun TerminalSelectionHeader(onCopy: () -> Unit, onCancel: () -> Unit) {
+    HeaderRow {
+        TextButton(onClick = onCopy) { Text("Copy selection") }
+        TextButton(onClick = onCancel) { Text("Cancel") }
+    }
+}
+
+@Composable
+private fun HeaderRow(content: @Composable RowScope.() -> Unit) {
+    Row(
+        Modifier.fillMaxWidth().heightIn(min = 58.dp).padding(start = 10.dp, end = 4.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        content = content,
+    )
+    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f))
+}
+
+private enum class HeaderIcon { Chevron, Fullscreen, More }
+
+@Composable
+private fun HeaderGlyph(icon: HeaderIcon, tint: Color) {
+    Canvas(Modifier.size(if (icon == HeaderIcon.Chevron) 16.dp else 20.dp)) {
+        val unit = size.width / 20f
+        val stroke = Stroke(width = 1.6.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round)
+        when (icon) {
+            HeaderIcon.Chevron -> drawPath(Path().apply {
+                moveTo(unit * 5, unit * 8)
+                lineTo(unit * 10, unit * 13)
+                lineTo(unit * 15, unit * 8)
+            }, tint, style = stroke)
+            HeaderIcon.Fullscreen -> drawPath(Path().apply {
+                moveTo(unit * 3, unit * 7)
+                lineTo(unit * 3, unit * 3)
+                lineTo(unit * 7, unit * 3)
+                moveTo(unit * 13, unit * 3)
+                lineTo(unit * 17, unit * 3)
+                lineTo(unit * 17, unit * 7)
+                moveTo(unit * 17, unit * 13)
+                lineTo(unit * 17, unit * 17)
+                lineTo(unit * 13, unit * 17)
+                moveTo(unit * 7, unit * 17)
+                lineTo(unit * 3, unit * 17)
+                lineTo(unit * 3, unit * 13)
+            }, tint, style = stroke)
+            HeaderIcon.More -> for (y in 5..15 step 5) {
+                drawCircle(tint, radius = unit * 1.3f, center = Offset(unit * 10, unit * y))
+            }
+        }
+    }
+}
