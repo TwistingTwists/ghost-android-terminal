@@ -6,8 +6,8 @@ mode=foreground
 case "${1:-}" in
     --serve|--background) mode=$1; shift ;;
 esac
-if [ "$#" -ne 1 ]; then
-    printf 'Usage: ghost-ssh [--background] <phone-ip>\n' >&2
+if [ "$#" -gt 1 ]; then
+    printf 'Usage: ghost-ssh [--background] [bind-ip]\n' >&2
     exit 2
 fi
 if [ ! -f /etc/alpine-release ] || [ "$(id -u)" != 0 ]; then
@@ -24,14 +24,18 @@ serve() {
         exit 1
     }
     mkdir -p /run/sshd
+    if [ "$#" -eq 1 ]; then set -- -o "ListenAddress=$1"; fi
     exec /usr/sbin/sshd -D -e -f /dev/null -h "$host_key" -p 2222 \
-        -o "ListenAddress=$1" -o AllowUsers=root -o PermitRootLogin=prohibit-password \
+        -o AllowUsers=root -o PermitRootLogin=prohibit-password \
         -o AuthenticationMethods=publickey -o PasswordAuthentication=no \
-        -o KbdInteractiveAuthentication=no -o AuthorizedKeysFile=.ssh/authorized_keys
+        -o KbdInteractiveAuthentication=no -o AuthorizedKeysFile=.ssh/authorized_keys "$@"
 }
 
-if [ "$mode" = --serve ]; then serve "$1"; fi
-if [ "$mode" = --background ]; then
+if [ "$mode" = --serve ]; then
+    # Older Oxmgr jobs pass a saved address. Let OpenSSH listen on any local address.
+    serve
+fi
+if [ "$mode" = --background ] && [ "$#" -eq 1 ]; then
     case "$1" in
         ''|*[!0-9a-fA-F.:]*) printf 'Enter the phone’s numeric IP address.\n' >&2; exit 2 ;;
     esac
@@ -63,7 +67,8 @@ chmod 600 "$authorized_keys"
 ssh-keygen -A
 exec 9>&-
 
-printf 'From your Mac: ssh -p 2222 root@%s\n' "$1"
+address=${1:-}
+printf 'From your Mac: ssh -p 2222 root@%s\n' "${address:-PHONE_ADDRESS}"
 printf 'Server host key: '
 ssh-keygen -lf "$host_key"
 
@@ -75,11 +80,11 @@ version = 1
 
 [[apps]]
 name = "ghost-ssh"
-command = "/usr/local/bin/ghost-ssh --serve $1"
+command = "/usr/local/bin/ghost-ssh${address:+ $address}"
 restart_policy = "always"
 EOF
     oxmgr apply "$staging/oxfile.toml"
     printf 'Manage the SSH listener with oxmgr status, logs, or stop ghost-ssh.\n'
 else
-    serve "$1"
+    serve "$@"
 fi

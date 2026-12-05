@@ -28,9 +28,9 @@ Use **Distros → Alpine → Mount phone storage** to opt out for new sessions. 
 
 ## SSH into Alpine
 
-Connect your Mac and phone to the same network. Open a new Alpine session in Ghost Terminal and run `ghost-ssh PHONE_IP` with the phone’s Wi-Fi address. The first run installs OpenSSH. If Alpine has no authorized keys yet, paste the contents of `~/.ssh/id_ed25519.pub` from the Mac when prompted.
+Open a new Alpine session in Ghost Terminal and run `ghost-ssh`. The first run installs OpenSSH. If Alpine has no authorized keys yet, paste the contents of `~/.ssh/id_ed25519.pub` from the Mac when prompted.
 
-On the Mac, run `ssh -p 2222 root@PHONE_IP`. Compare the host-key fingerprint in the SSH prompt with the one printed in Ghost Terminal. Keep the Alpine session open while using SSH. Press Ctrl-C in that session to stop the listener.
+From the Mac, run `ssh -p 2222 root@PHONE_ADDRESS` using the phone’s reachable IP address or Tailscale name. OpenSSH listens on all local addresses by default, including addresses that become available after startup. Pass an IP to `ghost-ssh` to select one address. Compare the host-key fingerprint in the SSH prompt with the one printed in Ghost Terminal. Keep the Alpine session open while using SSH. Press Ctrl-C in that session to stop the listener.
 
 ## Run services in the background
 
@@ -38,7 +38,7 @@ In Alpine, run `oxmgr enable` once. Ghost Terminal keeps the manager running whe
 
 Run any command with `oxmgr start 'COMMAND' --name NAME`. Use `oxmgr list`, `oxmgr logs NAME`, `oxmgr stop NAME`, and `oxmgr restart NAME` to manage services.
 
-To move SSH into the background, stop any foreground SSH listener first. Run `ghost-ssh --background PHONE_IP` after enabling Oxmgr. It reuses your existing SSH keys and registers the `ghost-ssh` service. Use `oxmgr stop ghost-ssh` to stop SSH or `oxmgr disable` to turn off the manager.
+To move SSH into the background, stop any foreground SSH listener first. Run `ghost-ssh --background` after enabling Oxmgr. It reuses your existing SSH keys and registers the `ghost-ssh` service. Existing background SSH jobs also accept connections on all local addresses after upgrading. Use `oxmgr stop ghost-ssh` to stop SSH or `oxmgr disable` to turn off the manager.
 
 ## Terminal workspace
 

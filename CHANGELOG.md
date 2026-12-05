@@ -1,5 +1,9 @@
 # Ghost Terminal changelog
 
+## 0.1.11
+
+- Run `ghost-ssh` or `ghost-ssh --background` without an IP address. SSH listens for IPv4 and IPv6 connections as networks come and go. Existing background SSH jobs pick up this behavior on upgrade and keep their keys.
+
 ## 0.1.10
 
 - Fullscreen extends the terminal to the screen edges and keeps the Esc, Ctrl, Tab, and arrow keys visible above the keyboard. Use Android Back to exit fullscreen.
