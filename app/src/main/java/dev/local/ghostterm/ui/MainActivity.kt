@@ -93,6 +93,7 @@ class MainActivity : ComponentActivity() {
         var tab by rememberSaveable { mutableStateOf("Sessions") }
         var selected by rememberSaveable { mutableStateOf<String?>(null) }
         var showSessions by rememberSaveable { mutableStateOf(false) }
+        var keyboardSession by rememberSaveable { mutableStateOf<String?>(null) }
         val current = sessions.firstOrNull { it.id.value == selected }
             ?: sessions.firstOrNull { it.exitCode == null }
             ?: sessions.firstOrNull()
@@ -117,14 +118,17 @@ class MainActivity : ComponentActivity() {
         fun perform(action: () -> Unit) {
             runCatching(action).onFailure { error = it.message ?: "Operation failed." }
         }
-        fun openSession(create: () -> SessionId) = perform {
+        fun openSession(showKeyboard: Boolean = false, create: () -> SessionId) = perform {
             keepRunning()
-            selected = create().value
+            val id = create().value
+            selected = id
+            keyboardSession = id.takeIf { showKeyboard }
             showSessions = false
             tab = "Sessions"
         }
 
-        fun openShell(environment: Environment) = openSession { terminal.sessions.open(environment) }
+        fun openShell(environment: Environment, showKeyboard: Boolean = environment == Environment.Alpine) =
+            openSession(showKeyboard) { terminal.sessions.open(environment) }
 
         fun setupAlpine(openWhenDone: Boolean) = perform {
             keepRunning()
@@ -204,7 +208,7 @@ class MainActivity : ComponentActivity() {
             if (!openedOnLaunch) {
                 openedOnLaunch = true
                 if (alpineReady && sessions.isEmpty() && tab == "Sessions") {
-                    openShell(Environment.Alpine)
+                    openShell(Environment.Alpine, showKeyboard = false)
                 }
             }
         }
@@ -216,7 +220,7 @@ class MainActivity : ComponentActivity() {
                 onSetup = { setupAlpine(openWhenDone = true) },
                 onCancel = terminal.alpineSetup::cancel,
                 onOpen = { open(Environment.Alpine) },
-                onSsh = { openSession(terminal::connectAlpineSsh) },
+                onSsh = { openSession(create = terminal::connectAlpineSsh) },
             )
         }
         val showTerminal = tab == "Sessions" && current != null
@@ -324,6 +328,8 @@ class MainActivity : ComponentActivity() {
                     FocusTerminal(
                         info = current,
                         session = session,
+                        showKeyboardOnOpen = keyboardSession == current.id.value,
+                        onKeyboardRequested = { keyboardSession = null },
                         fontSize = fontSize,
                         onFontSizeChange = { fontSize = it },
                         onSwitchSession = { showSessions = true },
@@ -348,6 +354,7 @@ class MainActivity : ComponentActivity() {
                     installations = installs,
                     onSelect = {
                         selected = it.value
+                        keyboardSession = null
                         showSessions = false
                     },
                     onOpen = {
@@ -363,7 +370,7 @@ class MainActivity : ComponentActivity() {
                         tab = "Control"
                     },
                     onAlpineSsh = if (alpineReady) {
-                        { openSession(terminal::connectAlpineSsh) }
+                        { openSession(create = terminal::connectAlpineSsh) }
                     } else null,
                 )
             }

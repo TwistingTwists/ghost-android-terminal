@@ -255,19 +255,35 @@ internal class TerminalView(context: Context) : View(context) {
         contentDescription = "Terminal output. Tap links to open them. Tap to interact or swipe to scroll. Long press to select text. Drag either handle to adjust."
     }
 
+    private var keyboardRequested = false
+    private val showRequestedKeyboard = Runnable {
+        if (keyboardRequested && isAttachedToWindow && hasWindowFocus()) {
+            keyboardRequested = false
+            showKeyboard()
+        }
+    }
+
+    fun requestKeyboardOnWindowFocus() {
+        keyboardRequested = true
+        if (hasWindowFocus()) post(showRequestedKeyboard)
+    }
+
     override fun onAttachedToWindow() {
         super.onAttachedToWindow()
+        if (keyboardRequested && hasWindowFocus()) post(showRequestedKeyboard)
         resetCursorBlink()
     }
 
     override fun onDetachedFromWindow() {
         selectionCleared()
         removeCallbacks(cursorBlink)
+        removeCallbacks(showRequestedKeyboard)
         super.onDetachedFromWindow()
     }
 
     override fun onWindowFocusChanged(hasWindowFocus: Boolean) {
         super.onWindowFocusChanged(hasWindowFocus)
+        if (hasWindowFocus && keyboardRequested) post(showRequestedKeyboard)
         resetCursorBlink()
     }
 
@@ -395,9 +411,14 @@ internal class TerminalView(context: Context) : View(context) {
 
     override fun performClick(): Boolean {
         super.performClick()
-        requestFocus()
-        context.getSystemService(InputMethodManager::class.java).showSoftInput(this, InputMethodManager.SHOW_IMPLICIT)
+        showKeyboard()
         return true
+    }
+
+    private fun showKeyboard() {
+        if (requestFocus()) {
+            context.getSystemService(InputMethodManager::class.java).showSoftInput(this, InputMethodManager.SHOW_IMPLICIT)
+        }
     }
 
     fun hideKeyboard() {

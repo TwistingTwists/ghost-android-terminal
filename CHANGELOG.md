@@ -1,5 +1,9 @@
 # Ghost Terminal changelog
 
+## 0.1.15
+
+- Open the keyboard automatically when you start a new Alpine shell so you can type as the prompt starts.
+
 ## 0.1.14
 
 - Redesigned the terminal header with a graphite session picker, a live status indicator, and separate fullscreen and menu buttons.

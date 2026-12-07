@@ -42,6 +42,8 @@ import kotlinx.coroutines.withTimeoutOrNull
 internal fun FocusTerminal(
     info: SessionInfo,
     session: TerminalSession,
+    showKeyboardOnOpen: Boolean,
+    onKeyboardRequested: () -> Unit,
     fontSize: Float,
     onFontSizeChange: (Float) -> Unit,
     onSwitchSession: () -> Unit,
@@ -61,6 +63,13 @@ internal fun FocusTerminal(
     val context = LocalContext.current.applicationContext
     val scope = rememberCoroutineScope()
     var view by remember { mutableStateOf<TerminalView?>(null) }
+    LaunchedEffect(view, showKeyboardOnOpen) {
+        val terminalView = view
+        if (showKeyboardOnOpen && terminalView != null) {
+            terminalView.requestKeyboardOnWindowFocus()
+            onKeyboardRequested()
+        }
+    }
     var ctrl by remember { mutableStateOf(false) }
     var selecting by remember { mutableStateOf(false) }
     var fullscreen by rememberSaveable { mutableStateOf(false) }
