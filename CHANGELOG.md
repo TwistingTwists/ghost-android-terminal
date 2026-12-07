@@ -1,5 +1,11 @@
 # Ghost Terminal changelog
 
+## 0.1.14
+
+- Redesigned the terminal header with a graphite session picker, a live status indicator, and separate fullscreen and menu buttons.
+- Added a local Android bridge for PiG to search the built-in demo catalog. Start and stop it under Connections → Control → Android bridge.
+- Removed the Launch Codex shortcut.
+
 ## 0.1.13
 
 - Tap web links to open them in the phone’s browser. Taps elsewhere reach terminal apps such as Herdr when mouse reporting is on.

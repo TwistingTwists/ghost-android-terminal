@@ -32,6 +32,9 @@ internal class LocalShells(
     private val pastedImages = File(context.filesDir, PastedImages.DIRECTORY).apply { mkdirs() }
     private val temp = File(context.cacheDir, "proot").apply { mkdirs() }
     private val sshTool by lazy { "--bind=${stageExecutable("ghost-ssh").path}:/usr/local/bin/ghost-ssh!" }
+    private val catalogTool by lazy {
+        "--bind=${stageExecutable("ghost-android-mcp").path}:/usr/local/bin/ghost-android-mcp!"
+    }
     private val alpineBootstrap by lazy {
         "--bind=${stageExecutable("alpine-bootstrap.sh").path}:/usr/local/bin/ghost-alpine-bootstrap!"
     }
@@ -126,6 +129,7 @@ internal class LocalShells(
                 }
                 if (environment == Environment.Alpine) {
                     add(sshTool)
+                    add(catalogTool)
                     if (bootstrap) add(alpineBootstrap)
                     else phoneStorage.sharedDirectory()?.let { add("--bind=${it.path}:${PhoneStorage.ALPINE_PATH}!") }
                 }

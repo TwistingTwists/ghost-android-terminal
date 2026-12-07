@@ -24,7 +24,27 @@ Use `./tools/release --build-only` to build the bumped version for device testin
 
 Tap **Set up Alpine** to install Alpine and its shell tools, including Zsh, mise, Herdr, PiG, OpenSSH, and Codex. The first setup needs internet access. If interrupted, tap **Set up Alpine** or **Retry setup** to continue in the same distro. For an existing Alpine install, the setup adds tools in place and keeps your files and SSH keys.
 
-Open **Connections** and choose **Connect via SSH** to pair a public key or reuse the existing keys. Ghost Terminal runs the listener through Oxmgr and shows the connection command and host-key fingerprint. Choose **Launch Codex** to open the CLI and sign in.
+Open **Connections** and choose **Connect via SSH** to pair a public key or reuse the existing keys. Ghost Terminal runs the listener through Oxmgr and shows the connection command and host-key fingerprint.
+
+## Search the demo catalog with PiG
+
+1. In Ghost Terminal, open **Connections → Control → Android bridge**.
+2. Tap **Open Accessibility settings**. Enable **Ghost Terminal catalog bridge**, then return to Ghost Terminal.
+3. Tap **Start demo catalog session**. The built-in catalog is the target for this release.
+4. Open a new Alpine shell and run these commands.
+
+   ```sh
+   apk add python3
+   pig mcp add android --exposure direct -- /usr/local/bin/ghost-android-mcp
+   pig mcp list
+   ```
+
+5. In PiG on the phone, reload the chat configuration with `/reload` or start a new chat. Ask PiG to open the Ghost Terminal demo catalog, search for `mug`, and read the result. The catalog returns `Demo Mug • ₹499 • In stock`.
+6. Tap **Stop bridge** in the catalog or in **Control** to end the session.
+
+**Copy PiG setup command** copies the MCP registration command. If PiG is installed through mise and is missing from your shell's PATH, run the PiG commands with `mise exec --`. If Android blocks the Accessibility toggle for a sideloaded APK, use the **Allow restricted settings** option in Ghost Terminal's Android app info. [Android restricted settings](https://support.google.com/android/answer/12623953)
+
+The five MCP tools connect over a Unix socket that checks the app's Android UID. PiG runs in Ghost Terminal's Alpine environment. The service reads the search field, Search button, and result while the catalog is visible. Each action needs a current revision from `android_screen`. [Bridge source](app/src/main/java/dev/local/ghostterm/bridge)
 
 ## Phone storage in Alpine
 

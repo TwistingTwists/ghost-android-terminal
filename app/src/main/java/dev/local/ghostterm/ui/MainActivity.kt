@@ -39,6 +39,7 @@ import androidx.lifecycle.compose.LifecycleEventEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import dev.local.ghostterm.TerminalApp
 import dev.local.ghostterm.TerminalService
+import dev.local.ghostterm.bridge.CatalogBridgeService
 import dev.local.ghostterm.control.ControlServer
 import dev.local.ghostterm.core.*
 import dev.local.ghostterm.runtime.AlpineSetup
@@ -216,7 +217,6 @@ class MainActivity : ComponentActivity() {
                 onCancel = terminal.alpineSetup::cancel,
                 onOpen = { open(Environment.Alpine) },
                 onSsh = { openSession(terminal::connectAlpineSsh) },
-                onCodex = { openSession(terminal::launchAlpineCodex) },
             )
         }
         val showTerminal = tab == "Sessions" && current != null
@@ -286,6 +286,11 @@ class MainActivity : ComponentActivity() {
                         OutlinedButton(onClick = { revealToken = false; terminal.control.disable() }) { Text("Disable control") }
                     }
                     Text("From a connected computer, forward TCP port ${ControlServer.PORT} with ADB.")
+                    HorizontalDivider()
+                    CatalogBridgeControls(
+                        onSettings = { perform { startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)) } },
+                        onCopy = { copy("PiG Android bridge setup", it) },
+                    )
                     if (alpineReady) {
                         HorizontalDivider()
                         Text("Alpine", style = MaterialTheme.typography.headlineSmall)
@@ -359,9 +364,6 @@ class MainActivity : ComponentActivity() {
                     },
                     onAlpineSsh = if (alpineReady) {
                         { openSession(terminal::connectAlpineSsh) }
-                    } else null,
-                    onAlpineCodex = if (alpineReady) {
-                        { openSession(terminal::launchAlpineCodex) }
                     } else null,
                 )
             }
@@ -452,7 +454,6 @@ private fun SessionPicker(
     onDistros: () -> Unit,
     onControl: () -> Unit,
     onAlpineSsh: (() -> Unit)?,
-    onAlpineCodex: (() -> Unit)?,
 ) {
     Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).navigationBarsPadding()
         .padding(start = 20.dp, end = 20.dp, bottom = 20.dp)) {
@@ -488,11 +489,8 @@ private fun SessionPicker(
             }
         }
         HorizontalDivider(Modifier.padding(vertical = 8.dp))
-        if (onAlpineSsh != null && onAlpineCodex != null) {
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                TextButton(onClick = onAlpineSsh) { Text("Connect via SSH") }
-                TextButton(onClick = onAlpineCodex) { Text("Launch Codex") }
-            }
+        if (onAlpineSsh != null) {
+            TextButton(onClick = onAlpineSsh) { Text("Connect via SSH") }
         }
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
             TextButton(onClick = onDistros) { Text("Distros") }
@@ -539,14 +537,12 @@ private fun AlpineSetupControls(
     onCancel: () -> Unit,
     onOpen: () -> Unit,
     onSsh: () -> Unit,
-    onCodex: () -> Unit,
 ) {
     when (setup) {
         AlpineSetup.Status.Required -> Button(onClick = onSetup) { Text("Set up Alpine") }
         AlpineSetup.Status.Ready -> {
             Button(onClick = onOpen) { Text("Open Alpine") }
             TextButton(onClick = onSsh) { Text("Connect via SSH") }
-            TextButton(onClick = onCodex) { Text("Launch Codex") }
         }
         is AlpineSetup.Status.Failed -> {
             Text(setup.message, color = MaterialTheme.colorScheme.error)

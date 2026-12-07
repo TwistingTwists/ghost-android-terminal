@@ -2,13 +2,16 @@ package dev.local.ghostterm.ui
 
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
@@ -21,6 +24,10 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import dev.local.ghostterm.core.SessionInfo
+
+private val HeaderBackground = Color(0xff151819)
+private val HeaderRim = Brush.verticalGradient(listOf(Color(0xff3d4442), Color(0xff252927)))
+private val SessionShape = RoundedCornerShape(16.dp)
 
 internal data class TerminalMenuAction(val label: String, val run: () -> Unit)
 
@@ -38,21 +45,29 @@ internal fun TerminalSessionHeader(
             ?: if (session.title == session.environment.label) "Running" else session.environment.label
         Surface(
             onClick = onSwitchSession,
-            color = Color.Transparent,
-            shape = MaterialTheme.shapes.small,
-            modifier = Modifier.weight(1f).heightIn(min = 56.dp)
+            color = Color(0xff222725),
+            shape = SessionShape,
+            modifier = Modifier.weight(1f).heightIn(min = 52.dp)
+                .border(1.dp, HeaderRim, SessionShape)
                 .semantics { contentDescription = "Switch session, ${session.title}" },
         ) {
             Row(
-                Modifier.padding(horizontal = 6.dp, vertical = 7.dp),
+                Modifier.padding(start = 8.dp, end = 10.dp, top = 7.dp, bottom = 7.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                Column(Modifier.weight(1f, fill = false)) {
+                Box(
+                    Modifier.size(34.dp)
+                        .background(Color(0xff142b24), RoundedCornerShape(10.dp)),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    HeaderGlyph(HeaderIcon.Terminal, MaterialTheme.colorScheme.primary)
+                }
+                Column(Modifier.weight(1f)) {
                     Text(
                         session.title,
                         style = MaterialTheme.typography.titleMedium.copy(
-                            fontSize = 18.sp, lineHeight = 22.sp, fontWeight = FontWeight.SemiBold,
+                            fontSize = 16.sp, lineHeight = 20.sp, fontWeight = FontWeight.SemiBold,
                         ),
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
@@ -76,18 +91,11 @@ internal fun TerminalSessionHeader(
                 HeaderGlyph(HeaderIcon.Chevron, MaterialTheme.colorScheme.onSurfaceVariant)
             }
         }
-        IconButton(onClick = onFullscreen, modifier = Modifier.semantics { contentDescription = "Fullscreen" }) {
-            HeaderGlyph(HeaderIcon.Fullscreen, MaterialTheme.colorScheme.onSurface)
-        }
+        HeaderButton("Fullscreen", HeaderIcon.Fullscreen, onFullscreen)
         Box {
-            IconButton(
-                onClick = {
-                    onOpenMenu()
-                    menuOpen = true
-                },
-                modifier = Modifier.semantics { contentDescription = "Terminal options" },
-            ) {
-                HeaderGlyph(HeaderIcon.More, MaterialTheme.colorScheme.onSurfaceVariant)
+            HeaderButton("Terminal options", HeaderIcon.More) {
+                onOpenMenu()
+                menuOpen = true
             }
             DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
                 actions.forEach { action ->
@@ -112,14 +120,31 @@ internal fun TerminalSelectionHeader(onCopy: () -> Unit, onCancel: () -> Unit) {
 @Composable
 private fun HeaderRow(content: @Composable RowScope.() -> Unit) {
     Row(
-        Modifier.fillMaxWidth().heightIn(min = 58.dp).padding(start = 10.dp, end = 4.dp),
+        Modifier.fillMaxWidth().background(HeaderBackground)
+            .padding(start = 12.dp, end = 8.dp, top = 7.dp, bottom = 7.dp),
         verticalAlignment = Alignment.CenterVertically,
         content = content,
     )
-    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f))
+    HorizontalDivider(color = Color(0xff282e2c))
 }
 
-private enum class HeaderIcon { Chevron, Fullscreen, More }
+@Composable
+private fun HeaderButton(label: String, icon: HeaderIcon, onClick: () -> Unit) {
+    IconButton(
+        onClick = onClick,
+        modifier = Modifier.size(48.dp).semantics { contentDescription = label },
+    ) {
+        Box(
+            Modifier.size(36.dp).background(Color(0xff212624), CircleShape)
+                .border(1.dp, HeaderRim, CircleShape),
+            contentAlignment = Alignment.Center,
+        ) {
+            HeaderGlyph(icon, MaterialTheme.colorScheme.onSurface)
+        }
+    }
+}
+
+private enum class HeaderIcon { Terminal, Chevron, Fullscreen, More }
 
 @Composable
 private fun HeaderGlyph(icon: HeaderIcon, tint: Color) {
@@ -127,6 +152,13 @@ private fun HeaderGlyph(icon: HeaderIcon, tint: Color) {
         val unit = size.width / 20f
         val stroke = Stroke(width = 1.6.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round)
         when (icon) {
+            HeaderIcon.Terminal -> drawPath(Path().apply {
+                moveTo(unit * 3, unit * 6)
+                lineTo(unit * 7, unit * 10)
+                lineTo(unit * 3, unit * 14)
+                moveTo(unit * 10, unit * 14)
+                lineTo(unit * 16, unit * 14)
+            }, tint, style = stroke)
             HeaderIcon.Chevron -> drawPath(Path().apply {
                 moveTo(unit * 5, unit * 8)
                 lineTo(unit * 10, unit * 13)

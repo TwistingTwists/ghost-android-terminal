@@ -56,10 +56,6 @@ internal class TerminalApp : Application() {
         })
     }
 
-    fun launchAlpineCodex() = sessions.open(Environment.Alpine, "Codex") {
-        localShells.openAlpineCommand(listOf("/bin/sh", "-c", "export PATH=\"\$HOME/.local/bin:\$PATH\"; exec codex"))
-    }
-
     override fun onCreate() {
         super.onCreate()
         registerActivityLifecycleCallbacks(object : ActivityLifecycleCallbacks {
