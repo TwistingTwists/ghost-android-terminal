@@ -7,8 +7,22 @@ extern "C" {
 #include "phonon25.h"
 }
 
+#ifdef GHOSTTERM_PHONON_DOTPROD
+#define PHONON_JNI Java_dev_local_ghostterm_runtime_Native_transcribePcmDotprod
+#else
+#include <asm/hwcap.h>
+#include <sys/auxv.h>
+
+extern "C" JNIEXPORT jboolean JNICALL
+Java_dev_local_ghostterm_runtime_Native_supportsPhononDotprod(JNIEnv *, jobject) {
+    return (getauxval(AT_HWCAP) & HWCAP_ASIMDDP) != 0 ? JNI_TRUE : JNI_FALSE;
+}
+
+#define PHONON_JNI Java_dev_local_ghostterm_runtime_Native_transcribePcmBaseline
+#endif
+
 extern "C" JNIEXPORT jbyteArray JNICALL
-Java_dev_local_ghostterm_runtime_Native_transcribePcm(
+PHONON_JNI(
     JNIEnv *env, jobject, jstring model_dir, jshortArray pcm, jint sample_rate
 ) {
     const auto count = env->GetArrayLength(pcm);

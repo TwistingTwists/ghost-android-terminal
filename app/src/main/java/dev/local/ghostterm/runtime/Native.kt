@@ -20,5 +20,22 @@ internal object Native {
     external fun tapInput(handle: Long, x: Float, y: Float, shift: Boolean, ctrl: Boolean, alt: Boolean): Boolean
     external fun frame(handle: Long): ByteArray?
     external fun reap(fd: Int, pid: Int, stop: Boolean): Int
-    external fun transcribePcm(modelDirectory: String, pcm: ShortArray, sampleRate: Int): ByteArray?
+
+    private val usePhononDotprod by lazy {
+        if (!supportsPhononDotprod()) false
+        else try {
+            System.loadLibrary("phonon25_dotprod")
+            true
+        } catch (_: UnsatisfiedLinkError) {
+            false
+        }
+    }
+
+    fun transcribePcm(modelDirectory: String, pcm: ShortArray, sampleRate: Int): ByteArray? =
+        if (usePhononDotprod) transcribePcmDotprod(modelDirectory, pcm, sampleRate)
+        else transcribePcmBaseline(modelDirectory, pcm, sampleRate)
+
+    private external fun supportsPhononDotprod(): Boolean
+    private external fun transcribePcmBaseline(modelDirectory: String, pcm: ShortArray, sampleRate: Int): ByteArray?
+    private external fun transcribePcmDotprod(modelDirectory: String, pcm: ShortArray, sampleRate: Int): ByteArray?
 }
