@@ -12,6 +12,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.size
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
@@ -161,11 +162,15 @@ internal fun DictationButton(session: TerminalSession) {
         modifier = Modifier.size(48.dp),
         enabled = state == DictationState.Idle || recording,
     ) {
-        Icon(
-            painterResource(if (recording) R.drawable.ic_dictation_stop else R.drawable.ic_dictation_mic),
-            contentDescription = if (recording) "Stop dictation" else "Dictate",
-            tint = if (recording) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurface,
-        )
+        if (state == DictationState.Starting) {
+            CircularProgressIndicator(modifier = Modifier.size(20.dp))
+        } else {
+            Icon(
+                painterResource(if (recording) R.drawable.ic_dictation_stop else R.drawable.ic_dictation_mic),
+                contentDescription = if (recording) "Stop dictation" else "Dictate",
+                tint = if (recording) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurface,
+            )
+        }
     }
 
     when (state) {
@@ -183,10 +188,10 @@ internal fun DictationButton(session: TerminalSession) {
             },
             onCancel = model::cancelInstall,
         )
-        is DictationState.Recording -> Unit
-        DictationState.Starting, DictationState.Transcribing -> AlertDialog(
+        DictationState.Starting, is DictationState.Recording -> Unit
+        DictationState.Transcribing -> AlertDialog(
             onDismissRequest = dictation::cancel,
-            title = { Text(if (state == DictationState.Starting) "Opening microphone" else "Transcribing") },
+            title = { Text("Transcribing") },
             text = { LinearProgressIndicator(modifier = Modifier.fillMaxWidth()) },
             confirmButton = { TextButton(onClick = dictation::cancel) { Text("Cancel") } },
         )
