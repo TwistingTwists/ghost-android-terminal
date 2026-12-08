@@ -22,9 +22,9 @@ Speak and tap **Stop dictation**. Edit the transcript if needed, then tap **Inse
 
 ## Release to Slack
 
-Add a version heading and release notes to the [local changelog](CHANGELOG.md). Run `./tools/release` to bump the patch version and Android version code, build and verify the ARM64 APK, and upload it to `your-release-channel`. The Slack post uses that version’s changelog entry by default. Pass `--notes` to override the post text. The script uses the local Android SDK, JDK, and authenticated `slackcli`. The versioned APK and Slack receipt are under `app/build/outputs/apk/debug/`.
+Add an entry to `changelog/<version>.md` with its release date, Android version code, feature IDs, and notes, then run `./tools/check-release --write-index` to refresh the [index](CHANGELOG.md). Run `./tools/release` to bump the patch version and Android version code, build and verify the ARM64 APK, and upload it to `your-release-channel`. The release runs `./tools/check-release` first and refuses to build a version that has no entry. The Slack post uses that entry’s notes by default. Pass `--notes` to override the post text. The script uses the local Android SDK, JDK, and authenticated `slackcli`. The versioned APK and Slack receipt are under `app/build/outputs/apk/debug/`.
 
-Use `./tools/release --build-only` to build the bumped version for device testing, then `./tools/release --publish-current` to upload that exact APK. Use `--publish-current` to retry if an upload fails after the APK builds.
+Use `./tools/release --build-only` to build the bumped version for device testing, then `./tools/release --publish-current` to upload that exact APK. Use `--publish-current` to retry if an upload fails after the APK builds. Tag the release after committing it: `git tag v<version>`.
 
 ## Set up Alpine
 

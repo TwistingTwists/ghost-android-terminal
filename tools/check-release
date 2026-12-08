@@ -1,0 +1,276 @@
+#!/usr/bin/env python3
+"""Validate the Ghost Terminal changelog, version codes, index and release tags."""
+import argparse
+import datetime
+import re
+import subprocess
+import sys
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+INDEX = ROOT / "CHANGELOG.md"
+ENTRIES = ROOT / "changelog"
+BUILD_FILE = ROOT / "app/build.gradle.kts"
+FEATURES = ROOT / "docs/features.md"
+START = "<!-- changelog:index:start -->"
+END = "<!-- changelog:index:end -->"
+FILENAME = re.compile(r"^(\d+)\.(\d+)\.(\d+)\.md$")
+VERSION = re.compile(r'^[ \t]*versionName = "(\d+\.\d+\.\d+)"$', re.MULTILINE)
+VERSION_CODE = re.compile(r"^[ \t]*versionCode = (\d+)$", re.MULTILINE)
+METADATA = re.compile(r"^- (Released|Version code|Features): (.+)$")
+FEATURE = re.compile(r"GT-\d+")
+TABLE_HEAD = ["| Version | Released | Code | Notes |", "| --- | --- | --- | --- |"]
+# The index table is wide; keep each summary to one short sentence.
+SUMMARY_LIMIT = 80
+
+
+def entry_at(version):
+    return ENTRIES / f"{version}.md"
+
+
+def sort_key(version):
+    return tuple(int(part) for part in version.split("."))
+
+
+def next_patch(version):
+    major, minor, patch = version.split(".")
+    return f"{major}.{minor}.{int(patch) + 1}"
+
+
+def parse(path, problems):
+    """Return the entry in path, or None when it is unreadable."""
+    version = path.stem
+    name = f"changelog/{path.name}"
+    lines = path.read_text().splitlines()
+    if not lines or lines[0].strip() != f"# {version}":
+        problems.append(f"{name}: first line must be '# {version}'")
+    metadata, notes = {}, []
+    section = None
+    for number, line in enumerate(lines[1:], start=2):
+        line = line.strip()
+        if not line:
+            continue
+        if line == "## Notes":
+            if section == "notes":
+                problems.append(f"{name}:{number}: duplicate '## Notes'")
+            section = "notes"
+            continue
+        if section is None:
+            match = METADATA.match(line)
+            if not match:
+                problems.append(f"{name}:{number}: expected '- Released:', '- Version code:' or '- Features:'")
+                continue
+            key, value = match.groups()
+            if key in metadata:
+                problems.append(f"{name}:{number}: duplicate '{key}'")
+            metadata[key] = value.strip()
+        elif line.startswith("- "):
+            notes.append(line)
+        else:
+            problems.append(f"{name}:{number}: notes must be '- ' bullets")
+    if section != "notes":
+        problems.append(f"{name}: missing '## Notes'")
+
+    released = metadata.get("Released", "")
+    try:
+        released = datetime.date.fromisoformat(released).isoformat()
+    except ValueError:
+        problems.append(f"{name}: '- Released:' needs a YYYY-MM-DD date")
+        released = None
+    code = metadata.get("Version code", "")
+    if not code.isdigit() or int(code) < 1:
+        problems.append(f"{name}: '- Version code:' needs a positive integer")
+        code = None
+    else:
+        code = int(code)
+    features = [item.strip() for item in metadata.get("Features", "").split(",") if item.strip()]
+    for feature in features:
+        if not FEATURE.fullmatch(feature):
+            problems.append(f"{name}: '{feature}' is not a GT-<number> feature ID")
+    if not notes:
+        problems.append(f"{name}: add at least one note bullet")
+    return {"version": version, "path": path, "released": released, "code": code,
+            "features": features, "notes": notes}
+
+
+def load(problems):
+    if not ENTRIES.is_dir():
+        problems.append("changelog/ is missing")
+        return []
+    entries = []
+    for path in sorted(ENTRIES.glob("*.md")):
+        if not FILENAME.match(path.name):
+            problems.append(f"changelog/{path.name}: name must be <major>.<minor>.<patch>.md")
+            continue
+        entry = parse(path, problems)
+        if entry:
+            entries.append(entry)
+    if not entries:
+        problems.append("changelog/ has no version files")
+    return sorted(entries, key=lambda entry: sort_key(entry["version"]))
+
+
+def summary(entry):
+    if not entry["notes"]:
+        return ""
+    first = entry["notes"][0][2:].strip()
+    sentence = re.split(r"(?<=[.!?])\s", first)[0]
+    if len(sentence) > SUMMARY_LIMIT:
+        sentence = sentence[:SUMMARY_LIMIT - 1].rstrip() + "…"
+    return sentence.replace("|", "\\|")
+
+
+def table(entries):
+    rows = list(TABLE_HEAD)
+    for entry in reversed(entries):
+        rows.append(f"| [{entry['version']}](changelog/{entry['version']}.md) "
+                    f"| {entry['released'] or '~'} | {entry['code'] or '~'} | {summary(entry)} |")
+    return "\n".join(rows)
+
+
+def split_index(text):
+    if START not in text or END not in text:
+        return None
+    head, rest = text.split(START, 1)
+    if END not in rest:
+        return None
+    block, tail = rest.split(END, 1)
+    return head, block.strip(), tail
+
+
+def write_index(entries):
+    text = INDEX.read_text()
+    parts = split_index(text)
+    if not parts:
+        raise ValueError(f"CHANGELOG.md needs {START} and {END} around the version table.")
+    head, _, tail = parts
+    INDEX.write_text(f"{head}{START}\n{table(entries)}\n{END}{tail}")
+
+
+def check_index(entries, problems):
+    if not INDEX.is_file():
+        problems.append("CHANGELOG.md is missing")
+        return
+    parts = split_index(INDEX.read_text())
+    if not parts:
+        problems.append(f"CHANGELOG.md needs {START} and {END} around the version table")
+        return
+    _, block, _ = parts
+    if block != table(entries):
+        problems.append("CHANGELOG.md index is out of date. Run tools/check-release --write-index")
+
+
+def check_order(entries, problems):
+    codes = [entry["code"] for entry in entries if entry["code"]]
+    if len(codes) != len(set(codes)):
+        problems.append("Two versions share an Android version code")
+    for previous, entry in zip(entries, entries[1:]):
+        if entry["code"] and previous["code"] and entry["code"] <= previous["code"]:
+            problems.append(f"{entry['version']}: version code {entry['code']} must be greater "
+                            f"than {previous['version']} ({previous['code']})")
+        if entry["released"] and previous["released"] and entry["released"] < previous["released"]:
+            problems.append(f"{entry['version']}: released {entry['released']}, before "
+                            f"{previous['version']} on {previous['released']}")
+
+
+def check_features(entries, problems):
+    if not FEATURES.is_file():
+        return
+    known = set(FEATURE.findall(FEATURES.read_text()))
+    for entry in entries:
+        for feature in entry["features"]:
+            if feature not in known:
+                problems.append(f"changelog/{entry['version']}.md: {feature} is not in docs/features.md")
+
+
+def build_version(problems):
+    text = BUILD_FILE.read_text()
+    names, codes = VERSION.findall(text), VERSION_CODE.findall(text)
+    if len(names) != 1 or len(codes) != 1:
+        problems.append("app/build.gradle.kts needs one versionName and one versionCode")
+        return None
+    return names[0], int(codes[0])
+
+
+def check_build(entries, build, problems):
+    if not build or not entries:
+        return
+    newest = entries[-1]
+    if build[0] == newest["version"]:
+        if build[1] != newest["code"]:
+            problems.append(f"app/build.gradle.kts has version code {build[1]} for "
+                            f"{build[0]}, but changelog/{newest['version']}.md says {newest['code']}")
+        return
+    # An entry one patch ahead of the build describes the release about to be built.
+    if newest["version"] == next_patch(build[0]) and newest["code"] == build[1] + 1:
+        return
+    problems.append(f"app/build.gradle.kts has {build[0]} (code {build[1]}), but the newest "
+                    f"changelog entry is {newest['version']} (code {newest['code']})")
+
+
+def git_tags():
+    try:
+        listed = subprocess.check_output(["git", "tag", "--list"], cwd=ROOT,
+                                         text=True, stderr=subprocess.DEVNULL)
+    except (OSError, subprocess.CalledProcessError):
+        return None
+    return set(listed.split())
+
+
+def check_tags(entries, problems):
+    if len(entries) < 2:
+        return
+    tags = git_tags()
+    if tags is None:
+        return
+    tagged = [entry for entry in entries if f"v{entry['version']}" in tags]
+    # Entries older than the first tag predate this repository, so they cannot be tagged here.
+    baseline = sort_key(tagged[0]["version"]) if tagged else None
+    # The newest entry is the release in flight; everything older must be tagged.
+    missing = [entry["version"] for entry in entries[:-1]
+               if baseline and sort_key(entry["version"]) >= baseline
+               and f"v{entry['version']}" not in tags]
+    if not baseline:
+        print("warning: no v* tags found, so release tags were not checked", file=sys.stderr)
+    if missing:
+        problems.append("Shipped versions without a git tag: "
+                        + ", ".join(f"v{version}" for version in missing))
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--write-index", action="store_true",
+                        help="Rewrite the CHANGELOG.md table from the version files.")
+    parser.add_argument("--target", metavar="VERSION",
+                        help="Require an entry for the version about to be released.")
+    args = parser.parse_args()
+
+    problems = []
+    entries = load(problems)
+    if args.write_index:
+        try:
+            write_index(entries)
+        except (OSError, ValueError) as failure:
+            parser.exit(1, f"{failure}\n")
+    if args.target and not FILENAME.match(f"{args.target}.md"):
+        problems.append(f"--target must be a <major>.<minor>.<patch> version, not {args.target}")
+    elif args.target and not entry_at(args.target).is_file():
+        problems.append(f"Add changelog/{args.target}.md with its release notes before releasing "
+                        f"{args.target}")
+    check_order(entries, problems)
+    check_features(entries, problems)
+    check_index(entries, problems)
+    check_build(entries, build_version(problems), problems)
+    check_tags(entries, problems)
+
+    if problems:
+        for problem in problems:
+            print(f"error: {problem}", file=sys.stderr)
+        return 1
+    build = build_version([])
+    print(f"changelog OK: {len(entries)} versions, current {build[0]} (code {build[1]})")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -20,7 +20,7 @@ Use the `GT-` ID when referring to a feature in a plan, changelog entry, or comm
 | GT-14 | Saved remote hosts and persistent connections | Planned |
 | GT-15 | [First-run Alpine setup](#gt-15-first-run-alpine-setup) | Planned |
 
-The [product requirements](../PRD.md) describe the terminal features and roadmap. The [changelog](../CHANGELOG.md) records shipped versions.
+The [product requirements](../PRD.md) describe the terminal features and roadmap. The [changelog](../CHANGELOG.md) indexes shipped versions, with one entry per version in [`changelog/`](../changelog/).
 
 ## GT-15 First-run Alpine setup
 

@@ -1,86 +1,41 @@
 # Ghost Terminal changelog
 
-## 0.16.1
+Each release has one entry in [`changelog/`](changelog/) with its date, Android version code, feature
+IDs, and notes. This file is only the index; write the entry before you release that version.
 
-- Dictate into a terminal with Phonon 2.5. Tap the mic for the one-time 183 MB model download.
-- Review or edit the offline transcript, then tap **Insert**. Press Enter separately to run a command.
+<!-- changelog:index:start -->
+| Version | Released | Code | Notes |
+| --- | --- | --- | --- |
+| [0.16.1](changelog/0.16.1.md) | 2026-12-08 | 18 | Dictate into a terminal with Phonon 2.5. |
+| [0.16.0](changelog/0.16.0.md) | 2026-12-08 | 17 | Start an Amazon Shopping or Blinkit session from Control and use PiG's `search_… |
+| [0.1.15](changelog/0.1.15.md) | 2026-12-07 | 16 | Open the keyboard automatically when you start a new Alpine shell so you can ty… |
+| [0.1.14](changelog/0.1.14.md) | 2026-12-07 | 15 | Redesigned the terminal header with a graphite session picker, a live status in… |
+| [0.1.13](changelog/0.1.13.md) | 2026-12-05 | 14 | Tap web links to open them in the phone’s browser. |
+| [0.1.12](changelog/0.1.12.md) | 2026-12-05 | 13 | Set up Alpine in one tap. |
+| [0.1.11](changelog/0.1.11.md) | 2026-12-05 | 12 | Run `ghost-ssh` or `ghost-ssh --background` without an IP address. |
+| [0.1.10](changelog/0.1.10.md) | 2026-12-05 | 11 | Fullscreen extends the terminal to the screen edges and keeps the Esc, Ctrl, Ta… |
+| [0.1.9](changelog/0.1.9.md) | 2026-12-05 | 10 | Enable Oxmgr in Alpine with `oxmgr enable`. |
+| [0.1.8](changelog/0.1.8.md) | 2026-12-05 | 9 | Fullscreen keeps the terminal clear of the camera notch and fills the cutout ar… |
+| [0.1.7](changelog/0.1.7.md) | 2026-12-05 | 8 | Run `ghost-ssh PHONE_IP` from Alpine to accept public-key SSH logins on port 22… |
+| [0.1.6](changelog/0.1.6.md) | 2026-12-05 | 7 | Long-press a shell command to select it across wrapped rows and recognized cont… |
+| [0.1.5](changelog/0.1.5.md) | 2026-12-05 | 6 | Paste an image from the clipboard or keyboard as a file path in Android, Alpine… |
+| [0.1.4](changelog/0.1.4.md) | 2026-12-05 | 5 | Switch sessions from the Connections sheet, use terminal shortcuts with the key… |
+| [0.1.3](changelog/0.1.3.md) | 2026-12-05 | 4 | Mount shared phone storage at `/mnt/phone` in Alpine after granting file access. |
+| [0.1.2](changelog/0.1.2.md) | 2026-12-05 | 3 | Show a blinking vertical cursor by default and honor applications’ requests for… |
+| [0.1.1](changelog/0.1.1.md) | 2026-12-05 | 2 | Added the Chuchu-based terminal renderer, pinch-to-zoom, and text-size controls. |
+| [0.1.0](changelog/0.1.0.md) | 2026-12-05 | 1 | Open Android shells, install Alpine or Ubuntu, and control local Ghostty sessio… |
+<!-- changelog:index:end -->
 
-## 0.16.0
+## Release steps
 
-- Start an Amazon Shopping or Blinkit session from Control and use PiG's `search_products` tool to read product listings and displayed prices.
-- Stop the active store session from Control or the session notification.
+1. Describe the shipped change in `changelog/<version>.md`. The version is the current patch version
+   plus one, and the entry's version code is the current code plus one.
+2. Run `tools/check-release --write-index` to refresh the table above, then `tools/check-release` to
+   confirm the entries, version codes, index, and tags agree.
+3. Run `tools/release` for a full release, `--build-only` for a device test, or `--publish-current`
+   to retry a failed upload. The Slack post uses the entry's notes.
+4. Commit the release, then tag it with `git tag v<version>`.
 
-## 0.1.15
-
-- Open the keyboard automatically when you start a new Alpine shell so you can type as the prompt starts.
-
-## 0.1.14
-
-- Redesigned the terminal header with a graphite session picker, a live status indicator, and separate fullscreen and menu buttons.
-- Added a local Android bridge for PiG to search the built-in demo catalog. Start and stop it under Connections → Control → Android bridge.
-- Removed the Launch Codex shortcut.
-
-## 0.1.13
-
-- Tap web links to open them in the phone’s browser. Taps elsewhere reach terminal apps such as Herdr when mouse reporting is on.
-- Tap **Exit** in the shortcut row to leave fullscreen.
-- After Alpine setup succeeds, use **Open Alpine** for normal sessions. Setup reruns live under **Control**.
-
-## 0.1.12
-
-- Set up Alpine in one tap. The app installs Zsh, mise, Herdr, PiG, OpenSSH, and Codex and can retry setup in the existing Alpine environment.
-- Open Codex or pair an SSH key from Connections. SSH runs in the background through Oxmgr.
-
-## 0.1.11
-
-- Run `ghost-ssh` or `ghost-ssh --background` without an IP address. SSH listens for IPv4 and IPv6 connections as networks come and go. Existing background SSH jobs pick up this behavior on upgrade and keep their keys.
-
-## 0.1.10
-
-- Fullscreen extends the terminal to the screen edges and keeps the Esc, Ctrl, Tab, and arrow keys visible above the keyboard. Use Android Back to exit fullscreen.
-- Touch swipes follow standard terminal mouse and alternate-screen scroll modes. Shell sessions use local scrollback.
-
-## 0.1.9
-
-- Enable Oxmgr in Alpine with `oxmgr enable`. It keeps services running after you close the terminal and restores them when you reopen Ghost Terminal. Register SSH with `ghost-ssh --background PHONE_IP`.
-
-## 0.1.8
-
-- Fullscreen keeps the terminal clear of the camera notch and fills the cutout area with black in portrait and landscape.
-
-## 0.1.7
-
-- Run `ghost-ssh PHONE_IP` from Alpine to accept public-key SSH logins on port 2222, including interactive terminals, on unrooted Android.
-
-## 0.1.6
-
-- Long-press a shell command to select it across wrapped rows and recognized continuation prompts. Copy omits those prompts. On other output, long-press selects the line.
-- After lifting your finger, drag either handle to extend or shrink the selection. Hold at the edge to select through scrollback.
-- Tap Copy or Paste in the floating menu beside the selection.
-
-## 0.1.5
-
-- Paste an image from the clipboard or keyboard as a file path in Android, Alpine, or Ubuntu.
-- Long-press and drag to select text across scrollback.
-- Interrupt a foreground job with the new `^C` button, latched Ctrl, or a hardware keyboard.
-
-## 0.1.4
-
-- Switch sessions from the Connections sheet, use terminal shortcuts with the keyboard open, and enter fullscreen.
-- Read or copy a frozen snapshot in Reader while the live shell retains its grid.
-
-## 0.1.3
-
-- Mount shared phone storage at `/mnt/phone` in Alpine after granting file access. The mount can be disabled in the distro settings.
-
-## 0.1.2
-
-- Show a blinking vertical cursor by default and honor applications’ requests for a steady bar or a cursor reset.
-
-## 0.1.1
-
-- Added the Chuchu-based terminal renderer, pinch-to-zoom, and text-size controls.
-
-## 0.1.0
-
-- Open Android shells, install Alpine or Ubuntu, and control local Ghostty sessions through the device-local API.
+`tools/check-release` fails when a version file is malformed or out of order, when the index is
+stale, when `app/build.gradle.kts` disagrees with the newest entry, when the version being released
+has no entry, or when a shipped version has no `v*` tag.

@@ -63,12 +63,23 @@ def verify(apk, version, code, tools):
 
 
 def changelog_notes(version):
-    changelog = ROOT / "CHANGELOG.md"
-    if not changelog.is_file():
-        return ""
-    sections = re.split(r"^## (.+)$", changelog.read_text(), flags=re.MULTILINE)
-    return next((body.strip() for title, body in zip(sections[1::2], sections[2::2])
-                 if title.strip() == version), "")
+    entry = ROOT / "changelog" / f"{version}.md"
+    if not entry.is_file():
+        raise ValueError(f"Add changelog/{version}.md with its release notes before releasing it.")
+    sections = re.split(r"^## Notes$", entry.read_text(), flags=re.MULTILINE)
+    if len(sections) != 2:
+        raise ValueError(f"changelog/{version}.md needs one '## Notes' section.")
+    return "\n".join(line for line in sections[1].splitlines() if line.strip())
+
+
+def check_release(target=None):
+    command = [sys.executable, str(ROOT / "tools/check-release")]
+    if target:
+        command += ["--target", target]
+    try:
+        subprocess.run(command, cwd=ROOT, check=True)
+    except subprocess.CalledProcessError:
+        raise ValueError("Fix the changelog release checks above, then retry.")
 
 
 def publish(apk, version, notes):
@@ -118,14 +129,17 @@ def publish(apk, version, notes):
 
 
 def release(args):
-    tools = android_tools()
     original = BUILD_FILE.read_bytes()
     gradle = original.decode()
     version, code = version_of(gradle)
-    if not args.publish_current:
+    if args.publish_current:
+        check_release()
+    else:
         major, minor, patch = version.split(".")
         version, code = f"{major}.{minor}.{int(patch) + 1}", code + 1
+        check_release(version)
     apk = APK_DIR / f"Ghost-Terminal-{version}-arm64-debug.apk"
+    tools = android_tools()
 
     if args.publish_current:
         if not apk.is_file():
