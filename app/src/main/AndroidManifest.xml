@@ -8,6 +8,8 @@
     <uses-permission android:name="android.permission.READ_EXTERNAL_STORAGE" android:maxSdkVersion="29" />
     <uses-permission android:name="android.permission.WRITE_EXTERNAL_STORAGE" android:maxSdkVersion="29" />
     <queries>
+        <package android:name="com.example.removed" />
+        <package android:name="com.example.removed2" />
         <intent>
             <action android:name="android.intent.action.VIEW" />
             <category android:name="android.intent.category.BROWSABLE" />
@@ -30,6 +32,7 @@
         </activity>
         <activity android:name=".bridge.CatalogActivity" android:exported="false"
             android:windowSoftInputMode="adjustResize" />
+        <receiver android:name=".bridge.CatalogBridgeService$StopReceiver" android:exported="false" />
         <service android:name=".bridge.CatalogBridgeService" android:exported="true"
             android:label="Ghost Terminal catalog bridge"
             android:permission="android.permission.BIND_ACCESSIBILITY_SERVICE">

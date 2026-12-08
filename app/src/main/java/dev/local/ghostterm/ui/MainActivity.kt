@@ -293,6 +293,15 @@ class MainActivity : ComponentActivity() {
                     HorizontalDivider()
                     CatalogBridgeControls(
                         onSettings = { perform { startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)) } },
+                        onStartStore = { target ->
+                            if (Build.VERSION.SDK_INT >= 33 &&
+                                checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
+                            ) {
+                                notifications.launch(Manifest.permission.POST_NOTIFICATIONS)
+                            } else {
+                                perform { CatalogBridgeService.startSession(target) }
+                            }
+                        },
                         onCopy = { copy("PiG Android bridge setup", it) },
                     )
                     if (alpineReady) {

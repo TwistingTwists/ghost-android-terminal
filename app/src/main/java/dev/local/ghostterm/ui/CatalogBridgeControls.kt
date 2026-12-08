@@ -9,19 +9,27 @@ import androidx.compose.runtime.getValue
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import dev.local.ghostterm.bridge.CatalogBridgeService
 import dev.local.ghostterm.bridge.CatalogBridgeService.State
+import dev.local.ghostterm.bridge.CatalogBridgeService.Target
 
 private const val PIG_SETUP = "pig mcp add android --exposure direct -- /usr/local/bin/ghost-android-mcp"
 
 @Composable
-internal fun CatalogBridgeControls(onSettings: () -> Unit, onCopy: (String) -> Unit) {
+internal fun CatalogBridgeControls(onSettings: () -> Unit, onStartStore: (Target) -> Unit, onCopy: (String) -> Unit) {
     val status by CatalogBridgeService.status.collectAsStateWithLifecycle()
     Text("Android bridge", style = MaterialTheme.typography.headlineSmall)
-    Text("Let PiG search the built-in demo catalog during a session you start.")
     when (status) {
         State.Off -> Button(onClick = onSettings) { Text("Open Accessibility settings") }
-        State.Ready -> Button(onClick = CatalogBridgeService::startSession) { Text("Start demo catalog session") }
-        State.Active -> {
-            Text("Demo catalog session active", color = MaterialTheme.colorScheme.primary)
+        State.Ready -> {
+            Button(onClick = { CatalogBridgeService.startSession() }) { Text("Start demo catalog session") }
+            Target.entries.filter { it.strategy != null }.forEach { target ->
+                OutlinedButton(onClick = { onStartStore(target) }) { Text("Start ${target.label} search session") }
+            }
+        }
+        is State.Active -> {
+            val active = status as State.Active
+            val label = if (active.target.strategy == null) "Demo catalog session active" else
+                "${active.target.label} search session active. Open ${active.target.label}."
+            Text(label, color = MaterialTheme.colorScheme.primary)
             OutlinedButton(onClick = CatalogBridgeService::stopSession) { Text("Stop bridge") }
         }
     }
