@@ -12,7 +12,7 @@ Use the `GT-` ID when referring to a feature in a plan, changelog entry, or comm
 | GT-6 | Device-local control API and CLI | Available |
 | GT-7 | Phone storage mount in Alpine | Available |
 | GT-8 | [Incoming public-key SSH for Alpine](../README.md#ssh-into-alpine) | Available |
-| GT-9 | [Offline dictation into a session](offline-stt-plan.md) | Planned |
+| GT-9 | [Offline dictation into a session](offline-stt-plan.md) | Available |
 | GT-10 | [Offline read-aloud for terminal text](offline-tts-plan.md) | Planned |
 | GT-11 | Control API events and streaming output | Planned |
 | GT-12 | Scheduled jobs and cron | Planned |

@@ -18,6 +18,7 @@ android {
         ndk { abiFilters += "arm64-v8a" }
         externalNativeBuild.cmake {
             arguments += "-DGHOSTTY_HOME=${rootProject.file("native-deps/ghostty")}"
+            arguments += "-DPHONON25_HOME=${rootProject.file("native-deps/phonon25")}"
         }
     }
     compileOptions {

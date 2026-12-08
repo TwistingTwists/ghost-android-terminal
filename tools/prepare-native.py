@@ -12,6 +12,7 @@ ghostty = root / "ghostty"
 libraries = root / "jniLibs" / "arm64-v8a"
 notices = root / "notices"
 distro_assets = root / "distro-assets"
+phonon = root / "phonon25"
 for folder in (ghostty, libraries, notices, distro_assets):
     folder.mkdir(parents=True, exist_ok=True)
 
@@ -21,6 +22,27 @@ def download(url, digest):
     if sha256(data).hexdigest() != digest:
         raise ValueError(f"Checksum mismatch for {url}")
     return data
+
+def prepare_phonon():
+    revision = "510e1f77c7d596f36f70c0f4c793c66cc632c7fb"
+    archive = download(
+        f"https://codeload.github.com/eschmidbauer/phonon-2.5-c/tar.gz/{revision}",
+        "109e90d4dbc9d0e995082404ba24dd57ceaa430375760d5856b8a5dc8f21a3ba",
+    )
+    attribution = distro_assets / "licenses" / "phonon25"
+    attribution.mkdir(parents=True, exist_ok=True)
+    (phonon / "csrc").mkdir(parents=True, exist_ok=True)
+    with tarfile.open(fileobj=BytesIO(archive), mode="r:gz") as files:
+        for member in files:
+            path = Path(member.name)
+            if not member.isfile() or path.parts[0] != f"phonon-2.5-c-{revision}":
+                continue
+            if len(path.parts) == 3 and path.parts[1] == "csrc" and path.suffix in {".c", ".h"}:
+                (phonon / "csrc" / path.name).write_bytes(files.extractfile(member).read())
+            if len(path.parts) == 2 and path.name in {"LICENSE", "NOTICE"}:
+                (attribution / path.name).write_bytes(files.extractfile(member).read())
+
+prepare_phonon()
 
 def deb_payload(data):
     offset = 8

@@ -265,6 +265,7 @@ internal fun FocusTerminal(
                 ctrlLatched = ctrl,
                 keyboardVisible = keyboardVisible,
                 fullscreen = immersive,
+                dictation = { if (snapshot == null) DictationButton(session) },
                 modifier = railInsets,
                 onShortcut = { shortcut ->
                     when (shortcut) {

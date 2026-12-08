@@ -40,13 +40,14 @@ internal fun TerminalShortcutBar(
     ctrlLatched: Boolean,
     keyboardVisible: Boolean,
     fullscreen: Boolean,
+    dictation: @Composable () -> Unit,
     modifier: Modifier = Modifier,
     onShortcut: (TerminalShortcut) -> Unit,
 ) {
     val scroll = rememberScrollState()
     BoxWithConstraints(Modifier.fillMaxWidth().then(modifier).padding(horizontal = 4.dp)) {
         val keyWidth = maxOf(48.dp, 32.dp * LocalDensity.current.fontScale)
-        val pinPrimary = maxWidth >= keyWidth * (if (fullscreen) 6 else 5)
+        val pinPrimary = maxWidth >= keyWidth * (if (fullscreen) 7 else 6)
         val primaryKeys: @Composable () -> Unit = {
             ShortcutKey("Esc", "Escape", keyWidth) { onShortcut(TerminalShortcut.Key(TerminalKey.Escape)) }
             ShortcutKey("Ctrl", "Control", keyWidth, latched = ctrlLatched) { onShortcut(TerminalShortcut.ToggleCtrl) }
@@ -65,6 +66,7 @@ internal fun TerminalShortcutBar(
                     ShortcutKey("→", "Right arrow", keyWidth) { onShortcut(TerminalShortcut.Key(TerminalKey.Right)) }
                 }
             }
+            dictation()
             ShortcutKey(if (keyboardVisible) "⌄" else "⌨",
                 if (keyboardVisible) "Hide keyboard" else "Show keyboard", keyWidth) {
                 onShortcut(TerminalShortcut.ToggleKeyboard)

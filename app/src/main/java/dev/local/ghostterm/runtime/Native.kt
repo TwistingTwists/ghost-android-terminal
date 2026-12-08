@@ -20,4 +20,5 @@ internal object Native {
     external fun tapInput(handle: Long, x: Float, y: Float, shift: Boolean, ctrl: Boolean, alt: Boolean): Boolean
     external fun frame(handle: Long): ByteArray?
     external fun reap(fd: Int, pid: Int, stop: Boolean): Int
+    external fun transcribePcm(modelDirectory: String, pcm: ShortArray, sampleRate: Int): ByteArray?
 }

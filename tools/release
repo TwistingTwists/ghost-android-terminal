@@ -142,7 +142,8 @@ def release(args):
             ghostty = native / "ghostty/arm64-v8a/libghostty-vt.a"
             proot = native / "jniLibs/arm64-v8a"
             oxmgr = native / "distro-assets/oxmgr-bin"
-            if not ghostty.is_file() or not oxmgr.is_file() or any(
+            phonon = native / "phonon25/csrc/phonon25.h"
+            if not ghostty.is_file() or not oxmgr.is_file() or not phonon.is_file() or any(
                 not (proot / library).is_file() for library in PROOT_LIBRARIES
             ):
                 subprocess.run([sys.executable, "tools/prepare-native.py"], cwd=ROOT, check=True)

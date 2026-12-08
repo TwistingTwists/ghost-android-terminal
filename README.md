@@ -14,6 +14,12 @@ adb install -r app/build/outputs/apk/debug/app-debug.apk
 
 The debug APK targets ARM64. The preparation script checks the hashes of the Ghostty static library and Termux runtime packages. Runtime sources are [Ghostty at the packaged revision](https://github.com/ghostty-org/ghostty/tree/b0947378349eff70f7030dda0e6d022fae1e6fbd), [Termux PRoot](https://github.com/termux/proot/tree/v5.1.107.104), [Termux package recipes](https://github.com/termux/termux-packages/tree/master/packages), [talloc](https://talloc.samba.org/), and [libandroid-shmem](https://github.com/termux/libandroid-shmem). The distro importer uses pinned official ARM64 root filesystem archives and packages Termux's PRoot plus its loader. It implements the two-distro install workflow in Kotlin.
 
+## Dictate into a terminal
+
+Tap the microphone in the terminal shortcut bar. On first use, download Phonon 2.5 (183 MB), then tap the microphone again and grant microphone access. After setup, dictation runs offline in 25 languages.
+
+Speak and tap **Stop dictation**. Edit the transcript if needed, then tap **Insert** to paste it at the terminal cursor. Press Enter separately to submit a shell command. [Dictation details and attribution](docs/offline-stt-plan.md)
+
 ## Release to Slack
 
 Add a version heading and release notes to the [local changelog](CHANGELOG.md). Run `./tools/release` to bump the patch version and Android version code, build and verify the ARM64 APK, and upload it to `your-release-channel`. The Slack post uses that version’s changelog entry by default. Pass `--notes` to override the post text. The script uses the local Android SDK, JDK, and authenticated `slackcli`. The versioned APK and Slack receipt are under `app/build/outputs/apk/debug/`.
