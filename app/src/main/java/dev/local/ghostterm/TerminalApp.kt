@@ -21,6 +21,7 @@ import dev.local.ghostterm.runtime.BackgroundServices
 import dev.local.ghostterm.runtime.DistroStore
 import dev.local.ghostterm.runtime.LocalShells
 import dev.local.ghostterm.runtime.PhoneStorage
+import dev.local.ghostterm.runtime.PhononModel
 import dev.local.ghostterm.ui.MainActivity
 import java.io.File
 import java.net.Inet4Address
@@ -39,6 +40,7 @@ internal class TerminalApp : Application() {
     private val localDistros by lazy { DistroStore(File(filesDir, "distros"), scope) }
     val distros: Distros get() = localDistros
     val phoneStorage by lazy { PhoneStorage(this) }
+    val phononModel by lazy { PhononModel(this, scope) }
     private val localShells by lazy { LocalShells(this, localDistros, phoneStorage) }
     val sessions by lazy { SessionStore(localShells) }
     val alpineSetup by lazy { AlpineSetup(localDistros, localShells, scope) }

@@ -18,6 +18,8 @@ The debug APK targets ARM64. The preparation script checks the hashes of the Gho
 
 Tap the microphone in the terminal shortcut bar. On first use, download Phonon 2.5 (183 MB), then tap the microphone again and grant microphone access. After setup, dictation runs offline in 25 languages.
 
+For manual setup, save the model archive to your phone. Tap the microphone, choose **Install from file**, and select the archive. The app verifies the archive before installation. [Phonon 2.5 model archive](https://huggingface.co/eschmidbauer/phonon-2.5-c/resolve/d137463efa79e61f8eecd528fe3760f53af5a1f5/phonon-2.5-c-weights-v1.tar.gz)
+
 Speak and tap **Stop dictation**. Edit the transcript if needed, then tap **Insert** to paste it at the terminal cursor. Press Enter separately to submit a shell command. [Dictation details and attribution](docs/offline-stt-plan.md)
 
 ## Release to Slack

@@ -8,6 +8,7 @@ import android.net.Uri
 import android.provider.Settings
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.size
 import androidx.compose.material3.AlertDialog
@@ -31,7 +32,10 @@ import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LifecycleEventEffect
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import dev.local.ghostterm.R
+import dev.local.ghostterm.TerminalApp
+import dev.local.ghostterm.core.Installation
 import dev.local.ghostterm.core.TerminalSession
 import dev.local.ghostterm.runtime.DictationRecorder
 import dev.local.ghostterm.runtime.PhononModel
@@ -44,8 +48,6 @@ import kotlinx.coroutines.launch
 
 private sealed interface DictationState {
     data object Idle : DictationState
-    data object OfferDownload : DictationState
-    data class Downloading(val percent: Int) : DictationState
     data object Starting : DictationState
     data class Recording(val stop: CompletableDeferred<Unit>) : DictationState
     data object Transcribing : DictationState
@@ -54,16 +56,18 @@ private sealed interface DictationState {
     data class Failed(val message: String) : DictationState
 }
 
-private class TerminalDictation(private val context: Context, private val scope: CoroutineScope) {
+private class TerminalDictation(
+    private val context: Context,
+    private val scope: CoroutineScope,
+    private val model: PhononModel,
+) {
     var state by mutableStateOf<DictationState>(DictationState.Idle)
         private set
     private var work: Job? = null
 
     fun dictate(requestPermission: () -> Unit) {
         if (state != DictationState.Idle) return
-        if (!PhononModel.isInstalled(context)) {
-            state = DictationState.OfferDownload
-        } else if (context.checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) {
+        if (context.checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) {
             record()
         } else {
             requestPermission()
@@ -75,22 +79,6 @@ private class TerminalDictation(private val context: Context, private val scope:
         if (granted) record() else state = DictationState.PermissionDenied
     }
 
-    fun download() {
-        if (state != DictationState.OfferDownload) return
-        state = DictationState.Downloading(0)
-        work = scope.launch {
-            try {
-                PhononModel.install(context) { state = DictationState.Downloading(it) }
-                state = DictationState.Idle
-            } catch (cancelled: CancellationException) {
-                throw cancelled
-            } catch (error: Exception) {
-                ensureActive()
-                state = DictationState.Failed(error.message ?: "Could not download Phonon 2.5.")
-            }
-        }
-    }
-
     private fun record() {
         state = DictationState.Starting
         val stop = CompletableDeferred<Unit>()
@@ -99,7 +87,7 @@ private class TerminalDictation(private val context: Context, private val scope:
                 val recording = DictationRecorder.record({ stop.isCompleted }) { state = DictationState.Recording(stop) }
                 state = DictationState.Transcribing
                 val text = if (recording.pcm.any { it != 0.toShort() }) {
-                    PhononModel.transcribe(context, recording.pcm, recording.sampleRate).singleLine().trim()
+                    model.transcribe(recording.pcm, recording.sampleRate).singleLine().trim()
                 } else ""
                 state = if (text.isBlank()) DictationState.Failed("No speech detected.") else DictationState.Review(text)
             } catch (cancelled: CancellationException) {
@@ -146,9 +134,18 @@ private fun String.singleLine(): String = buildString(length) {
 @Composable
 internal fun DictationButton(session: TerminalSession) {
     val context = LocalContext.current.applicationContext
+    val model = (context as TerminalApp).phononModel
     val scope = rememberCoroutineScope()
-    val dictation = remember(session) { TerminalDictation(context, scope) }
+    val dictation = remember(session) { TerminalDictation(context, scope, model) }
     val permission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission(), dictation::permissionResult)
+    val installation by model.installation.collectAsStateWithLifecycle()
+    var offerSetup by remember { mutableStateOf(false) }
+    val pickArchive = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { archive ->
+        if (archive != null) {
+            offerSetup = false
+            model.install(archive)
+        }
+    }
     DisposableEffect(dictation) { onDispose { dictation.cancel() } }
     LifecycleEventEffect(Lifecycle.Event.ON_STOP) { dictation.cancel() }
 
@@ -157,7 +154,9 @@ internal fun DictationButton(session: TerminalSession) {
     IconButton(
         onClick = {
             if (state is DictationState.Recording) state.stop.complete(Unit)
-            else dictation.dictate { permission.launch(Manifest.permission.RECORD_AUDIO) }
+            else if (installation == Installation.Installed) {
+                dictation.dictate { permission.launch(Manifest.permission.RECORD_AUDIO) }
+            } else offerSetup = true
         },
         modifier = Modifier.size(48.dp),
         enabled = state == DictationState.Idle || recording,
@@ -170,20 +169,21 @@ internal fun DictationButton(session: TerminalSession) {
     }
 
     when (state) {
-        DictationState.Idle, is DictationState.Recording -> Unit
-        DictationState.OfferDownload -> AlertDialog(
-            onDismissRequest = dictation::cancel,
-            title = { Text("Set up offline dictation") },
-            text = { Text("Download Phonon 2.5 (183 MB) to transcribe speech on this device.") },
-            confirmButton = { TextButton(onClick = dictation::download) { Text("Download") } },
-            dismissButton = { TextButton(onClick = dictation::cancel) { Text("Cancel") } },
+        DictationState.Idle -> ModelSetupDialog(
+            installation = installation,
+            offerSetup = offerSetup,
+            onDownload = {
+                offerSetup = false
+                model.install()
+            },
+            onImport = { pickArchive.launch(arrayOf("*/*")) },
+            onDismiss = {
+                offerSetup = false
+                model.dismissFailure()
+            },
+            onCancel = model::cancelInstall,
         )
-        is DictationState.Downloading -> AlertDialog(
-            onDismissRequest = dictation::cancel,
-            title = { Text(if (state.percent == 100) "Installing Phonon 2.5" else "Downloading Phonon 2.5") },
-            text = { LinearProgressIndicator(progress = { state.percent / 100f }, modifier = Modifier.fillMaxWidth()) },
-            confirmButton = { TextButton(onClick = dictation::cancel) { Text("Cancel") } },
-        )
+        is DictationState.Recording -> Unit
         DictationState.Starting, DictationState.Transcribing -> AlertDialog(
             onDismissRequest = dictation::cancel,
             title = { Text(if (state == DictationState.Starting) "Opening microphone" else "Transcribing") },
@@ -230,5 +230,50 @@ internal fun DictationButton(session: TerminalSession) {
             text = { Text(state.message) },
             confirmButton = { TextButton(onClick = dictation::cancel) { Text("OK") } },
         )
+    }
+}
+
+@Composable
+private fun ModelSetupDialog(
+    installation: Installation,
+    offerSetup: Boolean,
+    onDownload: () -> Unit,
+    onImport: () -> Unit,
+    onDismiss: () -> Unit,
+    onCancel: () -> Unit,
+) {
+    when (installation) {
+        Installation.Installed -> Unit
+        is Installation.Installing -> AlertDialog(
+            onDismissRequest = onCancel,
+            title = { Text(installation.stage) },
+            text = {
+                val total = installation.total
+                if (total == null) LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+                else LinearProgressIndicator(
+                    progress = { installation.bytes.toFloat() / total },
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            },
+            confirmButton = { TextButton(onClick = onCancel) { Text("Cancel") } },
+        )
+        Installation.Absent, is Installation.Failed -> {
+            if (!offerSetup && installation == Installation.Absent) return
+            val failure = installation as? Installation.Failed
+            AlertDialog(
+                onDismissRequest = onDismiss,
+                title = { Text(if (failure == null) "Set up offline dictation" else "Could not install Phonon 2.5") },
+                text = {
+                    Column {
+                        Text(failure?.message ?: "Download Phonon 2.5 (183 MB) to transcribe speech on this device.")
+                        TextButton(onClick = onImport) { Text("Install from file") }
+                    }
+                },
+                confirmButton = {
+                    TextButton(onClick = onDownload) { Text(if (failure == null) "Download" else "Retry download") }
+                },
+                dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } },
+            )
+        }
     }
 }

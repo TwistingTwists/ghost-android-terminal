@@ -6,6 +6,7 @@ IDs, and notes. This file is only the index; write the entry before you release 
 <!-- changelog:index:start -->
 | Version | Released | Code | Notes |
 | --- | --- | --- | --- |
+| [0.16.2](changelog/0.16.2.md) | 2026-12-08 | 19 | Phonon 2.5 keeps downloading when Ghost Terminal goes to the background. |
 | [0.16.1](changelog/0.16.1.md) | 2026-12-08 | 18 | Dictate into a terminal with Phonon 2.5. |
 | [0.16.0](changelog/0.16.0.md) | 2026-12-08 | 17 | Start an Amazon Shopping or Blinkit session from Control and use PiG's `search_… |
 | [0.1.15](changelog/0.1.15.md) | 2026-12-07 | 16 | Open the keyboard automatically when you start a new Alpine shell so you can ty… |
