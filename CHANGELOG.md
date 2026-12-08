@@ -1,5 +1,10 @@
 # Ghost Terminal changelog
 
+## 0.16.0
+
+- Start an Amazon Shopping or Blinkit session from Control and use PiG's `search_products` tool to read product listings and displayed prices.
+- Stop the active store session from Control or the session notification.
+
 ## 0.1.15
 
 - Open the keyboard automatically when you start a new Alpine shell so you can type as the prompt starts.
