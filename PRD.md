@@ -30,6 +30,36 @@ Release checks include a fresh install of each distro on Android, running a newl
 | GT-13 | Inline graphics | Evaluate rendering images in the terminal. |
 | GT-14 | Persistent remote sessions | Save SSH hosts and reconnect through Mosh or autossh where supported. Use a remote multiplexer such as Herdr or tmux when a shell must survive the client being killed. Verify host identity, store credentials securely, and surface reconnect state in the session list. |
 | GT-15 | First-run Alpine setup | Set up Zsh, curl, Git, mise, optional runtimes and Codex CLI, and key-only SSH from the [bundled bootstrap flow](docs/features.md#gt-15-first-run-alpine-setup). |
+| GT-16 | Private device discovery and remote shells | Find other Ghost Terminal devices enrolled under your identity and open a shell by name. See the [device discovery requirements](#gt-16-private-device-discovery-and-remote-shells). |
+
+### GT-16 Private device discovery and remote shells
+
+**Status.** Deferred, with no target release.
+
+After I enroll two Android devices under the same identity, each appears in the other's **Connections** sheet. I can select either device by name and open a new shell in its Alpine environment without looking up an IP address or port. This works on the same Wi-Fi and when one device is on mobile data.
+
+Today, `ghost-ssh` accepts SSH connections to Alpine using an authorized key. The client still needs the phone's reachable address or Tailscale name. [Ghost Terminal SSH setup](README.md#ssh-into-alpine)
+
+#### Requirements
+
+- Enroll each device once under the user's identity. A sign-in or enrollment token can associate the device with the user's private device group. Each device keeps its entry and display name when its network address changes.
+- Populate **Connections** automatically with the other devices in the group. Keep unreachable devices visible and distinguish an unreachable device from one that has remote shell access turned off.
+- Let the owner opt in to incoming shell access on each device. After setup, **Connect** opens an authenticated SSH shell. Verify the host's identity before opening the shell.
+- Limit discovery and new shell connections through the feature to devices enrolled under the same identity. Let the owner remove one device and revoke its access independently.
+
+#### Acceptance checks
+
+- Enroll two physical Android phones under one identity. Confirm each appears by name in the other's **Connections** sheet. Enable incoming shell access and open an interactive Alpine shell in both directions.
+- Move one phone from Wi-Fi to mobile data. Open a new shell from the same device entry without editing connection settings.
+- Turn off incoming shell access on one phone. Confirm the other phone shows that access is off. Take the first phone offline and confirm the other phone shows that it is unreachable.
+- Confirm that a device under a different identity can neither discover the phones nor connect through this feature. Remove one of the original phones and confirm it loses discovery and new shell access to the group.
+
+#### Setup decision and references
+
+Decide whether users can join an existing tailnet through the Tailscale Android app or need to complete enrollment inside Ghost Terminal. In either case, Ghost Terminal presents the device list and opens the shell.
+
+- Tailscale provides a private network across the devices. Its Android client can also join a network coordinated by Headscale, a self-hosted Tailscale control server. [Tailscale Android setup](https://tailscale.com/docs/install/android), [Tailscale source](https://github.com/tailscale/tailscale), [Headscale overview](https://headscale.net/stable/), [Android with Headscale](https://headscale.net/stable/usage/connect/android/)
+- DERP can relay encrypted traffic when the devices cannot connect directly. [Tailscale DERP documentation](https://tailscale.com/docs/reference/derp-servers), [`cmd/derper` source](https://github.com/tailscale/tailscale/tree/main/cmd/derper)
 
 ## Code ownership
 
