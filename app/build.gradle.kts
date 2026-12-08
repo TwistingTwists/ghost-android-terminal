@@ -13,8 +13,8 @@ android {
         applicationId = "dev.local.ghostterm"
         minSdk = 26
         targetSdk = 36
-        versionCode = 19
-        versionName = "0.16.2"
+        versionCode = 20
+        versionName = "0.16.3"
         ndk { abiFilters += "arm64-v8a" }
         externalNativeBuild.cmake {
             arguments += "-DGHOSTTY_HOME=${rootProject.file("native-deps/ghostty")}"

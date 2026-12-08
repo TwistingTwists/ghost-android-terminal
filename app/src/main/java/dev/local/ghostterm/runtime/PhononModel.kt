@@ -39,6 +39,8 @@ internal class PhononModel(private val context: Context, private val scope: Coro
     private val state = MutableStateFlow<Installation>(if (isInstalled()) Installation.Installed else Installation.Absent)
     val installation = state.asStateFlow()
     private var installJob: Job? = null
+    @Volatile private var visible = false
+    private var engine = 0L
 
     private fun isInstalled(): Boolean = modelFiles.all { (name, size) ->
         val file = File(modelDirectory, name)
@@ -166,10 +168,38 @@ internal class PhononModel(private val context: Context, private val scope: Coro
         check(remaining.isEmpty()) { "The model archive is incomplete." }
     }
 
+    fun setVisible(visible: Boolean) {
+        this.visible = visible
+        if (visible) return
+        scope.launch {
+            inferenceLock.withLock {
+                if (!this@PhononModel.visible && engine != 0L) {
+                    Native.closePhonon(engine)
+                    engine = 0L
+                }
+            }
+        }
+    }
+
+    fun preload() {
+        scope.launch {
+            inferenceLock.withLock {
+                if (visible) openEngineIfNeeded()
+            }
+        }
+    }
+
+    private fun openEngineIfNeeded() {
+        if (engine == 0L && isInstalled()) engine = Native.openPhonon(modelDirectory.absolutePath)
+    }
+
     suspend fun transcribe(pcm: ShortArray, sampleRate: Int): String = withContext(Dispatchers.Default) {
         inferenceLock.withLock {
-            check(isInstalled()) { "Install Phonon 2.5 before dictating." }
-            val text = Native.transcribePcm(modelDirectory.absolutePath, pcm, sampleRate)
+            if (!visible) throw CancellationException("Dictation is no longer visible.")
+            openEngineIfNeeded()
+            currentCoroutineContext().ensureActive()
+            check(engine != 0L) { "Could not load Phonon 2.5." }
+            val text = Native.transcribePcm(engine, pcm, sampleRate)
             checkNotNull(text) { "Phonon 2.5 could not transcribe the recording." }.decodeToString()
         }
     }

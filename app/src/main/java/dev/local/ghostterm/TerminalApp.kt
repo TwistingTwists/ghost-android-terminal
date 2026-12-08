@@ -61,15 +61,21 @@ internal class TerminalApp : Application() {
     override fun onCreate() {
         super.onCreate()
         registerActivityLifecycleCallbacks(object : ActivityLifecycleCallbacks {
+            private var visibleActivities = 0
+
             override fun onActivityResumed(activity: Activity) {
                 if (backgroundServices.any { it.enabled }) {
                     startForegroundService(Intent(this@TerminalApp, TerminalService::class.java))
                 }
             }
             override fun onActivityCreated(activity: Activity, state: Bundle?) = Unit
-            override fun onActivityStarted(activity: Activity) = Unit
+            override fun onActivityStarted(activity: Activity) {
+                if (++visibleActivities == 1) phononModel.setVisible(true)
+            }
             override fun onActivityPaused(activity: Activity) = Unit
-            override fun onActivityStopped(activity: Activity) = Unit
+            override fun onActivityStopped(activity: Activity) {
+                if (--visibleActivities == 0) phononModel.setVisible(false)
+            }
             override fun onActivitySaveInstanceState(activity: Activity, state: Bundle) = Unit
             override fun onActivityDestroyed(activity: Activity) = Unit
         })

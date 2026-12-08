@@ -28,6 +28,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.keepScreenOn
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.unit.dp
@@ -85,7 +86,10 @@ private class TerminalDictation(
         val stop = CompletableDeferred<Unit>()
         work = scope.launch {
             try {
-                val recording = DictationRecorder.record({ stop.isCompleted }) { state = DictationState.Recording(stop) }
+                val recording = DictationRecorder.record({ stop.isCompleted }) {
+                    state = DictationState.Recording(stop)
+                    model.preload()
+                }
                 state = DictationState.Transcribing
                 val text = if (recording.pcm.any { it != 0.toShort() }) {
                     model.transcribe(recording.pcm, recording.sampleRate).singleLine().trim()
@@ -159,7 +163,7 @@ internal fun DictationButton(session: TerminalSession) {
                 dictation.dictate { permission.launch(Manifest.permission.RECORD_AUDIO) }
             } else offerSetup = true
         },
-        modifier = Modifier.size(48.dp),
+        modifier = Modifier.size(48.dp).then(if (recording) Modifier.keepScreenOn() else Modifier),
         enabled = state == DictationState.Idle || recording,
     ) {
         if (state == DictationState.Starting) {
