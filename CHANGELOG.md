@@ -1,5 +1,10 @@
 # Ghost Terminal changelog
 
+## 0.16.1
+
+- Dictate into a terminal with Phonon 2.5. Tap the mic for the one-time 183 MB model download.
+- Review or edit the offline transcript, then tap **Insert**. Press Enter separately to run a command.
+
 ## 0.16.0
 
 - Start an Amazon Shopping or Blinkit session from Control and use PiG's `search_products` tool to read product listings and displayed prices.
