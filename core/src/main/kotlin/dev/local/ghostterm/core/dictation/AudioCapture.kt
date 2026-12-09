@@ -7,7 +7,7 @@ data class AudioCapture(val file: String, val sampleRate: Int, val durationMilli
 interface AudioSink {
     fun write(pcm: ShortArray)
 
-    /** Stops keeping audio. Returns `null` when nothing was written. */
+    /** Closes the archive and returns its capture only if all samples were saved. */
     fun close(): AudioCapture?
 
     companion object {

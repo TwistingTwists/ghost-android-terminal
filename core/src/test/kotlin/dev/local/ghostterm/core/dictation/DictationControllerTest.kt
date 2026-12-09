@@ -6,7 +6,9 @@ import kotlinx.coroutines.flow.filterIsInstance
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
+import java.io.IOException
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -134,15 +136,98 @@ class DictationControllerTest {
         assertEquals(16_000, record.audio?.sampleRate)
     }
 
+    @Test(timeout = 5_000)
+    fun aFailedWriteDoesNotRestartTheArchiveMidTake() = runBlocking {
+        val corrections = TestCorrections()
+        val archive = FailingWriteArchive()
+        val inserted = mutableListOf<String>()
+        val dictation = DictationController(
+            Transcriber { _, _ -> "ls" },
+            TestRecorder(
+                archive,
+                PcmChunk(shortArrayOf(1), 16_000),
+                PcmChunk(shortArrayOf(2), 16_000),
+                PcmChunk(shortArrayOf(3), 16_000),
+            ),
+            corrections,
+            this,
+        ) { inserted += it }
+
+        dictation.start(granted = true)
+        dictation.state.filterIsInstance<DictationState.Review>().first()
+        dictation.confirm()
+
+        val record = corrections.next()
+        assertEquals("ls ls ls", record.draft.heard)
+        assertEquals(listOf("ls ls ls"), inserted)
+        assertEquals("ls ls ls", record.inserted)
+        assertEquals(1, archive.opens)
+        assertEquals(2, archive.writes)
+        assertNull(record.audio)
+    }
+
+    @Test(timeout = 5_000)
+    fun aFailedOpenDoesNotArchiveOnlyTheLaterChunks() = runBlocking {
+        val corrections = TestCorrections()
+        val archive = FailingOpenArchive()
+        val dictation = DictationController(
+            Transcriber { _, _ -> "ls" },
+            TestRecorder(archive, PcmChunk(shortArrayOf(1), 16_000), PcmChunk(shortArrayOf(2), 16_000)),
+            corrections,
+            this,
+        ) {}
+
+        dictation.start(granted = true)
+        dictation.state.filterIsInstance<DictationState.Review>().first()
+        dictation.cancel()
+
+        val record = corrections.next()
+        assertEquals("ls ls", record.draft.heard)
+        assertEquals(1, archive.opens)
+        assertNull(record.audio)
+    }
+
+    private class FailingWriteArchive : AudioArchive {
+        var opens = 0
+        var writes = 0
+
+        override fun open(recordingId: String, sampleRate: Int): AudioSink {
+            opens++
+            return object : AudioSink {
+                override fun write(pcm: ShortArray) {
+                    writes++
+                    if (writes == 2) throw IOException("The archive is full.")
+                }
+
+                override fun close(): AudioCapture =
+                    AudioCapture("$recordingId.pcm", sampleRate, writes * 1_000L / sampleRate)
+            }
+        }
+    }
+
+    private class FailingOpenArchive : AudioArchive {
+        var opens = 0
+
+        override fun open(recordingId: String, sampleRate: Int): AudioSink {
+            opens++
+            if (opens == 1) throw IOException("The archive could not be opened.")
+            return object : AudioSink {
+                override fun write(pcm: ShortArray) = Unit
+
+                override fun close(): AudioCapture = AudioCapture("$recordingId.pcm", sampleRate, 1)
+            }
+        }
+    }
+
     private val oneChunk = Recorder { _, emit, started ->
         started()
         emit(PcmChunk(shortArrayOf(1), 16_000))
     }
 
-    private class TestRecorder(private val archive: AudioArchive?, private val chunk: PcmChunk) : Recorder {
+    private class TestRecorder(private val archive: AudioArchive?, private vararg val chunks: PcmChunk) : Recorder {
         override suspend fun record(shouldStop: () -> Boolean, onChunk: (PcmChunk) -> Unit, onStarted: () -> Unit) {
             onStarted()
-            onChunk(chunk)
+            for (chunk in chunks) onChunk(chunk)
         }
 
         override fun audio(recordingId: String, sampleRate: Int): AudioSink =

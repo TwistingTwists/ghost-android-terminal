@@ -8,13 +8,18 @@ import java.io.File
 import java.io.FileOutputStream
 
 /**
- * Keeps every recording as raw mono PCM16 at the rate the microphone opened, which is the sample
- * Phonon 2.5 consumed: it resamples anything above 16 kHz itself and reads 16-bit mono in.
+ * Keeps emitted recording chunks as raw mono PCM16 at the microphone's sample rate.
  */
 internal class DictationAudio(private val directory: File) : AudioArchive {
     override fun open(recordingId: String, sampleRate: Int): AudioSink {
         directory.mkdirs()
-        return PcmSink(File(directory, "$recordingId.pcm"), sampleRate)
+        val file = File(directory, "$recordingId.pcm")
+        return try {
+            PcmSink(file, sampleRate)
+        } catch (error: Exception) {
+            file.delete()
+            throw error
+        }
     }
 }
 
@@ -22,6 +27,7 @@ private class PcmSink(private val file: File, private val sampleRate: Int) : Aud
     private val output = BufferedOutputStream(FileOutputStream(file), 64 * 1024)
     private var scratch = ByteArray(0)
     private var bytes = 0L
+    private var failed = false
 
     override fun write(pcm: ShortArray) {
         val needed = pcm.size * 2
@@ -31,13 +37,18 @@ private class PcmSink(private val file: File, private val sampleRate: Int) : Aud
             scratch[at++] = (sample.toInt() and 0xFF).toByte()
             scratch[at++] = (sample.toInt() shr 8).toByte()
         }
-        output.write(scratch, 0, needed)
-        bytes += needed
+        try {
+            output.write(scratch, 0, needed)
+            bytes += needed
+        } catch (error: Exception) {
+            failed = true
+            throw error
+        }
     }
 
     override fun close(): AudioCapture? {
-        runCatching { output.close() }
-        if (bytes == 0L) {
+        val closed = runCatching { output.close() }
+        if (failed || closed.isFailure || bytes == 0L || file.length() != bytes) {
             file.delete()
             return null
         }

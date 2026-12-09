@@ -225,19 +225,23 @@ class DictationController(
                 }
             }
         } finally {
-            active.sink?.let { audio -> active.audio = audio.close() }
+            active.sink?.let { audio -> active.audio = runCatching { audio.close() }.getOrNull() }
             active.sink = null
         }
         active.heard.toString()
     }
 
-    /** Keeps the samples the encoder saw. A failed archive must never break dictation. */
+    /** Archives each emitted chunk and discards the archive if any chunk fails to write. */
     private fun keepAudio(active: Take, chunk: PcmChunk) {
-        val audio = active.sink
-            ?: runCatching { recorder.audio(active.id, chunk.sampleRate) }.getOrNull()?.also { active.sink = it }
-            ?: return
-        runCatching { audio.write(chunk.pcm) }.onFailure {
-            active.sink = null
+        val audio = active.sink ?: run {
+            val opened = runCatching { recorder.audio(active.id, chunk.sampleRate) }.getOrDefault(AudioSink.Discard)
+            active.sink = opened
+            opened
+        }
+        try {
+            audio.write(chunk.pcm)
+        } catch (_: Exception) {
+            active.sink = AudioSink.Discard
             runCatching { audio.close() }
         }
     }

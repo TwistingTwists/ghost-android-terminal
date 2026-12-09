@@ -235,6 +235,8 @@ internal class DictationStore(
                             exported++
                         }
                     }
+                    // The writer stays open while the zip is finished, so flush before reading it back.
+                    writer.flush()
                     zip.putNextEntry(ZipEntry("manifest.jsonl"))
                     manifest.inputStream().use { it.copyTo(zip) }
                     zip.closeEntry()
