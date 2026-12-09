@@ -277,6 +277,7 @@ internal fun FocusTerminal(
             TerminalShortcutBar(
                 ctrlLatched = ctrl,
                 keyboardVisible = keyboardVisible,
+                expanded = !keyboardVisible && snapshot == null,
                 fullscreen = immersive,
                 dictation = { if (snapshot == null) DictationButton(session, dictation) },
                 modifier = railInsets,

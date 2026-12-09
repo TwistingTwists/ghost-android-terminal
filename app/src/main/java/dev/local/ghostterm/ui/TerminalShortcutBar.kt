@@ -1,5 +1,10 @@
 package dev.local.ghostterm.ui
 
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
@@ -24,7 +29,9 @@ import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import dev.local.ghostterm.core.TerminalKey
 
 internal sealed interface TerminalShortcut {
@@ -35,10 +42,26 @@ internal sealed interface TerminalShortcut {
     data object ExitFullscreen : TerminalShortcut
 }
 
+private class Shortcut(val label: String, val description: String, val shortcut: TerminalShortcut)
+
+private val arrows = listOf(
+    Shortcut("←", "Left arrow", TerminalShortcut.Key(TerminalKey.Left)),
+    Shortcut("↓", "Down arrow", TerminalShortcut.Key(TerminalKey.Down)),
+    Shortcut("↑", "Up arrow", TerminalShortcut.Key(TerminalKey.Up)),
+    Shortcut("→", "Right arrow", TerminalShortcut.Key(TerminalKey.Right)),
+    Shortcut("PgUp", "Page up", TerminalShortcut.Key(TerminalKey.PageUp)),
+    Shortcut("PgDn", "Page down", TerminalShortcut.Key(TerminalKey.PageDown)),
+)
+
+/**
+ * Keys above the terminal. The rail scrolls while the keyboard is up and opens a second row of
+ * arrows and page keys when the keyboard is down and there is height to spare.
+ */
 @Composable
 internal fun TerminalShortcutBar(
     ctrlLatched: Boolean,
     keyboardVisible: Boolean,
+    expanded: Boolean,
     fullscreen: Boolean,
     dictation: @Composable () -> Unit,
     modifier: Modifier = Modifier,
@@ -49,35 +72,64 @@ internal fun TerminalShortcutBar(
         val keyWidth = maxOf(48.dp, 32.dp * LocalDensity.current.fontScale)
         val pinPrimary = maxWidth >= keyWidth * (if (fullscreen) 7 else 6)
         val primaryKeys: @Composable () -> Unit = {
-            ShortcutKey("Esc", "Escape", keyWidth) { onShortcut(TerminalShortcut.Key(TerminalKey.Escape)) }
-            ShortcutKey("Ctrl", "Control", keyWidth, latched = ctrlLatched) { onShortcut(TerminalShortcut.ToggleCtrl) }
-            ShortcutKey("Tab", "Tab", keyWidth) { onShortcut(TerminalShortcut.Key(TerminalKey.Tab)) }
+            ShortcutKey("Esc", "Escape", Modifier.widthIn(min = keyWidth)) {
+                onShortcut(TerminalShortcut.Key(TerminalKey.Escape))
+            }
+            ShortcutKey("Ctrl", "Control", Modifier.widthIn(min = keyWidth), latched = ctrlLatched) {
+                onShortcut(TerminalShortcut.ToggleCtrl)
+            }
+            ShortcutKey("Tab", "Tab", Modifier.widthIn(min = keyWidth)) {
+                onShortcut(TerminalShortcut.Key(TerminalKey.Tab))
+            }
         }
-        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-            if (pinPrimary) primaryKeys()
-            Box(Modifier.weight(1f).clipToBounds().scrollEdgeFades(scroll)) {
-                Row(Modifier.horizontalScroll(scroll)
-                    .semantics { contentDescription = "Scrollable terminal keys" }) {
-                    if (!pinPrimary) primaryKeys()
-                    ShortcutKey("^C", "Interrupt foreground process", keyWidth) { onShortcut(TerminalShortcut.Interrupt) }
-                    ShortcutKey("←", "Left arrow", keyWidth) { onShortcut(TerminalShortcut.Key(TerminalKey.Left)) }
-                    ShortcutKey("↓", "Down arrow", keyWidth) { onShortcut(TerminalShortcut.Key(TerminalKey.Down)) }
-                    ShortcutKey("↑", "Up arrow", keyWidth) { onShortcut(TerminalShortcut.Key(TerminalKey.Up)) }
-                    ShortcutKey("→", "Right arrow", keyWidth) { onShortcut(TerminalShortcut.Key(TerminalKey.Right)) }
+        Column(Modifier.fillMaxWidth()) {
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                if (pinPrimary) primaryKeys()
+                Box(Modifier.weight(1f).clipToBounds().scrollEdgeFades(scroll)) {
+                    Row(Modifier.horizontalScroll(scroll)
+                        .semantics { contentDescription = "Scrollable terminal keys" }) {
+                        if (!pinPrimary) primaryKeys()
+                        ShortcutKey("^C", "Interrupt foreground process", Modifier.widthIn(min = keyWidth)) {
+                            onShortcut(TerminalShortcut.Interrupt)
+                        }
+                        if (!expanded) arrows.forEach { arrow -> arrowKey(arrow, keyWidth, onShortcut) }
+                    }
+                }
+                dictation()
+                ShortcutKey(if (keyboardVisible) "⌄" else "⌨",
+                    if (keyboardVisible) "Hide keyboard" else "Show keyboard",
+                    Modifier.widthIn(min = keyWidth), labelSize = 14.sp) {
+                    onShortcut(TerminalShortcut.ToggleKeyboard)
+                }
+                if (fullscreen) {
+                    ShortcutKey("Exit", "Exit fullscreen", Modifier.widthIn(min = keyWidth), emphasized = true) {
+                        onShortcut(TerminalShortcut.ExitFullscreen)
+                    }
                 }
             }
-            dictation()
-            ShortcutKey(if (keyboardVisible) "⌄" else "⌨",
-                if (keyboardVisible) "Hide keyboard" else "Show keyboard", keyWidth) {
-                onShortcut(TerminalShortcut.ToggleKeyboard)
-            }
-            if (fullscreen) {
-                ShortcutKey("Exit", "Exit fullscreen", keyWidth, emphasized = true) {
-                    onShortcut(TerminalShortcut.ExitFullscreen)
+            AnimatedVisibility(
+                visible = expanded,
+                enter = expandVertically() + fadeIn(),
+                exit = shrinkVertically() + fadeOut(),
+            ) {
+                Row(Modifier.fillMaxWidth().padding(top = 2.dp)) {
+                    arrows.forEach { arrow ->
+                        arrowKey(arrow, keyWidth, onShortcut, Modifier.weight(1f))
+                    }
                 }
             }
         }
     }
+}
+
+@Composable
+private fun arrowKey(
+    arrow: Shortcut,
+    keyWidth: Dp,
+    onShortcut: (TerminalShortcut) -> Unit,
+    modifier: Modifier = Modifier.widthIn(min = keyWidth),
+) {
+    ShortcutKey(arrow.label, arrow.description, modifier) { onShortcut(arrow.shortcut) }
 }
 
 private fun Modifier.scrollEdgeFades(scroll: ScrollState): Modifier = drawWithContent {
@@ -107,9 +159,10 @@ private fun Modifier.scrollEdgeFades(scroll: ScrollState): Modifier = drawWithCo
 private fun ShortcutKey(
     label: String,
     description: String,
-    width: Dp,
+    modifier: Modifier = Modifier,
     latched: Boolean? = null,
     emphasized: Boolean = false,
+    labelSize: TextUnit = 12.sp,
     onClick: () -> Unit,
 ) {
     val highlighted = emphasized || latched == true
@@ -119,14 +172,14 @@ private fun ShortcutKey(
     )
     TextButton(
         onClick = onClick,
-        modifier = Modifier.widthIn(min = width).heightIn(min = 48.dp).semantics {
+        modifier = modifier.heightIn(min = 48.dp).semantics {
             contentDescription = description
             if (latched != null) stateDescription = if (latched) "On" else "Off"
         },
         colors = colors,
-        contentPadding = PaddingValues(horizontal = 5.dp),
+        contentPadding = PaddingValues(horizontal = 4.dp),
     ) {
-        Text(label, fontFamily = FontFamily.Monospace, maxLines = 1,
+        Text(label, fontFamily = FontFamily.Monospace, maxLines = 1, fontSize = labelSize,
             fontWeight = if (highlighted) FontWeight.Bold else FontWeight.Medium)
     }
 }
