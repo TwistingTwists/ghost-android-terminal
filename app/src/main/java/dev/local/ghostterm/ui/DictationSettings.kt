@@ -62,10 +62,10 @@ internal fun DictationSettings(store: DictationStore, onDismiss: () -> Unit) {
         runAction { aliases = store.aliases() }
     }
 
-    val export = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/x-ndjson")) { uri ->
+    val export = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/zip")) { uri ->
         if (uri != null) runAction {
             val count = store.export(uri)
-            Toast.makeText(context, "Exported $count dictation records.", Toast.LENGTH_SHORT).show()
+            Toast.makeText(context, "Exported $count dictations with audio.", Toast.LENGTH_SHORT).show()
         }
     }
 
@@ -99,7 +99,7 @@ internal fun DictationSettings(store: DictationStore, onDismiss: () -> Unit) {
             title = { Text("Clear dictation history?") },
             text = {
                 Column {
-                    Text("Delete saved corrections from this device.")
+                    Text("Delete saved dictations and their audio from this device.")
                     error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
                 }
             },
@@ -133,8 +133,8 @@ internal fun DictationSettings(store: DictationStore, onDismiss: () -> Unit) {
                         error = null
                         editing = DictationAlias("", "")
                     }) { Text("Add alias") }
-                    TextButton(enabled = !busy, onClick = { export.launch("ghost-terminal-dictation.jsonl") }) {
-                        Text("Export JSONL")
+                    TextButton(enabled = !busy, onClick = { export.launch("ghost-terminal-dictation.zip") }) {
+                        Text("Export corpus")
                     }
                     TextButton(enabled = !busy, onClick = {
                         error = null

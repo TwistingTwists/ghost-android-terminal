@@ -8,9 +8,14 @@ data class DictationDraft(
     val id: String = UUID.randomUUID().toString(),
 )
 
+enum class DictationAction { Insert, Discard }
+
+/** One finished recording: what it heard, what it inserted, and where its audio is kept. */
 data class DictationCorrection(
     val draft: DictationDraft,
-    val inserted: String,
+    val inserted: String?,
+    val action: DictationAction = DictationAction.Insert,
+    val audio: AudioCapture? = null,
 )
 
 fun String.dictationSingleLine(): String = buildString(length) {

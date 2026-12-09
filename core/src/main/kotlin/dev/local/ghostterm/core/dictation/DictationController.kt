@@ -14,6 +14,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.util.UUID
 
 fun interface Transcriber {
     suspend fun transcribe(pcm: ShortArray, sampleRate: Int): String
@@ -24,6 +25,9 @@ data class PcmChunk(val pcm: ShortArray, val sampleRate: Int)
 
 fun interface Recorder {
     suspend fun record(shouldStop: () -> Boolean, onChunk: (PcmChunk) -> Unit, onStarted: () -> Unit)
+
+    /** Opens the archive for one recording. The default keeps no audio. */
+    fun audio(recordingId: String, sampleRate: Int): AudioSink = AudioSink.Discard
 }
 
 interface Corrections {
@@ -60,7 +64,11 @@ interface Dictation {
     fun cancel()
 }
 
-/** Call commands and report recording start on the dispatcher of the supplied scope. */
+/**
+ * Drives one recording at a time: capture, transcription, review, and the archive record that
+ * outlives it. Every take that captured audio is kept, whether it was inserted, edited, or thrown
+ * away, so the corpus also contains what the user rejected.
+ */
 class DictationController(
     private val transcriber: Transcriber,
     private val recorder: Recorder,
@@ -68,11 +76,21 @@ class DictationController(
     private val scope: CoroutineScope,
     private val paste: (String) -> Unit,
 ) : Dictation {
+    /** Everything one recording owns, held apart from the controller so a cancel cannot race a restart. */
+    private class Take(val id: String) {
+        val heard = StringBuilder()
+        var pasted: String? = null
+        var audio: AudioCapture? = null
+        var sink: AudioSink? = null
+        var saved = false
+    }
+
     private val current = MutableStateFlow<DictationState>(DictationState.Idle)
     override val state: StateFlow<DictationState> = current.asStateFlow()
 
     private var work: Job? = null
     private var stopRecording: CompletableDeferred<Unit>? = null
+    private var take: Take? = null
 
     override fun start(granted: Boolean) {
         if (current.value != DictationState.Idle) return
@@ -82,11 +100,13 @@ class DictationController(
         }
 
         val stop = CompletableDeferred<Unit>()
+        val active = Take(UUID.randomUUID().toString())
         stopRecording = stop
+        take = active
         current.value = DictationState.Starting
         work = scope.launch {
             try {
-                val heard = transcribeRecording(stop)
+                val heard = transcribeRecording(stop, active)
                 val text = heard.dictationSingleLine().trim()
                 val result = if (text.isBlank()) {
                     DictationState.Failure.NoSpeech
@@ -98,7 +118,7 @@ class DictationController(
                     } catch (_: Exception) {
                         text
                     }
-                    DictationState.Review(DictationDraft(heard, shown))
+                    DictationState.Review(DictationDraft(heard, shown, active.id))
                 }
                 ensureActive()
                 current.value = result
@@ -133,13 +153,48 @@ class DictationController(
     }
 
     override fun cancel() {
-        work?.cancel()
+        val active = take
+        val finished = work
+        val review = current.value
+        val draft = when (review) {
+            is DictationState.Review -> review.draft
+            is DictationState.Saving -> review.correction.draft
+            else -> null
+        }
+        take = null
         work = null
         stopRecording = null
         current.value = DictationState.Idle
+        finished?.cancel()
+        if (active == null) return
+        scope.launch(start = CoroutineStart.UNDISPATCHED) {
+            withContext(NonCancellable) {
+                finished?.join()
+                if (active.saved) return@withContext
+                val correction = when {
+                    draft != null -> DictationCorrection(
+                        draft,
+                        active.pasted,
+                        if (active.pasted == null) DictationAction.Discard else DictationAction.Insert,
+                        active.audio,
+                    )
+                    active.heard.isNotBlank() || active.audio != null -> {
+                        val heard = active.heard.toString()
+                        DictationCorrection(
+                            DictationDraft(heard, heard.dictationSingleLine().trim(), active.id),
+                            null,
+                            DictationAction.Discard,
+                            active.audio,
+                        )
+                    }
+                    else -> null
+                }
+                if (correction != null) runCatching { corrections.saveCorrection(correction) }
+            }
+        }
     }
 
-    private suspend fun transcribeRecording(stop: CompletableDeferred<Unit>): String = coroutineScope {
+    private suspend fun transcribeRecording(stop: CompletableDeferred<Unit>, active: Take): String = coroutineScope {
         val chunks = Channel<PcmChunk>(Channel.UNLIMITED)
         launch {
             try {
@@ -155,20 +210,36 @@ class DictationController(
                 chunks.close()
             }
         }
-        val transcript = StringBuilder()
-        for (chunk in chunks) {
-            if (chunk.pcm.all { it == 0.toShort() }) continue
-            val heard = transcriber.transcribe(chunk.pcm, chunk.sampleRate).trim()
-            if (heard.isBlank()) continue
-            if (transcript.isNotEmpty()) transcript.append(' ')
-            transcript.append(heard)
-            val recording = current.value as? DictationState.Recording
-            if (recording != null) {
-                ensureActive()
-                current.value = recording.copy(subtitle = heard.dictationSingleLine().trim())
+        try {
+            for (chunk in chunks) {
+                keepAudio(active, chunk)
+                if (chunk.pcm.all { it == 0.toShort() }) continue
+                val heard = transcriber.transcribe(chunk.pcm, chunk.sampleRate).trim()
+                if (heard.isBlank()) continue
+                if (active.heard.isNotEmpty()) active.heard.append(' ')
+                active.heard.append(heard)
+                val recording = current.value as? DictationState.Recording
+                if (recording != null) {
+                    ensureActive()
+                    current.value = recording.copy(subtitle = heard.dictationSingleLine().trim())
+                }
             }
+        } finally {
+            active.sink?.let { audio -> active.audio = audio.close() }
+            active.sink = null
         }
-        transcript.toString()
+        active.heard.toString()
+    }
+
+    /** Keeps the samples the encoder saw. A failed archive must never break dictation. */
+    private fun keepAudio(active: Take, chunk: PcmChunk) {
+        val audio = active.sink
+            ?: runCatching { recorder.audio(active.id, chunk.sampleRate) }.getOrNull()?.also { active.sink = it }
+            ?: return
+        runCatching { audio.write(chunk.pcm) }.onFailure {
+            active.sink = null
+            runCatching { audio.close() }
+        }
     }
 
     private fun insert(review: DictationState.Review) {
@@ -179,17 +250,19 @@ class DictationController(
             current.value = review.copy(error = InsertFailure(error.message))
             return
         }
-        if (review.text == review.draft.shown) current.value = DictationState.Idle
-        else save(DictationCorrection(review.draft, review.text))
+        take?.pasted = review.text
+        save(DictationCorrection(review.draft, review.text, DictationAction.Insert, take?.audio))
     }
 
     private fun save(correction: DictationCorrection) {
         val saving = DictationState.Saving(correction)
         current.value = saving
+        val active = take
         scope.launch(start = CoroutineStart.UNDISPATCHED) {
             val saved = withContext(NonCancellable) {
                 runCatching { corrections.saveCorrection(correction) }.isSuccess
             }
+            if (saved) active?.saved = true
             if (current.value === saving) {
                 current.value = if (saved) DictationState.Idle else saving.copy(failed = true)
             }

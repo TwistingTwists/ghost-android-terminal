@@ -5,6 +5,8 @@ import android.media.AudioFormat
 import android.media.AudioRecord
 import android.media.MediaRecorder
 import android.os.SystemClock
+import dev.local.ghostterm.core.dictation.AudioArchive
+import dev.local.ghostterm.core.dictation.AudioSink
 import dev.local.ghostterm.core.dictation.PcmChunk
 import dev.local.ghostterm.core.dictation.Recorder
 import kotlinx.coroutines.Dispatchers
@@ -15,9 +17,14 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 
-internal object DictationRecorder : Recorder {
-    private const val MAX_SECONDS = 120
+internal class DictationRecorder(private val archive: AudioArchive) : Recorder {
+    private companion object {
+        const val MAX_SECONDS = 120
+    }
+
     private val microphone = Mutex()
+
+    override fun audio(recordingId: String, sampleRate: Int): AudioSink = archive.open(recordingId, sampleRate)
 
     override suspend fun record(
         shouldStop: () -> Boolean,

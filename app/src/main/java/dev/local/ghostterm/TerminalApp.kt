@@ -16,6 +16,7 @@ import dev.local.ghostterm.core.PresenceSummary
 import dev.local.ghostterm.core.SessionStore
 import dev.local.ghostterm.core.Sessions
 import dev.local.ghostterm.runtime.BackgroundServices
+import dev.local.ghostterm.runtime.DictationAudio
 import dev.local.ghostterm.runtime.DictationRecorder
 import dev.local.ghostterm.runtime.DictationStore
 import dev.local.ghostterm.runtime.LocalShells
@@ -57,9 +58,10 @@ internal class TerminalGraph(context: Context) {
         start = { context.startForegroundService(Intent(context, TerminalService::class.java)) },
     )
     val feedback = Feedback()
-    val dictationStore by lazy { DictationStore(context) }
+    private val dictationAudio = File(context.noBackupFilesDir, "dictation-audio")
+    val dictationStore by lazy { DictationStore(context, dictationAudio) }
     val phononModel by lazy { PhononModel(context, scope) }
-    val recorder = DictationRecorder
+    val recorder = DictationRecorder(DictationAudio(dictationAudio))
 }
 
 internal class TerminalApp : Application(), TerminalGraphOwner {
