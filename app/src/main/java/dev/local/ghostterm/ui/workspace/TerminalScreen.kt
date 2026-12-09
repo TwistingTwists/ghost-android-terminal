@@ -32,6 +32,7 @@ internal fun TerminalScreen(
             fontSize = state.fontSize,
             onFontSizeChange = actions::resizeFont,
             fullscreen = state.fullscreen,
+            drawerOpen = state.drawerOpen,
             onFullscreen = actions::setFullscreen,
             onOpenDrawer = openDrawer,
             onRename = { actions.rename(current) },

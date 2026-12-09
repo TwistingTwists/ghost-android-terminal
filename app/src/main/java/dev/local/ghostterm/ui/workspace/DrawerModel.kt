@@ -21,7 +21,7 @@ internal fun SessionInfo.drawerRow(current: SessionId?): DrawerSession {
     return DrawerSession(
         id = id,
         name = title,
-        detail = "${environment.label} · This phone",
+        detail = listOfNotNull(environment.label.takeIf { it != title }, "This phone").joinToString(" · "),
         status = status,
         statusText = exitCode?.let { "Exited ($it)" },
     )

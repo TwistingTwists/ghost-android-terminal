@@ -36,6 +36,7 @@ internal data class WorkspaceState(
     val selected: SessionId?,
     val keyboardSession: SessionId?,
     val fullscreen: Boolean,
+    val drawerOpen: Boolean,
     val fontSize: Float,
     val mountPhone: Boolean,
     val phonePermission: Boolean,
@@ -83,6 +84,7 @@ internal class Workspace(
         selected = saved?.getString("session")?.let(::SessionId),
         keyboardSession = saved?.getString("keyboard")?.let(::SessionId),
         fullscreen = saved?.getBoolean("fullscreen") ?: false,
+        drawerOpen = false,
         fontSize = saved?.getFloat("fontSize", 13f) ?: 13f,
         mountPhone = phoneStorage.mountEnabled,
         phonePermission = phoneStorage.hasPermission(),
@@ -149,6 +151,11 @@ internal class Workspace(
     /** Selecting a session never leaves fullscreen: switching or exiting are separate gestures. */
     fun select(id: SessionId) {
         mutableState.update { it.copy(selected = id, keyboardSession = null) }
+    }
+
+    /** Transient: the sheet's own animation owns the value, and the terminal reacts to it. */
+    fun setDrawerOpen(open: Boolean) {
+        mutableState.update { it.copy(drawerOpen = open) }
     }
 
     fun setFullscreen(fullscreen: Boolean) {

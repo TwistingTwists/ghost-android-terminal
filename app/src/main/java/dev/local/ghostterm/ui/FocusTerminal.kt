@@ -45,6 +45,7 @@ internal fun FocusTerminal(
     fontSize: Float,
     onFontSizeChange: (Float) -> Unit,
     fullscreen: Boolean,
+    drawerOpen: Boolean,
     onFullscreen: (Boolean) -> Unit,
     onOpenDrawer: () -> Unit,
     onRename: () -> Unit,
@@ -86,6 +87,7 @@ internal fun FocusTerminal(
     var menuKeyboardHeight by remember { mutableIntStateOf(0) }
     var readerKeyboardHeight by rememberSaveable { mutableIntStateOf(0) }
     var restoringKeyboard by remember { mutableStateOf(false) }
+    var drawerKeyboardHeight by rememberSaveable { mutableIntStateOf(0) }
     val immersive = fullscreen && snapshot == null
     val terminalInsets = if (immersive) WindowInsets.ime.only(WindowInsetsSides.Bottom) else WindowInsets.safeDrawing
 
@@ -130,6 +132,20 @@ internal fun FocusTerminal(
             withTimeoutOrNull(900) { snapshotFlow { liveKeyboardHeight }.first { it >= readerKeyboardHeight } }
             restoringKeyboard = false
             view?.reportGrid()
+        }
+    }
+
+    // The drawer covers the lower half of a phone, so the keyboard goes while it is open and comes
+    // back at the same height afterwards — the same restore the reader uses, for the same reason.
+    LaunchedEffect(drawerOpen, view) {
+        if (drawerOpen) {
+            drawerKeyboardHeight = liveKeyboardHeight
+            view?.hideKeyboard()
+        } else if (drawerKeyboardHeight > 0) {
+            val height = drawerKeyboardHeight
+            drawerKeyboardHeight = 0
+            view?.performClick()
+            withTimeoutOrNull(900) { snapshotFlow { liveKeyboardHeight }.first { it >= height } }
         }
     }
 

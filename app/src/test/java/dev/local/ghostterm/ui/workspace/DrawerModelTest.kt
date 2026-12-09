@@ -51,6 +51,19 @@ class DrawerModelTest {
     }
 
     @Test
+    fun doesNotRepeatTheEnvironmentWhenTheSessionIsNamedAfterIt() {
+        // "Alpine" over "Alpine · This phone" says the same word twice and truncates the rest.
+        assertEquals("This phone", session("Alpine").drawerRow(null).detail)
+    }
+
+    @Test
+    fun keepsTheEnvironmentForARenamedSession() {
+        val renamed = SessionInfo(SessionId("x"), Environment.Alpine, "build")
+
+        assertEquals("Alpine · This phone", renamed.drawerRow(null).detail)
+    }
+
+    @Test
     fun leavesTheStatusWordToTheRowForALiveShell() {
         assertNull(session("live").drawerRow(null).statusText)
     }

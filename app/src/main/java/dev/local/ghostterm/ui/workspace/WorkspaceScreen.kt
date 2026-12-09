@@ -11,6 +11,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.input.pointer.pointerInput
@@ -104,6 +105,9 @@ internal fun WorkspaceScreen(
         val scope = rememberCoroutineScope()
         val close = { scope.launch { drawerState.close() }; Unit }
         BackHandler(enabled = drawerState.isOpen) { close() }
+        LaunchedEffect(drawerState) {
+            snapshotFlow { drawerState.currentValue }.collect { actions.setDrawerOpen(it == DrawerValue.Open) }
+        }
         ModalNavigationDrawer(
             drawerState = drawerState,
             // The native terminal view owns touch, so its own swipe range never sees an edge drag.
