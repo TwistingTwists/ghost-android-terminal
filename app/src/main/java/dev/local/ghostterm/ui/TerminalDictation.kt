@@ -1,7 +1,6 @@
 package dev.local.ghostterm.ui
 
 import android.Manifest
-import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.Uri
@@ -39,14 +38,20 @@ import dev.local.ghostterm.R
 import dev.local.ghostterm.TerminalApp
 import dev.local.ghostterm.core.Installation
 import dev.local.ghostterm.core.TerminalSession
+import dev.local.ghostterm.runtime.DictationCorrection
+import dev.local.ghostterm.runtime.DictationDraft
 import dev.local.ghostterm.runtime.DictationRecorder
-import dev.local.ghostterm.runtime.PhononModel
+import dev.local.ghostterm.runtime.applyDictationAliases
+import dev.local.ghostterm.runtime.dictationSingleLine
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 private sealed interface DictationState {
     data object Idle : DictationState
@@ -54,22 +59,23 @@ private sealed interface DictationState {
     data class Recording(val stop: CompletableDeferred<Unit>) : DictationState
     data object Transcribing : DictationState
     data object PermissionDenied : DictationState
-    data class Review(val text: String, val error: String? = null) : DictationState
+    data class Review(val draft: DictationDraft, val text: String = draft.shown, val error: String? = null) : DictationState
+    data class Saving(val correction: DictationCorrection, val failed: Boolean = false) : DictationState
     data class Failed(val message: String) : DictationState
 }
 
 private class TerminalDictation(
-    private val context: Context,
+    private val app: TerminalApp,
     private val scope: CoroutineScope,
-    private val model: PhononModel,
 ) {
+    private val model = app.phononModel
     var state by mutableStateOf<DictationState>(DictationState.Idle)
         private set
     private var work: Job? = null
 
     fun dictate(requestPermission: () -> Unit) {
         if (state != DictationState.Idle) return
-        if (context.checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) {
+        if (app.checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) {
             record()
         } else {
             requestPermission()
@@ -91,10 +97,21 @@ private class TerminalDictation(
                     model.preload()
                 }
                 state = DictationState.Transcribing
-                val text = if (recording.pcm.any { it != 0.toShort() }) {
-                    model.transcribe(recording.pcm, recording.sampleRate).singleLine().trim()
+                val heard = if (recording.pcm.any { it != 0.toShort() }) {
+                    model.transcribe(recording.pcm, recording.sampleRate)
                 } else ""
-                state = if (text.isBlank()) DictationState.Failed("No speech detected.") else DictationState.Review(text)
+                val text = heard.dictationSingleLine().trim()
+                state = if (text.isBlank()) DictationState.Failed("No speech detected.")
+                else {
+                    val shown = try {
+                        applyDictationAliases(text, app.dictationStore.aliases())
+                    } catch (cancelled: CancellationException) {
+                        throw cancelled
+                    } catch (_: Exception) {
+                        text
+                    }
+                    DictationState.Review(DictationDraft(heard, shown))
+                }
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (error: Exception) {
@@ -105,18 +122,39 @@ private class TerminalDictation(
     }
 
     fun edit(text: String) {
-        state = DictationState.Review(text.singleLine())
+        val review = state as? DictationState.Review ?: return
+        state = review.copy(text = text.dictationSingleLine(), error = null)
     }
 
     fun insert(session: TerminalSession) {
-        val draft = state as? DictationState.Review ?: return
-        val text = draft.text.singleLine()
+        val review = state as? DictationState.Review ?: return
+        val text = review.text
         if (text.isBlank()) return
         try {
             session.paste(text)
-            state = DictationState.Idle
         } catch (error: Exception) {
-            state = draft.copy(error = error.message ?: "Could not insert the transcript.")
+            state = review.copy(error = error.message ?: "Could not insert the transcript.")
+            return
+        }
+        if (text == review.draft.shown) state = DictationState.Idle
+        else save(DictationCorrection(review.draft, text))
+    }
+
+    fun retrySave() {
+        val saving = state as? DictationState.Saving ?: return
+        if (saving.failed) save(saving.correction)
+    }
+
+    private fun save(correction: DictationCorrection) {
+        val saving = DictationState.Saving(correction)
+        state = saving
+        scope.launch(start = CoroutineStart.UNDISPATCHED) {
+            val saved = withContext(NonCancellable) {
+                runCatching { app.dictationStore.saveCorrection(correction) }.isSuccess
+            }
+            if (state === saving) {
+                state = if (saved) DictationState.Idle else saving.copy(failed = true)
+            }
         }
     }
 
@@ -127,21 +165,12 @@ private class TerminalDictation(
     }
 }
 
-private fun String.singleLine(): String = buildString(length) {
-    for (character in this@singleLine.replace("\r\n", "\n")) {
-        when (character) {
-            '\r', '\n', '\t', '\u0085', '\u2028', '\u2029' -> append(' ')
-            else -> if (!character.isISOControl()) append(character)
-        }
-    }
-}
-
 @Composable
 internal fun DictationButton(session: TerminalSession) {
-    val context = LocalContext.current.applicationContext
-    val model = (context as TerminalApp).phononModel
+    val context = LocalContext.current.applicationContext as TerminalApp
+    val model = context.phononModel
     val scope = rememberCoroutineScope()
-    val dictation = remember(session) { TerminalDictation(context, scope, model) }
+    val dictation = remember(session) { TerminalDictation(context, scope) }
     val permission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission(), dictation::permissionResult)
     val installation by model.installation.collectAsStateWithLifecycle()
     var offerSetup by remember { mutableStateOf(false) }
@@ -233,6 +262,13 @@ internal fun DictationButton(session: TerminalSession) {
             },
             dismissButton = { TextButton(onClick = dictation::cancel) { Text("Discard") } },
         )
+        is DictationState.Saving -> if (state.failed) AlertDialog(
+            onDismissRequest = dictation::cancel,
+            title = { Text("Correction not saved") },
+            text = { Text("The transcript was inserted. Retry to save the correction.") },
+            confirmButton = { TextButton(onClick = dictation::retrySave) { Text("Retry") } },
+            dismissButton = { TextButton(onClick = dictation::cancel) { Text("Close") } },
+        ) else Unit
         is DictationState.Failed -> AlertDialog(
             onDismissRequest = dictation::cancel,
             title = { Text("Dictation") },

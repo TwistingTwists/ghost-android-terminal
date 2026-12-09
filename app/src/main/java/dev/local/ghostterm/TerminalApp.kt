@@ -18,6 +18,7 @@ import dev.local.ghostterm.core.Installation
 import dev.local.ghostterm.core.SessionStore
 import dev.local.ghostterm.runtime.AlpineSetup
 import dev.local.ghostterm.runtime.BackgroundServices
+import dev.local.ghostterm.runtime.DictationStore
 import dev.local.ghostterm.runtime.DistroStore
 import dev.local.ghostterm.runtime.LocalShells
 import dev.local.ghostterm.runtime.PhoneStorage
@@ -40,6 +41,7 @@ internal class TerminalApp : Application() {
     private val localDistros by lazy { DistroStore(File(filesDir, "distros"), scope) }
     val distros: Distros get() = localDistros
     val phoneStorage by lazy { PhoneStorage(this) }
+    val dictationStore by lazy { DictationStore(this) }
     val phononModel by lazy { PhononModel(this, scope) }
     private val localShells by lazy { LocalShells(this, localDistros, phoneStorage) }
     val sessions by lazy { SessionStore(localShells) }

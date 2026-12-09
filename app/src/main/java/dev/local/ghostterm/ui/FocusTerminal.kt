@@ -4,6 +4,7 @@ import android.content.ClipData
 import android.net.Uri
 import android.view.inputmethod.InputConnection
 import androidx.compose.ui.platform.LocalContext
+import dev.local.ghostterm.TerminalApp
 import dev.local.ghostterm.runtime.PastedImages
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineStart
@@ -70,6 +71,7 @@ internal fun FocusTerminal(
             onKeyboardRequested()
         }
     }
+    var dictationSettings by rememberSaveable { mutableStateOf(false) }
     var ctrl by remember { mutableStateOf(false) }
     var selecting by remember { mutableStateOf(false) }
     var fullscreen by rememberSaveable { mutableStateOf(false) }
@@ -162,6 +164,10 @@ internal fun FocusTerminal(
         }
     }
 
+    if (dictationSettings) {
+        DictationSettings((context as TerminalApp).dictationStore) { dictationSettings = false }
+    }
+
     BackHandler(enabled = snapshot != null || fullscreen || selecting) {
         if (snapshot != null) closeReader() else if (selecting) clearSelection() else fullscreen = false
     }
@@ -195,6 +201,7 @@ internal fun FocusTerminal(
                             TerminalMenuAction("Larger text") { onFontSizeChange((fontSize + 1).coerceAtMost(26f)) },
                             TerminalMenuAction("Copy screen") { onCopy(frame.text()) },
                             TerminalMenuAction("Paste", ::pasteClipboard),
+                            TerminalMenuAction("Dictation settings") { dictationSettings = true },
                             TerminalMenuAction("Rename session", onRename),
                             TerminalMenuAction("Close session", onClose),
                         ),

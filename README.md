@@ -22,6 +22,10 @@ For manual setup, save the model archive to your phone. Tap the microphone, choo
 
 Speak and tap **Stop dictation**. Edit the transcript if needed, then tap **Insert** to paste it at the terminal cursor. Press Enter separately to submit a shell command. [Dictation details and attribution](docs/offline-stt-plan.md)
 
+Open **Terminal options → Dictation settings** to add or edit personal aliases. A spoken phrase such as “cube control” appears as `kubectl` in the review draft.
+
+When you edit a draft and tap **Insert**, Ghost Terminal saves the latest 500 corrections in a local database. Use **Export JSONL** to save a copy through Android’s file picker or **Clear dictation history** to remove the saved corrections. Microphone recordings stay in memory for transcription.
+
 ## Release to Slack
 
 Add an entry to `changelog/<version>.md` with its release date, Android version code, feature IDs, and notes, then run `./tools/check-release --write-index` to refresh the [index](CHANGELOG.md). Run `./tools/release` to bump the patch version and Android version code, build and verify the ARM64 APK, and upload it to `your-release-channel`. The release runs `./tools/check-release` first and refuses to build a version that has no entry. The Slack post uses that entry’s notes by default. Pass `--notes` to override the post text. The script uses the local Android SDK, JDK, and authenticated `slackcli`. The versioned APK and Slack receipt are under `app/build/outputs/apk/debug/`.
