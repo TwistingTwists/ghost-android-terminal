@@ -36,11 +36,11 @@ Use `./tools/release --build-only` to build the bumped version for device testin
 
 Tap **Set up Alpine** to install Alpine and its shell tools, including Zsh, mise, Herdr, PiG, OpenSSH, and Codex. The first setup needs internet access. If interrupted, tap **Set up Alpine** or **Retry setup** to continue in the same distro. For an existing Alpine install, the setup adds tools in place and keeps your files and SSH keys.
 
-Open **Connections** and choose **Connect via SSH** to pair a public key or reuse the existing keys. Ghost Terminal runs the listener through Oxmgr and shows the connection command and host-key fingerprint.
+Open the sessions drawer (≡) and choose **SSH** to pair a public key or reuse the existing keys. Ghost Terminal runs the listener through Oxmgr and shows the connection command and host-key fingerprint.
 
 ## Search the demo catalog with PiG
 
-1. In Ghost Terminal, open **Connections → Control → Android bridge**.
+1. In Ghost Terminal, open the sessions drawer (≡) → **Control → Android bridge**.
 2. Tap **Open Accessibility settings**. Enable **Ghost Terminal catalog bridge**, then return to Ghost Terminal.
 3. Tap **Start demo catalog session**.
 4. Open a new Alpine shell and run these commands.
@@ -60,7 +60,7 @@ The five MCP tools connect over a Unix socket that checks the app's Android UID.
 
 ## Search a store with PiG
 
-After setting up the Android MCP server above, open **Connections → Control → Android bridge**. Start an Amazon Shopping or Blinkit session, then bring that app to the foreground. First-time setup may ask for notifications so the bridge can show its **Stop bridge** action.
+After setting up the Android MCP server above, open the sessions drawer (≡) → **Control → Android bridge**. Start an Amazon Shopping or Blinkit session, then bring that app to the foreground. First-time setup may ask for notifications so the bridge can show its **Stop bridge** action.
 
 Ask PiG in Ghost Terminal's Alpine environment to call `search_products` with a product name and an optional result limit from 1 to 8. It reports the visible listings, pack sizes, and displayed prices it finds. Tap **Stop bridge** from the notification or Control when you finish.
 
@@ -86,7 +86,7 @@ To move SSH into the background, stop any foreground SSH listener first. Run `gh
 
 ## Terminal workspace
 
-Tap the session name to switch between running shells or start a new one. The Connections sheet also opens distro management and programmatic control.
+Tap the session name, or swipe in from the left edge, to open the sessions drawer. It switches between running shells, starts a new one, opens SSH, and reaches distro management and programmatic control. Above 600 dp the drawer stays open beside the terminal instead of covering it. In fullscreen the same drawer is the way to switch sessions or exit fullscreen without leaving the terminal.
 
 Tap a web link to open it in your phone’s browser. Ctrl-click still works with a mouse. Other taps go to terminal apps such as Herdr when they enable mouse input. Long-press a printed URL to select it across wrapped rows and copy it as one string.
 

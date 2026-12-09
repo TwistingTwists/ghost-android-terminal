@@ -34,7 +34,7 @@ internal data class TerminalMenuAction(val label: String, val run: () -> Unit)
 @Composable
 internal fun TerminalSessionHeader(
     session: SessionInfo,
-    onSwitchSession: () -> Unit,
+    onOpenDrawer: () -> Unit,
     onFullscreen: () -> Unit,
     onOpenMenu: () -> Unit,
     actions: List<TerminalMenuAction>,
@@ -44,12 +44,12 @@ internal fun TerminalSessionHeader(
         val detail = session.exitCode?.let { "Exited ($it)" }
             ?: if (session.title == session.environment.label) "Running" else session.environment.label
         Surface(
-            onClick = onSwitchSession,
+            onClick = onOpenDrawer,
             color = Color(0xff222725),
             shape = SessionShape,
             modifier = Modifier.weight(1f).heightIn(min = 52.dp)
                 .border(1.dp, HeaderRim, SessionShape)
-                .semantics { contentDescription = "Switch session, ${session.title}" },
+                .semantics { contentDescription = "Sessions, ${session.title}" },
         ) {
             Row(
                 Modifier.padding(start = 8.dp, end = 10.dp, top = 7.dp, bottom = 7.dp),
@@ -88,7 +88,7 @@ internal fun TerminalSessionHeader(
                         )
                     }
                 }
-                HeaderGlyph(HeaderIcon.Chevron, MaterialTheme.colorScheme.onSurfaceVariant)
+                HeaderGlyph(HeaderIcon.Menu, MaterialTheme.colorScheme.onSurfaceVariant)
             }
         }
         HeaderButton("Fullscreen", HeaderIcon.Fullscreen, onFullscreen)
@@ -144,11 +144,11 @@ private fun HeaderButton(label: String, icon: HeaderIcon, onClick: () -> Unit) {
     }
 }
 
-private enum class HeaderIcon { Terminal, Chevron, Fullscreen, More }
+private enum class HeaderIcon { Terminal, Menu, Fullscreen, More }
 
 @Composable
 private fun HeaderGlyph(icon: HeaderIcon, tint: Color) {
-    Canvas(Modifier.size(if (icon == HeaderIcon.Chevron) 16.dp else 20.dp)) {
+    Canvas(Modifier.size(20.dp)) {
         val unit = size.width / 20f
         val stroke = Stroke(width = 1.6.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round)
         when (icon) {
@@ -159,11 +159,13 @@ private fun HeaderGlyph(icon: HeaderIcon, tint: Color) {
                 moveTo(unit * 10, unit * 14)
                 lineTo(unit * 16, unit * 14)
             }, tint, style = stroke)
-            HeaderIcon.Chevron -> drawPath(Path().apply {
-                moveTo(unit * 5, unit * 8)
-                lineTo(unit * 10, unit * 13)
-                lineTo(unit * 15, unit * 8)
-            }, tint, style = stroke)
+            // Three rules, the drawer's affordance everywhere else on the phone.
+            HeaderIcon.Menu -> for (y in 6..14 step 4) {
+                drawPath(Path().apply {
+                    moveTo(unit * 4, unit * y)
+                    lineTo(unit * 16, unit * y)
+                }, tint, style = stroke)
+            }
             HeaderIcon.Fullscreen -> drawPath(Path().apply {
                 moveTo(unit * 3, unit * 7)
                 lineTo(unit * 3, unit * 3)

@@ -44,7 +44,9 @@ internal fun FocusTerminal(
     onKeyboardRequested: () -> Unit,
     fontSize: Float,
     onFontSizeChange: (Float) -> Unit,
-    onSwitchSession: () -> Unit,
+    fullscreen: Boolean,
+    onFullscreen: (Boolean) -> Unit,
+    onOpenDrawer: () -> Unit,
     onRename: () -> Unit,
     onClose: () -> Unit,
     onCopy: (String) -> Unit,
@@ -79,7 +81,6 @@ internal fun FocusTerminal(
     }
     var dictationSettings by rememberSaveable { mutableStateOf(false) }
     var selecting by remember { mutableStateOf(false) }
-    var fullscreen by rememberSaveable { mutableStateOf(false) }
     var snapshot by rememberSaveable { mutableStateOf<String?>(null) }
     var takenAt by rememberSaveable { mutableStateOf("") }
     var menuKeyboardHeight by remember { mutableIntStateOf(0) }
@@ -137,7 +138,7 @@ internal fun FocusTerminal(
     }
 
     BackHandler(enabled = snapshot != null || fullscreen || selecting) {
-        if (snapshot != null) closeReader() else if (selecting) clearSelection() else fullscreen = false
+        if (snapshot != null) closeReader() else if (selecting) clearSelection() else onFullscreen(false)
     }
 
     Box(Modifier.fillMaxSize()) {
@@ -159,8 +160,8 @@ internal fun FocusTerminal(
                 } else {
                     TerminalSessionHeader(
                         session = info,
-                        onSwitchSession = onSwitchSession,
-                        onFullscreen = { fullscreen = true },
+                        onOpenDrawer = onOpenDrawer,
+                        onFullscreen = { onFullscreen(true) },
                         onOpenMenu = { menuKeyboardHeight = keyboardHeight },
                         actions = listOf(
                             TerminalMenuAction("Reader", ::openReader),
@@ -237,7 +238,7 @@ internal fun FocusTerminal(
                         TerminalShortcut.ToggleCtrl -> input.toggleCtrl()
                         TerminalShortcut.Interrupt -> enter("\u0003")
                         TerminalShortcut.ToggleKeyboard -> if (keyboardVisible) view?.hideKeyboard() else view?.performClick()
-                        TerminalShortcut.ExitFullscreen -> fullscreen = false
+                        TerminalShortcut.ExitFullscreen -> onFullscreen(false)
                     }
                 },
             )

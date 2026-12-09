@@ -35,7 +35,7 @@ internal data class WorkspaceState(
     val tab: WorkspaceTab,
     val selected: SessionId?,
     val keyboardSession: SessionId?,
-    val showConnections: Boolean,
+    val fullscreen: Boolean,
     val fontSize: Float,
     val mountPhone: Boolean,
     val phonePermission: Boolean,
@@ -82,7 +82,7 @@ internal class Workspace(
         tab = WorkspaceTab.entries.firstOrNull { it.name == saved?.getString("tab") } ?: WorkspaceTab.Sessions,
         selected = saved?.getString("session")?.let(::SessionId),
         keyboardSession = saved?.getString("keyboard")?.let(::SessionId),
-        showConnections = saved?.getBoolean("connections") ?: false,
+        fullscreen = saved?.getBoolean("fullscreen") ?: false,
         fontSize = saved?.getFloat("fontSize", 13f) ?: 13f,
         mountPhone = phoneStorage.mountEnabled,
         phonePermission = phoneStorage.hasPermission(),
@@ -114,7 +114,7 @@ internal class Workspace(
             putString("tab", tab.name)
             putString("session", selected?.value)
             putString("keyboard", keyboardSession?.value)
-            putBoolean("connections", showConnections)
+            putBoolean("fullscreen", fullscreen)
             putFloat("fontSize", fontSize)
             putBoolean("storagePrompt", askForPhoneStorage)
             putBoolean("storageResult", openAfterStorageRequest)
@@ -143,19 +143,19 @@ internal class Workspace(
     }
 
     fun show(tab: WorkspaceTab) {
-        mutableState.update { it.copy(tab = tab, showConnections = false) }
+        mutableState.update { it.copy(tab = tab, fullscreen = false) }
     }
 
-    fun showConnections(show: Boolean) {
-        mutableState.update { it.copy(showConnections = show) }
-    }
-
+    /** Selecting a session never leaves fullscreen: switching or exiting are separate gestures. */
     fun select(id: SessionId) {
-        mutableState.update { it.copy(selected = id, keyboardSession = null, showConnections = false) }
+        mutableState.update { it.copy(selected = id, keyboardSession = null) }
+    }
+
+    fun setFullscreen(fullscreen: Boolean) {
+        mutableState.update { it.copy(fullscreen = fullscreen) }
     }
 
     fun open(environment: Environment) {
-        showConnections(false)
         if (environment == Environment.Alpine && phoneStorage.needsFirstPrompt) {
             mutableState.update { it.copy(askForPhoneStorage = true) }
         } else {
@@ -177,7 +177,6 @@ internal class Workspace(
                 tab = WorkspaceTab.Sessions,
                 selected = id,
                 keyboardSession = id.takeIf { showKeyboard },
-                showConnections = false,
             )
         }
     }
@@ -231,7 +230,12 @@ internal class Workspace(
         null
     }
 
-    fun close(id: SessionId) = sessions.close(id)
+    fun close(id: SessionId) {
+        sessions.close(id)
+        if (state.value.selected == id || state.value.current?.id == id) {
+            mutableState.update { it.copy(fullscreen = false) }
+        }
+    }
 
     fun keyboardRequested() {
         mutableState.update { it.copy(keyboardSession = null) }

@@ -80,10 +80,10 @@ class MainActivity : ComponentActivity() {
                 onBackground = Color(0xffeaf0ee), onSurface = Color(0xffeaf0ee),
             )) {
                 Surface(Modifier.fillMaxSize()) {
-                    WorkspaceScreen(workspace, platform, graph.feedback) { state, session ->
+                    WorkspaceScreen(workspace, platform, graph.feedback) { state, session, openDrawer ->
                         TerminalScreen(
                             state, session, workspace, platform, graph.feedback,
-                            graph.phononModel, graph.dictationStore, graph.recorder,
+                            graph.phononModel, graph.dictationStore, graph.recorder, openDrawer,
                         )
                     }
                 }

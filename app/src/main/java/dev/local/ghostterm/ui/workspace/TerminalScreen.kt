@@ -20,6 +20,7 @@ internal fun TerminalScreen(
     dictationModel: DictationModel,
     dictationStore: DictationStore,
     recorder: Recorder,
+    openDrawer: () -> Unit,
 ) = key(current.id) {
     val session = remember(current.id) { actions.attach(current.id) }
     if (session != null) {
@@ -30,7 +31,9 @@ internal fun TerminalScreen(
             onKeyboardRequested = actions::keyboardRequested,
             fontSize = state.fontSize,
             onFontSizeChange = actions::resizeFont,
-            onSwitchSession = { actions.showConnections(true) },
+            fullscreen = state.fullscreen,
+            onFullscreen = actions::setFullscreen,
+            onOpenDrawer = openDrawer,
             onRename = { actions.rename(current) },
             onClose = { actions.close(current.id) },
             onCopy = { window.copy("Terminal", it, false) },

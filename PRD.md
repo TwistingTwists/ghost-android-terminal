@@ -8,8 +8,8 @@ See the [feature index](docs/features.md) for stable IDs and status.
 
 ## First release
 
-- **GT-1.** The terminal opens directly to an active session. Switch or start local sessions from the Connections sheet, and rename or close the current shell from terminal options. A session stays with the app while its service is alive. Show the exit status if the shell stops.
-- **GT-2.** Fullscreen hides Android's system bars and keeps one way back. Reader opens a selectable snapshot of the visible terminal text while preserving the live shell's grid and scroll position.
+- **GT-1.** The terminal opens directly to an active session. Switch or start local sessions from the sessions drawer, and rename or close the current shell from terminal options. A session stays with the app while its service is alive. Show the exit status if the shell stops.
+- **GT-2.** Fullscreen hides Android's system bars and keeps one way back. The sessions drawer stays reachable from the left edge there, carrying the session list and `Exit fullscreen`, so switching sessions never needs an exit first. Reader opens a selectable snapshot of the visible terminal text while preserving the live shell's grid and scroll position.
 - **GT-3.** Install Alpine or Ubuntu LTS with one action. Display install progress, support cancellation and retries, then open a shell. Opening a second shell uses the same files and installed packages. Distro files survive an app or phone restart.
 - **GT-4, GT-5.** Use Ghostty VT for normal and alternate screens, terminal colors, keyboard encoding, and scrollback. Support hardware and touch Ctrl-C, character-range selection across scrollback, and clipboard paste for text and image file paths.
 - **GT-6.** Provide an opt-in device-local API for listing, opening, inspecting, resizing, typing into, and closing sessions, as well as managing distro installs. Supply a small CLI that uses that API. Turning control off closes the listener and revokes its token.
@@ -36,20 +36,20 @@ Release checks include a fresh install of each distro on Android, running a newl
 
 **Status.** Deferred, with no target release.
 
-After I enroll two Android devices under the same identity, each appears in the other's **Connections** sheet. I can select either device by name and open a new shell in its Alpine environment without looking up an IP address or port. This works on the same Wi-Fi and when one device is on mobile data.
+After I enroll two Android devices under the same identity, each appears in the other's sessions drawer. I can select either device by name and open a new shell in its Alpine environment without looking up an IP address or port. This works on the same Wi-Fi and when one device is on mobile data.
 
 Today, `ghost-ssh` accepts SSH connections to Alpine using an authorized key. The client still needs the phone's reachable address or Tailscale name. [Ghost Terminal SSH setup](README.md#ssh-into-alpine)
 
 #### Requirements
 
 - Enroll each device once under the user's identity. A sign-in or enrollment token can associate the device with the user's private device group. Each device keeps its entry and display name when its network address changes.
-- Populate **Connections** automatically with the other devices in the group. Keep unreachable devices visible and distinguish an unreachable device from one that has remote shell access turned off.
+- Populate the sessions drawer automatically with the other devices in the group. Keep unreachable devices visible and distinguish an unreachable device from one that has remote shell access turned off.
 - Let the owner opt in to incoming shell access on each device. After setup, **Connect** opens an authenticated SSH shell. Verify the host's identity before opening the shell.
 - Limit discovery and new shell connections through the feature to devices enrolled under the same identity. Let the owner remove one device and revoke its access independently.
 
 #### Acceptance checks
 
-- Enroll two physical Android phones under one identity. Confirm each appears by name in the other's **Connections** sheet. Enable incoming shell access and open an interactive Alpine shell in both directions.
+- Enroll two physical Android phones under one identity. Confirm each appears by name in the other's sessions drawer. Enable incoming shell access and open an interactive Alpine shell in both directions.
 - Move one phone from Wi-Fi to mobile data. Open a new shell from the same device entry without editing connection settings.
 - Turn off incoming shell access on one phone. Confirm the other phone shows that access is off. Take the first phone offline and confirm the other phone shows that it is unreachable.
 - Confirm that a device under a different identity can neither discover the phones nor connect through this feature. Remove one of the original phones and confirm it loses discovery and new shell access to the group.
