@@ -6,6 +6,7 @@ IDs, and notes. This file is only the index; write the entry before you release 
 <!-- changelog:index:start -->
 | Version | Released | Code | Notes |
 | --- | --- | --- | --- |
+| [0.18.1](changelog/0.18.1.md) | 2026-12-09 | 24 | Open a second row of arrows, PgUp and PgDn when the keyboard is down. |
 | [0.18.0](changelog/0.18.0.md) | 2026-12-09 | 23 | Show live subtitles above the terminal shortcuts as you dictate. |
 | [0.17.1](changelog/0.17.1.md) | 2026-12-09 | 22 | Show live subtitles above the terminal shortcuts as you dictate. |
 | [0.17.0](changelog/0.17.0.md) | 2026-12-09 | 21 | Save edited dictation locally with what Phonon heard, what the review showed, a… |
