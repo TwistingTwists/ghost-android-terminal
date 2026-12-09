@@ -6,6 +6,7 @@ IDs, and notes. This file is only the index; write the entry before you release 
 <!-- changelog:index:start -->
 | Version | Released | Code | Notes |
 | --- | --- | --- | --- |
+| [0.18.4](changelog/0.18.4.md) | 2026-12-09 | 27 | Device test build of 0.18.3, so the phone receives the deep-module refactor as… |
 | [0.18.3](changelog/0.18.3.md) | 2026-12-09 | 26 | Keep the same shells, dictation flow and Alpine setup, with session, distro, no… |
 | [0.18.2](changelog/0.18.2.md) | 2026-12-09 | 25 | Keep Esc, Ctrl and Tab pinned only when the rail keeps 88 dp. |
 | [0.18.1](changelog/0.18.1.md) | 2026-12-09 | 24 | Open a second row of arrows, PgUp and PgDn when the keyboard is down. |
