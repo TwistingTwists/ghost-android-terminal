@@ -44,6 +44,31 @@ internal sealed interface TerminalShortcut {
 
 private class Shortcut(val label: String, val description: String, val shortcut: TerminalShortcut)
 
+/** One 48 dp key and the peek of the next one, so the rail is worth scrolling. */
+internal const val MIN_RAIL_DP = 88f
+
+/** Where the Esc/Ctrl/Tab modifiers render: outside the scrolling rail or inside it. */
+internal enum class RailLayout { Pinned, Scrolling }
+
+/**
+ * Decides whether Esc, Ctrl and Tab stay pinned left of the scrolling rail.
+ *
+ * The row is [contentWidthDp] wide, already net of the bar's 4 dp horizontal padding, so do not
+ * subtract that padding again here. Pinned modifiers take `3 * [keyWidthDp]`; the actions on the
+ * right take two more keys for dictation and the keyboard, plus Exit's key in fullscreen. What is
+ * left is the scrolling rail that holds `^C` and the arrows, and the modifiers stay pinned only
+ * while that rail keeps at least [MIN_RAIL_DP]. Below that they scroll with it instead of
+ * squeezing the rail into a sliver.
+ *
+ * Pure: no density or layout reads, so callers pass the width and key size as plain dp values.
+ */
+internal fun railLayout(contentWidthDp: Float, keyWidthDp: Float, fullscreen: Boolean): RailLayout {
+    val modifierKeys = 3f * keyWidthDp
+    val actionKeys = (if (fullscreen) 3f else 2f) * keyWidthDp
+    val railWidthDp = contentWidthDp - modifierKeys - actionKeys
+    return if (railWidthDp >= MIN_RAIL_DP) RailLayout.Pinned else RailLayout.Scrolling
+}
+
 private val arrows = listOf(
     Shortcut("←", "Left arrow", TerminalShortcut.Key(TerminalKey.Left)),
     Shortcut("↓", "Down arrow", TerminalShortcut.Key(TerminalKey.Down)),
@@ -70,7 +95,11 @@ internal fun TerminalShortcutBar(
     val scroll = rememberScrollState()
     BoxWithConstraints(Modifier.fillMaxWidth().then(modifier).padding(horizontal = 4.dp)) {
         val keyWidth = maxOf(48.dp, 32.dp * LocalDensity.current.fontScale)
-        val pinPrimary = maxWidth >= keyWidth * (if (fullscreen) 7 else 6)
+        val pinPrimary = railLayout(
+            contentWidthDp = maxWidth.value,
+            keyWidthDp = keyWidth.value,
+            fullscreen = fullscreen,
+        ) == RailLayout.Pinned
         val primaryKeys: @Composable () -> Unit = {
             ShortcutKey("Esc", "Escape", Modifier.widthIn(min = keyWidth)) {
                 onShortcut(TerminalShortcut.Key(TerminalKey.Escape))

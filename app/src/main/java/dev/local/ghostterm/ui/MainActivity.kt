@@ -17,6 +17,7 @@ import androidx.activity.compose.setContent
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
@@ -28,9 +29,20 @@ import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.StrokeJoin
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
@@ -248,19 +260,61 @@ class MainActivity : ComponentActivity() {
             when (tab) {
                 "Distros" -> Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp),
                     verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                    Card {
-                        Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                            Text(Environment.Alpine.label, style = MaterialTheme.typography.titleLarge)
-                            alpineControls()
-                            PhoneStorageControls(
-                                enabled = mountPhone,
-                                hasPermission = phonePermission,
-                                onToggle = {
-                                    phoneStorage.mountEnabled = it
-                                    mountPhone = it
-                                },
-                                onGrant = { requestPhoneStorage(openAlpineAfter = false) },
+                    SectionLabel("Installed")
+                    // Alpine is one row too. Its state comes from the same place the Alpine setup
+                    // controls read, and the two shell actions stay attached underneath the row.
+                    val setup = if (alpineReady) AlpineSetup.Status.Ready else alpineSetup
+                    val download = installs[Environment.Alpine] as? Installation.Installing
+                    Column {
+                        when (setup) {
+                            AlpineSetup.Status.Required -> DistroRow(
+                                name = Environment.Alpine.label,
+                                status = RowStatus.Off,
+                                detail = "Set up to use Alpine",
+                                actionLabel = "Set up Alpine",
+                                onAction = { setupAlpine(openWhenDone = true) },
                             )
+                            AlpineSetup.Status.Ready -> DistroRow(
+                                name = Environment.Alpine.label,
+                                status = RowStatus.Ready,
+                                // The shell count is not tracked, so the row prints no count.
+                                detail = "",
+                                actionLabel = "New shell",
+                                onAction = { open(Environment.Alpine) },
+                            )
+                            is AlpineSetup.Status.Failed -> DistroRow(
+                                name = Environment.Alpine.label,
+                                status = RowStatus.Failed,
+                                detail = setup.message,
+                                actionLabel = "Retry setup",
+                                onAction = { setupAlpine(openWhenDone = true) },
+                            )
+                            is AlpineSetup.Status.Working -> {
+                                val bar = downloadBar(download?.bytes ?: 0L, download?.total)
+                                DistroRow(
+                                    name = Environment.Alpine.label,
+                                    status = RowStatus.Installing,
+                                    // The bootstrap stage usually opens with "Installing" itself.
+                                    detail = stageDetail(RowStatus.Installing, download?.stage ?: setup.stage),
+                                    progress = bar.progress,
+                                    indeterminate = bar.indeterminate,
+                                    footerLabel = bar.footerLabel,
+                                    onCancel = terminal.alpineSetup::cancel,
+                                )
+                            }
+                        }
+                        if (setup == AlpineSetup.Status.Ready) {
+                            TextButton(
+                                onClick = { openSession(create = terminal::connectAlpineSsh) },
+                                modifier = Modifier.heightIn(min = 48.dp),
+                            ) { Text("Connect via SSH") }
+                        }
+                        if (installs[Environment.Alpine] == Installation.Installed &&
+                            (setup == AlpineSetup.Status.Required || setup is AlpineSetup.Status.Failed)) {
+                            TextButton(
+                                onClick = { open(Environment.Alpine) },
+                                modifier = Modifier.heightIn(min = 48.dp),
+                            ) { Text("Open existing Alpine shell") }
                         }
                     }
                     installs[Environment.Ubuntu]?.let { status ->
@@ -275,24 +329,52 @@ class MainActivity : ComponentActivity() {
                             terminal.distros.cancel(Environment.Ubuntu)
                         })
                     }
+                    PhoneStorageControls(
+                        enabled = mountPhone,
+                        hasPermission = phonePermission,
+                        onToggle = {
+                            phoneStorage.mountEnabled = it
+                            mountPhone = it
+                        },
+                        onGrant = { requestPhoneStorage(openAlpineAfter = false) },
+                    )
                 }
                 "Control" -> Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp),
                     verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                    Text("Programmatic control", style = MaterialTheme.typography.headlineSmall)
-                    Text("Manage distros and sessions from scripts over a local connection. A token is required.")
+                    // Control state card, then the token card and the ADB command it needs, then the
+                    // bridge as one inline section. Nothing here is a second screen.
+                    ControlStateCard(enabled = token != null)
                     if (token == null) {
-                        Button(onClick = { perform { keepRunning(); terminal.control.enable() } }) { Text("Enable control") }
+                        Text(
+                            "Manage distros and sessions from scripts on a connected computer. " +
+                                "Enabling control opens a listener on 127.0.0.1 and creates an access token.",
+                        )
+                        Button(
+                            onClick = { perform { keepRunning(); terminal.control.enable() } },
+                            modifier = Modifier.fillMaxWidth().heightIn(min = ActionHeight),
+                        ) { Text("Enable control") }
                     } else {
-                        Text("Listening on 127.0.0.1:${ControlServer.PORT}", color = MaterialTheme.colorScheme.primary)
-                        Button(onClick = { copy("Terminal API token", token.orEmpty(), true) }) { Text("Copy access token") }
-                        TextButton(onClick = { revealToken = !revealToken }) { Text(if (revealToken) "Hide token" else "Show token") }
-                        if (revealToken) SelectionContainer { Text(token.orEmpty()) }
-                        OutlinedButton(onClick = { revealToken = false; terminal.control.disable() }) { Text("Disable control") }
+                        SectionLabel("Access token")
+                        TokenCard(
+                            token = token.orEmpty(),
+                            revealed = revealToken,
+                            onToggleReveal = { revealToken = !revealToken },
+                            onCopy = { copy("Terminal API token", token.orEmpty(), true) },
+                        )
+                        SectionLabel("Connect over ADB")
+                        AdbForwardCard(
+                            port = ControlServer.PORT,
+                            onCopy = { copy("ADB forward command", adbForwardCommand(ControlServer.PORT)) },
+                        )
                     }
-                    Text("From a connected computer, forward TCP port ${ControlServer.PORT} with ADB.")
+                    // The bridge is independent of the local API, so it is a section of the tab in
+                    // both states: with control off it is still the only way to the Accessibility
+                    // grant the bridge needs.
                     HorizontalDivider()
                     CatalogBridgeControls(
-                        onSettings = { perform { startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)) } },
+                        onSettings = {
+                            perform { startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)) }
+                        },
                         onStartStore = { target ->
                             if (Build.VERSION.SDK_INT >= 33 &&
                                 checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
@@ -322,6 +404,21 @@ class MainActivity : ComponentActivity() {
                                 }
                             }
                         }
+                    }
+                    if (token != null) {
+                        // Last action on the tab, and the only destructive one: it revokes the
+                        // token and closes the listener, so it says so before it is pressed.
+                        HorizontalDivider()
+                        Text(
+                            "Disabling control revokes the access token and closes the listener.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                        TextButton(
+                            onClick = { revealToken = false; terminal.control.disable() },
+                            modifier = Modifier.fillMaxWidth().heightIn(min = ActionHeight),
+                            colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.error),
+                        ) { Text("Disable control") }
                     }
                 }
                 "Sessions" -> if (current == null) {
@@ -476,45 +573,91 @@ private fun SessionPicker(
         Text("Connections", style = MaterialTheme.typography.headlineSmall)
         val running = sessions.filter { it.exitCode == null }
         val exited = sessions.filter { it.exitCode != null }
+        // A group with no sessions goes with its label: an empty "Exited" heading over nothing
+        // reads as a state the sheet failed to load rather than as an absent one.
         listOf("Running" to running, "Exited" to exited).forEach { (group, entries) ->
-            if (entries.isNotEmpty()) {
-                Text(group, Modifier.padding(top = 14.dp, bottom = 4.dp), style = MaterialTheme.typography.labelLarge)
-                entries.forEach { session ->
-                    Surface(onClick = { onSelect(session.id) }, modifier = Modifier.fillMaxWidth().padding(vertical = 3.dp),
-                        shape = MaterialTheme.shapes.medium,
-                        color = if (session.id == current) MaterialTheme.colorScheme.primaryContainer
-                            else MaterialTheme.colorScheme.surfaceContainerHigh) {
-                        Row(Modifier.padding(horizontal = 14.dp, vertical = 11.dp), verticalAlignment = Alignment.CenterVertically) {
-                            Column(Modifier.weight(1f)) {
-                                Text(session.title, style = MaterialTheme.typography.titleMedium)
-                                Text(session.environment.label, style = MaterialTheme.typography.bodySmall)
-                            }
-                            if (session.id == current) Text("Active", style = MaterialTheme.typography.labelMedium)
-                        }
+            if (entries.isEmpty()) return@forEach
+            Text(
+                group,
+                Modifier.padding(top = 14.dp, bottom = 4.dp),
+                style = MaterialTheme.typography.labelLarge,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            entries.forEach { session ->
+                SessionRow(
+                    name = session.title,
+                    detail = session.pickerDetail(),
+                    status = session.pickerStatus(current),
+                    statusText = session.pickerStatusText(),
+                    selected = session.id == current,
+                    onClick = { onSelect(session.id) },
+                )
+            }
+        }
+        Text(
+            "New local shell",
+            Modifier.padding(top = 16.dp, bottom = 5.dp),
+            style = MaterialTheme.typography.labelLarge,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            Environment.entries.forEach { environment ->
+                if (environment == Environment.Android || installations[environment] == Installation.Installed) {
+                    OutlinedButton(onClick = { onOpen(environment) },
+                        modifier = Modifier.weight(1f).heightIn(min = 48.dp),
+                        contentPadding = PaddingValues(horizontal = 5.dp)) {
+                        Text(environment.label, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     }
                 }
             }
         }
-        Text("New local shell", Modifier.padding(top = 16.dp, bottom = 5.dp), style = MaterialTheme.typography.labelLarge)
-        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-            Environment.entries.forEach { environment ->
-                if (environment == Environment.Android || installations[environment] == Installation.Installed) {
-                    OutlinedButton(onClick = { onOpen(environment) }, modifier = Modifier.weight(1f),
-                        contentPadding = PaddingValues(horizontal = 5.dp)) { Text(environment.label) }
-                }
+        if (onAlpineSsh != null) {
+            OutlinedButton(onClick = onAlpineSsh,
+                modifier = Modifier.fillMaxWidth().padding(top = 10.dp).heightIn(min = 48.dp)) {
+                Text("Connect via SSH", maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
         }
-        HorizontalDivider(Modifier.padding(vertical = 8.dp))
-        if (onAlpineSsh != null) {
-            TextButton(onClick = onAlpineSsh) { Text("Connect via SSH") }
-        }
-        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-            TextButton(onClick = onDistros) { Text("Distros") }
-            TextButton(onClick = onControl) { Text("Control") }
+        Row(Modifier.fillMaxWidth().padding(top = 10.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            OutlinedButton(onClick = onDistros, modifier = Modifier.weight(1f).heightIn(min = 44.dp)) {
+                Text("Distros", maxLines = 1, overflow = TextOverflow.Ellipsis)
+            }
+            OutlinedButton(onClick = onControl, modifier = Modifier.weight(1f).heightIn(min = 44.dp)) {
+                Text("Control", maxLines = 1, overflow = TextOverflow.Ellipsis)
+            }
         }
     }
 }
 
+/**
+ * The dot a connection row shows: [RowStatus.Active] for the session on screen,
+ * [RowStatus.Running] for the other live shells, and [RowStatus.Exited] — the hollow ring — once
+ * the shell has exited.
+ */
+private fun SessionInfo.pickerStatus(current: SessionId?): RowStatus = when {
+    exitCode != null -> RowStatus.Exited
+    id == current -> RowStatus.Active
+    else -> RowStatus.Running
+}
+
+/**
+ * The leading word when the state has to be spelled out: "Exited (0)". Null for a live shell,
+ * which keeps the plain status label.
+ */
+private fun SessionInfo.pickerStatusText(): String? = exitCode?.let { "Exited ($it)" }
+
+/**
+ * The rest of the row's state line. Every session in this app is a shell on this phone, so the
+ * environment is the whole context; the exit code now belongs to the status word, not here.
+ */
+private fun SessionInfo.pickerDetail(): String = "${environment.label} · This phone"
+
+/**
+ * One installable distro, rendered as a [DistroRow] so the tab has a single row geometry and a
+ * single status vocabulary. The states and the callbacks each one fires are unchanged; only the
+ * presentation is. A download with a known total shows its stage, then the amount and its
+ * percentage in the footer; a download without one draws the indeterminate bar the tab showed
+ * before the row rewrite. Cancel is reachable in the footer either way.
+ */
 @Composable
 private fun DistroCard(
     environment: Environment,
@@ -523,24 +666,40 @@ private fun DistroCard(
     onOpen: () -> Unit,
     onCancel: () -> Unit,
 ) {
-    Card {
-        Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            Text(environment.label, style = MaterialTheme.typography.titleLarge)
-            when (status) {
-                Installation.Absent -> Button(onClick = onInstall) { Text("Install") }
-                Installation.Installed -> Button(onClick = onOpen) { Text("Open shell") }
-                is Installation.Failed -> {
-                    Text(status.message, color = MaterialTheme.colorScheme.error)
-                    OutlinedButton(onClick = onInstall) { Text("Retry") }
-                }
-                is Installation.Installing -> {
-                    Text(status.stage)
-                    if (status.total != null) {
-                        LinearProgressIndicator(progress = { (status.bytes.toFloat() / status.total).coerceIn(0f, 1f) })
-                    } else LinearProgressIndicator()
-                    TextButton(onClick = onCancel) { Text("Cancel") }
-                }
-            }
+    val name = environment.label
+    when (status) {
+        Installation.Absent -> DistroRow(
+            name = name,
+            status = RowStatus.Off,
+            detail = "",
+            actionLabel = "Install",
+            onAction = onInstall,
+        )
+        Installation.Installed -> DistroRow(
+            name = name,
+            status = RowStatus.Ready,
+            detail = "",
+            actionLabel = "Open shell",
+            onAction = onOpen,
+        )
+        is Installation.Failed -> DistroRow(
+            name = name,
+            status = RowStatus.Failed,
+            detail = status.message,
+            actionLabel = "Retry",
+            onAction = onInstall,
+        )
+        is Installation.Installing -> {
+            val bar = downloadBar(status.bytes, status.total)
+            DistroRow(
+                name = name,
+                status = RowStatus.Installing,
+                detail = stageDetail(RowStatus.Installing, status.stage),
+                progress = bar.progress,
+                indeterminate = bar.indeterminate,
+                footerLabel = bar.footerLabel,
+                onCancel = onCancel,
+            )
         }
     }
 }
@@ -579,20 +738,239 @@ private fun AlpineSetupControls(
     }
 }
 
+/**
+ * The storage row: a switch, not a second screen. The whole 48 dp row toggles, the path says where
+ * the files appear, and the permission prompt is a text action under the row while it is on and
+ * still ungranted.
+ */
 @Composable
 private fun PhoneStorageControls(enabled: Boolean, hasPermission: Boolean, onToggle: (Boolean) -> Unit, onGrant: () -> Unit) {
     HorizontalDivider()
-    Row(
-        Modifier.fillMaxWidth().toggleable(value = enabled, role = Role.Switch, onValueChange = onToggle).heightIn(min = 48.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Text("Mount phone storage", Modifier.weight(1f))
-        Switch(checked = enabled, onCheckedChange = null)
-    }
-    if (enabled) {
-        Text("Shared files appear at ${PhoneStorage.ALPINE_PATH} in new Alpine shells.", style = MaterialTheme.typography.bodySmall)
-        if (!hasPermission) {
-            TextButton(onClick = onGrant) { Text("Grant storage access") }
+    SectionLabel("Storage")
+    Surface(shape = MaterialTheme.shapes.large, color = MaterialTheme.colorScheme.surfaceContainerHigh) {
+        Column(Modifier.fillMaxWidth()) {
+            Row(
+                Modifier.fillMaxWidth().toggleable(value = enabled, role = Role.Switch, onValueChange = onToggle)
+                    .heightIn(min = 48.dp).padding(horizontal = 14.dp, vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Text(
+                        "Mount phone storage",
+                        style = MaterialTheme.typography.titleMedium.copy(fontSize = 16.sp),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    Text(
+                        "${PhoneStorage.ALPINE_PATH} · new Alpine shells",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+                Switch(checked = enabled, onCheckedChange = null)
+            }
+            if (enabled && !hasPermission) {
+                TextButton(onClick = onGrant, modifier = Modifier.heightIn(min = 48.dp).padding(start = 4.dp)) {
+                    Text("Grant storage access")
+                }
+            }
         }
     }
 }
+
+/** Every action on the Control tab clears the project's 48 dp primary-target floor. */
+private val ActionHeight = 48.dp
+
+/** The style for machine strings: the listener address, the token and the ADB command. */
+@Composable
+private fun monoStyle(size: TextUnit = 12.sp) = MaterialTheme.typography.bodySmall.copy(
+    fontFamily = FontFamily.Monospace,
+    fontSize = size,
+    lineHeight = size * 1.4f,
+)
+
+/** The tab's one container, so every card shares a radius and a fill. */
+@Composable
+private fun ControlCard(content: @Composable () -> Unit) {
+    Surface(shape = MaterialTheme.shapes.large, color = MaterialTheme.colorScheme.surfaceContainerHigh) {
+        content()
+    }
+}
+
+/** The one section label in the app: it sits above a group of rows on both the Distros and the
+ * Control tab, one step below the tab title and in the muted ink the rows use for detail. */
+@Composable
+private fun SectionLabel(text: String) {
+    Text(
+        text,
+        style = MaterialTheme.typography.labelLarge,
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+        maxLines = 1,
+        overflow = TextOverflow.Ellipsis,
+    )
+}
+
+/**
+ * The Control state card: the mint or hollow dot, the state in words, and the address in monospace.
+ * Same dot as every other row, so "on" reads the same here as a healthy session does elsewhere.
+ */
+@Composable
+private fun ControlStateCard(enabled: Boolean) {
+    ControlCard {
+        Row(
+            Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            StatusDot(if (enabled) RowStatus.Ready else RowStatus.Off)
+            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Text(
+                    if (enabled) "Control enabled" else "Control off",
+                    style = MaterialTheme.typography.titleMedium.copy(
+                        fontSize = 16.sp, lineHeight = 20.sp, fontWeight = FontWeight.SemiBold,
+                    ),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                Text(
+                    if (enabled) "127.0.0.1:${ControlServer.PORT}" else "No listener on this phone",
+                    style = monoStyle(14.sp),
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+        }
+    }
+}
+
+/**
+ * The access token: hidden behind one bullet per character, [revealed] to read or select it, and
+ * `Copy access token` as the card's primary action. Show/Hide is a 48 dp target because it is the
+ * only way to see the secret.
+ */
+@Composable
+private fun TokenCard(token: String, revealed: Boolean, onToggleReveal: () -> Unit, onCopy: () -> Unit) {
+    ControlCard {
+        Column(
+            Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 12.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            Row(
+                Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                if (revealed) {
+                    SelectionContainer(Modifier.weight(1f)) { Text(token, style = monoStyle()) }
+                } else {
+                    Text(
+                        maskedToken(token),
+                        Modifier.weight(1f),
+                        style = monoStyle(),
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+                OutlinedButton(
+                    onClick = onToggleReveal,
+                    modifier = Modifier.widthIn(min = 64.dp).heightIn(min = ActionHeight),
+                    contentPadding = PaddingValues(horizontal = 12.dp),
+                ) { Text(if (revealed) "Hide" else "Show", maxLines = 1) }
+            }
+            Button(onClick = onCopy, modifier = Modifier.fillMaxWidth().heightIn(min = ActionHeight)) {
+                CopyGlyph()
+                Spacer(Modifier.width(8.dp))
+                Text("Copy access token", maxLines = 1, overflow = TextOverflow.Ellipsis)
+            }
+        }
+    }
+}
+
+/**
+ * The ADB forward command as a card: selectable text, plus a 48 dp copy target for the whole line.
+ * The command wraps rather than ellipsizes, so a narrow screen never hides half of it.
+ */
+@Composable
+private fun AdbForwardCard(port: Int, onCopy: () -> Unit) {
+    ControlCard {
+        Row(
+            Modifier.fillMaxWidth().padding(start = 14.dp, end = 6.dp, top = 6.dp, bottom = 6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            SelectionContainer(Modifier.weight(1f)) { Text(adbForwardCommand(port), style = monoStyle()) }
+            OutlinedButton(
+                onClick = onCopy,
+                modifier = Modifier.size(ActionHeight),
+                contentPadding = PaddingValues(0.dp),
+            ) { CopyGlyph() }
+        }
+    }
+}
+
+/**
+ * The copy mark: two overlapping sheets. Drawn here because the app ships no icon dependency, and
+ * drawn once so the copy button and the copy target cannot drift apart. Defaults to the content
+ * colour, so it inherits the tint of whichever button it sits in.
+ */
+@Composable
+private fun CopyGlyph(glyphSize: Dp = 16.dp, tint: Color = LocalContentColor.current) {
+    Canvas(Modifier.size(glyphSize)) {
+        val unit = size.width / 20f
+        val stroke = Stroke(width = 1.6.dp.toPx(), join = StrokeJoin.Round)
+        drawRoundRect(
+            tint,
+            topLeft = Offset(unit * 2f, unit * 2f),
+            size = Size(unit * 10f, unit * 12f),
+            cornerRadius = CornerRadius(unit * 2.5f, unit * 2.5f),
+            style = stroke,
+        )
+        drawRoundRect(
+            tint,
+            topLeft = Offset(unit * 8f, unit * 6f),
+            size = Size(unit * 10f, unit * 12f),
+            cornerRadius = CornerRadius(unit * 2.5f, unit * 2.5f),
+            style = stroke,
+        )
+    }
+}
+
+/**
+ * How a running download draws: the fraction and the footer label when the total is known, the
+ * indeterminate bar when it is not. Keeping the three arguments in one place means an installing
+ * row is one [DistroRow] call instead of an if/else that repeats every other argument.
+ */
+internal data class DownloadBar(val progress: Float?, val indeterminate: Boolean, val footerLabel: String?)
+
+/**
+ * [bytes] of [total]: a known total gives a fraction and a `progressLabel` footer (the stage then
+ * stays alone on the detail line, so the amount and the percentage appear once); a null or zero
+ * total gives the indeterminate bar, with Cancel still reachable in the footer.
+ */
+internal fun downloadBar(bytes: Long, total: Long?): DownloadBar {
+    val known = total?.takeIf { it > 0L }
+        ?: return DownloadBar(progress = null, indeterminate = true, footerLabel = null)
+    return DownloadBar(
+        progress = (bytes.toFloat() / known).coerceIn(0f, 1f),
+        indeterminate = false,
+        footerLabel = progressLabel(bytes, known),
+    )
+}
+
+/**
+ * The command a connected computer runs to reach the control listener:
+ * `adb forward tcp:4739 tcp:4739`. Pure so the string the user copies is covered by a test.
+ */
+internal fun adbForwardCommand(port: Int): String = "adb forward tcp:$port tcp:$port"
+
+/**
+ * The token as it is shown while hidden: one bullet per character, in groups of eight, so a
+ * 64-character secret does not read as a 16-character one.
+ */
+internal fun maskedToken(token: String): String =
+    "•".repeat(token.length.coerceAtLeast(1)).chunked(8).joinToString(" ")

@@ -1,0 +1,65 @@
+package dev.local.ghostterm.ui
+
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+/**
+ * The bar already pads 4 dp a side, so a screen of `widthDp` hands [railLayout] `widthDp - 8`.
+ */
+private fun railAt(widthDp: Float, keyWidthDp: Float, fullscreen: Boolean): RailLayout =
+    railLayout(contentWidthDp = widthDp - 8f, keyWidthDp = keyWidthDp, fullscreen = fullscreen)
+
+class RailLayoutTest {
+    private val keyWidthDp = 48f
+
+    @Test
+    fun unpinsTheModifiersOnAThreeHundredAndTwentyDpFullscreenScreen() {
+        // Rail would be 24 dp: the shipped rule does not pin here either.
+        assertEquals(RailLayout.Scrolling, railAt(320f, keyWidthDp, fullscreen = true))
+    }
+
+    @Test
+    fun unpinsTheModifiersOnAThreeHundredAndSixtyDpFullscreenScreen() {
+        // Rail would be 64 dp, enough for ^C and a sliver, so the arrows stay out of reach.
+        assertEquals(RailLayout.Scrolling, railAt(360f, keyWidthDp, fullscreen = true))
+    }
+
+    @Test
+    fun keepsTheModifiersPinnedOnAThreeHundredAndEightyFourDpFullscreenScreen() {
+        // Rail of exactly MIN_RAIL_DP, so this is the inclusive boundary.
+        assertEquals(RailLayout.Pinned, railAt(384f, keyWidthDp, fullscreen = true))
+    }
+
+    @Test
+    fun keepsTheModifiersPinnedOnAFourHundredAndElevenDpFullscreenScreen() {
+        // Rail of 115 dp: one key, a gap and a real peek.
+        assertEquals(RailLayout.Pinned, railAt(411f, keyWidthDp, fullscreen = true))
+    }
+
+    @Test
+    fun unpinsTheModifiersOnAThreeHundredAndTwentyDpScreenWithTheKeyboardDown() {
+        // Rail would be 72 dp, one key and nothing else, so unpin instead of leaving a sliver.
+        assertEquals(RailLayout.Scrolling, railAt(320f, keyWidthDp, fullscreen = false))
+    }
+
+    @Test
+    fun keepsTheModifiersPinnedOnAFourHundredAndElevenDpScreenWithTheKeyboardDown() {
+        // Rail of 163 dp.
+        assertEquals(RailLayout.Pinned, railAt(411f, keyWidthDp, fullscreen = false))
+    }
+
+    @Test
+    fun unpinsTheModifiersWhenAFontScaleCaseWidensTheKeys() {
+        // 32.dp * fontScale at 2.0 makes every key 64 dp, leaving a 19 dp rail at 411 dp wide.
+        assertEquals(RailLayout.Scrolling, railAt(411f, 64f, fullscreen = true))
+    }
+
+    @Test
+    fun pinsOnlyOnceTheRailKeepsTheMinimum() {
+        assertTrue(MIN_RAIL_DP == 88f)
+        // Fullscreen, 48 dp keys: the rail is contentWidth - 288, so 376 dp of content is the edge.
+        assertEquals(RailLayout.Pinned, railLayout(376f, keyWidthDp, fullscreen = true))
+        assertEquals(RailLayout.Scrolling, railLayout(375.9f, keyWidthDp, fullscreen = true))
+    }
+}
