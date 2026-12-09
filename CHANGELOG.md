@@ -6,6 +6,7 @@ IDs, and notes. This file is only the index; write the entry before you release 
 <!-- changelog:index:start -->
 | Version | Released | Code | Notes |
 | --- | --- | --- | --- |
+| [0.20.0](changelog/0.20.0.md) | 2026-12-09 | 29 | Replace the connections sheet and home session list with one sessions drawer. |
 | [0.19.0](changelog/0.19.0.md) | 2026-12-09 | 28 | Keeps dictation takes and available audio on the device, including discards. |
 | [0.18.4](changelog/0.18.4.md) | 2026-12-09 | 27 | Device test build of 0.18.3, so the phone receives the deep-module refactor as… |
 | [0.18.3](changelog/0.18.3.md) | 2026-12-09 | 26 | Keep the same shells, dictation flow and Alpine setup, with session, distro, no… |
