@@ -1,10 +1,5 @@
 package dev.local.ghostterm.ui
 
-import android.Manifest
-import android.content.Intent
-import android.content.pm.PackageManager
-import android.net.Uri
-import android.provider.Settings
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Column
@@ -41,176 +36,34 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LifecycleEventEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import dev.local.ghostterm.R
-import dev.local.ghostterm.TerminalApp
-import dev.local.ghostterm.core.Installation
 import dev.local.ghostterm.core.TerminalSession
-import dev.local.ghostterm.runtime.DictationCorrection
-import dev.local.ghostterm.runtime.DictationDraft
-import dev.local.ghostterm.runtime.DictationRecorder
-import dev.local.ghostterm.runtime.applyDictationAliases
-import dev.local.ghostterm.runtime.dictationSingleLine
-import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.CompletableDeferred
-import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.CoroutineStart
-import kotlinx.coroutines.Job
-import kotlinx.coroutines.NonCancellable
-import kotlinx.coroutines.channels.Channel
-import kotlinx.coroutines.coroutineScope
-import kotlinx.coroutines.ensureActive
-import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
-
-internal sealed interface DictationState {
-    data object Idle : DictationState
-    data object Starting : DictationState
-    data class Recording(val stop: CompletableDeferred<Unit>, val subtitle: String = "") : DictationState
-    data object Transcribing : DictationState
-    data object PermissionDenied : DictationState
-    data class Review(val draft: DictationDraft, val text: String = draft.shown, val error: String? = null) : DictationState
-    data class Saving(val correction: DictationCorrection, val failed: Boolean = false) : DictationState
-    data class Failed(val message: String) : DictationState
-}
-
-internal class TerminalDictation(
-    private val app: TerminalApp,
-    private val scope: CoroutineScope,
-) {
-    private val model = app.phononModel
-    var state by mutableStateOf<DictationState>(DictationState.Idle)
-        private set
-    private var work: Job? = null
-
-    fun stop() {
-        val recording = state as? DictationState.Recording ?: return
-        recording.stop.complete(Unit)
-        state = DictationState.Transcribing
-    }
-
-    fun dictate(requestPermission: () -> Unit) {
-        if (state != DictationState.Idle) return
-        if (app.checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) {
-            record()
-        } else {
-            requestPermission()
-        }
-    }
-
-    fun permissionResult(granted: Boolean) {
-        if (state != DictationState.Idle) return
-        if (granted) record() else state = DictationState.PermissionDenied
-    }
-
-    private fun record() {
-        state = DictationState.Starting
-        val stop = CompletableDeferred<Unit>()
-        work = scope.launch {
-            try {
-                val heard = transcribeRecording(stop)
-                val text = heard.dictationSingleLine().trim()
-                state = if (text.isBlank()) DictationState.Failed("No speech detected.")
-                else {
-                    val shown = try {
-                        applyDictationAliases(text, app.dictationStore.aliases())
-                    } catch (cancelled: CancellationException) {
-                        throw cancelled
-                    } catch (_: Exception) {
-                        text
-                    }
-                    DictationState.Review(DictationDraft(heard, shown))
-                }
-            } catch (cancelled: CancellationException) {
-                throw cancelled
-            } catch (error: Exception) {
-                ensureActive()
-                state = DictationState.Failed(error.message ?: "Could not transcribe the recording.")
-            }
-        }
-    }
-
-    private suspend fun transcribeRecording(stop: CompletableDeferred<Unit>): String = coroutineScope {
-        val chunks = Channel<DictationRecorder.Chunk>(Channel.UNLIMITED)
-        launch {
-            try {
-                DictationRecorder.record({ stop.isCompleted }, { chunks.trySend(it).getOrThrow() }) {
-                    state = DictationState.Recording(stop)
-                    model.preload()
-                }
-            } finally {
-                stop.complete(Unit)
-                chunks.close()
-            }
-            state = DictationState.Transcribing
-        }
-        val transcript = StringBuilder()
-        for (chunk in chunks) {
-            if (chunk.pcm.all { it == 0.toShort() }) continue
-            val heard = model.transcribe(chunk.pcm, chunk.sampleRate).trim()
-            if (heard.isBlank()) continue
-            if (transcript.isNotEmpty()) transcript.append(' ')
-            transcript.append(heard)
-            val recording = state as? DictationState.Recording
-            if (recording != null) {
-                state = recording.copy(subtitle = heard.dictationSingleLine().trim())
-            }
-        }
-        transcript.toString()
-    }
-
-    fun edit(text: String) {
-        val review = state as? DictationState.Review ?: return
-        state = review.copy(text = text.dictationSingleLine(), error = null)
-    }
-
-    fun insert(session: TerminalSession) {
-        val review = state as? DictationState.Review ?: return
-        val text = review.text
-        if (text.isBlank()) return
-        try {
-            session.paste(text)
-        } catch (error: Exception) {
-            state = review.copy(error = error.message ?: "Could not insert the transcript.")
-            return
-        }
-        if (text == review.draft.shown) state = DictationState.Idle
-        else save(DictationCorrection(review.draft, text))
-    }
-
-    fun retrySave() {
-        val saving = state as? DictationState.Saving ?: return
-        if (saving.failed) save(saving.correction)
-    }
-
-    private fun save(correction: DictationCorrection) {
-        val saving = DictationState.Saving(correction)
-        state = saving
-        scope.launch(start = CoroutineStart.UNDISPATCHED) {
-            val saved = withContext(NonCancellable) {
-                runCatching { app.dictationStore.saveCorrection(correction) }.isSuccess
-            }
-            if (state === saving) {
-                state = if (saved) DictationState.Idle else saving.copy(failed = true)
-            }
-        }
-    }
-
-    fun cancel() {
-        work?.cancel()
-        work = null
-        state = DictationState.Idle
-    }
-}
+import dev.local.ghostterm.core.dictation.Corrections
+import dev.local.ghostterm.core.dictation.Dictation
+import dev.local.ghostterm.core.dictation.DictationController
+import dev.local.ghostterm.core.dictation.DictationState
+import dev.local.ghostterm.core.dictation.Recorder
+import dev.local.ghostterm.core.dictation.Transcriber
+import dev.local.ghostterm.runtime.DictationModel
+import dev.local.ghostterm.runtime.ModelInstallation
+import dev.local.ghostterm.runtime.PermissionGrant
+import dev.local.ghostterm.runtime.appPermissionSettings
 
 @Composable
-internal fun rememberTerminalDictation(session: TerminalSession): TerminalDictation {
-    val app = LocalContext.current.applicationContext as TerminalApp
+internal fun rememberTerminalDictation(
+    session: TerminalSession,
+    model: Transcriber,
+    corrections: Corrections,
+    recorder: Recorder,
+): Dictation {
     val scope = rememberCoroutineScope()
-    return remember(session) { TerminalDictation(app, scope) }
+    return remember(session, model, corrections, recorder) {
+        DictationController(model, recorder, corrections, scope, session::paste)
+    }
 }
 
 @Composable
-internal fun DictationSubtitle(dictation: TerminalDictation, modifier: Modifier = Modifier) {
-    val subtitle = (dictation.state as? DictationState.Recording)?.subtitle.orEmpty()
+internal fun DictationSubtitle(state: DictationState, modifier: Modifier = Modifier) {
+    val subtitle = (state as? DictationState.Recording)?.subtitle.orEmpty()
     if (subtitle.isBlank()) return
     val latest = subtitle.takeLast(100).let { if (subtitle.length > 100) it.substringAfter(' ', it) else it }
     Surface(
@@ -231,10 +84,9 @@ internal fun DictationSubtitle(dictation: TerminalDictation, modifier: Modifier 
 }
 
 @Composable
-internal fun DictationButton(session: TerminalSession, dictation: TerminalDictation) {
-    val context = LocalContext.current.applicationContext as TerminalApp
-    val model = context.phononModel
-    val permission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission(), dictation::permissionResult)
+internal fun DictationButton(dictation: Dictation, model: DictationModel, state: DictationState) {
+    val context = LocalContext.current
+    val permission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission(), dictation::start)
     val installation by model.installation.collectAsStateWithLifecycle()
     var offerSetup by remember { mutableStateOf(false) }
     val pickArchive = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { archive ->
@@ -246,13 +98,14 @@ internal fun DictationButton(session: TerminalSession, dictation: TerminalDictat
     DisposableEffect(dictation) { onDispose { dictation.cancel() } }
     LifecycleEventEffect(Lifecycle.Event.ON_STOP) { dictation.cancel() }
 
-    val state = dictation.state
     val recording = state is DictationState.Recording
     IconButton(
         onClick = {
             if (recording) dictation.stop()
-            else if (installation == Installation.Installed) {
-                dictation.dictate { permission.launch(Manifest.permission.RECORD_AUDIO) }
+            else if (installation == ModelInstallation.Installed) {
+                val grant = PermissionGrant.Microphone
+                if (grant.granted(context)) dictation.start(granted = true)
+                else grant.launch({ permission.launch(it.single()) }, context::startActivity)
             } else offerSetup = true
         },
         modifier = Modifier.size(48.dp).then(if (recording) Modifier.keepScreenOn() else Modifier),
@@ -298,10 +151,7 @@ internal fun DictationButton(session: TerminalSession, dictation: TerminalDictat
             confirmButton = {
                 TextButton(onClick = {
                     dictation.cancel()
-                    context.startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS).apply {
-                        data = Uri.fromParts("package", context.packageName, null)
-                        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                    })
+                    context.startActivity(appPermissionSettings(context))
                 }) { Text("Open settings") }
             },
             dismissButton = { TextButton(onClick = dictation::cancel) { Text("Cancel") } },
@@ -315,14 +165,14 @@ internal fun DictationButton(session: TerminalSession, dictation: TerminalDictat
                     onValueChange = dictation::edit,
                     label = { Text("Transcript") },
                     isError = state.error != null,
-                    supportingText = state.error?.let { { Text(it) } },
+                    supportingText = state.error?.let { error -> { Text(error.message ?: "Could not insert the transcript.") } },
                     minLines = 2,
                     maxLines = 6,
                     modifier = Modifier.fillMaxWidth(),
                 )
             },
             confirmButton = {
-                TextButton(onClick = { dictation.insert(session) }, enabled = state.text.isNotBlank()) { Text("Insert") }
+                TextButton(onClick = dictation::confirm, enabled = state.text.isNotBlank()) { Text("Insert") }
             },
             dismissButton = { TextButton(onClick = dictation::cancel) { Text("Discard") } },
         )
@@ -330,21 +180,27 @@ internal fun DictationButton(session: TerminalSession, dictation: TerminalDictat
             onDismissRequest = dictation::cancel,
             title = { Text("Correction not saved") },
             text = { Text("The transcript was inserted. Retry to save the correction.") },
-            confirmButton = { TextButton(onClick = dictation::retrySave) { Text("Retry") } },
+            confirmButton = { TextButton(onClick = dictation::confirm) { Text("Retry") } },
             dismissButton = { TextButton(onClick = dictation::cancel) { Text("Close") } },
         ) else Unit
-        is DictationState.Failed -> AlertDialog(
-            onDismissRequest = dictation::cancel,
-            title = { Text("Dictation") },
-            text = { Text(state.message) },
-            confirmButton = { TextButton(onClick = dictation::cancel) { Text("OK") } },
-        )
+        is DictationState.Failure -> {
+            val message = when (state) {
+                DictationState.Failure.NoSpeech -> "No speech detected."
+                is DictationState.Failure.Transcription -> state.message ?: "Could not transcribe the recording."
+            }
+            AlertDialog(
+                onDismissRequest = dictation::cancel,
+                title = { Text("Dictation") },
+                text = { Text(message) },
+                confirmButton = { TextButton(onClick = dictation::cancel) { Text("OK") } },
+            )
+        }
     }
 }
 
 @Composable
 private fun ModelSetupDialog(
-    installation: Installation,
+    installation: ModelInstallation,
     offerSetup: Boolean,
     onDownload: () -> Unit,
     onImport: () -> Unit,
@@ -352,8 +208,8 @@ private fun ModelSetupDialog(
     onCancel: () -> Unit,
 ) {
     when (installation) {
-        Installation.Installed -> Unit
-        is Installation.Installing -> AlertDialog(
+        ModelInstallation.Installed -> Unit
+        is ModelInstallation.Installing -> AlertDialog(
             onDismissRequest = onCancel,
             title = { Text(installation.stage) },
             text = {
@@ -366,9 +222,9 @@ private fun ModelSetupDialog(
             },
             confirmButton = { TextButton(onClick = onCancel) { Text("Cancel") } },
         )
-        Installation.Absent, is Installation.Failed -> {
-            if (!offerSetup && installation == Installation.Absent) return
-            val failure = installation as? Installation.Failed
+        ModelInstallation.Absent, is ModelInstallation.Failed -> {
+            if (!offerSetup && installation == ModelInstallation.Absent) return
+            val failure = installation as? ModelInstallation.Failed
             AlertDialog(
                 onDismissRequest = onDismiss,
                 title = { Text(if (failure == null) "Set up offline dictation" else "Could not install Phonon 2.5") },

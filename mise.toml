@@ -1,0 +1,10 @@
+# Toolchain for Ghost Terminal. `mise install` then `just <recipe>`.
+#
+# Java runs Gradle; both modules compile to Java 17 bytecode, so the JDK may be
+# newer than the target. machine-specific paths (the Android SDK) live in the
+# git-ignored .env, which is loaded here.
+[tools]
+java = "temurin-21"
+
+[env]
+_.file = ".env"

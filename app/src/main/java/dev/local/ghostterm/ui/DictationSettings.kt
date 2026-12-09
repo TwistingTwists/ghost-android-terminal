@@ -25,9 +25,9 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
-import dev.local.ghostterm.runtime.DictationAlias
+import dev.local.ghostterm.core.dictation.DictationAlias
+import dev.local.ghostterm.core.dictation.dictationSingleLine
 import dev.local.ghostterm.runtime.DictationStore
-import dev.local.ghostterm.runtime.dictationSingleLine
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 

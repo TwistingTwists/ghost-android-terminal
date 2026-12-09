@@ -66,21 +66,13 @@ interface TerminalSession {
 
 interface Sessions {
     val list: StateFlow<List<SessionInfo>>
-    fun open(environment: Environment, title: String? = null, grid: Grid = Grid(80, 24)): SessionId
+    fun open(
+        environment: Environment,
+        mission: Mission = Mission.LoginShell,
+        title: String? = null,
+        grid: Grid = mission.grid,
+    ): SessionId
     fun attach(id: SessionId): TerminalSession
     fun rename(id: SessionId, title: String)
     fun close(id: SessionId)
-}
-
-sealed interface Installation {
-    data object Absent : Installation
-    data class Installing(val stage: String, val bytes: Long = 0, val total: Long? = null) : Installation
-    data object Installed : Installation
-    data class Failed(val message: String) : Installation
-}
-
-interface Distros {
-    val installations: StateFlow<Map<Environment, Installation>>
-    fun install(environment: Environment)
-    fun cancel(environment: Environment)
 }

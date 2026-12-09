@@ -2,7 +2,7 @@ package dev.local.ghostterm.runtime
 
 import android.content.Context
 import android.net.Uri
-import dev.local.ghostterm.core.Installation
+import dev.local.ghostterm.core.dictation.Transcriber
 import java.io.File
 import java.io.InputStream
 import java.net.HttpURLConnection
@@ -18,6 +18,7 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
@@ -25,7 +26,21 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import org.apache.commons.compress.archivers.tar.TarArchiveInputStream
 
-internal class PhononModel(private val context: Context, private val scope: CoroutineScope) {
+internal sealed interface ModelInstallation {
+    data object Absent : ModelInstallation
+    data class Installing(val stage: String, val bytes: Long = 0, val total: Long? = null) : ModelInstallation
+    data object Installed : ModelInstallation
+    data class Failed(val message: String) : ModelInstallation
+}
+
+internal interface DictationModel : Transcriber {
+    val installation: StateFlow<ModelInstallation>
+    fun install(source: Uri? = null)
+    fun cancelInstall()
+    fun dismissFailure()
+}
+
+internal class PhononModel(private val context: Context, private val scope: CoroutineScope) : DictationModel {
     private companion object {
         const val ARCHIVE_BYTES = 183_463_606L
         const val ARCHIVE_SHA256 = "ed622ca97bc4ec044c7ba5fb69c10985b1b3897e600dbf611840d9a0692b4cfe"
@@ -36,8 +51,10 @@ internal class PhononModel(private val context: Context, private val scope: Coro
     private val modelFiles = mapOf("tokens.txt" to 54_086L, "weights.bin" to 255_253_016L, "weights.json" to 93_163L)
     private val inferenceLock = Mutex()
     private val modelDirectory = File(context.noBackupFilesDir, "phonon-2.5-c-v1")
-    private val state = MutableStateFlow<Installation>(if (isInstalled()) Installation.Installed else Installation.Absent)
-    val installation = state.asStateFlow()
+    private val state = MutableStateFlow<ModelInstallation>(
+        if (isInstalled()) ModelInstallation.Installed else ModelInstallation.Absent,
+    )
+    override val installation = state.asStateFlow()
     private var installJob: Job? = null
     @Volatile private var visible = false
     private var engine = 0L
@@ -48,11 +65,11 @@ internal class PhononModel(private val context: Context, private val scope: Coro
     }
 
     @Synchronized
-    fun install(source: Uri? = null) {
-        if (installJob != null || state.value == Installation.Installed) return
+    override fun install(source: Uri?) {
+        if (installJob != null || state.value == ModelInstallation.Installed) return
         val stage = if (source == null) "Downloading Phonon 2.5" else "Reading model archive"
-        state.value = Installation.Installing(stage, total = ARCHIVE_BYTES)
-        var result: Installation = Installation.Absent
+        state.value = ModelInstallation.Installing(stage, total = ARCHIVE_BYTES)
+        var result: ModelInstallation = ModelInstallation.Absent
         val job = scope.launch(Dispatchers.IO, start = CoroutineStart.LAZY) {
             try {
                 installArchive(source, stage)
@@ -60,27 +77,27 @@ internal class PhononModel(private val context: Context, private val scope: Coro
                 throw cancelled
             } catch (failure: Exception) {
                 currentCoroutineContext().ensureActive()
-                result = Installation.Failed(failure.message ?: "Could not install Phonon 2.5.")
+                result = ModelInstallation.Failed(failure.message ?: "Could not install Phonon 2.5.")
             }
         }
         installJob = job
         job.invokeOnCompletion {
             synchronized(this) {
                 installJob = null
-                state.value = if (isInstalled()) Installation.Installed else result
+                state.value = if (isInstalled()) ModelInstallation.Installed else result
             }
         }
         job.start()
     }
 
     @Synchronized
-    fun cancelInstall() {
+    override fun cancelInstall() {
         installJob?.cancel()
     }
 
     @Synchronized
-    fun dismissFailure() {
-        if (state.value is Installation.Failed) state.value = Installation.Absent
+    override fun dismissFailure() {
+        if (state.value is ModelInstallation.Failed) state.value = ModelInstallation.Absent
     }
 
     private suspend fun installArchive(source: Uri?, stage: String) {
@@ -89,14 +106,14 @@ internal class PhononModel(private val context: Context, private val scope: Coro
         Files.createDirectory(staging.toPath())
         try {
             val archive = File(staging, "weights.tar.gz")
-            val onProgress: (Long) -> Unit = { state.value = Installation.Installing(stage, it, ARCHIVE_BYTES) }
+            val onProgress: (Long) -> Unit = { state.value = ModelInstallation.Installing(stage, it, ARCHIVE_BYTES) }
             if (source == null) {
                 download(archive, onProgress)
             } else {
                 val input = checkNotNull(context.contentResolver.openInputStream(source)) { "Could not open the model archive." }
                 input.use { copyVerified(it, archive, onProgress) }
             }
-            state.value = Installation.Installing("Installing Phonon 2.5")
+            state.value = ModelInstallation.Installing("Installing Phonon 2.5")
             val unpacked = File(staging, "model").also { check(it.mkdir()) }
             extract(archive, unpacked)
             currentCoroutineContext().ensureActive()
@@ -181,7 +198,7 @@ internal class PhononModel(private val context: Context, private val scope: Coro
         }
     }
 
-    fun preload() {
+    override fun preload() {
         scope.launch {
             inferenceLock.withLock {
                 if (visible) openEngineIfNeeded()
@@ -193,7 +210,7 @@ internal class PhononModel(private val context: Context, private val scope: Coro
         if (engine == 0L && isInstalled()) engine = Native.openPhonon(modelDirectory.absolutePath)
     }
 
-    suspend fun transcribe(pcm: ShortArray, sampleRate: Int): String = withContext(Dispatchers.Default) {
+    override suspend fun transcribe(pcm: ShortArray, sampleRate: Int): String = withContext(Dispatchers.Default) {
         inferenceLock.withLock {
             if (!visible) throw CancellationException("Dictation is no longer visible.")
             openEngineIfNeeded()

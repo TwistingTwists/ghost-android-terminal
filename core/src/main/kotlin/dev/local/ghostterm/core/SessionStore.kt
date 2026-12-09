@@ -4,29 +4,25 @@ import java.util.UUID
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 
-internal interface Shell : TerminalSession {
-    fun start(onExit: (Int) -> Unit)
-    fun close()
-}
-
-internal fun interface ShellProvider {
-    fun create(environment: Environment, grid: Grid): Shell
-}
-
-internal class SessionStore(private val provider: ShellProvider) : Sessions {
+class SessionStore(private val launcher: Shells) : Sessions {
     private val lock = Any()
     private val shells = mutableMapOf<SessionId, Shell>()
     private val items = MutableStateFlow<List<SessionInfo>>(emptyList())
     override val list = items.asStateFlow()
 
-    override fun open(environment: Environment, title: String?, grid: Grid): SessionId =
-        open(environment, title) { provider.create(environment, grid) }
-
-    fun open(environment: Environment, title: String?, create: () -> Shell): SessionId = synchronized(lock) {
+    override fun open(
+        environment: Environment,
+        mission: Mission,
+        title: String?,
+        grid: Grid,
+    ): SessionId = synchronized(lock) {
         check(shells.size < 24) { "Close a session before opening another." }
-        val name = title?.let(::sessionTitle) ?: environment.label
+        val name = title?.let(::sessionTitle) ?: when (mission) {
+            Mission.ServeSsh -> "Connect via SSH"
+            else -> environment.label
+        }
         val id = SessionId(UUID.randomUUID().toString())
-        val shell = create()
+        val shell = launcher.open(environment, mission, grid)
         shells[id] = shell
         items.value += SessionInfo(id, environment, name)
         try {

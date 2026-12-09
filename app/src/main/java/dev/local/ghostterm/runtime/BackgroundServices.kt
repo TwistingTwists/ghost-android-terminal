@@ -1,7 +1,10 @@
 package dev.local.ghostterm.runtime
 
 import android.os.FileObserver
+import dev.local.ghostterm.core.Environment
+import dev.local.ghostterm.core.Mission
 import dev.local.ghostterm.core.Shell
+import dev.local.ghostterm.core.Shells
 import java.io.File
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
@@ -20,7 +23,11 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 
-internal class BackgroundServices(private val directory: File, private val createShell: () -> Shell) {
+internal class BackgroundServices(
+    private val directory: File,
+    private val environment: Environment,
+    private val shells: Shells,
+) {
     enum class Status { Off, Starting, Running, Failed }
 
     private val setting = File(directory, "enabled")
@@ -69,7 +76,7 @@ internal class BackgroundServices(private val directory: File, private val creat
         var started = false
         try {
             error.delete()
-            val daemon = createShell()
+            val daemon = shells.open(environment, Mission.ManageServices)
             shell = daemon
             daemon.start { exited.complete(it) }
             started = true

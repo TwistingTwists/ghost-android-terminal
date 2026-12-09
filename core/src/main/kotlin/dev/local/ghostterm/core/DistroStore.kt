@@ -1,9 +1,5 @@
-package dev.local.ghostterm.runtime
+package dev.local.ghostterm.core
 
-import android.system.Os
-import dev.local.ghostterm.core.Distros
-import dev.local.ghostterm.core.Environment
-import dev.local.ghostterm.core.Installation
 import java.io.File
 import java.net.HttpURLConnection
 import java.net.URI
@@ -17,17 +13,26 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.Job
-import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.Deferred
+import kotlinx.coroutines.async
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
-import kotlinx.coroutines.launch
 import org.apache.commons.compress.archivers.tar.TarArchiveInputStream
 
-internal class DistroStore(private val directory: File, private val scope: CoroutineScope) : Distros {
+fun interface SetupStep {
+    suspend fun run(progress: (String) -> Unit)
+}
+
+class DistroStore(
+    private val directory: File,
+    private val scope: CoroutineScope,
+    private val bootstrap: SetupStep,
+    private val chmod: (String, Int) -> Unit,
+) : Distros {
+    private data class Work(val result: Deferred<DistroState>, val includesSetup: Boolean)
     private data class Image(val url: String, val sha256: String)
 
     private val images = mapOf(
@@ -40,72 +45,110 @@ internal class DistroStore(private val directory: File, private val scope: Corou
             "a91d5a93010193712d346d761372b7c9db6dfcf093893161c64ca107f05914f2",
         ),
     )
-    private val jobs = mutableMapOf<Environment, Job>()
-    private val state = MutableStateFlow(images.keys.associateWith { distro ->
-        if (root(distro).isDirectory) Installation.Installed else Installation.Absent
-    })
-    override val installations = state.asStateFlow()
+    private val jobs = mutableMapOf<Environment, Work>()
+    private val current = MutableStateFlow(images.keys.associateWith(::onDisk))
+    override val states = current.asStateFlow()
 
-    fun root(environment: Environment): File = File(directory, environment.name.lowercase())
+    private fun root(environment: Environment) = distroRoot(directory, environment)
+    private fun marker() = File(root(Environment.Alpine), ".ghost-terminal-setup-v1")
+
+    private fun onDisk(environment: Environment): DistroState = when {
+        !root(environment).isDirectory -> DistroState.Absent
+        environment == Environment.Alpine && !marker().isFile -> DistroState.NeedsSetup
+        else -> DistroState.Ready
+    }
+
+    // The v1 control protocol starts an archive install and returns immediately.
+    fun installArchive(environment: Environment) { start(environment, setup = false) }
+
+    override suspend fun ready(environment: Environment, rerunSetup: Boolean): DistroState {
+        if (environment == Environment.Android) return DistroState.Ready
+        val work = start(environment, setup = true, rerunSetup) ?: return onDisk(environment)
+        val result = work.result.await()
+        return if (!work.includesSetup && result == DistroState.NeedsSetup) ready(environment, rerunSetup)
+        else result
+    }
 
     @Synchronized
-    override fun install(environment: Environment) {
+    private fun start(environment: Environment, setup: Boolean, rerunSetup: Boolean = false): Work? {
         val image = requireNotNull(images[environment]) { "Choose Alpine or Ubuntu." }
-        if (root(environment).isDirectory || environment in jobs) return
-        update(environment, Installation.Installing("Downloading"))
-        val job = scope.launch(Dispatchers.IO, start = CoroutineStart.LAZY) {
-            val staging = File(directory, ".${environment.name.lowercase()}")
-            val archive = File(staging, "rootfs.tar.gz")
-            val unpacked = File(staging, "root")
-            var result: Installation = Installation.Absent
+        jobs[environment]?.let { return it }
+
+        val initial = onDisk(environment)
+        val includesSetup = setup && environment == Environment.Alpine
+        val wasReady = initial == DistroState.Ready
+        val needsSetup = includesSetup && (!wasReady || rerunSetup)
+        if (initial != DistroState.Absent && !needsSetup) return null
+        val setupStage = "Preparing Alpine".takeIf { needsSetup }
+        update(environment, if (initial == DistroState.Absent) DistroState.Installing("Downloading", setupStage = setupStage)
+            else DistroState.SettingUp(checkNotNull(setupStage), wasReady))
+
+        val result = scope.async(Dispatchers.IO, start = CoroutineStart.LAZY) {
             try {
-                removeTree(staging)
-                check(unpacked.mkdirs()) { "Could not create a distro directory." }
-                download(image, archive) { bytes, total ->
-                    update(environment, Installation.Installing("Downloading", bytes, total))
+                if (initial == DistroState.Absent) install(environment, image, setupStage)
+                if (needsSetup) {
+                    bootstrap.run { stage -> update(environment, DistroState.SettingUp(stage, wasReady)) }
+                    currentCoroutineContext().ensureActive()
+                    check(marker().createNewFile() || marker().isFile) { "Could not save Alpine setup status." }
                 }
-                update(environment, Installation.Installing("Extracting"))
-                extract(archive, unpacked.toPath())
-                prepare(unpacked)
-                currentCoroutineContext().ensureActive()
-                Files.move(unpacked.toPath(), root(environment).toPath(), ATOMIC_MOVE)
-                result = Installation.Installed
+                onDisk(environment)
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (failure: Exception) {
-                result = Installation.Failed(failure.message ?: "Installation failed.")
-            } finally {
-                runCatching { removeTree(staging) }
+                val disk = onDisk(environment)
+                DistroState.Failed(
+                    failure.message ?: if (disk == DistroState.Absent) "Installation failed." else "Alpine setup failed.",
+                    installed = disk != DistroState.Absent,
+                    wasReady = disk.isReady,
+                )
+            }.also { state ->
                 synchronized(this@DistroStore) {
+                    update(environment, state)
                     jobs.remove(environment)
-                    update(environment, result)
                 }
             }
         }
-        jobs[environment] = job
-        job.invokeOnCompletion {
+        val work = Work(result, includesSetup)
+        jobs[environment] = work
+        result.invokeOnCompletion { error ->
             synchronized(this) {
-                if (jobs[environment] === job) {
+                if (error != null && jobs[environment] === work) {
+                    update(environment, onDisk(environment))
                     jobs.remove(environment)
-                    update(environment, Installation.Absent)
                 }
             }
         }
-        job.start()
+        result.start()
+        return work
     }
 
     @Synchronized
     override fun cancel(environment: Environment) {
-        jobs[environment]?.cancel()
+        jobs[environment]?.result?.cancel()
     }
 
-    suspend fun cancelAndJoin(environment: Environment) {
-        val job = synchronized(this) { jobs[environment] }
-        job?.cancelAndJoin()
+    private suspend fun install(environment: Environment, image: Image, setupStage: String?) {
+        val staging = File(directory, ".${environment.name.lowercase()}")
+        val archive = File(staging, "rootfs.tar.gz")
+        val unpacked = File(staging, "root")
+        try {
+            removeTree(staging)
+            check(unpacked.mkdirs()) { "Could not create a distro directory." }
+            download(image, archive) { bytes, total ->
+                update(environment, DistroState.Installing("Downloading", bytes, total, setupStage))
+            }
+            update(environment, DistroState.Installing("Extracting", setupStage = setupStage))
+            extract(archive, unpacked.toPath())
+            prepare(unpacked)
+            currentCoroutineContext().ensureActive()
+            Files.move(unpacked.toPath(), root(environment).toPath(), ATOMIC_MOVE)
+        } finally {
+            runCatching { removeTree(staging) }
+        }
     }
 
-    private fun update(environment: Environment, installation: Installation) {
-        state.update { it + (environment to installation) }
+    private fun update(environment: Environment, state: DistroState) {
+        current.update { it + (environment to state) }
     }
 
     private suspend fun download(image: Image, archive: File, progress: (Long, Long?) -> Unit) {
@@ -169,7 +212,7 @@ internal class DistroStore(private val directory: File, private val scope: Corou
                         require(expanded <= 1024L * 1024 * 1024) { "Expanded distro is too large." }
                         Files.createFile(path)
                         Files.newOutputStream(path).use { output -> input.copyTo(output) }
-                        Os.chmod(path.toString(), (entry.mode and 0x1ff) or 0x180)
+                        chmod(path.toString(), (entry.mode and 0x1ff) or 0x180)
                     }
                 }
             }
@@ -181,7 +224,7 @@ internal class DistroStore(private val directory: File, private val scope: Corou
             Files.createSymbolicLink(path, path.parent.relativize(target))
         }
         for ((path, mode) in directoryModes.asReversed()) {
-            Os.chmod(path.toString(), (mode and 0x1ff) or 0x1c0)
+            chmod(path.toString(), (mode and 0x1ff) or 0x1c0)
         }
     }
 
@@ -216,3 +259,6 @@ internal class DistroStore(private val directory: File, private val scope: Corou
         }
     }
 }
+
+fun distroRoot(directory: File, environment: Environment): File =
+    File(directory, environment.name.lowercase())

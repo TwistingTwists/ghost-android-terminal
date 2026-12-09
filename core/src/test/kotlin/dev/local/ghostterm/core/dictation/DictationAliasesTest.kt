@@ -1,4 +1,4 @@
-package dev.local.ghostterm.runtime
+package dev.local.ghostterm.core.dictation
 
 import org.junit.Assert.assertEquals
 import org.junit.Test

@@ -6,11 +6,16 @@ import android.database.sqlite.SQLiteConstraintException
 import android.database.sqlite.SQLiteDatabase
 import android.database.sqlite.SQLiteOpenHelper
 import android.net.Uri
+import dev.local.ghostterm.core.dictation.Corrections
+import dev.local.ghostterm.core.dictation.DictationAlias
+import dev.local.ghostterm.core.dictation.DictationCorrection
+import dev.local.ghostterm.core.dictation.dictationSingleLine
+import dev.local.ghostterm.core.dictation.spokenPhrase
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
 
-internal class DictationStore(private val context: Context) {
+internal class DictationStore(private val context: Context) : Corrections {
     private val database = object : SQLiteOpenHelper(context, "dictation.db", null, 2) {
         override fun onCreate(db: SQLiteDatabase) {
             createFeedbackTable(db)
@@ -52,7 +57,7 @@ internal class DictationStore(private val context: Context) {
         )
     }
 
-    suspend fun saveCorrection(correction: DictationCorrection): Unit = withContext(Dispatchers.IO) {
+    override suspend fun saveCorrection(correction: DictationCorrection): Unit = withContext(Dispatchers.IO) {
         val db = database.writableDatabase
         db.beginTransaction()
         try {
@@ -78,7 +83,7 @@ internal class DictationStore(private val context: Context) {
         }
     }
 
-    suspend fun aliases(): List<DictationAlias> = withContext(Dispatchers.IO) {
+    override suspend fun aliases(): List<DictationAlias> = withContext(Dispatchers.IO) {
         database.readableDatabase.rawQuery("SELECT phrase, replacement FROM aliases ORDER BY phrase", null).use { rows ->
             buildList {
                 while (rows.moveToNext()) add(DictationAlias(rows.getString(0), rows.getString(1)))

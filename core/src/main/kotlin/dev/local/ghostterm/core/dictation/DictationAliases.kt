@@ -1,13 +1,13 @@
-package dev.local.ghostterm.runtime
+package dev.local.ghostterm.core.dictation
 
 import java.util.Locale
 
-internal data class DictationAlias(val phrase: String, val replacement: String)
+data class DictationAlias(val phrase: String, val replacement: String)
 
 private val phraseSpace = Regex("[\\p{Z}\\s]+")
 private const val WORD_CHARACTER = "[\\p{L}\\p{M}\\p{N}_]"
 
-internal fun spokenPhrase(text: String): String =
+fun spokenPhrase(text: String): String =
     text.dictationSingleLine().trim().replace(phraseSpace, " ").lowercase(Locale.ROOT)
 
 internal fun applyDictationAliases(text: String, aliases: List<DictationAlias>): String {

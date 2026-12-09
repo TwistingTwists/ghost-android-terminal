@@ -1,9 +1,6 @@
 package dev.local.ghostterm.runtime
 
-import android.Manifest
 import android.content.Context
-import android.content.pm.PackageManager
-import android.os.Build
 import android.os.Environment
 import java.io.File
 
@@ -21,11 +18,7 @@ internal class PhoneStorage(private val context: Context) {
         preferences.edit().putBoolean("prompted", true).apply()
     }
 
-    fun hasPermission(): Boolean = when {
-        Build.VERSION.SDK_INT >= Build.VERSION_CODES.R -> Environment.isExternalStorageManager()
-        Build.VERSION.SDK_INT == Build.VERSION_CODES.Q && !Environment.isExternalStorageLegacy() -> false
-        else -> context.checkSelfPermission(Manifest.permission.READ_EXTERNAL_STORAGE) == PackageManager.PERMISSION_GRANTED
-    }
+    fun hasPermission(): Boolean = phoneStorageGrant(context).granted(context)
 
     @Suppress("DEPRECATION")
     fun sharedDirectory(): File? {

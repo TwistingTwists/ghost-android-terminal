@@ -5,6 +5,8 @@ import android.media.AudioFormat
 import android.media.AudioRecord
 import android.media.MediaRecorder
 import android.os.SystemClock
+import dev.local.ghostterm.core.dictation.PcmChunk
+import dev.local.ghostterm.core.dictation.Recorder
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
@@ -13,15 +15,13 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 
-internal object DictationRecorder {
-    data class Chunk(val pcm: ShortArray, val sampleRate: Int)
-
+internal object DictationRecorder : Recorder {
     private const val MAX_SECONDS = 120
     private val microphone = Mutex()
 
-    suspend fun record(
+    override suspend fun record(
         shouldStop: () -> Boolean,
-        onChunk: (Chunk) -> Unit,
+        onChunk: (PcmChunk) -> Unit,
         onStarted: () -> Unit,
     ): Unit = withContext(Dispatchers.IO) {
         microphone.withLock {
@@ -42,10 +42,10 @@ internal object DictationRecorder {
                     if (count == 0) {
                         delay(10)
                     } else {
-                        chunks.append(buffer, count)?.let { onChunk(Chunk(it, input.sampleRate)) }
+                        chunks.append(buffer, count)?.let { onChunk(PcmChunk(it, input.sampleRate)) }
                     }
                 }
-                chunks.finish()?.let { onChunk(Chunk(it, input.sampleRate)) }
+                chunks.finish()?.let { onChunk(PcmChunk(it, input.sampleRate)) }
             } finally {
                 try {
                     if (input.recordingState == AudioRecord.RECORDSTATE_RECORDING) input.stop()

@@ -2,14 +2,7 @@ package dev.local.ghostterm.ui
 
 import android.content.ClipData
 import android.net.Uri
-import android.view.inputmethod.InputConnection
 import androidx.compose.ui.platform.LocalContext
-import dev.local.ghostterm.TerminalApp
-import dev.local.ghostterm.runtime.PastedImages
-import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.CoroutineStart
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.withContext
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.horizontalScroll
@@ -28,15 +21,19 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import dev.local.ghostterm.core.Feedback
 import dev.local.ghostterm.core.SelectionEdit
 import dev.local.ghostterm.core.KeyModifiers
 import dev.local.ghostterm.core.SessionInfo
+import dev.local.ghostterm.core.TerminalInput
 import dev.local.ghostterm.core.TerminalKey
 import dev.local.ghostterm.core.TerminalSession
+import dev.local.ghostterm.core.dictation.Recorder
+import dev.local.ghostterm.runtime.DictationModel
+import dev.local.ghostterm.runtime.DictationStore
 import java.text.DateFormat
 import java.util.Date
 import kotlinx.coroutines.flow.first
-import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
 
 @Composable
@@ -54,8 +51,10 @@ internal fun FocusTerminal(
     onPaste: () -> ClipData?,
     onOpenLink: (Uri) -> Unit,
     onSystemBars: (fullscreen: Boolean, reader: Boolean) -> Unit,
-    errorBanner: @Composable () -> Unit,
-    onError: (String) -> Unit,
+    feedback: Feedback,
+    dictationModel: DictationModel,
+    dictationStore: DictationStore,
+    recorder: Recorder,
 ) {
     val frame by session.frame.collectAsStateWithLifecycle()
     val keyboardHeight = WindowInsets.ime.getBottom(LocalDensity.current)
@@ -63,7 +62,13 @@ internal fun FocusTerminal(
     val liveKeyboardHeight by rememberUpdatedState(keyboardHeight)
     val context = LocalContext.current.applicationContext
     val scope = rememberCoroutineScope()
-    val dictation = rememberTerminalDictation(session)
+    val dictation = rememberTerminalDictation(session, dictationModel, dictationStore, recorder)
+    val dictationState by dictation.state.collectAsStateWithLifecycle()
+    val input = remember(session) { TerminalInput(session) }
+    val ctrl by input.ctrlLatched.collectAsStateWithLifecycle()
+    val paste = remember(session, info.environment, feedback) {
+        TerminalPaste(context, scope, session, info.environment, feedback)
+    }
     var view by remember { mutableStateOf<TerminalView?>(null) }
     LaunchedEffect(view, showKeyboardOnOpen) {
         val terminalView = view
@@ -73,7 +78,6 @@ internal fun FocusTerminal(
         }
     }
     var dictationSettings by rememberSaveable { mutableStateOf(false) }
-    var ctrl by remember { mutableStateOf(false) }
     var selecting by remember { mutableStateOf(false) }
     var fullscreen by rememberSaveable { mutableStateOf(false) }
     var snapshot by rememberSaveable { mutableStateOf<String?>(null) }
@@ -89,22 +93,10 @@ internal fun FocusTerminal(
         onDispose { onSystemBars(false, false) }
     }
 
-    fun perform(action: () -> Unit) {
-        runCatching(action).onFailure { onError(it.message ?: "Terminal action failed.") }
-    }
+    fun press(key: TerminalKey, modifiers: KeyModifiers = KeyModifiers()) =
+        feedback.perform { input.key(key, modifiers) }
 
-    fun press(key: TerminalKey, modifiers: KeyModifiers = KeyModifiers()) = perform {
-        session.key(key, modifiers.copy(ctrl = ctrl || modifiers.ctrl))
-        ctrl = false
-    }
-
-    fun enter(text: String) = perform {
-        val input = if (ctrl && text.length == 1 && text[0].uppercaseChar() in 'A'..'Z') {
-            (text[0].uppercaseChar().code - 64).toChar().toString()
-        } else text
-        ctrl = false
-        session.send(input.toByteArray())
-    }
+    fun enter(text: String) = feedback.perform { input.type(text) }
 
     fun clearSelection() {
         session.selectCell(0, 0, SelectionEdit.Clear)
@@ -116,32 +108,7 @@ internal fun FocusTerminal(
         onDispose { session.selectCell(0, 0, SelectionEdit.Clear) }
     }
 
-    fun pasteImage(uri: Uri, mime: String?, release: () -> Unit = {}) {
-        scope.launch(start = CoroutineStart.UNDISPATCHED) {
-            try {
-                val path = withContext(Dispatchers.IO) { PastedImages.import(context, uri, info.environment, mime) }
-                session.paste(path)
-            } catch (cancelled: CancellationException) {
-                throw cancelled
-            } catch (error: Exception) {
-                onError(error.message ?: "Image paste failed.")
-            } finally {
-                release()
-            }
-        }
-    }
-
-    fun pasteClipboard() = perform {
-        val clip = onPaste() ?: error("The clipboard is empty.")
-        val item = clip.getItemAt(0)
-        val uri = item.uri
-        if (uri != null && (clip.description.hasMimeType("image/*") ||
-                context.contentResolver.getType(uri)?.startsWith("image/") == true)) {
-            pasteImage(uri, clip.description.filterMimeTypes("image/*")?.firstOrNull())
-        } else {
-            session.paste(item.text?.toString() ?: error("Copy text or an image to paste."))
-        }
-    }
+    fun pasteClipboard() = paste.clipboard(onPaste)
 
     fun openReader() {
         snapshot = session.frame.value.text()
@@ -166,7 +133,7 @@ internal fun FocusTerminal(
     }
 
     if (dictationSettings) {
-        DictationSettings((context as TerminalApp).dictationStore) { dictationSettings = false }
+        DictationSettings(dictationStore) { dictationSettings = false }
     }
 
     BackHandler(enabled = snapshot != null || fullscreen || selecting) {
@@ -179,7 +146,7 @@ internal fun FocusTerminal(
                 .background(MaterialTheme.colorScheme.surface)
                 .windowInsetsPadding(terminalInsets),
         ) {
-            if (!immersive && snapshot == null) errorBanner()
+            if (!immersive && snapshot == null) FeedbackBanner(feedback)
             if (!immersive) {
                 if (selecting) {
                     TerminalSelectionHeader(
@@ -229,9 +196,7 @@ internal fun FocusTerminal(
                         terminalView.onScroll = { if (snapshot == null) session.scroll(it) }
                         terminalView.onTouchScroll = { lines, x, y -> if (snapshot == null) session.scrollAt(lines, x, y) }
                         terminalView.onTap = { x, y, modifiers ->
-                            (snapshot == null && session.tap(x, y, modifiers)).also { handled ->
-                                if (handled) ctrl = false
-                            }
+                            snapshot == null && input.tap(x, y, modifiers)
                         }
                         terminalView.onSelect = { column, row, edit ->
                             session.selectCell(column, row, edit).also { selecting = it }
@@ -242,33 +207,18 @@ internal fun FocusTerminal(
                         terminalView.onCopySelection = { session.selectionText()?.let(onCopy) }
                         terminalView.onOpenLink = { uri ->
                             if (snapshot == null) {
-                                ctrl = false
-                                perform { onOpenLink(uri) }
+                                input.clearCtrl()
+                                feedback.perform { onOpenLink(uri) }
                             }
                         }
-                        terminalView.ctrlLatched = ctrl
+                        terminalView.isCtrlLatched = input::isCtrlLatched
                         terminalView.onPaste = ::pasteClipboard
-                        terminalView.onImage = { content, flags ->
-                            if (snapshot != null || !content.description.hasMimeType("image/*")) false
-                            else {
-                                val grant = flags and InputConnection.INPUT_CONTENT_GRANT_READ_URI_PERMISSION != 0
-                                try {
-                                    if (grant) content.requestPermission()
-                                    pasteImage(content.contentUri, content.description.filterMimeTypes("image/*")?.firstOrNull()) {
-                                        if (grant) content.releasePermission()
-                                    }
-                                    true
-                                } catch (error: SecurityException) {
-                                    onError("The keyboard could not share this image.")
-                                    false
-                                }
-                            }
-                        }
+                        terminalView.onImage = { content, flags -> snapshot == null && paste.keyboard(content, flags) }
                         terminalView.reportGrid()
                     },
                 )
                 if (snapshot == null) {
-                    DictationSubtitle(dictation, Modifier.align(Alignment.BottomCenter).padding(12.dp))
+                    DictationSubtitle(dictationState, Modifier.align(Alignment.BottomCenter).padding(12.dp))
                 }
             }
             val railInsets = if (immersive) {
@@ -279,12 +229,12 @@ internal fun FocusTerminal(
                 keyboardVisible = keyboardVisible,
                 expanded = !keyboardVisible && snapshot == null,
                 fullscreen = immersive,
-                dictation = { if (snapshot == null) DictationButton(session, dictation) },
+                dictation = { if (snapshot == null) DictationButton(dictation, dictationModel, dictationState) },
                 modifier = railInsets,
                 onShortcut = { shortcut ->
                     when (shortcut) {
                         is TerminalShortcut.Key -> press(shortcut.key)
-                        TerminalShortcut.ToggleCtrl -> ctrl = !ctrl
+                        TerminalShortcut.ToggleCtrl -> input.toggleCtrl()
                         TerminalShortcut.Interrupt -> enter("\u0003")
                         TerminalShortcut.ToggleKeyboard -> if (keyboardVisible) view?.hideKeyboard() else view?.performClick()
                         TerminalShortcut.ExitFullscreen -> fullscreen = false
@@ -293,12 +243,12 @@ internal fun FocusTerminal(
             )
         }
         if (immersive) {
-            Box(Modifier.align(Alignment.TopStart).displayCutoutPadding()) { errorBanner() }
+            Box(Modifier.align(Alignment.TopStart).displayCutoutPadding()) { FeedbackBanner(feedback) }
         }
         snapshot?.let { captured ->
             Surface(Modifier.fillMaxSize(), color = Color(0xfff8f7f3), contentColor = Color(0xff222b34)) {
                 Column(Modifier.safeDrawingPadding().padding(horizontal = 16.dp, vertical = 10.dp)) {
-                    errorBanner()
+                    FeedbackBanner(feedback)
                     val actions = ButtonDefaults.textButtonColors(contentColor = Color(0xff254e42))
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                         TextButton(onClick = ::closeReader, colors = actions) { Text("‹ Back to live") }

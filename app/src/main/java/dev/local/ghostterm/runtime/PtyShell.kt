@@ -1,154 +1,21 @@
 package dev.local.ghostterm.runtime
 
-import android.content.Context
 import dev.local.ghostterm.core.Cell
 import dev.local.ghostterm.core.CellRange
 import dev.local.ghostterm.core.CursorStyle
-import dev.local.ghostterm.core.Environment
 import dev.local.ghostterm.core.Frame
 import dev.local.ghostterm.core.Grid
 import dev.local.ghostterm.core.KeyModifiers
 import dev.local.ghostterm.core.Shell
 import dev.local.ghostterm.core.SelectionEdit
-import dev.local.ghostterm.core.ShellProvider
 import dev.local.ghostterm.core.TerminalKey
-import java.io.File
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
-import java.nio.file.Files
-import java.nio.file.StandardCopyOption.ATOMIC_MOVE
-import java.nio.file.StandardCopyOption.REPLACE_EXISTING
 import kotlin.concurrent.thread
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 
-internal class LocalShells(
-    private val context: Context,
-    private val distros: DistroStore,
-    private val phoneStorage: PhoneStorage,
-) : ShellProvider {
-    private val libraryDir = File(context.applicationInfo.nativeLibraryDir)
-    private val home = File(context.filesDir, "home").apply { mkdirs() }
-    private val pastedImages = File(context.filesDir, PastedImages.DIRECTORY).apply { mkdirs() }
-    private val temp = File(context.cacheDir, "proot").apply { mkdirs() }
-    private val sshTool by lazy { "--bind=${stageExecutable("ghost-ssh").path}:/usr/local/bin/ghost-ssh!" }
-    private val catalogTool by lazy {
-        "--bind=${stageExecutable("ghost-android-mcp").path}:/usr/local/bin/ghost-android-mcp!"
-    }
-    private val alpineBootstrap by lazy {
-        "--bind=${stageExecutable("alpine-bootstrap.sh").path}:/usr/local/bin/ghost-alpine-bootstrap!"
-    }
-    private val serviceManagerTools by lazy {
-        mapOf(
-            "oxmgr-cli" to "oxmgr",
-            "oxmgr-bin" to ".ghost-oxmgr",
-        ).map { (asset, executable) ->
-            "--bind=${stageExecutable(asset).path}:/usr/local/bin/$executable!"
-        }
-    }
-    private val servicePorts = mapOf(Environment.Alpine to 4750)
-    private val serviceDirectories by lazy {
-        servicePorts.mapValues { (environment, port) ->
-            File(context.filesDir, "services/${environment.name.lowercase()}").apply {
-                mkdirs()
-                File(this, "port").writeText("$port\n")
-            }
-        }
-    }
-
-    fun backgroundServices(): Map<Environment, BackgroundServices> =
-        serviceDirectories.mapValues { (environment, directory) ->
-            BackgroundServices(directory) {
-                launch(environment, Grid(120, 12), listOf("/usr/local/bin/oxmgr", "--ghost-terminal-service"))
-            }
-        }
-
-    private fun stageExecutable(asset: String): File {
-        val executable = File(context.filesDir, asset)
-        val staged = File.createTempFile("$asset-", ".tmp", context.filesDir)
-        try {
-            context.assets.open(asset).use { source ->
-                staged.outputStream().use { source.copyTo(it) }
-            }
-            check(staged.setExecutable(true, true)) { "Could not make $asset executable." }
-            Files.move(staged.toPath(), executable.toPath(), ATOMIC_MOVE, REPLACE_EXISTING)
-        } finally {
-            staged.delete()
-        }
-        return executable
-    }
-
-    override fun create(environment: Environment, grid: Grid): Shell =
-        launch(environment, grid, listOf("/bin/sh", "-l"))
-
-    fun bootstrapAlpine(): Shell = launch(
-        Environment.Alpine, Grid(120, 24), listOf("/bin/sh", "/usr/local/bin/ghost-alpine-bootstrap"),
-        bootstrap = true,
-    )
-
-    fun openAlpineCommand(command: List<String>): Shell = launch(Environment.Alpine, Grid(80, 24), command)
-
-    private fun launch(environment: Environment, grid: Grid, guestCommand: List<String>, bootstrap: Boolean = false): Shell {
-        val command: List<String>
-        val variables = mutableMapOf(
-            "TERM" to "xterm-256color",
-            "COLORTERM" to "truecolor",
-            "LANG" to "C.UTF-8",
-            "HOME" to home.path,
-            "TMPDIR" to temp.path,
-            "PATH" to "/system/bin:/system/xbin",
-        )
-        if (environment == Environment.Android) {
-            command = listOf("/system/bin/sh", "-c", "cd \"\$HOME\" && exec /system/bin/sh -i")
-        } else {
-            val root = distros.root(environment)
-            check(root.isDirectory) { "Install ${environment.label} first." }
-            val proot = File(libraryDir, "libproot.so")
-            val loader = File(libraryDir, "libproot-loader.so")
-            check(proot.canExecute() && loader.canExecute()) { "The APK is missing the PRoot runtime." }
-            variables.putAll(
-                mapOf(
-                    "LD_LIBRARY_PATH" to libraryDir.path,
-                    "PROOT_LOADER" to loader.path,
-                    "PROOT_TMP_DIR" to temp.path,
-                    "PROOT_NO_SECCOMP" to "1",
-                    "HOME" to "/root",
-                    "USER" to "root",
-                    "SHELL" to "/bin/sh",
-                    "TMPDIR" to "/tmp",
-                    "PATH" to "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
-                ),
-            )
-            command = buildList {
-                addAll(listOf(proot.path, "--kill-on-exit", "--link2symlink", "-0", "-r", root.path))
-                addAll(listOf("-b", "/dev", "-b", "/proc", "-b", "/sys"))
-                add("--bind=${pastedImages.path}:${PastedImages.GUEST_PATH}!")
-                serviceDirectories[environment]?.let { directory ->
-                    addAll(serviceManagerTools)
-                    add("--bind=${directory.path}:/run/ghost-terminal-services!")
-                }
-                if (environment == Environment.Alpine) {
-                    add(sshTool)
-                    add(catalogTool)
-                    if (bootstrap) add(alpineBootstrap)
-                    else phoneStorage.sharedDirectory()?.let { add("--bind=${it.path}:${PhoneStorage.ALPINE_PATH}!") }
-                }
-                addAll(listOf("-w", "/root"))
-                addAll(guestCommand)
-            }
-        }
-        val (fd, pid) = Native.spawn(command.toTypedArray(), variables.map { "${it.key}=${it.value}" }.toTypedArray(),
-            grid.columns, grid.rows)
-        return try {
-            PtyShell(fd, pid, Native.create(fd, grid.columns, grid.rows), grid)
-        } catch (failure: Exception) {
-            Native.reap(fd, pid, true)
-            throw failure
-        }
-    }
-}
-
-private class PtyShell(
+internal class PtyShell private constructor(
     private val fd: Int,
     private val pid: Int,
     private var handle: Long,
@@ -160,6 +27,19 @@ private class PtyShell(
     private var ended = false
     private val latest = MutableStateFlow(Frame(emptyList(), 0xff101214.toInt(), null))
     override val frame = latest.asStateFlow()
+
+    companion object {
+        fun open(argv: List<String>, variables: Map<String, String>, grid: Grid): Shell {
+            val env = variables.map { "${it.key}=${it.value}" }.toTypedArray()
+            val (fd, pid) = Native.spawn(argv.toTypedArray(), env, grid.columns, grid.rows)
+            return try {
+                PtyShell(fd, pid, Native.create(fd, grid.columns, grid.rows), grid)
+            } catch (failure: Exception) {
+                Native.reap(fd, pid, true)
+                throw failure
+            }
+        }
+    }
 
     override fun start(onExit: (Int) -> Unit) {
         synchronized(lock) {

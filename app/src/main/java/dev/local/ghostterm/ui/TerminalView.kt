@@ -115,7 +115,7 @@ internal class TerminalView(context: Context) : View(context) {
     }
     var onPaste: () -> Unit = {}
     var onImage: (InputContentInfo, Int) -> Boolean = { _, _ -> false }
-    var ctrlLatched = false
+    var isCtrlLatched: () -> Boolean = { false }
     private var handleGesture = false
     private var dragging = false
     private var dragColumn = 0
@@ -197,7 +197,7 @@ internal class TerminalView(context: Context) : View(context) {
 
         override fun onSingleTapUp(event: MotionEvent): Boolean {
             val meta = KeyEvent.normalizeMetaState(event.metaState)
-            val ctrl = ctrlLatched || meta and KeyEvent.META_CTRL_ON != 0
+            val ctrl = isCtrlLatched() || meta and KeyEvent.META_CTRL_ON != 0
             val hadSelection = selected
             if (hadSelection) {
                 onSelect(0, 0, SelectionEdit.Clear)
@@ -442,7 +442,7 @@ internal class TerminalView(context: Context) : View(context) {
             }
 
             override fun setComposingText(text: CharSequence?, newCursorPosition: Int): Boolean {
-                if (ctrlLatched && text?.length == 1) return commitText(text, newCursorPosition)
+                if (isCtrlLatched() && text?.length == 1) return commitText(text, newCursorPosition)
                 return super.setComposingText(text, newCursorPosition)
             }
 

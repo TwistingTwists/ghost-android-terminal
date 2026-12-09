@@ -1,0 +1,46 @@
+package dev.local.ghostterm.ui.workspace
+
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.key
+import androidx.compose.runtime.remember
+import dev.local.ghostterm.core.Feedback
+import dev.local.ghostterm.core.SessionInfo
+import dev.local.ghostterm.core.dictation.Recorder
+import dev.local.ghostterm.runtime.DictationModel
+import dev.local.ghostterm.runtime.DictationStore
+import dev.local.ghostterm.ui.FocusTerminal
+
+@Composable
+internal fun TerminalScreen(
+    state: WorkspaceState,
+    current: SessionInfo,
+    actions: Workspace,
+    window: WorkspaceWindow,
+    feedback: Feedback,
+    dictationModel: DictationModel,
+    dictationStore: DictationStore,
+    recorder: Recorder,
+) = key(current.id) {
+    val session = remember(current.id) { actions.attach(current.id) }
+    if (session != null) {
+        FocusTerminal(
+            info = current,
+            session = session,
+            showKeyboardOnOpen = state.keyboardSession == current.id,
+            onKeyboardRequested = actions::keyboardRequested,
+            fontSize = state.fontSize,
+            onFontSizeChange = actions::resizeFont,
+            onSwitchSession = { actions.showConnections(true) },
+            onRename = { actions.rename(current) },
+            onClose = { actions.close(current.id) },
+            onCopy = { window.copy("Terminal", it, false) },
+            onPaste = window.clip,
+            onOpenLink = window.openInBrowser,
+            onSystemBars = window.systemBars,
+            feedback = feedback,
+            dictationModel = dictationModel,
+            dictationStore = dictationStore,
+            recorder = recorder,
+        )
+    }
+}

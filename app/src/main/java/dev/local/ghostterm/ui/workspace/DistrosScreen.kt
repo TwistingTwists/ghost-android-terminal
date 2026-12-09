@@ -1,0 +1,166 @@
+package dev.local.ghostterm.ui.workspace
+
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.toggleable
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.*
+import androidx.compose.runtime.Composable
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import dev.local.ghostterm.core.DistroState
+import dev.local.ghostterm.core.Environment
+import dev.local.ghostterm.runtime.PhoneStorage
+import dev.local.ghostterm.ui.DistroRow
+import dev.local.ghostterm.ui.RowStatus
+import dev.local.ghostterm.ui.progressLabel
+import dev.local.ghostterm.ui.stageDetail
+
+@Composable
+internal fun DistrosScreen(state: WorkspaceState, actions: Workspace) {
+    Column(
+        Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        SectionLabel("Installed")
+        val alpine = state.distro(Environment.Alpine)
+        Column {
+            DistroCard(Environment.Alpine, alpine, actions)
+            if (alpine.isReady) {
+                TextButton(onClick = actions::openSsh, modifier = Modifier.heightIn(min = 48.dp)) {
+                    Text("Connect via SSH")
+                }
+            } else if (alpine.hasUnconfiguredShell) {
+                TextButton(onClick = { actions.open(Environment.Alpine) }, modifier = Modifier.heightIn(min = 48.dp)) {
+                    Text("Open existing Alpine shell")
+                }
+            }
+        }
+        DistroCard(Environment.Ubuntu, state.distro(Environment.Ubuntu), actions)
+        PhoneStorageControls(
+            enabled = state.mountPhone,
+            hasPermission = state.phonePermission,
+            onToggle = actions::mountPhone,
+            onGrant = { actions.requestPhoneStorage(openAlpineAfter = false) },
+        )
+    }
+}
+
+@Composable
+private fun DistroCard(environment: Environment, state: DistroState, actions: Workspace) {
+    val name = environment.label
+    val alpine = environment == Environment.Alpine
+    when {
+        state.isReady -> DistroRow(
+            name = name,
+            status = RowStatus.Ready,
+            detail = "",
+            actionLabel = if (alpine) "New shell" else "Open shell",
+            onAction = { actions.open(environment) },
+        )
+        state is DistroState.Installing -> DistroProgress(
+            environment, state.stage, state.bytes, state.total, actions,
+        )
+        state is DistroState.SettingUp -> DistroProgress(
+            environment, state.stage, 0L, null, actions,
+        )
+        state is DistroState.Failed -> DistroRow(
+            name = name,
+            status = RowStatus.Failed,
+            detail = state.message,
+            actionLabel = if (alpine) "Retry setup" else "Retry",
+            onAction = { actions.setup(environment) },
+        )
+        else -> DistroRow(
+            name = name,
+            status = RowStatus.Off,
+            detail = if (alpine) "Set up to use Alpine" else "",
+            actionLabel = if (alpine) "Set up Alpine" else "Install",
+            onAction = { actions.setup(environment) },
+        )
+    }
+}
+
+@Composable
+private fun DistroProgress(environment: Environment, stage: String, bytes: Long, total: Long?, actions: Workspace) {
+    val bar = downloadBar(bytes, total)
+    DistroRow(
+        name = environment.label,
+        status = RowStatus.Installing,
+        detail = stageDetail(RowStatus.Installing, stage),
+        progress = bar.progress,
+        indeterminate = bar.indeterminate,
+        footerLabel = bar.footerLabel,
+        onCancel = { actions.cancelSetup(environment) },
+    )
+}
+
+/**
+ * The storage row: a switch, not a second screen. The whole 48 dp row toggles, the path says where
+ * the files appear, and the permission prompt is a text action under the row while it is on and
+ * still ungranted.
+ */
+@Composable
+private fun PhoneStorageControls(enabled: Boolean, hasPermission: Boolean, onToggle: (Boolean) -> Unit, onGrant: () -> Unit) {
+    HorizontalDivider()
+    SectionLabel("Storage")
+    Surface(shape = MaterialTheme.shapes.large, color = MaterialTheme.colorScheme.surfaceContainerHigh) {
+        Column(Modifier.fillMaxWidth()) {
+            Row(
+                Modifier.fillMaxWidth().toggleable(value = enabled, role = Role.Switch, onValueChange = onToggle)
+                    .heightIn(min = 48.dp).padding(horizontal = 14.dp, vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Text(
+                        "Mount phone storage",
+                        style = MaterialTheme.typography.titleMedium.copy(fontSize = 16.sp),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    Text(
+                        "${PhoneStorage.ALPINE_PATH} · new Alpine shells",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+                Switch(checked = enabled, onCheckedChange = null)
+            }
+            if (enabled && !hasPermission) {
+                TextButton(onClick = onGrant, modifier = Modifier.heightIn(min = 48.dp).padding(start = 4.dp)) {
+                    Text("Grant storage access")
+                }
+            }
+        }
+    }
+}
+
+/**
+ * How a running download draws: the fraction and the footer label when the total is known, the
+ * indeterminate bar when it is not. Keeping the three arguments in one place means an installing
+ * row is one [DistroRow] call instead of an if/else that repeats every other argument.
+ */
+internal data class DownloadBar(val progress: Float?, val indeterminate: Boolean, val footerLabel: String?)
+
+/**
+ * [bytes] of [total]: a known total gives a fraction and a `progressLabel` footer (the stage then
+ * stays alone on the detail line, so the amount and the percentage appear once); a null or zero
+ * total gives the indeterminate bar, with Cancel still reachable in the footer.
+ */
+internal fun downloadBar(bytes: Long, total: Long?): DownloadBar {
+    val known = total?.takeIf { it > 0L }
+        ?: return DownloadBar(progress = null, indeterminate = true, footerLabel = null)
+    return DownloadBar(
+        progress = (bytes.toFloat() / known).coerceIn(0f, 1f),
+        indeterminate = false,
+        footerLabel = progressLabel(bytes, known),
+    )
+}
+

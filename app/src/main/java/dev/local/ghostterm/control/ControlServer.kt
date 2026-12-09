@@ -1,9 +1,10 @@
 package dev.local.ghostterm.control
 
 import dev.local.ghostterm.core.Distros
+import dev.local.ghostterm.core.Control
+import dev.local.ghostterm.core.DistroState
 import dev.local.ghostterm.core.Environment
 import dev.local.ghostterm.core.Grid
-import dev.local.ghostterm.core.Installation
 import dev.local.ghostterm.core.SessionId
 import dev.local.ghostterm.core.Sessions
 import dev.local.ghostterm.core.TerminalKey
@@ -20,17 +21,21 @@ import kotlinx.coroutines.flow.asStateFlow
 import org.json.JSONArray
 import org.json.JSONObject
 
-internal class ControlServer(private val sessions: Sessions, private val distros: Distros) {
+internal class ControlServer(
+    private val sessions: Sessions,
+    private val distros: Distros,
+    private val installArchive: (Environment) -> Unit,
+) : Control {
     private data class Listener(val socket: ServerSocket, val token: String) {
         var client: Socket? = null
     }
 
     private val state = MutableStateFlow<String?>(null)
-    val token = state.asStateFlow()
+    override val token = state.asStateFlow()
     private var active: Listener? = null
 
     @Synchronized
-    fun enable() {
+    override fun enable() {
         if (active != null) return
         val secret = ByteArray(32).also(SecureRandom()::nextBytes).joinToString("") { "%02x".format(it) }
         val listener = Listener(ServerSocket(PORT, 8, InetAddress.getByName("127.0.0.1")), secret)
@@ -56,7 +61,7 @@ internal class ControlServer(private val sessions: Sessions, private val distros
     }
 
     @Synchronized
-    fun disable() {
+    override fun disable() {
         val listener = active ?: return
         active = null
         state.value = null
@@ -98,7 +103,9 @@ internal class ControlServer(private val sessions: Sessions, private val distros
                 }
             }
             "session.open" -> JSONObject().put("id", sessions.open(
-                environment, request.optString("title").takeIf { request.has("title") }, request.grid(),
+                environment,
+                title = request.optString("title").takeIf { request.has("title") },
+                grid = request.grid(),
             ).value)
             "session.rename" -> true.also { sessions.rename(id, request.getString("title")) }
             "session.close" -> true.also { sessions.close(id) }
@@ -114,21 +121,24 @@ internal class ControlServer(private val sessions: Sessions, private val distros
                 session.key(key)
             }
             "distro.list" -> JSONObject().apply {
-                distros.installations.value.forEach { (environment, state) ->
-                    val status = when (state) {
-                        Installation.Absent -> JSONObject().put("status", "absent")
-                        Installation.Installed -> JSONObject().put("status", "installed")
-                        is Installation.Installing -> JSONObject().put("status", "installing")
-                            .put("stage", state.stage).put("bytes", state.bytes).put("total", state.total)
-                        is Installation.Failed -> JSONObject().put("status", "failed").put("error", state.message)
-                    }
-                    put(environment.name.lowercase(), status)
+                distros.states.value.forEach { (environment, state) ->
+                    put(environment.name.lowercase(), state.archiveStatus())
                 }
             }
-            "distro.install" -> true.also { distros.install(environment) }
+            "distro.install" -> true.also { installArchive(environment) }
             "distro.cancel" -> true.also { distros.cancel(environment) }
             else -> throw IllegalArgumentException("Unknown method.")
         }
+    }
+
+    private fun DistroState.archiveStatus(): JSONObject = when (this) {
+        DistroState.Absent -> JSONObject().put("status", "absent")
+        DistroState.NeedsSetup, is DistroState.SettingUp, DistroState.Ready ->
+            JSONObject().put("status", "installed")
+        is DistroState.Installing -> JSONObject().put("status", "installing")
+            .put("stage", stage).put("bytes", bytes).put("total", total)
+        is DistroState.Failed -> if (installed) JSONObject().put("status", "installed")
+            else JSONObject().put("status", "failed").put("error", message)
     }
 
     private fun JSONObject.grid() = Grid(optInt("columns", 80), optInt("rows", 24))
