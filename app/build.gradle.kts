@@ -21,6 +21,7 @@ android {
             arguments += "-DPHONON25_HOME=${rootProject.file("native-deps/phonon25")}"
         }
     }
+    buildTypes.named("release") { applicationIdSuffix = ".timing" }
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17

@@ -190,16 +190,24 @@ internal class PhononModel(private val context: Context, private val scope: Coro
     }
 
     private fun openEngineIfNeeded() {
-        if (engine == 0L && isInstalled()) engine = Native.openPhonon(modelDirectory.absolutePath)
+        if (engine == 0L && isInstalled()) {
+            markDictation("model_open_begin")
+            engine = Native.openPhonon(modelDirectory.absolutePath)
+            markDictation("model_open_end")
+        }
     }
 
     suspend fun transcribe(pcm: ShortArray, sampleRate: Int): String = withContext(Dispatchers.Default) {
+        markDictation("inference_worker")
         inferenceLock.withLock {
+            markDictation("inference_lock")
             if (!visible) throw CancellationException("Dictation is no longer visible.")
             openEngineIfNeeded()
             currentCoroutineContext().ensureActive()
             check(engine != 0L) { "Could not load Phonon 2.5." }
+            markDictation("native_begin")
             val text = Native.transcribePcm(engine, pcm, sampleRate)
+            markDictation("native_end")
             checkNotNull(text) { "Phonon 2.5 could not transcribe the recording." }.decodeToString()
         }
     }

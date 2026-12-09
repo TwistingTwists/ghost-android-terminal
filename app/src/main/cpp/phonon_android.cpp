@@ -1,4 +1,7 @@
 #include <jni.h>
+#include <android/log.h>
+#include <android/trace.h>
+#include <time.h>
 #include <cstring>
 #include <memory>
 #include <new>
@@ -42,6 +45,7 @@ PHONON_JNI(transcribePcm)(
 ) {
     auto *engine = reinterpret_cast<P25Engine *>(handle);
     if (!engine) return nullptr;
+    const double begin = p25_now_sec();
     const auto count = env->GetArrayLength(pcm);
     std::unique_ptr<float[]> samples(new (std::nothrow) float[count]);
     if (!samples) return nullptr;
@@ -51,7 +55,11 @@ PHONON_JNI(transcribePcm)(
     env->ReleaseShortArrayElements(pcm, raw, JNI_ABORT);
 
     P25Result result{};
+    const double prepared = p25_now_sec();
+    ATrace_beginSection("Phonon 2.5 transcribe");
     const int status = p25_transcribe(engine, samples.get(), count, sample_rate, &result);
+    ATrace_endSection();
+    const double decoded = p25_now_sec();
     jbyteArray text = nullptr;
     if (status == 0) {
         const auto length = result.text ? static_cast<jsize>(std::strlen(result.text)) : 0;
@@ -60,6 +68,19 @@ PHONON_JNI(transcribePcm)(
             env->SetByteArrayRegion(text, 0, length, reinterpret_cast<const jbyte *>(result.text));
         }
     }
+    static constexpr const char *kernel =
+#ifdef GHOSTTERM_PHONON_DOTPROD
+        "dotprod";
+#else
+        "baseline";
+#endif
+    timespec now{};
+    clock_gettime(CLOCK_BOOTTIME, &now);
+    __android_log_print(ANDROID_LOG_INFO, "GTLatency",
+        "%lld native_phases code=%d kernel=%s samples=%d encoder_frames=%d segments=%d prep=%.3f asr=%.3f mel=%.3f encoder=%.3f decoder=%.3f",
+        static_cast<long long>(now.tv_sec) * 1000000000LL + now.tv_nsec, status, kernel, count,
+        result.encoder_frames, result.n_segments, (prepared - begin) * 1000, (decoded - prepared) * 1000,
+        result.t_mel * 1000, result.t_encoder * 1000, result.t_decoder * 1000);
     p25_result_free(&result);
     return text;
 }

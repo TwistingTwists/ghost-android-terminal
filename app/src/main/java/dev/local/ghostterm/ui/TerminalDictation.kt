@@ -4,6 +4,7 @@ import android.Manifest
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.Uri
+import android.os.Build
 import android.provider.Settings
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -27,8 +28,10 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.keepScreenOn
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
@@ -43,6 +46,8 @@ import dev.local.ghostterm.runtime.DictationDraft
 import dev.local.ghostterm.runtime.DictationRecorder
 import dev.local.ghostterm.runtime.applyDictationAliases
 import dev.local.ghostterm.runtime.dictationSingleLine
+import dev.local.ghostterm.runtime.markDictation
+import java.util.concurrent.atomic.AtomicBoolean
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
@@ -93,16 +98,20 @@ private class TerminalDictation(
         work = scope.launch {
             try {
                 val recording = DictationRecorder.record({ stop.isCompleted }) {
+                    markDictation("record_ready")
                     state = DictationState.Recording(stop)
                     model.preload()
                 }
+                markDictation("capture_finish")
                 state = DictationState.Transcribing
                 val heard = if (recording.pcm.any { it != 0.toShort() }) {
                     model.transcribe(recording.pcm, recording.sampleRate)
                 } else ""
+                markDictation("asr_return")
                 val text = heard.dictationSingleLine().trim()
                 state = if (text.isBlank()) DictationState.Failed("No speech detected.")
                 else {
+                    markDictation("aliases_begin")
                     val shown = try {
                         applyDictationAliases(text, app.dictationStore.aliases())
                     } catch (cancelled: CancellationException) {
@@ -110,6 +119,7 @@ private class TerminalDictation(
                     } catch (_: Exception) {
                         text
                     }
+                    markDictation("review_state")
                     DictationState.Review(DictationDraft(heard, shown))
                 }
             } catch (cancelled: CancellationException) {
@@ -185,14 +195,22 @@ internal fun DictationButton(session: TerminalSession) {
 
     val state = dictation.state
     val recording = state is DictationState.Recording
+    val recordDrawn = remember(state is DictationState.Recording) { AtomicBoolean() }
     IconButton(
         onClick = {
-            if (state is DictationState.Recording) state.stop.complete(Unit)
-            else if (installation == Installation.Installed) {
+            if (state is DictationState.Recording) {
+                markDictation("tap_stop")
+                state.stop.complete(Unit)
+            } else if (installation == Installation.Installed) {
+                markDictation("tap_mic")
                 dictation.dictate { permission.launch(Manifest.permission.RECORD_AUDIO) }
             } else offerSetup = true
         },
-        modifier = Modifier.size(48.dp).then(if (recording) Modifier.keepScreenOn() else Modifier),
+        modifier = Modifier.size(48.dp).then(if (recording) Modifier.keepScreenOn() else Modifier)
+            .drawWithContent {
+                drawContent()
+                if (recording && recordDrawn.compareAndSet(false, true)) markDictation("record_draw")
+            },
         enabled = state == DictationState.Idle || recording,
     ) {
         if (state == DictationState.Starting) {
@@ -247,6 +265,8 @@ internal fun DictationButton(session: TerminalSession) {
             onDismissRequest = dictation::cancel,
             title = { Text("Review dictation") },
             text = {
+                val view = LocalView.current
+                val drawn = remember(state.draft.id) { AtomicBoolean() }
                 OutlinedTextField(
                     value = state.text,
                     onValueChange = dictation::edit,
@@ -254,7 +274,15 @@ internal fun DictationButton(session: TerminalSession) {
                     isError = state.error != null,
                     supportingText = state.error?.let { { Text(it) } },
                     singleLine = true,
-                    modifier = Modifier.fillMaxWidth(),
+                    modifier = Modifier.fillMaxWidth().drawWithContent {
+                        drawContent()
+                        if (drawn.compareAndSet(false, true)) {
+                            markDictation("review_draw")
+                            if (Build.VERSION.SDK_INT >= 29 && view.isHardwareAccelerated) {
+                                view.viewTreeObserver.registerFrameCommitCallback { markDictation("review_commit") }
+                            }
+                        }
+                    },
                 )
             },
             confirmButton = {
