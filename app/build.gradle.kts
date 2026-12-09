@@ -26,6 +26,17 @@ android {
         targetCompatibility = JavaVersion.VERSION_17
     }
     buildFeatures { compose = true }
+    buildTypes {
+        release {
+            // A debuggable artifact is not a release: no debug flag, and R8 shrinks and obfuscates.
+            isDebuggable = false
+            isMinifyEnabled = true
+            isShrinkResources = false
+            proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
+            // Signed with the local debug key so an already installed copy upgrades in place.
+            signingConfig = signingConfigs.getByName("debug")
+        }
+    }
     externalNativeBuild.cmake { path = file("src/main/cpp/CMakeLists.txt"); version = "3.22.1" }
     sourceSets["main"].jniLibs.srcDir(rootProject.file("native-deps/jniLibs"))
     sourceSets["main"].assets.srcDir(rootProject.file("native-deps/distro-assets"))

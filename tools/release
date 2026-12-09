@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Build and share a versioned Ghost Terminal debug APK."""
+"""Build and share a versioned Ghost Terminal release APK."""
 import argparse
 import fcntl
 import hashlib
@@ -14,7 +14,7 @@ import zipfile
 
 ROOT = Path(__file__).resolve().parent.parent
 BUILD_FILE = ROOT / "app/build.gradle.kts"
-APK_DIR = ROOT / "app/build/outputs/apk/debug"
+APK_DIR = ROOT / "app/build/outputs/apk/release"
 CHANNEL = "REDACTED_CHANNEL"
 PROOT_LIBRARIES = ("libproot.so", "libproot-loader.so", "libtalloc.so", "libandroid-shmem.so")
 VERSION = re.compile(r'^([ \t]*versionName = ")(\d+\.\d+\.\d+)(")$', re.MULTILINE)
@@ -138,7 +138,7 @@ def release(args):
         major, minor, patch = version.split(".")
         version, code = f"{major}.{minor}.{int(patch) + 1}", code + 1
         check_release(version)
-    apk = APK_DIR / f"Ghost-Terminal-{version}-arm64-debug.apk"
+    apk = APK_DIR / f"Ghost-Terminal-{version}-arm64-release.apk"
     tools = android_tools()
 
     if args.publish_current:
@@ -161,8 +161,8 @@ def release(args):
                 not (proot / library).is_file() for library in PROOT_LIBRARIES
             ):
                 subprocess.run([sys.executable, "tools/prepare-native.py"], cwd=ROOT, check=True)
-            subprocess.run(["./gradlew", ":app:assembleDebug", "--console=plain"], cwd=ROOT, check=True)
-            built = APK_DIR / "app-debug.apk"
+            subprocess.run(["./gradlew", ":app:assembleRelease", "--console=plain"], cwd=ROOT, check=True)
+            built = APK_DIR / "app-release.apk"
             verify(built, version, code, tools)
             save(apk, built.read_bytes())
         except (Exception, KeyboardInterrupt):
