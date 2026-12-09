@@ -9,6 +9,7 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
@@ -17,6 +18,7 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -30,6 +32,10 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.keepScreenOn
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LifecycleEventEffect
@@ -49,14 +55,16 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
-private sealed interface DictationState {
+internal sealed interface DictationState {
     data object Idle : DictationState
     data object Starting : DictationState
-    data class Recording(val stop: CompletableDeferred<Unit>) : DictationState
+    data class Recording(val stop: CompletableDeferred<Unit>, val subtitle: String = "") : DictationState
     data object Transcribing : DictationState
     data object PermissionDenied : DictationState
     data class Review(val draft: DictationDraft, val text: String = draft.shown, val error: String? = null) : DictationState
@@ -64,7 +72,7 @@ private sealed interface DictationState {
     data class Failed(val message: String) : DictationState
 }
 
-private class TerminalDictation(
+internal class TerminalDictation(
     private val app: TerminalApp,
     private val scope: CoroutineScope,
 ) {
@@ -72,6 +80,12 @@ private class TerminalDictation(
     var state by mutableStateOf<DictationState>(DictationState.Idle)
         private set
     private var work: Job? = null
+
+    fun stop() {
+        val recording = state as? DictationState.Recording ?: return
+        recording.stop.complete(Unit)
+        state = DictationState.Transcribing
+    }
 
     fun dictate(requestPermission: () -> Unit) {
         if (state != DictationState.Idle) return
@@ -92,14 +106,7 @@ private class TerminalDictation(
         val stop = CompletableDeferred<Unit>()
         work = scope.launch {
             try {
-                val recording = DictationRecorder.record({ stop.isCompleted }) {
-                    state = DictationState.Recording(stop)
-                    model.preload()
-                }
-                state = DictationState.Transcribing
-                val heard = if (recording.pcm.any { it != 0.toShort() }) {
-                    model.transcribe(recording.pcm, recording.sampleRate)
-                } else ""
+                val heard = transcribeRecording(stop)
                 val text = heard.dictationSingleLine().trim()
                 state = if (text.isBlank()) DictationState.Failed("No speech detected.")
                 else {
@@ -119,6 +126,35 @@ private class TerminalDictation(
                 state = DictationState.Failed(error.message ?: "Could not transcribe the recording.")
             }
         }
+    }
+
+    private suspend fun transcribeRecording(stop: CompletableDeferred<Unit>): String = coroutineScope {
+        val chunks = Channel<DictationRecorder.Chunk>(Channel.UNLIMITED)
+        launch {
+            try {
+                DictationRecorder.record({ stop.isCompleted }, { chunks.trySend(it).getOrThrow() }) {
+                    state = DictationState.Recording(stop)
+                    model.preload()
+                }
+            } finally {
+                stop.complete(Unit)
+                chunks.close()
+            }
+            state = DictationState.Transcribing
+        }
+        val transcript = StringBuilder()
+        for (chunk in chunks) {
+            if (chunk.pcm.all { it == 0.toShort() }) continue
+            val heard = model.transcribe(chunk.pcm, chunk.sampleRate).trim()
+            if (heard.isBlank()) continue
+            if (transcript.isNotEmpty()) transcript.append(' ')
+            transcript.append(heard)
+            val recording = state as? DictationState.Recording
+            if (recording != null) {
+                state = recording.copy(subtitle = heard.dictationSingleLine().trim())
+            }
+        }
+        transcript.toString()
     }
 
     fun edit(text: String) {
@@ -166,11 +202,38 @@ private class TerminalDictation(
 }
 
 @Composable
-internal fun DictationButton(session: TerminalSession) {
+internal fun rememberTerminalDictation(session: TerminalSession): TerminalDictation {
+    val app = LocalContext.current.applicationContext as TerminalApp
+    val scope = rememberCoroutineScope()
+    return remember(session) { TerminalDictation(app, scope) }
+}
+
+@Composable
+internal fun DictationSubtitle(dictation: TerminalDictation, modifier: Modifier = Modifier) {
+    val subtitle = (dictation.state as? DictationState.Recording)?.subtitle.orEmpty()
+    if (subtitle.isBlank()) return
+    val latest = subtitle.takeLast(100).let { if (subtitle.length > 100) it.substringAfter(' ', it) else it }
+    Surface(
+        modifier = modifier.semantics { liveRegion = LiveRegionMode.Polite },
+        shape = MaterialTheme.shapes.medium,
+        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = .95f),
+        contentColor = MaterialTheme.colorScheme.onSurfaceVariant,
+        shadowElevation = 4.dp,
+    ) {
+        Text(
+            latest,
+            modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp),
+            style = MaterialTheme.typography.bodyMedium,
+            maxLines = 2,
+            overflow = TextOverflow.Ellipsis,
+        )
+    }
+}
+
+@Composable
+internal fun DictationButton(session: TerminalSession, dictation: TerminalDictation) {
     val context = LocalContext.current.applicationContext as TerminalApp
     val model = context.phononModel
-    val scope = rememberCoroutineScope()
-    val dictation = remember(session) { TerminalDictation(context, scope) }
     val permission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission(), dictation::permissionResult)
     val installation by model.installation.collectAsStateWithLifecycle()
     var offerSetup by remember { mutableStateOf(false) }
@@ -187,7 +250,7 @@ internal fun DictationButton(session: TerminalSession) {
     val recording = state is DictationState.Recording
     IconButton(
         onClick = {
-            if (state is DictationState.Recording) state.stop.complete(Unit)
+            if (recording) dictation.stop()
             else if (installation == Installation.Installed) {
                 dictation.dictate { permission.launch(Manifest.permission.RECORD_AUDIO) }
             } else offerSetup = true
@@ -253,7 +316,8 @@ internal fun DictationButton(session: TerminalSession) {
                     label = { Text("Transcript") },
                     isError = state.error != null,
                     supportingText = state.error?.let { { Text(it) } },
-                    singleLine = true,
+                    minLines = 2,
+                    maxLines = 6,
                     modifier = Modifier.fillMaxWidth(),
                 )
             },

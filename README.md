@@ -20,7 +20,7 @@ Tap the microphone in the terminal shortcut bar. On first use, download Phonon 2
 
 For manual setup, save the model archive to your phone. Tap the microphone, choose **Install from file**, and select the archive. The app verifies the archive before installation. [Phonon 2.5 model archive](https://huggingface.co/eschmidbauer/phonon-2.5-c/resolve/d137463efa79e61f8eecd528fe3760f53af5a1f5/phonon-2.5-c-weights-v1.tar.gz)
 
-Speak and tap **Stop dictation**. Edit the transcript if needed, then tap **Insert** to paste it at the terminal cursor. Press Enter separately to submit a shell command. [Dictation details and attribution](docs/offline-stt-plan.md)
+Speak and watch for subtitles above the shortcuts. Tap **Stop dictation** to review the full transcript. Edit it if needed, then tap **Insert** to paste it at the terminal cursor. Press Enter separately to submit a shell command. [Dictation details and attribution](docs/offline-stt-plan.md)
 
 Open **Terminal options → Dictation settings** to add or edit personal aliases. A spoken phrase such as “cube control” appears as `kubectl` in the review draft.
 

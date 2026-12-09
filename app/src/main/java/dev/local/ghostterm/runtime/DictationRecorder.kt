@@ -14,12 +14,16 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 
 internal object DictationRecorder {
-    data class Recording(val pcm: ShortArray, val sampleRate: Int)
+    data class Chunk(val pcm: ShortArray, val sampleRate: Int)
 
-    private const val MAX_SECONDS = 60
+    private const val MAX_SECONDS = 120
     private val microphone = Mutex()
 
-    suspend fun record(shouldStop: () -> Boolean, onStarted: () -> Unit): Recording = withContext(Dispatchers.IO) {
+    suspend fun record(
+        shouldStop: () -> Boolean,
+        onChunk: (Chunk) -> Unit,
+        onStarted: () -> Unit,
+    ): Unit = withContext(Dispatchers.IO) {
         microphone.withLock {
             val input = checkNotNull(sequenceOf(16_000, 48_000, 44_100).firstNotNullOfOrNull(::open)) {
                 "The microphone could not be opened."
@@ -28,19 +32,20 @@ internal object DictationRecorder {
                 input.startRecording()
                 check(input.recordingState == AudioRecord.RECORDSTATE_RECORDING) { "The microphone could not start." }
                 withContext(Dispatchers.Main) { onStarted() }
-                val samples = ShortArray(input.sampleRate * MAX_SECONDS)
-                val chunk = ShortArray(input.sampleRate / 50)
+                val chunks = DictationChunks(input.sampleRate)
+                val buffer = ShortArray(input.sampleRate / 50)
                 val deadline = SystemClock.elapsedRealtime() + MAX_SECONDS * 1_000L
-                var size = 0
-                while (size < samples.size && !shouldStop() && SystemClock.elapsedRealtime() < deadline) {
+                while (!shouldStop() && SystemClock.elapsedRealtime() < deadline) {
                     currentCoroutineContext().ensureActive()
-                    val count = input.read(chunk, 0, minOf(chunk.size, samples.size - size), AudioRecord.READ_NON_BLOCKING)
+                    val count = input.read(buffer, 0, minOf(buffer.size, chunks.remaining), AudioRecord.READ_NON_BLOCKING)
                     check(count >= 0) { "Microphone capture stopped unexpectedly." }
-                    chunk.copyInto(samples, size, endIndex = count)
-                    size += count
-                    if (count == 0) delay(10)
+                    if (count == 0) {
+                        delay(10)
+                    } else {
+                        chunks.append(buffer, count)?.let { onChunk(Chunk(it, input.sampleRate)) }
+                    }
                 }
-                Recording(samples.copyOf(size), input.sampleRate)
+                chunks.finish()?.let { onChunk(Chunk(it, input.sampleRate)) }
             } finally {
                 try {
                     if (input.recordingState == AudioRecord.RECORDSTATE_RECORDING) input.stop()

@@ -63,6 +63,7 @@ internal fun FocusTerminal(
     val liveKeyboardHeight by rememberUpdatedState(keyboardHeight)
     val context = LocalContext.current.applicationContext
     val scope = rememberCoroutineScope()
+    val dictation = rememberTerminalDictation(session)
     var view by remember { mutableStateOf<TerminalView?>(null) }
     LaunchedEffect(view, showKeyboardOnOpen) {
         val terminalView = view
@@ -209,62 +210,67 @@ internal fun FocusTerminal(
                 }
             }
 
-            AndroidView(
-                modifier = Modifier.weight(1f).fillMaxWidth().background(Color(0xff101214))
-                    .padding(horizontal = if (immersive) 0.dp else 8.dp),
-                factory = { TerminalView(it).also { terminalView -> view = terminalView } },
-                update = { terminalView ->
-                    terminalView.isFocusableInTouchMode = snapshot == null
-                    terminalView.isFocusable = snapshot == null
-                    terminalView.importantForAccessibility = if (snapshot == null) android.view.View.IMPORTANT_FOR_ACCESSIBILITY_AUTO
-                        else android.view.View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
-                    terminalView.fontSizeSp = fontSize
-                    if (snapshot == null) terminalView.frame = frame
-                    terminalView.onFontSizeChange = onFontSizeChange
-                    terminalView.onInput = { if (snapshot == null) enter(it) }
-                    terminalView.onKey = { key, modifiers -> if (snapshot == null) press(key, modifiers) }
-                    terminalView.onGrid = { grid -> if (snapshot == null && !restoringKeyboard) session.resize(grid) }
-                    terminalView.onScroll = { if (snapshot == null) session.scroll(it) }
-                    terminalView.onTouchScroll = { lines, x, y -> if (snapshot == null) session.scrollAt(lines, x, y) }
-                    terminalView.onTap = { x, y, modifiers ->
-                        (snapshot == null && session.tap(x, y, modifiers)).also { handled ->
-                            if (handled) ctrl = false
-                        }
-                    }
-                    terminalView.onSelect = { column, row, edit ->
-                        session.selectCell(column, row, edit).also { selecting = it }
-                    }
-                    terminalView.onSelectRange = { displayed, range ->
-                        session.selectRange(displayed, range).also { selecting = it }
-                    }
-                    terminalView.onCopySelection = { session.selectionText()?.let(onCopy) }
-                    terminalView.onOpenLink = { uri ->
-                        if (snapshot == null) {
-                            ctrl = false
-                            perform { onOpenLink(uri) }
-                        }
-                    }
-                    terminalView.ctrlLatched = ctrl
-                    terminalView.onPaste = ::pasteClipboard
-                    terminalView.onImage = { content, flags ->
-                        if (snapshot != null || !content.description.hasMimeType("image/*")) false
-                        else {
-                            val grant = flags and InputConnection.INPUT_CONTENT_GRANT_READ_URI_PERMISSION != 0
-                            try {
-                                if (grant) content.requestPermission()
-                                pasteImage(content.contentUri, content.description.filterMimeTypes("image/*")?.firstOrNull()) {
-                                    if (grant) content.releasePermission()
-                                }
-                                true
-                            } catch (error: SecurityException) {
-                                onError("The keyboard could not share this image.")
-                                false
+            Box(Modifier.weight(1f).fillMaxWidth()) {
+                AndroidView(
+                    modifier = Modifier.matchParentSize().background(Color(0xff101214))
+                        .padding(horizontal = if (immersive) 0.dp else 8.dp),
+                    factory = { TerminalView(it).also { terminalView -> view = terminalView } },
+                    update = { terminalView ->
+                        terminalView.isFocusableInTouchMode = snapshot == null
+                        terminalView.isFocusable = snapshot == null
+                        terminalView.importantForAccessibility = if (snapshot == null) android.view.View.IMPORTANT_FOR_ACCESSIBILITY_AUTO
+                            else android.view.View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
+                        terminalView.fontSizeSp = fontSize
+                        if (snapshot == null) terminalView.frame = frame
+                        terminalView.onFontSizeChange = onFontSizeChange
+                        terminalView.onInput = { if (snapshot == null) enter(it) }
+                        terminalView.onKey = { key, modifiers -> if (snapshot == null) press(key, modifiers) }
+                        terminalView.onGrid = { grid -> if (snapshot == null && !restoringKeyboard) session.resize(grid) }
+                        terminalView.onScroll = { if (snapshot == null) session.scroll(it) }
+                        terminalView.onTouchScroll = { lines, x, y -> if (snapshot == null) session.scrollAt(lines, x, y) }
+                        terminalView.onTap = { x, y, modifiers ->
+                            (snapshot == null && session.tap(x, y, modifiers)).also { handled ->
+                                if (handled) ctrl = false
                             }
                         }
-                    }
-                    terminalView.reportGrid()
-                },
-            )
+                        terminalView.onSelect = { column, row, edit ->
+                            session.selectCell(column, row, edit).also { selecting = it }
+                        }
+                        terminalView.onSelectRange = { displayed, range ->
+                            session.selectRange(displayed, range).also { selecting = it }
+                        }
+                        terminalView.onCopySelection = { session.selectionText()?.let(onCopy) }
+                        terminalView.onOpenLink = { uri ->
+                            if (snapshot == null) {
+                                ctrl = false
+                                perform { onOpenLink(uri) }
+                            }
+                        }
+                        terminalView.ctrlLatched = ctrl
+                        terminalView.onPaste = ::pasteClipboard
+                        terminalView.onImage = { content, flags ->
+                            if (snapshot != null || !content.description.hasMimeType("image/*")) false
+                            else {
+                                val grant = flags and InputConnection.INPUT_CONTENT_GRANT_READ_URI_PERMISSION != 0
+                                try {
+                                    if (grant) content.requestPermission()
+                                    pasteImage(content.contentUri, content.description.filterMimeTypes("image/*")?.firstOrNull()) {
+                                        if (grant) content.releasePermission()
+                                    }
+                                    true
+                                } catch (error: SecurityException) {
+                                    onError("The keyboard could not share this image.")
+                                    false
+                                }
+                            }
+                        }
+                        terminalView.reportGrid()
+                    },
+                )
+                if (snapshot == null) {
+                    DictationSubtitle(dictation, Modifier.align(Alignment.BottomCenter).padding(12.dp))
+                }
+            }
             val railInsets = if (immersive) {
                 Modifier.windowInsetsPadding(WindowInsets.displayCutout.only(WindowInsetsSides.Horizontal + WindowInsetsSides.Bottom))
             } else Modifier
@@ -272,7 +278,7 @@ internal fun FocusTerminal(
                 ctrlLatched = ctrl,
                 keyboardVisible = keyboardVisible,
                 fullscreen = immersive,
-                dictation = { if (snapshot == null) DictationButton(session) },
+                dictation = { if (snapshot == null) DictationButton(session, dictation) },
                 modifier = railInsets,
                 onShortcut = { shortcut ->
                     when (shortcut) {

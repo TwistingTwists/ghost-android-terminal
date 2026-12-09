@@ -6,6 +6,7 @@ IDs, and notes. This file is only the index; write the entry before you release 
 <!-- changelog:index:start -->
 | Version | Released | Code | Notes |
 | --- | --- | --- | --- |
+| [0.17.1](changelog/0.17.1.md) | 2026-12-09 | 22 | Show live subtitles above the terminal shortcuts as you dictate. |
 | [0.17.0](changelog/0.17.0.md) | 2026-12-09 | 21 | Save edited dictation locally with what Phonon heard, what the review showed, a… |
 | [0.16.3](changelog/0.16.3.md) | 2026-12-09 | 20 | Phonon 2.5 uses a faster encoder on supported ARM CPUs. |
 | [0.16.2](changelog/0.16.2.md) | 2026-12-08 | 19 | Phonon 2.5 keeps downloading when Ghost Terminal goes to the background. |
