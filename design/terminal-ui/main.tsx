@@ -4,6 +4,7 @@ import { createRoot } from "react-dom/client"
 import { Excalidraw, loadFromBlob, serializeAsJSON } from "@excalidraw/excalidraw"
 import "@excalidraw/excalidraw/index.css"
 import { makeBoard } from "./board"
+import { makeNavigationBoard } from "./navigation"
 import { concepts, letters, modes, output, reviewNotes, sessionNames, thumbKeys } from "./concepts"
 import type { Concept, Mode, Session } from "./concepts"
 import "./style.css"
@@ -16,7 +17,10 @@ function Board({ mode }: { mode: Mode }) {
   const storageKey = `ghost-terminal-review-v2-${mode}`
   const initialData = useMemo(async () => {
     await document.fonts.load("13px Cascadia")
-    const original = { elements: makeBoard(mode), appState: { viewBackgroundColor: "#e9edec" } }
+    const original = {
+      elements: mode === "Navigation" ? makeNavigationBoard() : makeBoard(mode),
+      appState: { viewBackgroundColor: "#e9edec" },
+    }
     const saved = localStorage.getItem(storageKey)
     if (saved) {
       try {
@@ -263,7 +267,11 @@ function Phone({ concept }: { concept: Concept }) {
 
 function App() {
   const [surface, setSurface] = useState<"Sketches" | "Try the flow">("Sketches")
-  const [mode, setMode] = useState<Mode>("Type")
+  // `#Navigation` (or any mode name) opens that board directly, which keeps a link shareable.
+  const [mode, setMode] = useState<Mode>(() => {
+    const requested = window.location.hash.slice(1)
+    return (modes as readonly string[]).includes(requested) ? (requested as Mode) : "Type"
+  })
   return <main className="page">
     <header className="masthead">
       <div><span className="wordmark">Ghost Terminal</span><h1>Terminal UI studies</h1></div>
@@ -274,7 +282,10 @@ function App() {
     </header>
     {surface === "Sketches" ? <>
       <nav className="mode-tabs" aria-label="Terminal states">{modes.map(next =>
-        <button key={next} aria-pressed={next === mode} onClick={() => setMode(next)}>{next}</button>)}</nav>
+        <button key={next} aria-pressed={next === mode} onClick={() => {
+          setMode(next)
+          window.history.replaceState(null, "", `#${next}`)
+        }}>{next}</button>)}</nav>
       <p className="mode-note">{reviewNotes[mode]}</p>
       <Board key={mode} mode={mode} />
     </> : <>

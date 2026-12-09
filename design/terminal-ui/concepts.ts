@@ -11,15 +11,16 @@ export const concepts = [
 ] as const
 
 export type Concept = (typeof concepts)[number]
-export type Mode = "Type" | "Fullscreen" | "Reader" | "Connections"
+export type Mode = "Type" | "Fullscreen" | "Reader" | "Connections" | "Navigation"
 
-export const modes: readonly Mode[] = ["Type", "Fullscreen", "Reader", "Connections"]
+export const modes: readonly Mode[] = ["Type", "Fullscreen", "Reader", "Connections", "Navigation"]
 
 export const reviewNotes: Record<Mode, string> = {
   Type: "Tap the terminal for the system keyboard. The thumb row keeps Esc, Ctrl, Tab, and arrows within reach.",
   Fullscreen: "Hide the regular navigation and leave one way back. Tapping the terminal brings up the keyboard.",
   Reader: "Open a frozen, selectable snapshot at the current viewport. Keep the live session, its grid, and its scroll position independent.",
   Connections: "Separate running sessions from saved connections. Reopen an existing shell by default, with a separate action to start another.",
+  Navigation: "Three session-switching models at the three states that matter: drawer closed, drawer open, and fullscreen. Swipe from the left edge to open; fullscreen keeps a drawer so switching never needs an exit first.",
 }
 
 export const sessionNames = ["Alpine", "Ubuntu", "Dev box"] as const
