@@ -10,6 +10,7 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
@@ -18,6 +19,7 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -33,6 +35,10 @@ import androidx.compose.ui.keepScreenOn
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LifecycleEventEffect
@@ -41,6 +47,7 @@ import dev.local.ghostterm.R
 import dev.local.ghostterm.TerminalApp
 import dev.local.ghostterm.core.Installation
 import dev.local.ghostterm.core.TerminalSession
+import dev.local.ghostterm.runtime.DictationAudioSpan
 import dev.local.ghostterm.runtime.DictationCorrection
 import dev.local.ghostterm.runtime.DictationDraft
 import dev.local.ghostterm.runtime.DictationRecorder
@@ -54,14 +61,16 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
-private sealed interface DictationState {
+internal sealed interface DictationState {
     data object Idle : DictationState
     data object Starting : DictationState
-    data class Recording(val stop: CompletableDeferred<Unit>) : DictationState
+    data class Recording(val stop: CompletableDeferred<Unit>, val subtitle: String = "") : DictationState
     data object Transcribing : DictationState
     data object PermissionDenied : DictationState
     data class Review(val draft: DictationDraft, val text: String = draft.shown, val error: String? = null) : DictationState
@@ -69,7 +78,7 @@ private sealed interface DictationState {
     data class Failed(val message: String) : DictationState
 }
 
-private class TerminalDictation(
+internal class TerminalDictation(
     private val app: TerminalApp,
     private val scope: CoroutineScope,
 ) {
@@ -77,6 +86,14 @@ private class TerminalDictation(
     var state by mutableStateOf<DictationState>(DictationState.Idle)
         private set
     private var work: Job? = null
+
+    fun stop() {
+        val recording = state as? DictationState.Recording ?: return
+        markDictation("tap_stop")
+        recording.stop.complete(Unit)
+        state = DictationState.Transcribing
+    }
+
 
     fun dictate(requestPermission: () -> Unit) {
         if (state != DictationState.Idle) return
@@ -97,16 +114,19 @@ private class TerminalDictation(
         val stop = CompletableDeferred<Unit>()
         work = scope.launch {
             try {
-                val recording = DictationRecorder.record({ stop.isCompleted }) {
-                    markDictation("record_ready")
-                    state = DictationState.Recording(stop)
-                    model.preload()
+                val (recording, preview) = captureWithPreviews(stop)
+                val canReuse = preview != null && preview.first == recording.finalSpan && preview.second.isNotBlank()
+                val heard = when {
+                    canReuse -> {
+                        markDictation("final_mode kind=reused")
+                        checkNotNull(preview).second
+                    }
+                    recording.pcm.any { it != 0.toShort() } -> {
+                        markDictation("final_mode kind=full")
+                        model.transcribe(recording.pcm, recording.sampleRate)
+                    }
+                    else -> ""
                 }
-                markDictation("capture_finish")
-                state = DictationState.Transcribing
-                val heard = if (recording.pcm.any { it != 0.toShort() }) {
-                    model.transcribe(recording.pcm, recording.sampleRate)
-                } else ""
                 markDictation("asr_return")
                 val text = heard.dictationSingleLine().trim()
                 state = if (text.isBlank()) DictationState.Failed("No speech detected.")
@@ -129,6 +149,44 @@ private class TerminalDictation(
                 state = DictationState.Failed(error.message ?: "Could not transcribe the recording.")
             }
         }
+    }
+
+    private suspend fun captureWithPreviews(stop: CompletableDeferred<Unit>) = coroutineScope {
+        val snapshots = Channel<DictationRecorder.Preview>(Channel.CONFLATED)
+        var latest: Pair<DictationAudioSpan, String>? = null
+        val decoder = launch {
+            for (snapshot in snapshots) {
+                if (stop.isCompleted) break
+                markDictation("preview_begin from=${snapshot.span.start} to=${snapshot.span.end}")
+                val heard = try {
+                    model.transcribe(snapshot.pcm, snapshot.sampleRate)
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (_: Exception) {
+                    continue
+                }
+                markDictation("preview_end")
+                latest = snapshot.span to heard
+                val recording = state as? DictationState.Recording
+                if (recording != null && heard.isNotBlank()) {
+                    state = recording.copy(subtitle = heard.dictationSingleLine().trim())
+                }
+            }
+        }
+        val recording = try {
+            DictationRecorder.record({ stop.isCompleted }, { snapshots.trySend(it) }) {
+                markDictation("record_ready")
+                state = DictationState.Recording(stop)
+                model.preload()
+            }
+        } finally {
+            stop.complete(Unit)
+            snapshots.close()
+        }
+        markDictation("capture_finish")
+        state = DictationState.Transcribing
+        decoder.join()
+        recording to latest
     }
 
     fun edit(text: String) {
@@ -176,11 +234,43 @@ private class TerminalDictation(
 }
 
 @Composable
-internal fun DictationButton(session: TerminalSession) {
+internal fun rememberTerminalDictation(session: TerminalSession): TerminalDictation {
+    val app = LocalContext.current.applicationContext as TerminalApp
+    val scope = rememberCoroutineScope()
+    return remember(session) { TerminalDictation(app, scope) }
+}
+
+@Composable
+internal fun DictationSubtitle(dictation: TerminalDictation, modifier: Modifier = Modifier) {
+    val recording = dictation.state as? DictationState.Recording ?: return
+    val subtitle = recording.subtitle
+    if (subtitle.isBlank()) return
+    val drawn = remember(subtitle) { AtomicBoolean() }
+    val latest = subtitle.takeLast(110).let { if (subtitle.length > 110) it.substringAfter(' ', it) else it }
+    Surface(
+        modifier = modifier.drawWithContent {
+            drawContent()
+            if (drawn.compareAndSet(false, true)) markDictation("caption_draw")
+        }.semantics { liveRegion = LiveRegionMode.Polite },
+        shape = MaterialTheme.shapes.medium,
+        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = .95f),
+        contentColor = MaterialTheme.colorScheme.onSurfaceVariant,
+        shadowElevation = 4.dp,
+    ) {
+        Text(
+            latest,
+            modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp),
+            style = MaterialTheme.typography.bodyMedium,
+            maxLines = 2,
+            overflow = TextOverflow.Ellipsis,
+        )
+    }
+}
+
+@Composable
+internal fun DictationButton(session: TerminalSession, dictation: TerminalDictation) {
     val context = LocalContext.current.applicationContext as TerminalApp
     val model = context.phononModel
-    val scope = rememberCoroutineScope()
-    val dictation = remember(session) { TerminalDictation(context, scope) }
     val permission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission(), dictation::permissionResult)
     val installation by model.installation.collectAsStateWithLifecycle()
     var offerSetup by remember { mutableStateOf(false) }
@@ -199,8 +289,7 @@ internal fun DictationButton(session: TerminalSession) {
     IconButton(
         onClick = {
             if (state is DictationState.Recording) {
-                markDictation("tap_stop")
-                state.stop.complete(Unit)
+                dictation.stop()
             } else if (installation == Installation.Installed) {
                 markDictation("tap_mic")
                 dictation.dictate { permission.launch(Manifest.permission.RECORD_AUDIO) }
@@ -273,7 +362,8 @@ internal fun DictationButton(session: TerminalSession) {
                     label = { Text("Transcript") },
                     isError = state.error != null,
                     supportingText = state.error?.let { { Text(it) } },
-                    singleLine = true,
+                    minLines = 2,
+                    maxLines = 6,
                     modifier = Modifier.fillMaxWidth().drawWithContent {
                         drawContent()
                         if (drawn.compareAndSet(false, true)) {

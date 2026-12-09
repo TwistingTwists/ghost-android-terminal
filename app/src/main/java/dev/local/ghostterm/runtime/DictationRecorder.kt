@@ -14,12 +14,17 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 
 internal object DictationRecorder {
-    data class Recording(val pcm: ShortArray, val sampleRate: Int)
+    data class Recording(val pcm: ShortArray, val sampleRate: Int, val finalSpan: DictationAudioSpan)
+    data class Preview(val pcm: ShortArray, val sampleRate: Int, val span: DictationAudioSpan)
 
     private const val MAX_SECONDS = 60
     private val microphone = Mutex()
 
-    suspend fun record(shouldStop: () -> Boolean, onStarted: () -> Unit): Recording = withContext(Dispatchers.IO) {
+    suspend fun record(
+        shouldStop: () -> Boolean,
+        onPreview: (Preview) -> Unit,
+        onStarted: () -> Unit,
+    ): Recording = withContext(Dispatchers.IO) {
         markDictation("record_worker")
         microphone.withLock {
             markDictation("capture_open_begin")
@@ -34,6 +39,7 @@ internal object DictationRecorder {
                 withContext(Dispatchers.Main) { onStarted() }
                 val samples = ShortArray(input.sampleRate * MAX_SECONDS)
                 val chunk = ShortArray(input.sampleRate / 50)
+                val windows = DictationPreviewWindows(input.sampleRate)
                 val deadline = SystemClock.elapsedRealtime() + MAX_SECONDS * 1_000L
                 var size = 0
                 var hadSignal = false
@@ -48,10 +54,13 @@ internal object DictationRecorder {
                     }
                     chunk.copyInto(samples, size, endIndex = count)
                     size += count
+                    windows.capture(chunk, count, size)?.let { span ->
+                        onPreview(Preview(samples.copyOfRange(span.start, span.end), input.sampleRate, span))
+                    }
                     if (count == 0) delay(10)
                 }
-                markDictation("pcm_final frames=$size rate=${input.sampleRate}")
-                Recording(samples.copyOf(size), input.sampleRate)
+                markDictation("pcm_final frames=$size rate=${input.sampleRate} quiet_ms=${windows.quietMillis(size)} quiet_rms=${windows.quietRms()}")
+                Recording(samples.copyOf(size), input.sampleRate, windows.finalSpan(size))
             } finally {
                 try {
                     if (input.recordingState == AudioRecord.RECORDSTATE_RECORDING) input.stop()
