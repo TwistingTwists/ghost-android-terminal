@@ -1,0 +1,605 @@
+#!/usr/bin/env python3
+"""Audit a Ghost Terminal dictation corpus export (experiment 004, outcomes O0 and O1).
+
+Reads the zip the app writes from **Terminal options -> Dictation settings -> Export corpus**,
+`ghost-terminal-dictation.zip`, without unpacking it: `manifest.jsonl` plus one WAV per row that still
+has audio. Nothing here talks to a device, the network, or a model. See
+`docs/experiments/004-dictation-corpus/plans/01-2026-12-09-10-52-50-corpus-outcomes.md`.
+
+What it answers
+---------------
+O0, "every row that claims audio has audio": for each row, whether the WAV member exists, is a
+16-bit mono PCM WAV, carries the manifest's `audio_sample_rate`, and lasts `audio_ms` +/- 50 ms.
+It also shows where audio is absent, because absence is normal in two different ways and the report
+keeps them apart:
+  * `metadata_only` - no `audio_file`, but `audio_ms` or `audio_sample_rate` remain: the store dropped the
+    audio and kept the transcript;
+  * `none`   - no `audio_file` and no metadata: a v2 legacy row, or a take whose audio write failed.
+Rows inside an explicit window (`--window`, `--since`/`--until`) or an explicit `--fresh` ID set are
+expected to have audio; rows outside it are not, so ageing and legacy rows stay informational.
+
+O1, "the errors repeat": token-level candidate changes between what was heard/shown and what was
+inserted, counted once per recording, with case and in-term symbols (`--flag`, `/usr/bin/git`,
+`GhostTerm`, `GT-9.25`) preserved. Every count is an observation. The plan's thresholds are printed for
+reference and are never applied: this tool does not decide whether to train a model.
+
+Usage
+-----
+    ./tools/audit-corpus ghost-terminal-dictation.zip
+    ./tools/audit-corpus export.zip --fresh-ids fresh.txt --expect 12
+    ./tools/audit-corpus export.zip --window 120
+    ./tools/audit-corpus export.zip --since 2026-12-09T10:00 --until 2026-12-09T12:00 --json
+
+Exit codes: 0 audit clean, 1 defects found, 2 the export could not be read.
+
+Tests: python3 tools/test_audit_corpus.py
+"""
+import argparse
+import difflib
+import json
+import re
+import struct
+import sys
+import zipfile
+from dataclasses import dataclass, field
+from datetime import UTC, datetime
+from pathlib import Path
+
+MANIFEST = "manifest.jsonl"
+SCHEMA_VERSION = 2
+DURATION_TOLERANCE_MS = 50
+METADATA_ONLY = "metadata_only"
+NONE = "none"
+UNKNOWN = "unknown"
+
+CLASSES = (
+    ("clean accept", "insert with inserted == draft: accepted without an edit"),
+    ("corrected", "insert with inserted != draft: the user's edit, a candidate label and not ground truth"),
+    ("rejected", "discard with heard != '': no target text, an error indicator only"),
+    ("no speech", "discard with heard == '': also a take cancelled before speech, not only silence"),
+)
+
+# Command-shaped terms: an optional --flag / -flag / $var / path prefix, then letters, digits and
+# the symbols that carry meaning inside paths, flags, identifiers, versions and hidden files. Case is
+# preserved on purpose, so `ghostterm` -> `GhostTerm` is a change rather than a match.
+PREFIX = r"(?:--?|\$|/|~/|\./|\.)"
+TERM = re.compile(PREFIX + r"?[A-Za-z0-9][A-Za-z0-9_@.:/~$+-]*")
+# Sentence punctuation that clings to a term at the end of a phrase. Trailing dots stay meaningful
+# inside paths (`/etc/hosts`) and versions (`0.18.3`), where they are followed by more term, not space.
+TRAILING = ".,;:!?)]}\"'"
+
+
+@dataclass(frozen=True)
+class Row:
+    recording_id: str
+    recorded_at_ms: int
+    action: str
+    heard: str
+    draft: str
+    inserted: str | None
+    audio_file: str | None
+    audio_sample_rate: int | None
+    audio_ms: int | None
+    line: int
+
+    @property
+    def cls(self):
+        if self.action == "insert":
+            return "clean accept" if self.inserted == self.draft else "corrected"
+        if self.action == "discard":
+            return "rejected" if self.heard.strip() else "no speech"
+        return UNKNOWN
+
+    @property
+    def has_metadata(self):
+        return self.audio_sample_rate is not None or self.audio_ms is not None
+
+
+@dataclass
+class Report:
+    defects: list = field(default_factory=list)
+    warnings: list = field(default_factory=list)
+
+    def defect(self, message):
+        self.defects.append(message)
+
+    def warn(self, message):
+        self.warnings.append(message)
+
+
+def manifest_rows(archive, report):
+    """Rows from `manifest.jsonl`, skipping malformed lines with a defect for each."""
+    members = archive.namelist()
+    copies = [name for name in members if name == MANIFEST]
+    if not copies:
+        report.defect(f"{MANIFEST} is missing from the export")
+        return [], set()
+    if len(copies) > 1:
+        report.defect(f"{MANIFEST} appears {len(copies)} times in the export")
+    try:
+        text = archive.read(MANIFEST).decode("utf-8")
+    except (OSError, UnicodeDecodeError, zipfile.BadZipFile) as failure:
+        report.defect(f"{MANIFEST} could not be read ({failure})")
+        return [], set()
+    rows, versions = [], set()
+    for number, line in enumerate(text.splitlines(), 1):
+        if not line.strip():
+            continue
+        try:
+            item = json.loads(line)
+        except json.JSONDecodeError as failure:
+            report.defect(f"manifest line {number} is not JSON: {failure.msg}")
+            continue
+        if not isinstance(item, dict):
+            report.defect(f"manifest line {number} is not a JSON object")
+            continue
+        if "schema_version" in item:
+            version = item["schema_version"]
+            if type(version) is not int:
+                report.defect(f"manifest line {number} has an invalid schema_version")
+            elif version != SCHEMA_VERSION:
+                report.warn(f"manifest line {number} has schema_version "
+                            f"{version}, expected {SCHEMA_VERSION}")
+            if type(version) is int:
+                versions.add(version)
+        row = row_from(item, number, report)
+        if row is not None:
+            rows.append(row)
+    return rows, versions
+
+
+def row_from(item, number, report):
+    """One manifest record, or None when a required field is the wrong type or missing."""
+    required = {"recording_id": str, "recorded_at_ms": int, "action": str, "heard": str, "draft": str}
+    for name, kind in required.items():
+        value = item.get(name)
+        if not isinstance(value, kind) or (kind is int and isinstance(value, bool)):
+            report.defect(f"manifest line {number} has no usable '{name}'")
+            return None
+    if not item["recording_id"]:
+        report.defect(f"manifest line {number} has an empty recording_id")
+        return None
+
+    def optional(name, kinds):
+        value = item.get(name)
+        if value is None:
+            return None
+        if not isinstance(value, kinds) or (int in kinds and isinstance(value, bool)):
+            report.warn(f"manifest line {number} has an unusable '{name}': {value!r}")
+            return None
+        return value
+
+    return Row(
+        recording_id=item["recording_id"],
+        recorded_at_ms=item["recorded_at_ms"],
+        action=item["action"],
+        heard=item["heard"],
+        draft=item["draft"],
+        inserted=optional("inserted", (str,)),
+        audio_file=optional("audio_file", (str,)),
+        audio_sample_rate=optional("audio_sample_rate", (int,)),
+        audio_ms=optional("audio_ms", (int,)),
+        line=number,
+    )
+
+
+def inspect_wav(data, row, report):
+    """Return (status, note) for one archive member that the manifest calls a WAV."""
+    where = f"recording {row.recording_id}"
+    if len(data) < 44:
+        report.defect(f"{where}: WAV is {len(data)} bytes, shorter than a RIFF header")
+        return "bad", "truncated header"
+    if data[0:4] != b"RIFF" or data[8:12] != b"WAVE":
+        report.defect(f"{where}: WAV does not start with RIFF/WAVE")
+        return "bad", "not RIFF/WAVE"
+    if int.from_bytes(data[4:8], "little") + 8 != len(data):
+        report.defect(f"{where}: RIFF size {int.from_bytes(data[4:8], 'little')} does not match the "
+                      f"{len(data)}-byte member")
+        return "bad", "RIFF size mismatch"
+
+    fmt, payload, offset = None, None, 12
+    while offset + 8 <= len(data):
+        ident = data[offset:offset + 4]
+        size = int.from_bytes(data[offset + 4:offset + 8], "little")
+        if offset + 8 + size > len(data):
+            report.defect(f"{where}: chunk {ident!r} runs past the end of the member")
+            return "bad", f"{ident!r} overruns"
+        body = data[offset + 8:offset + 8 + size]
+        if ident == b"fmt " and fmt is None:
+            fmt = body
+        elif ident == b"data" and payload is None:
+            payload = body
+        offset += 8 + size + (size & 1)
+    if fmt is None or payload is None:
+        report.defect(f"{where}: WAV has no {'fmt ' if fmt is None else 'data'} chunk")
+        return "bad", "missing chunk"
+    if len(fmt) < 16:
+        report.defect(f"{where}: fmt chunk is {len(fmt)} bytes, expected at least 16")
+        return "bad", "short fmt chunk"
+
+    format_code, channels, rate, byte_rate, block_align, bits = struct.unpack("<HHIIHH", fmt[:16])
+    if format_code != 1 or channels != 1 or bits != 16:
+        report.defect(f"{where}: WAV is format {format_code}, {channels} channel(s), {bits}-bit; "
+                      f"expected uncompressed mono 16-bit")
+        return "bad", "not PCM16 mono"
+    if rate <= 0 or byte_rate != rate * 2 or block_align != 2:
+        report.defect(f"{where}: WAV header is inconsistent (rate {rate}, byte rate {byte_rate}, "
+                      f"block align {block_align})")
+        return "bad", "inconsistent header"
+    if not payload or len(payload) % block_align:
+        report.defect(f"{where}: WAV has no complete PCM payload")
+        return "bad", "invalid PCM payload"
+    if row.audio_sample_rate is None or row.audio_ms is None or row.audio_ms < 0:
+        report.defect(f"{where}: manifest audio needs a sample rate and duration")
+        return "bad", "missing or invalid metadata"
+    if rate != row.audio_sample_rate:
+        report.defect(f"{where}: WAV is {rate} Hz but the manifest says {row.audio_sample_rate} Hz")
+        return "bad", "rate differs from manifest"
+    duration_ms = len(payload) * 1000.0 / (rate * 2)
+    if abs(duration_ms - row.audio_ms) > DURATION_TOLERANCE_MS:
+        report.defect(f"{where}: WAV lasts {duration_ms:.0f} ms but the manifest says {row.audio_ms} ms "
+                      f"(tolerance {DURATION_TOLERANCE_MS} ms)")
+        return "bad", "duration differs from manifest"
+    return "valid", f"{rate} Hz, {duration_ms:.0f} ms"
+
+
+def terms(text):
+    found = [token.rstrip(TRAILING) for token in TERM.findall(text)]
+    return [token for token in found if token]
+
+
+def candidate_changes(before, after):
+    """Changed term pairs between two texts. Unequal-length replacements become one span pair."""
+    left, right = terms(before), terms(after)
+    changes = set()
+    for tag, i1, i2, j1, j2 in difflib.SequenceMatcher(None, left, right, autojunk=False).get_opcodes():
+        if tag == "equal":
+            continue
+        if tag == "replace" and (i2 - i1) == (j2 - j1):
+            changes.update(zip(left[i1:i2], right[j1:j2], strict=True))
+        else:
+            changes.add((" ".join(left[i1:i2]), " ".join(right[j1:j2])))
+    return changes
+
+
+def recurring(rows, before, after):
+    """Term changes counted once per recording, so a repeated fix is not counted twice."""
+    per_recording = {}
+    for row in rows:
+        text_before, text_after = before(row), after(row)
+        if text_before is None or text_after is None:
+            continue
+        per_recording.setdefault(row.recording_id, set()).update(
+            candidate_changes(text_before, text_after))
+    counts = {}
+    for changes in per_recording.values():
+        for pair in changes:
+            counts[pair] = counts.get(pair, 0) + 1
+    return counts, len(per_recording)
+
+
+def window_bounds(args, report):
+    """Epoch-ms window from --window or --since/--until, or None."""
+    now = int(datetime.now(tz=UTC).timestamp() * 1000)
+    if args.window is not None:
+        if args.since or args.until:
+            report.defect("use --window or --since/--until, not both")
+            return None
+        return now - args.window * 60_000, now
+    if not args.since and not args.until:
+        return None
+
+    def parse(value, label):
+        try:
+            moment = datetime.fromisoformat(value)
+        except ValueError:
+            report.defect(f"{label} is not an ISO-8601 date or datetime: {value!r}")
+            return None
+        if moment.tzinfo is None:
+            moment = moment.astimezone()
+        return int(moment.timestamp() * 1000)
+
+    since = parse(args.since, "--since") if args.since else None
+    until = parse(args.until, "--until") if args.until else now
+    if since is not None and until is not None and since > until:
+        report.defect("--since is after --until")
+        return None
+    return since, until
+
+
+def fresh_ids(args, report):
+    ids = set(args.fresh or [])
+    if args.fresh_ids:
+        try:
+            lines = Path(args.fresh_ids).read_text().splitlines()
+        except OSError as failure:
+            report.defect(f"cannot read --fresh-ids {args.fresh_ids}: {failure}")
+            return ids
+        for line in lines:
+            line = line.strip()
+            if line and not line.startswith("#"):
+                ids.add(line)
+    return ids
+
+
+def audit(archive_path, args):
+    report = Report()
+    try:
+        archive = zipfile.ZipFile(archive_path)
+    except (OSError, zipfile.BadZipFile) as failure:
+        return None, Report(defects=[f"cannot read {archive_path}: {failure}"])
+    with archive:
+        rows, versions = manifest_rows(archive, report)
+        members = archive.namelist()
+        referenced = {row.audio_file for row in rows if row.audio_file}
+        counts = {}
+        for name in members:
+            counts[name] = counts.get(name, 0) + 1
+        for name, seen in counts.items():
+            if seen > 1 and name != MANIFEST:
+                report.defect(f"zip member {name!r} appears {seen} times")
+        wav_members = [name for name in counts if name.lower().endswith(".wav")]
+        for name in wav_members:
+            if name not in referenced:
+                report.defect(f"zip member {name!r} is not referenced by any manifest row")
+
+        for row in rows:
+            if row.action == "insert" and row.inserted is None:
+                report.warn(f"recording {row.recording_id} (line {row.line}) is an insert with no inserted text")
+
+        by_id = {}
+        for row in rows:
+            by_id.setdefault(row.recording_id, []).append(row)
+        for recording_id, group in by_id.items():
+            if len(group) > 1:
+                report.defect(f"recording {recording_id} has {len(group)} rows "
+                              f"(lines {', '.join(str(row.line) for row in group)})")
+            actions = [row.action for row in group]
+            for action in set(actions):
+                if actions.count(action) > 1:
+                    report.defect(f"recording {recording_id} repeats action {action!r}")
+
+        audio = {name: {"valid": 0, "missing": 0, "bad": 0, METADATA_ONLY: 0, NONE: 0,
+                        "notes": []} for name, _ in CLASSES}
+        audio[UNKNOWN] = {"valid": 0, "missing": 0, "bad": 0, METADATA_ONLY: 0, NONE: 0, "notes": []}
+        sizes = []
+        for row in rows:
+            bucket = audio[row.cls]
+            if row.audio_file is None:
+                status = METADATA_ONLY if row.has_metadata else NONE
+            elif row.audio_file not in counts:
+                report.defect(f"recording {row.recording_id}: manifest names {row.audio_file!r}, "
+                              f"which is not in the export")
+                status = "missing"
+            else:
+                try:
+                    data = archive.read(row.audio_file)
+                except (OSError, zipfile.BadZipFile) as failure:
+                    report.defect(f"recording {row.recording_id}: {row.audio_file!r} could not be read "
+                                  f"({failure})")
+                    bucket["bad"] += 1
+                    continue
+                status, note = inspect_wav(data, row, report)
+                if status == "valid":
+                    sizes.append(len(data) - 44)
+                    if note not in bucket["notes"]:
+                        bucket["notes"].append(note)
+            bucket[status] += 1
+
+    since, until = window_bounds(args, report) or (None, None)
+    expected = fresh_ids(args, report)
+    in_window = [row for row in rows
+                 if since is not None and since <= row.recorded_at_ms <= until]
+    missing_fresh = sorted(expected - set(by_id))
+    for recording_id in missing_fresh:
+        report.defect(f"fresh recording {recording_id} is not in the export")
+    silent_fresh = sorted({row.recording_id for row in rows
+                           if row.recording_id in expected and row.audio_file is None})
+    for recording_id in silent_fresh:
+        report.defect(f"fresh recording {recording_id} has no audio")
+    for row in in_window:
+        if row.recording_id in expected:
+            continue
+        if row.audio_file is None:
+            report.defect(f"recording {row.recording_id} (line {row.line}) was recorded inside the "
+                          f"window with no audio")
+    if args.expect is not None:
+        if since is not None:
+            counted, what = len(in_window), "rows inside the window"
+        elif expected:
+            counted, what = sum(1 for row in rows if row.recording_id in expected), "rows for the fresh ids"
+        else:
+            counted, what = len(rows), "rows"
+        if counted != args.expect:
+            report.defect(f"expected {args.expect} {what}, found {counted}")
+
+    classes = {}
+    for name, _ in CLASSES:
+        classes[name] = sum(1 for row in rows if row.cls == name)
+    classes[UNKNOWN] = sum(1 for row in rows if row.cls == UNKNOWN)
+
+    edit_counts, edited_recordings = recurring(
+        [row for row in rows if row.cls == "corrected"], lambda row: row.draft, lambda row: row.inserted)
+    heard_counts, heard_recordings = recurring(
+        [row for row in rows if row.cls == "corrected"], lambda row: row.heard, lambda row: row.inserted)
+
+    return {
+        "export": str(archive_path),
+        "schema_versions": sorted(versions, key=str),
+        "rows": {
+            "total": len(rows),
+            "recordings": len(by_id),
+            "overlapping": {recording_id: len(group) for recording_id, group in by_id.items()
+                            if len(group) > 1},
+        },
+        "classes": classes,
+        "audio": audio,
+        "audio_bytes": sum(sizes),
+        "completeness": {
+            "since": since,
+            "until": until,
+            "window_rows": [row.recording_id for row in in_window],
+            "fresh": sorted(expected),
+            "missing_fresh": missing_fresh,
+            "expected": args.expect,
+        },
+        "changes": {
+            "edited": {"counts": edit_counts, "recordings": edited_recordings},
+            "heard": {"counts": heard_counts, "recordings": heard_recordings},
+        },
+        "defects": report.defects,
+        "warnings": report.warnings,
+    }, report
+
+
+def plural(count, noun):
+    return f"{count} {noun}" + ("" if count == 1 else "s")
+
+
+def json_ready(result):
+    """The report with tuple keys flattened, because JSON object keys must be strings."""
+    changes = {}
+    for key, section in result["changes"].items():
+        ordered = sorted(section["counts"].items(), key=lambda item: (-item[1], item[0]))
+        changes[key] = {
+            "recordings": section["recordings"],
+            "counts": [{"before": before, "after": after, "recordings": count}
+                       for (before, after), count in ordered],
+        }
+    ready = dict(result)
+    ready["changes"] = changes
+    return ready
+
+
+def stamp(milliseconds):
+    if milliseconds is None:
+        return "~"
+    return datetime.fromtimestamp(milliseconds / 1000).astimezone().strftime("%Y-%m-%d %H:%M %Z")
+
+
+def print_report(result):
+    audio = result["audio"]
+    print(f"Ghost Terminal corpus audit: {result['export']}")
+    versions = ", ".join(str(version) for version in result["schema_versions"]) or "none"
+    print(f"manifest: {result['rows']['total']} rows, schema_version {versions}")
+    recordings = result["rows"]["recordings"]
+    overlap = ""
+    if result["rows"]["overlapping"]:
+        overlap = f", {len(result['rows']['overlapping'])} with more than one row"
+    print(f"recordings: {recordings} distinct{overlap}")
+    for recording_id, count in list(result["rows"]["overlapping"].items())[:10]:
+        print(f"  overlap: {recording_id} -> {count} rows")
+
+    print("\nClasses (observable, not labels to train on)")
+    width = max(len(name) for name, _ in CLASSES) + 2
+    for name, meaning in CLASSES:
+        print(f"  {name:<{width}}{result['classes'][name]:>5}   {meaning}")
+    if result["classes"][UNKNOWN]:
+        print(f"  {UNKNOWN:<{width}}{result['classes'][UNKNOWN]:>5}   action is neither insert nor discard")
+
+    print("\nAudio by class")
+    header = f"  {'class':<{width}}{'rows':>5}{'valid':>6}{'metadata only':>15}{'none':>6}{'missing':>8}{'bad':>5}"
+    print(header)
+    for name, _ in CLASSES:
+        bucket = audio[name]
+        total = sum(bucket[key] for key in ("valid", METADATA_ONLY, NONE, "missing", "bad"))
+        if not total and not bucket["notes"]:
+            continue
+        print(f"  {name:<{width}}{total:>5}{bucket['valid']:>6}{bucket[METADATA_ONLY]:>15}"
+              f"{bucket[NONE]:>6}{bucket['missing']:>8}{bucket['bad']:>5}")
+        for note in bucket["notes"]:
+            print(f"  {'':<{width}}  e.g. {note}")
+    unknown_total = sum(audio[UNKNOWN][key] for key in ("valid", METADATA_ONLY, NONE, "missing", "bad"))
+    if unknown_total:
+        print(f"  {UNKNOWN:<{width}}{unknown_total:>5}")
+    megabytes = result["audio_bytes"] / 1_000_000
+    print(f"  audio bytes: {result['audio_bytes']} ({megabytes:.2f} MB of PCM)")
+    print("  metadata only = no audio_file but duration or sample rate remains (retention or a missing file)"
+          "\n  none = no audio_file and no metadata (v2 legacy row or a failed audio write)")
+
+    completeness = result["completeness"]
+    print("\nCompleteness")
+    if completeness["since"] is not None:
+        print(f"  window: {stamp(completeness['since'])} .. {stamp(completeness['until'])}"
+              f" ({plural(len(completeness['window_rows']), 'row')})")
+    if completeness["fresh"]:
+        print(f"  fresh ids: {plural(len(completeness['fresh']), 'id')} given, "
+              f"{len(completeness['missing_fresh'])} absent, each must be present with audio")
+    if completeness["expected"] is not None:
+        scope = ("inside the window" if completeness["since"] is not None
+                 else "for the fresh ids" if completeness["fresh"] else "overall")
+        print(f"  expected: {plural(completeness['expected'], 'row')} {scope}")
+    if completeness["since"] is None and not completeness["fresh"]:
+        print("  no window or fresh ids given, so absent audio is shown but is not called a defect;")
+        print("  pass --window MINUTES, --since/--until or --fresh to check a capture set")
+
+    print("\nCandidate term changes in corrected rows (counted once per recording)")
+    for key, label in (("edited", "draft -> inserted: the user's own edit"),
+                       ("heard", "heard -> inserted: includes alias rewrites")):
+        section = result["changes"][key]
+        print(f"  {label}: {plural(len(section['counts']), 'distinct change')} "
+              f"across {plural(section['recordings'], 'recording')}")
+        for (before, after), count in sorted(section["counts"].items(),
+                                             key=lambda item: (-item[1], item[0]))[:10]:
+            print(f"    {count:>3}x  {before!r} -> {after!r}")
+    recurring_terms = sum(1 for count in result["changes"]["edited"]["counts"].values() if count >= 3)
+    print(f"  terms changed in >= 3 recordings: {recurring_terms} "
+          f"(plan O1 reference: >= 10 terms and >= 100 corrected pairs after two weeks)")
+    print("  these are counts, not a training decision: edited text is a candidate label, and a blank")
+    print("  heard field can be a cancelled take rather than detected silence")
+
+    for title, items in (("Defects", result["defects"]), ("Warnings", result["warnings"])):
+        if items:
+            print(f"\n{title} ({len(items)})")
+            for item in items[:40]:
+                print(f"  - {item}")
+            if len(items) > 40:
+                print(f"  - ... and {len(items) - 40} more")
+    if not result["defects"]:
+        print("\nO0: every row that claims audio has a valid WAV (when a window or fresh ids were given,"
+              "\n    the rows inside it were required to have audio too).")
+
+
+def parser():
+    instance = argparse.ArgumentParser(description=__doc__,
+                                       formatter_class=argparse.RawDescriptionHelpFormatter)
+    instance.add_argument("export", type=Path, help="ghost-terminal-dictation.zip")
+    instance.add_argument("--fresh", action="append", metavar="ID",
+                          help="recording_id captured in the window; every one must be present with audio")
+    instance.add_argument("--fresh-ids", metavar="FILE",
+                          help="file of recording ids, one per line, for --fresh")
+    instance.add_argument("--window", type=int, metavar="MINUTES",
+                          help="treat rows in the last MINUTES as a fresh capture set")
+    instance.add_argument("--since", metavar="ISO", help="window start, ISO-8601")
+    instance.add_argument("--until", metavar="ISO", help="window end, ISO-8601 (default now)")
+    instance.add_argument("--expect", type=int, metavar="N",
+                          help="expected row count: inside the window, for the fresh ids, or overall")
+    instance.add_argument("--json", action="store_true", help="print machine-readable JSON")
+    return instance
+
+
+def main(argv=None):
+    parser_instance = parser()
+    args = parser_instance.parse_args(argv)
+    if args.window is not None and args.window <= 0:
+        parser_instance.error("--window must be positive")
+    if args.until and not args.since:
+        parser_instance.error("--until requires --since")
+    if args.expect is not None and args.expect < 0:
+        parser_instance.error("--expect must not be negative")
+
+    result, report = audit(args.export, args)
+    if result is None:
+        for defect in report.defects:
+            print(f"error: {defect}", file=sys.stderr)
+        return 2
+    if args.json:
+        json.dump(json_ready(result), sys.stdout, indent=2, sort_keys=True)
+        sys.stdout.write("\n")
+    else:
+        print_report(result)
+    return 1 if result["defects"] else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
