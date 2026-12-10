@@ -69,10 +69,18 @@ class FakeControl:
         self.socket.close()
 
 
-def config_result(problems=None, bar=None):
+def config_result(problems=None, bar=None, valid=None):
+    problems = problems or []
+    if valid is None:
+        valid = not any(
+            (problem.get("severity") or ("error" if problem.get("fatal") else "warning")) == "error"
+            for problem in problems
+        )
     return {
         "path": "/data/user/0/dev.local.ghostterm/files/config/terminal.toml",
         "text": "version = 1\n",
+        "valid": valid,
+        "active": {"status": "file", "savedAt": 1765363200000},
         "config": {
             "version": 1,
             "bar": bar or {
@@ -87,7 +95,7 @@ def config_result(problems=None, bar=None):
                 "custom": [],
             },
         },
-        "problems": problems or [],
+        "problems": problems,
         "history": [],
     }
 
@@ -180,6 +188,8 @@ def test_validate_exit_codes_and_lines():
             clean.close()
         check(result.returncode == 0, f"validate exits 0 on a clean file: {result.returncode}")
         check(json.loads(result.stdout)["result"]["problems"] == [], "validate --json carries an empty problem list")
+        check(json.loads(result.stdout)["result"]["valid"] is True, "validate --json carries the typed verdict")
+        check("text" not in clean.requests[0], f"plain validate sends no candidate text: {clean.requests}")
     if HAS_JQ:
         clean = FakeControl({"ok": True, "result": config_result()})
         with tempfile.TemporaryDirectory() as directory:
@@ -191,8 +201,8 @@ def test_validate_exit_codes_and_lines():
             check("No problems." in result.stdout, f"validate says so in words: {result.stdout!r}")
 
     problems = [
-        {"line": 3, "message": 'unknown key "colour"', "fatal": False},
-        {"line": 7, "message": 'expected a string for "visible"', "fatal": True},
+        {"line": 3, "message": 'unknown key "colour"', "severity": "warning", "fatal": False},
+        {"line": 7, "message": 'expected a string for "visible"', "severity": "error", "fatal": True},
     ]
     warned = FakeControl({"ok": True, "result": config_result(problems)})
     with tempfile.TemporaryDirectory() as directory:
@@ -219,6 +229,45 @@ def test_validate_exit_codes_and_lines():
         finally:
             only_warnings.close()
         check(result.returncode == 0, f"a warning is not an error: {result.returncode}")
+
+
+def test_validate_a_staged_candidate_before_mv():
+    """`validate FILE` sends the bytes to the app; it never replaces or rewrites anything."""
+    if not HAS_JQ:
+        print("skip: staging a candidate needs jq")
+        return
+    with tempfile.TemporaryDirectory() as directory:
+        home = Path(directory)
+        candidate = home / "terminal.toml.candidate"
+        text = 'version = 1\n[bar]\nvisible = "sometimes"\n'
+        candidate.write_text(text)
+        problems = [{"line": 3, "message": '`bar.visible` must be one of "always", "keyboard", "hidden"',
+                     "severity": "error", "fatal": True}]
+
+        server = FakeControl({"ok": True, "result": config_result(problems)})
+        try:
+            result = run(home, ["validate", str(candidate)], credentials(server))
+        finally:
+            server.close()
+        check(result.returncode == 1, f"a rejected candidate exits 1: {result.returncode} {result.stderr!r}")
+        check(server.requests and server.requests[0]["method"] == "config.validate",
+              f"the staged check asks config.validate: {server.requests}")
+        check(server.requests[0].get("text") == text, f"the candidate text is sent whole: {server.requests}")
+        check("Candidate:" in result.stdout, f"the output names the candidate: {result.stdout!r}")
+        check("would reject" in result.stdout, f"the output says not to move it: {result.stdout!r}")
+        check(candidate.read_text() == text, "the helper never rewrites the candidate")
+        check(not (home / ".config/ghost-terminal/terminal.toml").exists(),
+              "the helper never writes terminal.toml")
+
+        server = FakeControl({"ok": True, "result": config_result()})
+        try:
+            result = run(home, ["validate", "--json", str(candidate)], credentials(server))
+        finally:
+            server.close()
+        check(result.returncode == 0, f"an accepted candidate exits 0: {result.returncode} {result.stderr!r}")
+        payload = json.loads(result.stdout)
+        check(payload["result"]["valid"] is True, "the staged answer keeps the typed verdict")
+        check(server.requests[0].get("text") == text, "the JSON mode stages the same text")
 
 
 def test_the_offline_messages_are_actionable():
@@ -255,6 +304,7 @@ def test_usage_errors():
         home = Path(directory)
         check(run(home, []).returncode == 2, "no subcommand is a usage error")
         check(run(home, ["format"]).returncode == 2, "an unknown subcommand is a usage error")
+        check(run(home, ["validate", "one", "two"]).returncode == 2, "two candidate files is a usage error")
         help_result = run(home, ["--help"])
         check(help_result.returncode == 0, "--help exits 0")
         check("ghost-terminal-config validate" in help_result.stdout, f"--help lists validate: {help_result.stdout!r}")
@@ -318,7 +368,7 @@ def test_skill_is_discoverable_and_current():
     check(0 < len(description) <= 1024, f"the description fits PiG's limit: {len(description)}")
     check("terminal.toml" in description, "the description names the file")
     for expected in ("version = 1", "ghost-terminal-config validate", "expanded_keys", "fullscreen",
-                     "reveal_on_tap", "Ubuntu"):
+                     "reveal_on_tap", "Ubuntu", "validate FILE", "last accepted", "candidate"):
         check(expected in text, f"the skill explains {expected!r}")
 
 
@@ -340,6 +390,7 @@ def main():
         test_show_reports_what_the_app_resolved,
         test_show_ignores_the_file_beside_it,
         test_validate_exit_codes_and_lines,
+        test_validate_a_staged_candidate_before_mv,
         test_the_offline_messages_are_actionable,
         test_usage_errors,
         test_the_token_is_the_only_credential_and_is_never_stored,

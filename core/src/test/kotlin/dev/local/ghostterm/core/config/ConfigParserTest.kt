@@ -13,6 +13,7 @@ class ConfigParserTest {
         val result = parseConfig("version = 1\n")
 
         assertEquals(emptyList<ConfigProblem>(), result.problems)
+        assertTrue(result.valid)
         assertEquals(TerminalConfig(), result.config)
         assertEquals(defaultBarKeys(), result.config.bar.keys)
         assertEquals(defaultExpandedKeys(), result.config.bar.expandedKeys)
@@ -24,6 +25,7 @@ class ConfigParserTest {
         val result = parseConfig(text)
 
         assertEquals(emptyList<ConfigProblem>(), result.problems)
+        assertTrue(result.valid)
         assertEquals(TerminalConfig(), result.config)
         assertTrue(text.startsWith("# Ghost Terminal configuration"))
         assertTrue(text.contains("version = 1"))
@@ -38,6 +40,7 @@ class ConfigParserTest {
         val result = loadConfig(fixture("version-1.toml"))
 
         assertEquals(emptyList<ConfigProblem>(), result.problems)
+        assertTrue(result.valid)
         val bar = result.config.bar
         assertEquals(CURRENT_CONFIG_VERSION, result.config.version)
         assertEquals(BarVisibility.Keyboard, bar.visible)
@@ -57,23 +60,25 @@ class ConfigParserTest {
     }
 
     @Test
-    fun aFileWithoutAVersionIsFatalAndFallsBackToDefaults() {
+    fun aFileWithoutAVersionIsAnErrorAndFallsBackToDefaults() {
         val result = parseConfig("[bar]\nvisible = \"hidden\"\n")
 
         assertEquals(TerminalConfig(), result.config)
+        assertFalse(result.valid)
         assertEquals(1, result.problems.size)
-        assertTrue(result.problems.single().fatal)
+        assertEquals(ConfigSeverity.Error, result.problems.single().severity)
         assertTrue(result.problems.single().message.contains("version"))
         assertEquals(0, result.problems.single().line)
     }
 
     @Test
-    fun aVersionThatIsNotAnIntegerIsFatalOnItsLine() {
+    fun aVersionThatIsNotAnIntegerIsAnErrorOnItsLine() {
         val result = parseConfig("# hi\nversion = \"1\"\n[bar]\nvisible = \"hidden\"\n")
 
         val problem = result.problems.single()
-        assertTrue(problem.fatal)
+        assertEquals(ConfigSeverity.Error, problem.severity)
         assertEquals(2, problem.line)
+        assertFalse(result.valid)
         assertEquals(TerminalConfig(), result.config)
     }
 
@@ -82,19 +87,21 @@ class ConfigParserTest {
         val result = loadConfig("version = 2\n[bar]\nvisible = \"hidden\"\n")
 
         val problem = result.problems.single()
-        assertTrue(problem.fatal)
+        assertEquals(ConfigSeverity.Error, problem.severity)
         assertEquals(1, problem.line)
         assertTrue(problem.message.contains("newer"))
+        assertFalse(result.valid)
         assertEquals(TerminalConfig(), result.config)
     }
 
     @Test
-    fun aVersionOlderThanTheFirstSchemaIsFatallyUnmigratable() {
+    fun aVersionOlderThanTheFirstSchemaIsAnError() {
         val result = loadConfig("version = 0\n")
 
         val problem = result.problems.single()
-        assertTrue(problem.fatal)
+        assertEquals(ConfigSeverity.Error, problem.severity)
         assertTrue(problem.message.contains("predates"))
+        assertFalse(result.valid)
         assertEquals(TerminalConfig(), result.config)
     }
 
@@ -103,7 +110,8 @@ class ConfigParserTest {
         val result = migrateConfig(ConfigResult(TerminalConfig(version = 0)))
 
         val problem = result.problems.single()
-        assertTrue(problem.fatal)
+        assertEquals(ConfigSeverity.Error, problem.severity)
+        assertFalse(result.valid)
         assertEquals(TerminalConfig(), result.config)
     }
 
@@ -118,7 +126,7 @@ class ConfigParserTest {
     }
 
     @Test
-    fun unknownSettingsAndSectionsWarnWithoutFailing() {
+    fun unknownSettingsAndSectionsWarnWithoutBlockingTheFile() {
         val text = """
             version = 1
             mystery = true
@@ -134,15 +142,16 @@ class ConfigParserTest {
         val result = parseConfig(text)
 
         assertEquals(3, result.problems.size)
-        assertTrue(result.problems.none { it.fatal })
+        assertTrue(result.problems.all { it.severity == ConfigSeverity.Warning })
+        assertTrue(result.valid)
         assertEquals(listOf(2, 6, 8), result.problems.map { it.line })
         assertTrue(result.problems.all { it.message.contains("unknown") })
-        // The parts this release understands still load.
+        // Warnings cost only the keys they name; the parts this release understands still load.
         assertEquals(BarVisibility.Hidden, result.config.bar.visible)
     }
 
     @Test
-    fun aBadValueWarnsAndFallsBackForThatSettingOnly() {
+    fun aBadValueIsAnErrorThatBlocksTheWholeCandidate() {
         val text = """
             version = 1
             [bar]
@@ -153,24 +162,66 @@ class ConfigParserTest {
         val result = parseConfig(text)
 
         val problem = result.problems.single()
-        assertFalse(problem.fatal)
+        assertEquals(ConfigSeverity.Error, problem.severity)
         assertEquals(3, problem.line)
         assertTrue(problem.message.contains("bar.visible"))
-        assertEquals(BarVisibility.Always, result.config.bar.visible)
-        assertEquals(ModifierPinning.Always, result.config.bar.pinModifiers)
+        assertFalse(result.valid)
+        // The candidate is rejected as a whole: the valid pin_modifiers does not apply either.
+        assertEquals(TerminalConfig(), result.config)
+        assertEquals(ModifierPinning.Auto, result.config.bar.pinModifiers)
     }
 
     @Test
-    fun aBadBooleanFallsBackToItsDocumentedDefault() {
+    fun badBooleansAreErrorsAndTheCandidateIsRejected() {
         val result = parseConfig("version = 1\n[bar]\nreveal_on_tap = \"yes\"\nexpanded_row = 0\n")
 
         assertEquals(2, result.problems.size)
-        assertTrue(result.config.bar.revealOnTap)
-        assertTrue(result.config.bar.expandedRow)
+        assertTrue(result.problems.all { it.severity == ConfigSeverity.Error })
+        assertFalse(result.valid)
+        assertEquals(TerminalConfig(), result.config)
     }
 
     @Test
-    fun keysAreReadInOrderAndUnknownNamesAreDropped() {
+    fun multipleSemanticErrorsAreReportedInOnePass() {
+        val text = """
+            version = 1
+            [bar]
+            visible = "sometimes"
+            pin_modifiers = "sometimes"
+            keys = "esc"
+            reveal_on_tap = "yes"
+        """.trimIndent()
+
+        val result = parseConfig(text)
+
+        assertEquals(listOf(3, 4, 5, 6), result.problems.map { it.line })
+        assertEquals(List(4) { ConfigSeverity.Error }, result.problems.map { it.severity })
+        assertFalse(result.valid)
+        assertEquals(TerminalConfig(), result.config)
+    }
+
+    @Test
+    fun warningsAndErrorsBothAppearInOnePass() {
+        val text = """
+            version = 1
+            mystery = true
+
+            [bar]
+            visible = "sometimes"
+            mystery = 1
+            keys = ["nope"]
+        """.trimIndent()
+
+        val result = parseConfig(text)
+
+        assertEquals(listOf(2, 6), result.problems.filter { it.severity == ConfigSeverity.Warning }.map { it.line })
+        assertEquals(listOf(5, 7), result.problems.filter { it.severity == ConfigSeverity.Error }.map { it.line })
+        assertFalse(result.valid)
+        assertEquals(TerminalConfig(), result.config)
+    }
+
+    @Test
+    fun anUnknownKeyNameInTheKeyListIsAnError() {
         val result = parseConfig(
             """
                 version = 1
@@ -179,9 +230,10 @@ class ConfigParserTest {
             """.trimIndent(),
         )
 
-        assertEquals(listOf(BarKey.Tab, BarKey.Escape, BarKey.Dictation), result.config.bar.keys)
+        assertFalse(result.valid)
+        assertEquals(defaultBarKeys(), result.config.bar.keys)
         val problem = result.problems.single()
-        assertFalse(problem.fatal)
+        assertEquals(ConfigSeverity.Error, problem.severity)
         assertEquals(3, problem.line)
         assertTrue(problem.message.contains("nope"))
     }
@@ -192,15 +244,17 @@ class ConfigParserTest {
 
         assertEquals(emptyList<BarKey>(), result.config.bar.keys)
         assertEquals(emptyList<ConfigProblem>(), result.problems)
+        assertTrue(result.valid)
     }
 
     @Test
-    fun aKeyListThatIsNotAnArrayKeepsTheDefault() {
+    fun aKeyListThatIsNotAnArrayIsAnError() {
         val result = parseConfig("version = 1\n[bar]\nkeys = \"esc\"\n")
 
+        assertFalse(result.valid)
         assertEquals(defaultBarKeys(), result.config.bar.keys)
         assertEquals(1, result.problems.size)
-        assertFalse(result.problems.single().fatal)
+        assertEquals(ConfigSeverity.Error, result.problems.single().severity)
     }
 
     @Test
@@ -218,6 +272,7 @@ class ConfigParserTest {
             result.config.bar.expandedKeys,
         )
         assertEquals(emptyList<ConfigProblem>(), result.problems)
+        assertTrue(result.valid)
     }
 
     @Test
@@ -226,15 +281,17 @@ class ConfigParserTest {
 
         assertEquals(defaultExpandedKeys(), result.config.bar.expandedKeys)
         assertEquals(emptyList<ConfigProblem>(), result.problems)
+        assertTrue(result.valid)
     }
 
     @Test
     fun anExplicitArrowsGroupIsStillAnArrayOfNames() {
         val result = parseConfig("version = 1\n[bar]\nexpanded_keys = \"arrows\"\n")
 
+        assertFalse(result.valid)
         assertEquals(defaultExpandedKeys(), result.config.bar.expandedKeys)
         assertEquals(1, result.problems.size)
-        assertFalse(result.problems.single().fatal)
+        assertEquals(ConfigSeverity.Error, result.problems.single().severity)
     }
 
     @Test
@@ -246,22 +303,25 @@ class ConfigParserTest {
     }
 
     @Test
-    fun labelsNeedAKeyNameTheFileKnows() {
+    fun labelsNeedAKeyNameTheFileKnowsButAnUnknownOneOnlyWarns() {
         val result = parseConfig("version = 1\n[bar.labels]\ninterrupt = \"Kill\"\nlaser = \"Zap\"\n")
 
         assertEquals(mapOf(BarKey.Interrupt to "Kill"), result.config.bar.labels)
         val problem = result.problems.single()
+        assertEquals(ConfigSeverity.Warning, problem.severity)
         assertEquals(4, problem.line)
         assertTrue(problem.message.contains("laser"))
+        assertTrue(result.valid)
     }
 
     @Test
-    fun aLabelMustBeAString() {
+    fun aLabelMustBeAStringAndThatRejectsTheFile() {
         val result = parseConfig("version = 1\n[bar.labels]\ntab = 3\n")
 
         assertEquals(emptyMap<BarKey, String>(), result.config.bar.labels)
         assertEquals(1, result.problems.size)
-        assertFalse(result.problems.single().fatal)
+        assertEquals(ConfigSeverity.Error, result.problems.single().severity)
+        assertFalse(result.valid)
     }
 
     @Test
@@ -288,6 +348,7 @@ class ConfigParserTest {
             result.config.bar.custom,
         )
         assertEquals(emptyList<ConfigProblem>(), result.problems)
+        assertTrue(result.valid)
     }
 
     @Test
@@ -306,9 +367,10 @@ class ConfigParserTest {
 
         for (result in listOf(arrays, tables)) {
             val problem = result.problems.single()
-            assertTrue(problem.fatal)
+            assertEquals(ConfigSeverity.Error, problem.severity)
             assertEquals(2, problem.line)
             assertTrue(problem.message.contains("nest"))
+            assertFalse(result.valid)
             assertEquals(TerminalConfig(), result.config)
         }
     }
@@ -320,12 +382,13 @@ class ConfigParserTest {
         val result = parseConfig(text)
 
         assertEquals(1, result.problems.size)
-        assertFalse(result.problems.single().fatal)
+        assertEquals(ConfigSeverity.Warning, result.problems.single().severity)
         assertTrue(result.problems.single().message.contains("deep"))
+        assertTrue(result.valid)
     }
 
     @Test
-    fun aBrokenCustomKeyIsReportedAndDropped() {
+    fun aBrokenCustomKeyReportsEveryProblemAndBlocksTheFile() {
         val result = parseConfig(
             """
                 version = 1
@@ -351,9 +414,11 @@ class ConfigParserTest {
             """.trimIndent(),
         )
 
-        assertEquals(listOf(CustomKey(label = "Fine", send = "ok")), result.config.bar.custom)
+        assertFalse(result.valid)
+        assertEquals(TerminalConfig(), result.config)
         assertEquals(5, result.problems.size)
-        assertTrue(result.problems.none { it.fatal })
+        assertEquals(4, result.problems.count { it.severity == ConfigSeverity.Error })
+        assertEquals(1, result.problems.count { it.severity == ConfigSeverity.Warning })
         assertTrue(result.problems.any { it.message.contains("not both") })
         assertTrue(result.problems.any { it.message.contains("needs `send` or `key`") })
         assertTrue(result.problems.any { it.message.contains("needs a `label`") })
@@ -379,39 +444,71 @@ class ConfigParserTest {
             """.trimIndent(),
         )
 
-        assertTrue(result.problems.none { it.fatal })
+        assertTrue(result.valid)
         assertEquals(1, result.problems.size)
+        assertEquals(ConfigSeverity.Warning, result.problems.single().severity)
         assertTrue(result.problems.single().message.contains("note"))
         assertEquals(BarVisibility.Hidden, result.config.bar.visible)
         assertEquals(listOf(BarKey.Escape, BarKey.Tab, BarKey.Interrupt), result.config.bar.keys)
     }
 
     @Test
-    fun syntaxErrorsAreFatalWithTheLineTheyFailedOn() {
+    fun syntaxErrorsAreErrorsWithTheLineTheyFailedOn() {
         val result = parseConfig("version = 1\n[bar\nvisible = \"always\"\n")
 
         val problem = result.problems.single()
-        assertTrue(problem.fatal)
+        assertEquals(ConfigSeverity.Error, problem.severity)
         assertEquals(2, problem.line)
+        assertFalse(result.valid)
         assertEquals(TerminalConfig(), result.config)
     }
 
     @Test
-    fun aValueOutsideTheSubsetIsAFatalSyntaxError() {
+    fun aValueOutsideTheSubsetIsASyntaxError() {
         val result = parseConfig("version = 1\nday = 2026-12-10\n")
 
         val problem = result.problems.single()
-        assertTrue(problem.fatal)
+        assertEquals(ConfigSeverity.Error, problem.severity)
         assertEquals(2, problem.line)
         assertTrue(problem.message.contains("unsupported value"))
+        assertFalse(result.valid)
     }
 
     @Test
-    fun anUnterminatedStringIsFatal() {
+    fun anUnterminatedStringIsAnError() {
         val result = parseConfig("version = 1\n[bar]\nvisible = \"always\n")
 
-        assertTrue(result.problems.single().fatal)
+        assertEquals(ConfigSeverity.Error, result.problems.single().severity)
         assertTrue(result.problems.single().message.contains("unterminated"))
+        assertFalse(result.valid)
+    }
+
+    @Test
+    fun aProblemDescribesItsLine() {
+        assertEquals(
+            "Line 3: bad value",
+            ConfigProblem(3, "bad value", ConfigSeverity.Error).describe(),
+        )
+        assertEquals(
+            "bad version",
+            ConfigProblem(0, "bad version", ConfigSeverity.Error).describe(),
+        )
+    }
+
+    @Test
+    fun severityIsTheVerdictForEveryProblem() {
+        val clean = ConfigResult(TerminalConfig())
+        val warned = clean.copy(problems = listOf(ConfigProblem(1, "unknown", ConfigSeverity.Warning)))
+        val failed = warned.copy(problems = warned.problems + ConfigProblem(2, "bad", ConfigSeverity.Error))
+
+        assertTrue(clean.valid)
+        assertTrue(warned.valid)
+        assertEquals(1, warned.warnings.size)
+        assertTrue(failed.errors.size == 1)
+        assertFalse(failed.valid)
+        // `fatal` remains a compatibility view over the enum, not a second source of truth.
+        assertEquals(failed.errors.single().fatal, true)
+        assertEquals(warned.warnings.single().fatal, false)
     }
 
     @Test
@@ -442,7 +539,8 @@ class ConfigParserTest {
         val result = parseConfig("")
 
         assertEquals(1, result.problems.size)
-        assertTrue(result.problems.single().fatal)
+        assertEquals(ConfigSeverity.Error, result.problems.single().severity)
+        assertFalse(result.valid)
         assertEquals(TerminalConfig(), result.config)
     }
 

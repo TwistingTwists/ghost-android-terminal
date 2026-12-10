@@ -47,14 +47,27 @@ class ConfigEditorTest {
         val updated = updateConfigSetting(
             "version = 1\n[bar]\nkeys = [\"esc\"]\n",
             "bar.keys",
-            "[\"esc\", \"tab\", \"arabic\"]",
+            "[\"esc\", \"tab\", \"dictation\"]",
         )
 
-        assertTrue(updated.contains("keys = [\"esc\", \"tab\", \"arabic\"]"))
+        assertTrue(updated.contains("keys = [\"esc\", \"tab\", \"dictation\"]"))
         assertEquals(
-            listOf(BarKey.Escape, BarKey.Tab),
+            listOf(BarKey.Escape, BarKey.Tab, BarKey.Dictation),
             parseConfig(updated).config.bar.keys,
         )
+    }
+
+    @Test
+    fun aLiteralWithAnUnknownKeyStillMakesTheCandidateInvalid() {
+        val updated = updateConfigSetting(
+            "version = 1\n[bar]\nkeys = [\"esc\"]\n",
+            "bar.keys",
+            "[\"esc\", \"arabic\"]",
+        )
+
+        val result = parseConfig(updated)
+        assertFalse(result.valid)
+        assertEquals(ConfigSeverity.Error, result.problems.single().severity)
     }
 
     @Test
@@ -121,7 +134,7 @@ class ConfigEditorTest {
         val updated = updateConfigSetting("version = 1\n", "version", "1")
 
         assertEquals("version = 1\n", updated)
-        assertFalse(loadConfig(updated).problems.any { it.fatal })
+        assertTrue(loadConfig(updated).valid)
     }
 
     @Test

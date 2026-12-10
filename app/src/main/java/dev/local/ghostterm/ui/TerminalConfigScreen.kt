@@ -19,10 +19,12 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import dev.local.ghostterm.config.ConfigActivation
 import dev.local.ghostterm.config.ConfigState
 import dev.local.ghostterm.config.ConfigStore
 import dev.local.ghostterm.config.ConfigVersion
 import dev.local.ghostterm.core.config.ConfigProblem
+import dev.local.ghostterm.core.config.ConfigSeverity
 import dev.local.ghostterm.core.config.configName
 import dev.local.ghostterm.ui.workspace.SectionLabel
 import java.text.DateFormat
@@ -134,6 +136,28 @@ internal fun TerminalConfigScreen(
                 }
             }
 
+            SectionLabel("Active settings")
+            Surface(shape = MaterialTheme.shapes.large, color = MaterialTheme.colorScheme.surfaceContainerHigh) {
+                Column(Modifier.fillMaxWidth().padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    ActivationStatus(state.activation)
+                    if (state.activation is ConfigActivation.Retained) {
+                        Text(
+                            "terminal.toml was rejected, so the bar keeps the settings it last accepted. " +
+                                "Fix the errors below and save; the file on disk is untouched until it validates.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    if (state.activation is ConfigActivation.Defaults) {
+                        Text(
+                            "Nothing has been accepted yet, so the bar is using the built-in defaults.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                }
+            }
+
             SectionLabel("Resolved values")
             Surface(shape = MaterialTheme.shapes.large, color = MaterialTheme.colorScheme.surfaceContainerHigh) {
                 Column(Modifier.fillMaxWidth().padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -172,6 +196,17 @@ internal fun TerminalConfigScreen(
             SectionLabel("Problems")
             Surface(shape = MaterialTheme.shapes.large, color = MaterialTheme.colorScheme.surfaceContainerHigh) {
                 Column(Modifier.fillMaxWidth().padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text(
+                        when {
+                            state.errors.isNotEmpty() ->
+                                "The file is rejected. Fix every error; warnings do not block the file."
+                            state.warnings.isNotEmpty() ->
+                                "The file is accepted with warnings. The settings this release knows still apply."
+                            else -> "The file is accepted with no problems."
+                        },
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
                     if (state.problems.isEmpty()) {
                         Text("No problems.", color = MaterialTheme.colorScheme.onSurfaceVariant)
                     } else {
@@ -225,7 +260,7 @@ internal fun TerminalConfigScreen(
         AlertDialog(
             onDismissRequest = { if (!busy) confirmReset = false },
             title = { Text("Reset the config file?") },
-            text = { Text("The current file is saved in the history, then the defaults are written.") },
+            text = { Text("The current file is saved in the history if it validates, then the defaults are written.") },
             confirmButton = {
                 TextButton(enabled = !busy, onClick = {
                     confirmReset = false
@@ -239,7 +274,7 @@ internal fun TerminalConfigScreen(
         AlertDialog(
             onDismissRequest = { if (!busy) confirmRollback = null },
             title = { Text("Restore this version?") },
-            text = { Text("Saved ${savedAt(version)}. The current file is kept in the history first.") },
+            text = { Text("Saved ${savedAt(version)}. The current file is kept in the history first when it validates.") },
             confirmButton = {
                 TextButton(enabled = !busy, onClick = {
                     confirmRollback = null
@@ -273,10 +308,31 @@ private fun ResolvedValue(name: String, value: String) {
 }
 
 @Composable
+private fun ActivationStatus(activation: ConfigActivation) {
+    val (label, color) = when (activation) {
+        is ConfigActivation.Active -> "terminal.toml · accepted" to MaterialTheme.colorScheme.primary
+        is ConfigActivation.Retained -> "last accepted settings · retained" to MaterialTheme.colorScheme.tertiary
+        ConfigActivation.Defaults -> "built-in defaults" to MaterialTheme.colorScheme.onSurfaceVariant
+    }
+    Text(label, color = color, style = MaterialTheme.typography.bodyMedium)
+    val acceptedAt = activation.acceptedAt
+    if (acceptedAt != null) {
+        Text(
+            "Accepted ${savedAt(acceptedAt)}",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+    }
+}
+
+@Composable
 private fun ProblemRow(problem: ConfigProblem) {
-    val color = if (problem.fatal) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.tertiary
+    val (label, color) = when (problem.severity) {
+        ConfigSeverity.Error -> "Error" to MaterialTheme.colorScheme.error
+        ConfigSeverity.Warning -> "Warning" to MaterialTheme.colorScheme.tertiary
+    }
     val where = if (problem.line > 0) "Line ${problem.line}" else "File"
-    Text("$where: ${problem.message}", color = color, style = MaterialTheme.typography.bodySmall)
+    Text("$where · $label: ${problem.message}", color = color, style = MaterialTheme.typography.bodySmall)
 }
 
 @Composable
@@ -292,5 +348,7 @@ private fun HistoryRow(version: ConfigVersion, enabled: Boolean, onRestore: () -
     }
 }
 
-private fun savedAt(version: ConfigVersion): String =
-    DateFormat.getDateTimeInstance(DateFormat.MEDIUM, DateFormat.SHORT).format(Date(version.savedAt))
+private fun savedAt(version: ConfigVersion): String = savedAt(version.savedAt)
+
+private fun savedAt(millis: Long): String =
+    DateFormat.getDateTimeInstance(DateFormat.MEDIUM, DateFormat.SHORT).format(Date(millis))

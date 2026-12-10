@@ -68,6 +68,16 @@ class ConfigHistoryTest {
     }
 
     @Test
+    fun aClockThatStandsStillStillOrdersTheNewestVersionFirst() {
+        val history = history()
+        history.record("a\n", at = 1_000)
+        history.record("b\n", at = 1_000)
+
+        assertEquals(listOf("b\n", "a\n"), history.texts())
+        assertEquals(listOf(1_001L, 1_000L), history.versions().map { it.savedAt })
+    }
+
+    @Test
     fun anEmptyDirectoryHasNoVersions() {
         assertEquals(emptyList<ConfigVersion>(), history().versions())
     }

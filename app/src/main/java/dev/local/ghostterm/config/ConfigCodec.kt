@@ -6,15 +6,15 @@ import dev.local.ghostterm.core.config.loadConfig
 import dev.local.ghostterm.core.config.updateConfigSetting
 
 /**
- * The one place the app calls the `core` parser.
+ * The one place the app calls the `core` validator.
  *
- * `core` owns the format and the migration ladder; the app owns the file, the history and the
- * reload loop. Keeping the calls behind this seam means a signature change in `core` is a one-file
- * change here, and the file and history logic can be tested with a fake codec.
+ * `core` owns the format, the migration ladder and the severity rules; the app owns the file, the
+ * accepted history and the reload loop. Every path — the live file, an import, `config.set` and a
+ * staged `config.validate` candidate — calls [validate], so there is one parser and one verdict.
  */
 internal interface ConfigCodec {
-    /** Parses and migrates the file's text. Never throws; problems come back in the result. */
-    fun load(text: String): ConfigResult
+    /** Parses, migrates and says whether the text may be activated. Never throws. */
+    fun validate(text: String): ConfigResult
 
     /** The file's default text, written when the app creates or resets the file. */
     fun defaultText(): String
@@ -24,7 +24,7 @@ internal interface ConfigCodec {
 }
 
 internal object CoreConfigCodec : ConfigCodec {
-    override fun load(text: String): ConfigResult = loadConfig(text)
+    override fun validate(text: String): ConfigResult = loadConfig(text)
     override fun defaultText(): String = defaultConfigText()
     override fun update(text: String, key: String, valueLiteral: String): String =
         updateConfigSetting(text, key, valueLiteral)
