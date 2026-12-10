@@ -1,6 +1,12 @@
 package dev.local.ghostterm.config
 
 import java.io.File
+import java.io.FileOutputStream
+import java.nio.channels.FileChannel
+import java.nio.file.AtomicMoveNotSupportedException
+import java.nio.file.Files
+import java.nio.file.StandardCopyOption
+import java.nio.file.StandardOpenOption
 import java.security.MessageDigest
 
 /** One good version of the file, kept so Reset and a rollback have somewhere to go back to. */
@@ -34,9 +40,49 @@ internal class ConfigHistory(private val directory: File) {
         val newest = versions.maxWithOrNull(compareBy<File> { it.savedAt() }.thenBy { it.name })
         if (newest != null && runCatching { newest.readText() }.getOrNull() == text) return false
         versions.firstOrNull { it.hashName() == hash }?.delete()
-        File(directory, "$at-$hash.toml").writeText(text)
+        // A clock that stands still must not let a new snapshot tie with the newest one; the
+        // recovery order is what makes "the defaults accepted last" win over an older file.
+        val newestAt = newest?.savedAt()
+        val stamp = if (newestAt != null && at <= newestAt) newestAt + 1 else at
+        write(File(directory, "$stamp-$hash.toml"), text)
         prune()
         return true
+    }
+
+    /**
+     * Writes a snapshot beside its final name, fsyncs it and renames it in. A crash leaves either
+     * the old shelf or a complete new snapshot, never a half-written file that looks like one.
+     */
+    private fun write(target: File, text: String) {
+        val temporary = File(directory, ".${target.name}.${System.nanoTime()}.tmp")
+        try {
+            FileOutputStream(temporary).use { stream ->
+                stream.write(text.toByteArray())
+                stream.flush()
+                stream.fd.sync()
+            }
+            try {
+                Files.move(
+                    temporary.toPath(),
+                    target.toPath(),
+                    StandardCopyOption.ATOMIC_MOVE,
+                    StandardCopyOption.REPLACE_EXISTING,
+                )
+            } catch (_: AtomicMoveNotSupportedException) {
+                Files.move(temporary.toPath(), target.toPath(), StandardCopyOption.REPLACE_EXISTING)
+            }
+            syncDirectory()
+        } finally {
+            temporary.delete()
+        }
+    }
+
+    private fun syncDirectory() {
+        try {
+            FileChannel.open(directory.toPath(), StandardOpenOption.READ).use { it.force(true) }
+        } catch (_: Exception) {
+            // Best-effort, as in ConfigFiles: the rename is still atomic without it.
+        }
     }
 
     private fun prune() {

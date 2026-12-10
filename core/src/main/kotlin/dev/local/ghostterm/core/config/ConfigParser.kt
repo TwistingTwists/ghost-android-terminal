@@ -3,9 +3,11 @@ package dev.local.ghostterm.core.config
 /**
  * Parses the file's text. Never throws; problems come back in the result.
  *
- * A fatal problem (bad syntax, a missing or unusable `version`) leaves the configuration at the
- * defaults. Anything else — an unknown setting, a value this release cannot use — is a warning
- * and only costs that one setting.
+ * A [ConfigSeverity.Error] — bad syntax, a missing or unusable `version`, or a known setting with
+ * a value this release cannot apply — blocks the whole candidate, so `config` comes back as the
+ * defaults. The parser still reads every setting first, so one pass reports every semantic issue
+ * it can. [ConfigSeverity.Warning] costs only the setting it names: unknown sections and keys,
+ * and settings a later release adds, leave the rest of the file active.
  */
 fun parseConfig(text: String): ConfigResult {
     val document = try {
@@ -13,15 +15,17 @@ fun parseConfig(text: String): ConfigResult {
     } catch (error: TomlParseException) {
         return ConfigResult(
             TerminalConfig(),
-            listOf(ConfigProblem(error.line, error.message ?: "invalid syntax", fatal = true)),
+            listOf(ConfigProblem(error.line, error.message ?: "invalid syntax", ConfigSeverity.Error)),
         )
     }
 
     val problems = Problems()
     val version = readVersion(document, problems)
-    // A version this release cannot use makes every other warning a guess, so stop there.
-    if (problems.hasFatal) return ConfigResult(TerminalConfig(), problems.all())
+    // A version this release cannot use makes every other diagnostic a guess, so stop there.
+    if (problems.hasError) return ConfigResult(TerminalConfig(), problems.all())
     val bar = readBar(document, problems)
+    // A known setting with an unusable value rejects the file as a whole.
+    if (problems.hasError) return ConfigResult(TerminalConfig(), problems.all())
     return ConfigResult(TerminalConfig(version, bar), problems.all())
 }
 
@@ -29,7 +33,7 @@ fun parseConfig(text: String): ConfigResult {
  * Parses, then migrates from an older version.
  *
  * Version 1 is the first schema that ever shipped, so the ladder is empty today; a file that is
- * older than [OLDEST_CONFIG_VERSION] is a fatal problem instead of a guess.
+ * older than [OLDEST_CONFIG_VERSION] is an error instead of a guess.
  */
 fun loadConfig(text: String): ConfigResult = migrateConfig(parseConfig(text))
 
@@ -41,7 +45,7 @@ fun loadConfig(text: String): ConfigResult = migrateConfig(parseConfig(text))
  * settings the older one spelled differently.
  */
 internal fun migrateConfig(result: ConfigResult): ConfigResult {
-    if (result.problems.any { it.fatal }) return result
+    if (!result.valid) return result
     val version = result.config.version
     if (version == CURRENT_CONFIG_VERSION) return result
     if (version < OLDEST_CONFIG_VERSION) {
@@ -50,7 +54,7 @@ internal fun migrateConfig(result: ConfigResult): ConfigResult {
             result.problems + ConfigProblem(
                 line = 0,
                 message = "config version $version cannot be migrated to version $CURRENT_CONFIG_VERSION",
-                fatal = true,
+                severity = ConfigSeverity.Error,
             ),
         )
     }
@@ -60,7 +64,7 @@ internal fun migrateConfig(result: ConfigResult): ConfigResult {
             line = 0,
             message = "config version $version was read as version $CURRENT_CONFIG_VERSION; " +
                 "no settings differ between the two",
-            fatal = false,
+            severity = ConfigSeverity.Warning,
         ),
     )
 }
@@ -96,24 +100,24 @@ fun defaultConfigText(): String = """
 private fun readVersion(document: TomlDocument, problems: Problems): Int {
     val entry = document.entries.firstOrNull { it.table == null && it.key == "version" }
     if (entry == null) {
-        problems.fatal(0, "missing `version`; the file must start with `version = 1`")
+        problems.error(0, "missing `version`; the file must start with `version = 1`")
         return CURRENT_CONFIG_VERSION
     }
     val number = (entry.value as? TomlValue.Number)?.value
     if (number == null) {
-        problems.fatal(entry.line, "`version` must be an integer, not ${entry.value.describe()}")
+        problems.error(entry.line, "`version` must be an integer, not ${entry.value.describe()}")
         return CURRENT_CONFIG_VERSION
     }
     return when {
         number < OLDEST_CONFIG_VERSION -> {
-            problems.fatal(
+            problems.error(
                 entry.line,
                 "config version $number predates version $OLDEST_CONFIG_VERSION and cannot be migrated",
             )
             CURRENT_CONFIG_VERSION
         }
         number > CURRENT_CONFIG_VERSION -> {
-            problems.fatal(
+            problems.error(
                 entry.line,
                 "config version $number is newer than this app understands " +
                     "(it reads version $CURRENT_CONFIG_VERSION)",
@@ -209,7 +213,7 @@ private fun readLabel(entry: TomlEntry, labels: MutableMap<BarKey, String>, prob
     }
     val label = (entry.value as? TomlValue.Text)?.value
     if (label == null) {
-        problems.warn(entry.line, "`bar.labels.${entry.key}` must be a string, not ${entry.value.describe()}")
+        problems.error(entry.line, "`bar.labels.${entry.key}` must be a string, not ${entry.value.describe()}")
         return
     }
     labels[key] = label
@@ -230,7 +234,7 @@ private fun readCustomKey(fields: List<TomlEntry>, problems: Problems): CustomKe
             "label" -> {
                 val value = (field.value as? TomlValue.Text)?.value
                 if (value == null) {
-                    problems.warn(field.line, "`label` of a custom key must be a string, not ${field.value.describe()}")
+                    problems.error(field.line, "`label` of a custom key must be a string, not ${field.value.describe()}")
                 } else {
                     label = value
                     labelLine = field.line
@@ -239,7 +243,7 @@ private fun readCustomKey(fields: List<TomlEntry>, problems: Problems): CustomKe
             "send" -> {
                 val value = (field.value as? TomlValue.Text)?.value
                 if (value == null) {
-                    problems.warn(field.line, "`send` of a custom key must be a string, not ${field.value.describe()}")
+                    problems.error(field.line, "`send` of a custom key must be a string, not ${field.value.describe()}")
                 } else {
                     send = value
                     sendLine = field.line
@@ -249,13 +253,13 @@ private fun readCustomKey(fields: List<TomlEntry>, problems: Problems): CustomKe
                 val name = (field.value as? TomlValue.Text)?.value
                 val parsed = name?.let { barKeyFromConfigName(it) }
                 if (name == null) {
-                    problems.warn(field.line, "`key` of a custom key must be a string, not ${field.value.describe()}")
+                    problems.error(field.line, "`key` of a custom key must be a string, not ${field.value.describe()}")
                     keyInvalid = true
                 } else if (parsed == null) {
-                    problems.warn(field.line, "unknown key `$name` in a custom key")
+                    problems.error(field.line, "unknown key `$name` in a custom key")
                     keyInvalid = true
                 } else if (parsed == BarKey.Arrows) {
-                    problems.warn(field.line, "a custom key cannot reuse the `arrows` group")
+                    problems.error(field.line, "a custom key cannot reuse the `arrows` group")
                     keyInvalid = true
                 } else {
                     key = parsed
@@ -264,7 +268,7 @@ private fun readCustomKey(fields: List<TomlEntry>, problems: Problems): CustomKe
             "description" -> {
                 val value = (field.value as? TomlValue.Text)?.value
                 if (value == null) {
-                    problems.warn(
+                    problems.error(
                         field.line,
                         "`description` of a custom key must be a string, not ${field.value.describe()}",
                     )
@@ -277,15 +281,15 @@ private fun readCustomKey(fields: List<TomlEntry>, problems: Problems): CustomKe
     }
 
     if (label == null) {
-        if (!fields.any { it.key == "label" }) problems.warn(table.line, "a custom key needs a `label`")
+        if (!fields.any { it.key == "label" }) problems.error(table.line, "a custom key needs a `label`")
         return null
     }
     if (send != null && (key != null || keyInvalid)) {
-        problems.warn(sendLine, "a custom key takes `send` or `key`, not both")
+        problems.error(sendLine, "a custom key takes `send` or `key`, not both")
         return null
     }
     if (send == null && key == null) {
-        if (!keyInvalid) problems.warn(labelLine, "custom key \"$label\" needs `send` or `key`")
+        if (!keyInvalid) problems.error(labelLine, "custom key \"$label\" needs `send` or `key`")
         return null
     }
     return CustomKey(label = label, send = send, key = key, description = description)
@@ -302,10 +306,10 @@ private fun <T> readEnum(
     val raw = (entry.value as? TomlValue.Text)?.value
     val parsed = raw?.let { text -> values.firstOrNull { nameOf(it) == text } }
     if (parsed == null) {
-        problems.warn(
+        problems.error(
             entry.line,
             "`$setting` must be one of ${values.joinToString(", ") { "\"${nameOf(it)}\"" }}, " +
-                "not ${entry.value.describe()}; using \"${nameOf(default)}\"",
+                "not ${entry.value.describe()}",
         )
         return default
     }
@@ -315,9 +319,9 @@ private fun <T> readEnum(
 private fun readBoolean(entry: TomlEntry, setting: String, default: Boolean, problems: Problems): Boolean {
     val parsed = (entry.value as? TomlValue.Flag)?.value
     if (parsed == null) {
-        problems.warn(
+        problems.error(
             entry.line,
-            "`$setting` must be true or false, not ${entry.value.describe()}; using $default",
+            "`$setting` must be true or false, not ${entry.value.describe()}",
         )
         return default
     }
@@ -338,7 +342,7 @@ private fun readKeys(
 ): List<BarKey>? {
     val items = (entry.value as? TomlValue.Items)?.values
     if (items == null) {
-        problems.warn(entry.line, "`$setting` must be an array of key names, not ${entry.value.describe()}")
+        problems.error(entry.line, "`$setting` must be an array of key names, not ${entry.value.describe()}")
         return null
     }
     val keys = mutableListOf<BarKey>()
@@ -346,8 +350,8 @@ private fun readKeys(
         val name = (item as? TomlValue.Text)?.value
         val key = name?.let { barKeyFromConfigName(it) }
         when {
-            name == null -> problems.warn(entry.line, "`$setting` holds a non-string ${item.describe()}")
-            key == null -> problems.warn(entry.line, "unknown key \"$name\" in `$setting`")
+            name == null -> problems.error(entry.line, "`$setting` holds a non-string ${item.describe()}")
+            key == null -> problems.error(entry.line, "unknown key \"$name\" in `$setting`")
             expandGroup && key == BarKey.Arrows -> keys += defaultExpandedKeys()
             else -> keys += key
         }
@@ -367,14 +371,14 @@ private class Problems {
     private val items = mutableListOf<ConfigProblem>()
     private val warnedSections = mutableSetOf<Int>()
 
-    val hasFatal: Boolean get() = items.any { it.fatal }
+    val hasError: Boolean get() = items.any { it.severity == ConfigSeverity.Error }
 
     fun warn(line: Int, message: String) {
-        items += ConfigProblem(line, message, fatal = false)
+        items += ConfigProblem(line, message, ConfigSeverity.Warning)
     }
 
-    fun fatal(line: Int, message: String) {
-        items += ConfigProblem(line, message, fatal = true)
+    fun error(line: Int, message: String) {
+        items += ConfigProblem(line, message, ConfigSeverity.Error)
     }
 
     fun unknownSection(table: TomlTable) {

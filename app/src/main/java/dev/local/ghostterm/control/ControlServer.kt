@@ -1,7 +1,9 @@
 package dev.local.ghostterm.control
 
+import dev.local.ghostterm.config.ConfigActivation
 import dev.local.ghostterm.config.ConfigState
 import dev.local.ghostterm.config.ConfigStore
+import dev.local.ghostterm.config.ConfigValidation
 import dev.local.ghostterm.config.ConfigVersion
 import dev.local.ghostterm.core.Distros
 import dev.local.ghostterm.core.Control
@@ -13,6 +15,7 @@ import dev.local.ghostterm.core.Sessions
 import dev.local.ghostterm.core.TerminalKey
 import dev.local.ghostterm.core.config.BarKey
 import dev.local.ghostterm.core.config.ConfigProblem
+import dev.local.ghostterm.core.config.ConfigSeverity
 import dev.local.ghostterm.core.config.CustomKey
 import dev.local.ghostterm.core.config.TerminalConfig
 import dev.local.ghostterm.core.config.configName
@@ -137,9 +140,9 @@ internal class ControlServer(
             "distro.install" -> true.also { installArchive(environment) }
             "distro.cancel" -> true.also { distros.cancel(environment) }
             "config.get" -> config.state().describe()
-            "config.validate" -> config.reload().let { current ->
-                JSONObject().put("path", current.path).put("problems", problemsJson(current.problems))
-            }
+            "config.validate" -> config.validate(
+                text = if (request.has("text") && !request.isNull("text")) request.getString("text") else null,
+            ).describe()
             "config.set" -> config.set(
                 key = request.getString("key"),
                 valueLiteral = request.getString("value"),
@@ -160,15 +163,34 @@ internal class ControlServer(
 
     private fun JSONObject.grid() = Grid(optInt("columns", 80), optInt("rows", 24))
 
-    /** The resolved values, the file's path and its problems, as `config.get` and `config.set` say. */
+    /** The resolved values, the file's path and its problems, as `config.get` says. */
     private fun ConfigState.describe(): JSONObject = JSONObject()
         .put("path", path)
         .put("text", text)
+        .put("valid", valid)
         .put("config", config.json())
+        .put("active", activation.json())
         .put("problems", problemsJson(problems))
         .put("history", JSONArray().apply {
             history.forEach { version -> put(version.json()) }
         })
+
+    /** The verdict `config.validate` returns, with or without a staged candidate. */
+    private fun ConfigValidation.describe(): JSONObject = JSONObject()
+        .put("path", path)
+        .put("valid", valid)
+        .put("problems", problemsJson(problems))
+        .put("active", active.json())
+
+    private fun ConfigActivation.json(): JSONObject = when (this) {
+        is ConfigActivation.Active -> JSONObject()
+            .put("status", "file")
+            .put("savedAt", acceptedAt ?: JSONObject.NULL)
+        is ConfigActivation.Retained -> JSONObject()
+            .put("status", "retained")
+            .put("savedAt", acceptedAt ?: JSONObject.NULL)
+        ConfigActivation.Defaults -> JSONObject().put("status", "defaults")
+    }
 
     private fun TerminalConfig.json(): JSONObject = JSONObject()
         .put("version", version)
@@ -200,7 +222,11 @@ internal class ControlServer(
 
     private fun problemsJson(problems: List<ConfigProblem>): JSONArray = JSONArray().apply {
         problems.forEach { problem ->
-            put(JSONObject().put("line", problem.line).put("message", problem.message).put("fatal", problem.fatal))
+            put(JSONObject()
+                .put("line", problem.line)
+                .put("severity", problem.severity.name.lowercase())
+                .put("message", problem.message)
+                .put("fatal", problem.severity == ConfigSeverity.Error))
         }
     }
 

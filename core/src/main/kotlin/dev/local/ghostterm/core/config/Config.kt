@@ -54,14 +54,44 @@ data class TerminalConfig(
     val bar: BarConfig = BarConfig(),
 )
 
-/** A problem in the file. `line` is 1-based; 0 means the problem is in the file as a whole. */
-data class ConfigProblem(val line: Int, val message: String, val fatal: Boolean)
+/**
+ * How much a problem costs.
+ *
+ * An [Error] blocks the whole candidate: syntax, a version this release cannot use, or a known
+ * setting with a value it cannot apply. A [Warning] costs only the setting it names, so a file
+ * written for a later release still applies the settings this release understands.
+ */
+enum class ConfigSeverity { Warning, Error }
 
-/** What the parser produced. A fatal problem leaves `config` at the defaults. */
+/** A problem in the file. `line` is 1-based; 0 means the problem is in the file as a whole. */
+data class ConfigProblem(
+    val line: Int,
+    val message: String,
+    val severity: ConfigSeverity,
+) {
+    /** Kept for callers that only need the verdict; prefer [severity] when routing matters. */
+    val fatal: Boolean get() = severity == ConfigSeverity.Error
+}
+
+/** "Line 3: message", or just the message when the problem is about the whole file. */
+fun ConfigProblem.describe(): String = if (line > 0) "Line $line: $message" else message
+
+/**
+ * What the parser produced.
+ *
+ * [valid] is the typed verdict every activation path branches on. When it is false, [config] is
+ * the built-in defaults: a candidate with any [ConfigSeverity.Error] may not be activated, even
+ * though the parser kept reading so it could report every problem it found. Warnings alone leave
+ * [config] usable.
+ */
 data class ConfigResult(
     val config: TerminalConfig,
     val problems: List<ConfigProblem> = emptyList(),
-)
+) {
+    val valid: Boolean get() = problems.none { it.severity == ConfigSeverity.Error }
+    val errors: List<ConfigProblem> get() = problems.filter { it.severity == ConfigSeverity.Error }
+    val warnings: List<ConfigProblem> get() = problems.filter { it.severity == ConfigSeverity.Warning }
+}
 
 /** The keys the shipped bar shows, in order. */
 fun defaultBarKeys(): List<BarKey> = listOf(
