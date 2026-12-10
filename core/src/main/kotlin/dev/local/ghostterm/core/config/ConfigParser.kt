@@ -1,0 +1,386 @@
+package dev.local.ghostterm.core.config
+
+/**
+ * Parses the file's text. Never throws; problems come back in the result.
+ *
+ * A fatal problem (bad syntax, a missing or unusable `version`) leaves the configuration at the
+ * defaults. Anything else — an unknown setting, a value this release cannot use — is a warning
+ * and only costs that one setting.
+ */
+fun parseConfig(text: String): ConfigResult {
+    val document = try {
+        Toml.parse(text)
+    } catch (error: TomlParseException) {
+        return ConfigResult(
+            TerminalConfig(),
+            listOf(ConfigProblem(error.line, error.message ?: "invalid syntax", fatal = true)),
+        )
+    }
+
+    val problems = Problems()
+    val version = readVersion(document, problems)
+    // A version this release cannot use makes every other warning a guess, so stop there.
+    if (problems.hasFatal) return ConfigResult(TerminalConfig(), problems.all())
+    val bar = readBar(document, problems)
+    return ConfigResult(TerminalConfig(version, bar), problems.all())
+}
+
+/**
+ * Parses, then migrates from an older version.
+ *
+ * Version 1 is the first schema that ever shipped, so the ladder is empty today; a file that is
+ * older than [OLDEST_CONFIG_VERSION] is a fatal problem instead of a guess.
+ */
+fun loadConfig(text: String): ConfigResult = migrateConfig(parseConfig(text))
+
+/**
+ * Walks the migration ladder from the file's version up to [CURRENT_CONFIG_VERSION].
+ *
+ * Version 1 is the oldest schema, so there is no step to take yet: this refuses anything below it
+ * and passes a current file through. Each later schema adds one branch here that rewrites the
+ * settings the older one spelled differently.
+ */
+internal fun migrateConfig(result: ConfigResult): ConfigResult {
+    if (result.problems.any { it.fatal }) return result
+    val version = result.config.version
+    if (version == CURRENT_CONFIG_VERSION) return result
+    if (version < OLDEST_CONFIG_VERSION) {
+        return ConfigResult(
+            TerminalConfig(),
+            result.problems + ConfigProblem(
+                line = 0,
+                message = "config version $version cannot be migrated to version $CURRENT_CONFIG_VERSION",
+                fatal = true,
+            ),
+        )
+    }
+    return result.copy(
+        config = result.config.copy(version = CURRENT_CONFIG_VERSION),
+        problems = result.problems + ConfigProblem(
+            line = 0,
+            message = "config version $version was read as version $CURRENT_CONFIG_VERSION; " +
+                "no settings differ between the two",
+            fatal = false,
+        ),
+    )
+}
+
+/**
+ * The file the app writes when it creates the config for the first time.
+ *
+ * It spells out the shipped bar so the file documents itself, and leaves `expanded_keys` out
+ * because the omitted value already means "the arrow and page keys in the shipped order".
+ */
+fun defaultConfigText(): String = """
+    # Ghost Terminal configuration. Open it from Terminal options -> Terminal config.
+    version = 1
+
+    [bar]
+    # "always", "keyboard" while the keyboard is up, or "hidden".
+    visible = "always"
+    # "follow" the rule above, "always", "hidden", or "keyboard" in fullscreen only.
+    fullscreen = "follow"
+    reveal_on_tap = true
+    keys = ["esc", "ctrl", "tab", "interrupt", "arrows", "dictation", "keyboard", "exit_fullscreen"]
+    expanded_row = true
+    pin_modifiers = "auto"
+
+    # [bar.labels]
+    # interrupt = "Kill"
+
+    # [[bar.custom]]
+    # label = "Clr"
+    # send = "clear\n"
+""".trimIndent()
+
+private fun readVersion(document: TomlDocument, problems: Problems): Int {
+    val entry = document.entries.firstOrNull { it.table == null && it.key == "version" }
+    if (entry == null) {
+        problems.fatal(0, "missing `version`; the file must start with `version = 1`")
+        return CURRENT_CONFIG_VERSION
+    }
+    val number = (entry.value as? TomlValue.Number)?.value
+    if (number == null) {
+        problems.fatal(entry.line, "`version` must be an integer, not ${entry.value.describe()}")
+        return CURRENT_CONFIG_VERSION
+    }
+    return when {
+        number < OLDEST_CONFIG_VERSION -> {
+            problems.fatal(
+                entry.line,
+                "config version $number predates version $OLDEST_CONFIG_VERSION and cannot be migrated",
+            )
+            CURRENT_CONFIG_VERSION
+        }
+        number > CURRENT_CONFIG_VERSION -> {
+            problems.fatal(
+                entry.line,
+                "config version $number is newer than this app understands " +
+                    "(it reads version $CURRENT_CONFIG_VERSION)",
+            )
+            CURRENT_CONFIG_VERSION
+        }
+        else -> number.toInt()
+    }
+}
+
+private val barPath = listOf("bar")
+private val labelPath = listOf("bar", "labels")
+private val customPath = listOf("bar", "custom")
+private val barSettings = setOf(
+    "visible", "fullscreen", "reveal_on_tap", "keys",
+    "expanded_row", "expanded_keys", "pin_modifiers",
+)
+
+private fun readBar(document: TomlDocument, problems: Problems): BarConfig {
+    var visible = BarVisibility.Always
+    var fullscreen = FullscreenBar.Follow
+    var revealOnTap = true
+    var keys = defaultBarKeys()
+    var expandedRow = true
+    var pinModifiers = ModifierPinning.Auto
+    var expandedKeys = defaultExpandedKeys()
+    val labels = LinkedHashMap<BarKey, String>()
+    val custom = mutableListOf<CustomKey>()
+
+    for (entry in document.entries) {
+        val table = entry.table
+        if (table == null) {
+            if (entry.key != "version") problems.warn(entry.line, "unknown setting `${entry.key}`")
+            continue
+        }
+        when {
+            table.array && table.path == customPath -> Unit // read below, one table at a time
+
+            table.array -> problems.unknownSection(table)
+
+            table.path == barPath -> when {
+                entry.key !in barSettings -> problems.warn(entry.line, "unknown setting `bar.${entry.key}`")
+                entry.key == "visible" -> visible = readEnum(
+                    entry, BarVisibility.entries, { it.configName }, visible, "bar.visible", problems,
+                )
+                entry.key == "fullscreen" -> fullscreen = readEnum(
+                    entry, FullscreenBar.entries, { it.configName }, fullscreen, "bar.fullscreen", problems,
+                )
+                entry.key == "reveal_on_tap" -> revealOnTap = readBoolean(entry, "bar.reveal_on_tap", revealOnTap, problems)
+                entry.key == "keys" -> readKeys(entry, "bar.keys", problems)?.let { keys = it }
+                entry.key == "expanded_row" -> expandedRow = readBoolean(entry, "bar.expanded_row", expandedRow, problems)
+                entry.key == "expanded_keys" -> {
+                    val read = readKeys(entry, "bar.expanded_keys", problems, expandGroup = true)
+                    if (read != null) expandedKeys = read
+                }
+                entry.key == "pin_modifiers" -> pinModifiers = readEnum(
+                    entry, ModifierPinning.entries, { it.configName }, pinModifiers, "bar.pin_modifiers", problems,
+                )
+            }
+
+            table.path == labelPath -> readLabel(entry, labels, problems)
+
+            else -> problems.unknownSection(table)
+        }
+    }
+
+    val customFields = document.entries.filter { entry ->
+        val table = entry.table ?: return@filter false
+        table.array && table.path == customPath
+    }
+    for (fields in customFields.groupBy { it.table!!.id }.values) {
+        readCustomKey(fields, problems)?.let { custom += it }
+    }
+
+    return BarConfig(
+        visible = visible,
+        fullscreen = fullscreen,
+        revealOnTap = revealOnTap,
+        keys = keys,
+        expandedRow = expandedRow,
+        pinModifiers = pinModifiers,
+        labels = labels,
+        custom = custom,
+        expandedKeys = expandedKeys,
+    )
+}
+
+private fun readLabel(entry: TomlEntry, labels: MutableMap<BarKey, String>, problems: Problems) {
+    val key = barKeyFromConfigName(entry.key)
+    if (key == null) {
+        problems.warn(entry.line, "unknown key `${entry.key}` in `bar.labels`")
+        return
+    }
+    val label = (entry.value as? TomlValue.Text)?.value
+    if (label == null) {
+        problems.warn(entry.line, "`bar.labels.${entry.key}` must be a string, not ${entry.value.describe()}")
+        return
+    }
+    labels[key] = label
+}
+
+private fun readCustomKey(fields: List<TomlEntry>, problems: Problems): CustomKey? {
+    val table = fields.first().table!!
+    var label: String? = null
+    var labelLine = table.line
+    var send: String? = null
+    var sendLine = table.line
+    var key: BarKey? = null
+    var keyInvalid = false
+    var description = ""
+
+    for (field in fields) {
+        when (field.key) {
+            "label" -> {
+                val value = (field.value as? TomlValue.Text)?.value
+                if (value == null) {
+                    problems.warn(field.line, "`label` of a custom key must be a string, not ${field.value.describe()}")
+                } else {
+                    label = value
+                    labelLine = field.line
+                }
+            }
+            "send" -> {
+                val value = (field.value as? TomlValue.Text)?.value
+                if (value == null) {
+                    problems.warn(field.line, "`send` of a custom key must be a string, not ${field.value.describe()}")
+                } else {
+                    send = value
+                    sendLine = field.line
+                }
+            }
+            "key" -> {
+                val name = (field.value as? TomlValue.Text)?.value
+                val parsed = name?.let { barKeyFromConfigName(it) }
+                if (name == null) {
+                    problems.warn(field.line, "`key` of a custom key must be a string, not ${field.value.describe()}")
+                    keyInvalid = true
+                } else if (parsed == null) {
+                    problems.warn(field.line, "unknown key `$name` in a custom key")
+                    keyInvalid = true
+                } else if (parsed == BarKey.Arrows) {
+                    problems.warn(field.line, "a custom key cannot reuse the `arrows` group")
+                    keyInvalid = true
+                } else {
+                    key = parsed
+                }
+            }
+            "description" -> {
+                val value = (field.value as? TomlValue.Text)?.value
+                if (value == null) {
+                    problems.warn(
+                        field.line,
+                        "`description` of a custom key must be a string, not ${field.value.describe()}",
+                    )
+                } else {
+                    description = value
+                }
+            }
+            else -> problems.warn(field.line, "unknown setting `bar.custom.${field.key}`")
+        }
+    }
+
+    if (label == null) {
+        if (!fields.any { it.key == "label" }) problems.warn(table.line, "a custom key needs a `label`")
+        return null
+    }
+    if (send != null && (key != null || keyInvalid)) {
+        problems.warn(sendLine, "a custom key takes `send` or `key`, not both")
+        return null
+    }
+    if (send == null && key == null) {
+        if (!keyInvalid) problems.warn(labelLine, "custom key \"$label\" needs `send` or `key`")
+        return null
+    }
+    return CustomKey(label = label, send = send, key = key, description = description)
+}
+
+private fun <T> readEnum(
+    entry: TomlEntry,
+    values: List<T>,
+    nameOf: (T) -> String,
+    default: T,
+    setting: String,
+    problems: Problems,
+): T {
+    val raw = (entry.value as? TomlValue.Text)?.value
+    val parsed = raw?.let { text -> values.firstOrNull { nameOf(it) == text } }
+    if (parsed == null) {
+        problems.warn(
+            entry.line,
+            "`$setting` must be one of ${values.joinToString(", ") { "\"${nameOf(it)}\"" }}, " +
+                "not ${entry.value.describe()}; using \"${nameOf(default)}\"",
+        )
+        return default
+    }
+    return parsed
+}
+
+private fun readBoolean(entry: TomlEntry, setting: String, default: Boolean, problems: Problems): Boolean {
+    val parsed = (entry.value as? TomlValue.Flag)?.value
+    if (parsed == null) {
+        problems.warn(
+            entry.line,
+            "`$setting` must be true or false, not ${entry.value.describe()}; using $default",
+        )
+        return default
+    }
+    return parsed
+}
+
+/**
+ * Reads an array of key names. Null means the value was not an array at all.
+ *
+ * With [expandGroup], `arrows` stands for the group's members — which is what makes an explicit
+ * `expanded_keys = ["arrows"]` the default again — instead of being a nested group marker.
+ */
+private fun readKeys(
+    entry: TomlEntry,
+    setting: String,
+    problems: Problems,
+    expandGroup: Boolean = false,
+): List<BarKey>? {
+    val items = (entry.value as? TomlValue.Items)?.values
+    if (items == null) {
+        problems.warn(entry.line, "`$setting` must be an array of key names, not ${entry.value.describe()}")
+        return null
+    }
+    val keys = mutableListOf<BarKey>()
+    for (item in items) {
+        val name = (item as? TomlValue.Text)?.value
+        val key = name?.let { barKeyFromConfigName(it) }
+        when {
+            name == null -> problems.warn(entry.line, "`$setting` holds a non-string ${item.describe()}")
+            key == null -> problems.warn(entry.line, "unknown key \"$name\" in `$setting`")
+            expandGroup && key == BarKey.Arrows -> keys += defaultExpandedKeys()
+            else -> keys += key
+        }
+    }
+    return keys
+}
+
+private fun TomlValue.describe(): String = when (this) {
+    is TomlValue.Text -> "\"$value\""
+    is TomlValue.Flag -> value.toString()
+    is TomlValue.Number -> value.toString()
+    is TomlValue.Items -> "an array"
+    is TomlValue.Inline -> "an inline table"
+}
+
+private class Problems {
+    private val items = mutableListOf<ConfigProblem>()
+    private val warnedSections = mutableSetOf<Int>()
+
+    val hasFatal: Boolean get() = items.any { it.fatal }
+
+    fun warn(line: Int, message: String) {
+        items += ConfigProblem(line, message, fatal = false)
+    }
+
+    fun fatal(line: Int, message: String) {
+        items += ConfigProblem(line, message, fatal = true)
+    }
+
+    fun unknownSection(table: TomlTable) {
+        if (!warnedSections.add(table.id)) return
+        warn(table.line, "unknown section [${table.path.joinToString(".")}]")
+    }
+
+    fun all(): List<ConfigProblem> = items.toList()
+}
