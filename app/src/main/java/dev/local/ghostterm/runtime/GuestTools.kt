@@ -31,12 +31,12 @@ internal object GuestTools {
 
     /**
      * Creates the config directory and the skill's home inside a distro root. PRoot creates a
-     * missing bind target, but doing it here keeps a deep path from depending on that and costs two
-     * `mkdir` calls on launch.
+     * missing bind target, but doing it here keeps a deep path from depending on that: two
+     * `mkdirs` calls on launch, one per path.
      */
     fun prepareRoot(root: File) {
-        listOf(CONFIG_RELATIVE, SKILL_RELATIVE).forEach { File(root, it).parentFile?.mkdirs() }
         File(root, CONFIG_RELATIVE).mkdirs()
+        File(root, SKILL_RELATIVE).parentFile?.mkdirs()
     }
 
     /**

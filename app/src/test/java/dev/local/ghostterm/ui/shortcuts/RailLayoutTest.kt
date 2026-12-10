@@ -1,14 +1,21 @@
-package dev.local.ghostterm.ui
+package dev.local.ghostterm.ui.shortcuts
 
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
 /**
- * The bar already pads 4 dp a side, so a screen of `widthDp` hands [railLayout] `widthDp - 8`.
+ * The shipped bar's counts: three modifiers pinned, and dictation plus the keyboard plus Exit in
+ * fullscreen. The bar already pads 4 dp a side, so a screen of `widthDp` hands [railLayout]
+ * `widthDp - 8`.
  */
 private fun railAt(widthDp: Float, keyWidthDp: Float, fullscreen: Boolean): RailLayout =
-    railLayout(contentWidthDp = widthDp - 8f, keyWidthDp = keyWidthDp, fullscreen = fullscreen)
+    railLayout(
+        contentWidthDp = widthDp - 8f,
+        keyWidthDp = keyWidthDp,
+        pinnedModifiers = 3,
+        trailingKeys = if (fullscreen) 3 else 2,
+    )
 
 class RailLayoutTest {
     private val keyWidthDp = 48f
@@ -59,7 +66,14 @@ class RailLayoutTest {
     fun pinsOnlyOnceTheRailKeepsTheMinimum() {
         assertTrue(MIN_RAIL_DP == 88f)
         // Fullscreen, 48 dp keys: the rail is contentWidth - 288, so 376 dp of content is the edge.
-        assertEquals(RailLayout.Pinned, railLayout(376f, keyWidthDp, fullscreen = true))
-        assertEquals(RailLayout.Scrolling, railLayout(375.9f, keyWidthDp, fullscreen = true))
+        assertEquals(RailLayout.Pinned, railLayout(376f, keyWidthDp, pinnedModifiers = 3, trailingKeys = 3))
+        assertEquals(RailLayout.Scrolling, railLayout(375.9f, keyWidthDp, pinnedModifiers = 3, trailingKeys = 3))
+    }
+
+    @Test
+    fun followsTheCountsTheConfiguredBarHandsIt() {
+        // One pinned modifier and two trailing keys leave room on a screen the shipped bar unpins.
+        assertEquals(RailLayout.Pinned, railLayout(312f, keyWidthDp, pinnedModifiers = 1, trailingKeys = 2))
+        assertEquals(RailLayout.Scrolling, railLayout(312f, keyWidthDp, pinnedModifiers = 3, trailingKeys = 3))
     }
 }

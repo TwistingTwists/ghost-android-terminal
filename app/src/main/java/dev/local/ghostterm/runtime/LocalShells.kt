@@ -2,6 +2,7 @@ package dev.local.ghostterm.runtime
 
 import android.content.Context
 import android.net.ConnectivityManager
+import dev.local.ghostterm.config.TERMINAL_CONFIG_DIR
 import dev.local.ghostterm.core.Environment
 import dev.local.ghostterm.core.Grid
 import dev.local.ghostterm.core.Mission
@@ -24,7 +25,7 @@ internal class LocalShells(
     // The canonical file lives at filesDir/config/terminal.toml; the directory is bound into every
     // distro. The app's config store creates the file before any session starts, so a shell never
     // starts against a missing directory.
-    private val configDirectory = File(context.filesDir, CONFIG_DIRECTORY).apply { mkdirs() }
+    private val configDirectory = File(context.filesDir, TERMINAL_CONFIG_DIR).apply { mkdirs() }
     private val proot = PRootCommand(
         File(context.applicationInfo.nativeLibraryDir),
         temp,
@@ -38,11 +39,6 @@ internal class LocalShells(
         Environment.Alpine to alpine,
         Environment.Ubuntu to UbuntuLauncher({ distroRoot(Environment.Ubuntu) }, proot),
     )
-
-    private companion object {
-        /** The canonical directory from `docs/config.md`, under `filesDir`. */
-        const val CONFIG_DIRECTORY = "config"
-    }
 
     override fun open(environment: Environment, mission: Mission, grid: Grid): Shell {
         val launch = launchers.getValue(environment).launch(mission)

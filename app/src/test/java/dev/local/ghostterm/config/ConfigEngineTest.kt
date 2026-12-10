@@ -8,6 +8,7 @@ import java.io.File
 import java.io.IOException
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Rule
@@ -308,6 +309,23 @@ class ConfigEngineTest {
 
         assertEquals(before, engine.state())
         assertEquals(custom, file.readText())
+    }
+
+    @Test
+    fun anUnrecordableAcceptanceStaysActiveAndSaysTheNextStartWillNotSeeIt() {
+        val file = File(temporary.newFolder("config"), "terminal.toml").apply { writeText(custom) }
+        // A history directory under a regular file cannot be created, so the snapshot write fails.
+        val blocked = File(temporary.newFolder("history"), "blocked").apply { writeText("not a directory") }
+        val history = ConfigHistory(File(blocked, "versions"))
+
+        val state = engine(file, history).start()
+
+        assertTrue(state.activation is ConfigActivation.Active)
+        assertEquals(BarVisibility.Hidden, state.config.bar.visible)
+        assertEquals(custom, file.readText())
+        assertTrue("an unsaved snapshot does not reject the settings", state.valid)
+        assertNull(state.activation.acceptedAt)
+        assertTrue(state.warnings.single().message.contains("could not be saved for the next start"))
     }
 
     /** A ConfigFiles that can fail a read or a write, so the fallback paths are exercised. */

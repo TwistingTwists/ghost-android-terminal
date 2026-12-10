@@ -1,4 +1,4 @@
-package dev.local.ghostterm.ui
+package dev.local.ghostterm.ui.shortcuts
 
 import dev.local.ghostterm.core.TerminalKey
 import dev.local.ghostterm.core.config.BarKey
@@ -18,8 +18,16 @@ internal sealed interface BarEntry {
         val modifier: Boolean = false,
     ) : BarEntry
 
-    /** The shipped dictation button, optionally described by a custom or relabelled key. */
-    data class Dictation(val description: String? = null) : BarEntry
+    /**
+     * The shipped dictation button. The file may relabel it or describe it, but the button keeps
+     * owning the model setup, the microphone permission and the cancellation.
+     */
+    data class Dictation(
+        /** The file's label, shown in place of the mic icon; null keeps the shipped icon. */
+        val label: String? = null,
+        /** The file's accessibility description; null keeps the shipped action words. */
+        val description: String? = null,
+    ) : BarEntry
 }
 
 /**
@@ -71,6 +79,8 @@ private val DefaultLabels: Map<BarKey, String> = mapOf(
  *
  * * `esc`, `ctrl` and `tab` are the modifier keys the pinning rule may keep left of the rail.
  * * `dictation`, `keyboard` and `exit_fullscreen` are the fixed actions on the right.
+ * * `dictation` keeps the shipped button. A label or a description from the file reaches it, so
+ *   `labels.dictation` relabels the key instead of only renaming it for a screen reader.
  * * `arrows` expands in place to [ArrowGroupKeys]; the other keys stay where the file puts them.
  * * `exit_fullscreen` is dropped when the terminal is not fullscreen, as the shipped bar did.
  * * `[[bar.custom]]` entries are appended to the rail after the built-in keys. A custom key that
@@ -87,7 +97,7 @@ internal fun barModel(bar: EffectiveBar, fullscreen: Boolean, keyboardVisible: B
                 pinned += entry
                 rail += entry.copy(modifier = true)
             }
-            BarKey.Dictation -> trailing += dictationEntry(bar.labels[BarKey.Dictation])
+            BarKey.Dictation -> trailing += dictationEntry(bar.labels)
             BarKey.Keyboard, BarKey.ExitFullscreen ->
                 if (key != BarKey.ExitFullscreen || fullscreen) {
                     entry(key, bar, keyboardVisible)?.let(trailing::add)
@@ -101,7 +111,7 @@ internal fun barModel(bar: EffectiveBar, fullscreen: Boolean, keyboardVisible: B
     }
 
     val expanded = expandBarKeys(bar.expandedKeys).mapNotNull { key ->
-        if (key == BarKey.Dictation) dictationEntry(bar.labels[BarKey.Dictation])
+        if (key == BarKey.Dictation) dictationEntry(bar.labels)
         else entry(key, bar, keyboardVisible)
     }
 
@@ -166,6 +176,10 @@ private fun shortcutFor(key: BarKey): TerminalShortcut? = when (key) {
     BarKey.ExitFullscreen -> TerminalShortcut.ExitFullscreen
 }
 
+/** The shipped dictation button; a label from the file replaces the icon, a blank one does not. */
+private fun dictationEntry(labels: Map<BarKey, String>): BarEntry.Dictation =
+    BarEntry.Dictation(label = labels[BarKey.Dictation]?.ifBlank { null })
+
 private fun entry(key: BarKey, bar: EffectiveBar, keyboardVisible: Boolean): BarEntry.Key? {
     val shortcut = shortcutFor(key) ?: return null
     return BarEntry.Key(
@@ -177,8 +191,6 @@ private fun entry(key: BarKey, bar: EffectiveBar, keyboardVisible: Boolean): Bar
     )
 }
 
-private fun dictationEntry(description: String?): BarEntry.Dictation = BarEntry.Dictation(description)
-
 private fun customEntry(custom: CustomKey): BarEntry? {
     val label = custom.label
     val description = custom.description.ifBlank { label }
@@ -186,7 +198,9 @@ private fun customEntry(custom: CustomKey): BarEntry? {
     val key = custom.key ?: return null
     // `arrows` is a group, not one action. A custom key cannot render six keys under one label.
     if (key == BarKey.Arrows) return null
-    if (key == BarKey.Dictation) return dictationEntry(custom.description.ifBlank { label })
+    if (key == BarKey.Dictation) {
+        return BarEntry.Dictation(label.ifBlank { null }, custom.description.ifBlank { null })
+    }
     val shortcut = shortcutFor(key) ?: return null
     return BarEntry.Key(label, description, shortcut)
 }

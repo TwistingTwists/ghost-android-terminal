@@ -1,4 +1,4 @@
-package dev.local.ghostterm.ui
+package dev.local.ghostterm.ui.shortcuts
 
 import dev.local.ghostterm.core.TerminalKey
 import dev.local.ghostterm.core.config.BarKey
@@ -43,7 +43,7 @@ class BarModelTest {
 
     private fun BarEntry.text(): String = when (this) {
         is BarEntry.Key -> label
-        is BarEntry.Dictation -> "dictation"
+        is BarEntry.Dictation -> label ?: "dictation"
     }
 
     @Test
@@ -161,19 +161,32 @@ class BarModelTest {
             bar(custom = listOf(CustomKey(label = "Talk", key = BarKey.Dictation, description = "Hold to talk"))),
         )
         // Never a plain key: the DictationButton owns model setup, permission and cancellation.
-        assertEquals(BarEntry.Dictation("Hold to talk"), model.rail.last())
+        assertEquals(BarEntry.Dictation(label = "Talk", description = "Hold to talk"), model.rail.last())
     }
 
     @Test
-    fun aRelabelledDictationKeyDescribesTheShippedButtonWithTheNewLabel() {
+    fun aRelabelledDictationKeyShowsItsLabelInsteadOfTheShippedIcon() {
         val model = model(bar(labels = mapOf(BarKey.Dictation to "Talk")))
-        assertEquals(BarEntry.Dictation("Talk"), model.trailing.first())
+        assertEquals(BarEntry.Dictation(label = "Talk"), model.trailing.first())
+    }
+
+    @Test
+    fun anEmptyDictationLabelKeepsTheShippedIcon() {
+        val model = model(
+            bar(keys = emptyList(), custom = listOf(CustomKey(label = "", key = BarKey.Dictation))),
+        )
+        assertEquals(BarEntry.Dictation(), model.rail.single())
     }
 
     @Test
     fun aDictationKeyInTheExpandedRowAlsoUsesTheShippedButton() {
-        val model = model(bar(expandedKeys = listOf(BarKey.Dictation, BarKey.Left)))
-        assertEquals(BarEntry.Dictation(), model.expanded.first())
+        val model = model(
+            bar(
+                labels = mapOf(BarKey.Dictation to "Talk"),
+                expandedKeys = listOf(BarKey.Dictation, BarKey.Left),
+            ),
+        )
+        assertEquals(BarEntry.Dictation(label = "Talk"), model.expanded.first())
         assertEquals("←", model.expanded.last().text())
     }
 
