@@ -208,6 +208,9 @@ internal class ControlServer(
             .put("custom", JSONArray().apply {
                 bar.custom.forEach { put(it.json()) }
             }))
+        .put("terminal", JSONObject()
+            .put("margin_top_dp", terminal.marginTopDp)
+            .put("margin_left_dp", terminal.marginLeftDp))
 
     private fun keysJson(keys: List<BarKey>): JSONArray = JSONArray().apply {
         keys.forEach { put(it.configName) }

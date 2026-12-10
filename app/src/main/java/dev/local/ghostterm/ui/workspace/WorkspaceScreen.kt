@@ -101,6 +101,7 @@ internal fun WorkspaceScreen(
             return@BoxWithConstraints
         }
 
+        val maxSheetWidth = (maxWidth - 48.dp).coerceAtLeast(0.dp)
         val drawerState = rememberDrawerState(DrawerValue.Closed)
         val scope = rememberCoroutineScope()
         val close = { scope.launch { drawerState.close() }; Unit }
@@ -110,11 +111,10 @@ internal fun WorkspaceScreen(
         }
         ModalNavigationDrawer(
             drawerState = drawerState,
-            // The native terminal view owns touch, so its own swipe range never sees an edge drag.
-            // EdgeSwipe opens the sheet instead, on a strip the terminal cannot cover.
-            gesturesEnabled = false,
+            // EdgeSwipe opens the closed drawer. Material handles outside taps while it is open.
+            gesturesEnabled = drawerState.isOpen,
             drawerContent = {
-                ModalDrawerSheet(drawerState = drawerState) {
+                ModalDrawerSheet(drawerState = drawerState, modifier = Modifier.widthIn(max = maxSheetWidth)) {
                     DrawerPane(state, actions, session.id, dismissible = true, onDismiss = close)
                 }
             },

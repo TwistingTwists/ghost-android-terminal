@@ -182,6 +182,52 @@ class ConfigEditorTest {
     }
 
     @Test
+    fun aTerminalMarginIsWrittenIntoItsExistingSection() {
+        val updated = updateConfigSetting(
+            "version = 1\n[terminal]\nmargin_top_dp = 0\n",
+            "terminal.margin_left_dp",
+            "12",
+        )
+
+        assertEquals("version = 1\n[terminal]\nmargin_top_dp = 0\nmargin_left_dp = 12\n", updated)
+        assertEquals(
+            TerminalLayoutConfig(marginTopDp = 0, marginLeftDp = 12),
+            parseConfig(updated).config.terminal,
+        )
+    }
+
+    @Test
+    fun aMissingTerminalMarginGetsTheSectionHeader() {
+        val updated = updateConfigSetting(
+            "version = 1\n[bar]\nvisible = \"always\"\n",
+            "terminal.margin_top_dp",
+            "8",
+        )
+
+        assertEquals(
+            "version = 1\n[bar]\nvisible = \"always\"\n\n[terminal]\nmargin_top_dp = 8\n",
+            updated,
+        )
+        val result = parseConfig(updated)
+        assertEquals(emptyList<ConfigProblem>(), result.problems)
+        assertEquals(TerminalLayoutConfig(marginTopDp = 8), result.config.terminal)
+    }
+
+    @Test
+    fun anEditedTerminalMarginStillFacesTheParserRange() {
+        val updated = updateConfigSetting(
+            "version = 1\n[terminal]\nmargin_top_dp = 0\n",
+            "terminal.margin_top_dp",
+            "65",
+        )
+
+        assertTrue(updated.contains("margin_top_dp = 65"))
+        val result = parseConfig(updated)
+        assertFalse(result.valid)
+        assertEquals(ConfigSeverity.Error, result.problems.single().severity)
+    }
+
+    @Test
     fun aBrokenFileIsReturnedUntouched() {
         val text = "version = 1\n[bar\nvisible = \"always\"\n"
 
@@ -235,6 +281,8 @@ class ConfigEditorTest {
         text = updateConfigSetting(text, "bar.expanded_keys", "[\"left\", \"right\"]")
         text = updateConfigSetting(text, "bar.labels.tab", "⇥")
         text = updateConfigSetting(text, "bar.pin_modifiers", "never")
+        text = updateConfigSetting(text, "terminal.margin_top_dp", "16")
+        text = updateConfigSetting(text, "terminal.margin_left_dp", "4")
 
         val result = loadConfig(text)
 
@@ -246,5 +294,6 @@ class ConfigEditorTest {
         assertEquals(listOf(BarKey.Left, BarKey.Right), bar.expandedKeys)
         assertEquals(mapOf(BarKey.Tab to "⇥"), bar.labels)
         assertEquals(ModifierPinning.Never, bar.pinModifiers)
+        assertEquals(TerminalLayoutConfig(marginTopDp = 16, marginLeftDp = 4), result.config.terminal)
     }
 }

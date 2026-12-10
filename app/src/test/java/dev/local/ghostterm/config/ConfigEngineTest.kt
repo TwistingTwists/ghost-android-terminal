@@ -3,6 +3,7 @@ package dev.local.ghostterm.config
 import dev.local.ghostterm.core.config.BarVisibility
 import dev.local.ghostterm.core.config.ConfigSeverity
 import dev.local.ghostterm.core.config.TerminalConfig
+import dev.local.ghostterm.core.config.TerminalLayoutConfig
 import dev.local.ghostterm.core.config.defaultConfigText
 import java.io.File
 import java.io.IOException
@@ -265,6 +266,54 @@ class ConfigEngineTest {
         assertEquals(BarVisibility.Keyboard, state.config.bar.visible)
         assertTrue(file.readText().contains("visible = \"keyboard\""))
         assertEquals(2, history.versions().size)
+    }
+
+    @Test
+    fun setWritesATerminalMarginAndCreatesItsSection() {
+        val file = File(temporary.newFolder("config"), "terminal.toml").apply { writeText(custom) }
+        val history = ConfigHistory(temporary.newFolder("history"))
+        val engine = engine(file, history)
+        engine.start()
+
+        val state = engine.set("terminal.margin_left_dp", "12")
+
+        assertTrue(state.valid)
+        assertEquals(TerminalLayoutConfig(marginLeftDp = 12), state.config.terminal)
+        assertTrue(file.readText().contains("[terminal]\nmargin_left_dp = 12"))
+        assertEquals(2, history.versions().size)
+    }
+
+    @Test
+    fun setRejectsATerminalMarginOutsideTheRangeBeforeWritingAnything() {
+        val file = File(temporary.newFolder("config"), "terminal.toml").apply { writeText(custom) }
+        val history = ConfigHistory(temporary.newFolder("history"))
+        val engine = engine(file, history)
+        val before = engine.start()
+
+        val failure = assertThrows(IllegalArgumentException::class.java) {
+            engine.set("terminal.margin_top_dp", "65")
+        }
+
+        assertTrue(failure.message!!.contains("0 to 64"))
+        assertEquals(before, engine.state())
+        assertEquals(custom, file.readText())
+        assertEquals(1, history.versions().size)
+    }
+
+    @Test
+    fun setRejectsAnUnknownTerminalKey() {
+        val file = File(temporary.newFolder("config"), "terminal.toml").apply { writeText(custom) }
+        val history = ConfigHistory(temporary.newFolder("history"))
+        val engine = engine(file, history)
+        val before = engine.start()
+
+        val failure = assertThrows(IllegalArgumentException::class.java) {
+            engine.set("terminal.margin_right_dp", "4")
+        }
+
+        assertTrue(failure.message!!.contains("cannot write"))
+        assertEquals(before, engine.state())
+        assertEquals(custom, file.readText())
     }
 
     @Test

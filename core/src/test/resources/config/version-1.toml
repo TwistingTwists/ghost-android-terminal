@@ -10,6 +10,10 @@ expanded_row = false
 expanded_keys = ["left", "right", "up", "down"]
 pin_modifiers = "never"
 
+[terminal]
+margin_top_dp = 8
+margin_left_dp = 12
+
 [bar.labels]
 interrupt = "Kill"
 arrows = "Move"

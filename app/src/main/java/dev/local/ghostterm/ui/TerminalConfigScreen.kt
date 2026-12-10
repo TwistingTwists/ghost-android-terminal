@@ -19,6 +19,8 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import dev.local.ghostterm.config.TERMINAL_CONFIG_FILE
+import dev.local.ghostterm.runtime.GuestTools
 import dev.local.ghostterm.config.ConfigActivation
 import dev.local.ghostterm.config.ConfigState
 import dev.local.ghostterm.config.ConfigStore
@@ -122,6 +124,10 @@ internal fun TerminalConfigScreen(
                             style = MaterialTheme.typography.bodySmall,
                         )
                     }
+                    Text("Shared by Alpine and Ubuntu", style = MaterialTheme.typography.bodySmall)
+                    SelectionContainer {
+                        Text("${GuestTools.CONFIG_DIRECTORY}/$TERMINAL_CONFIG_FILE", fontFamily = FontFamily.Monospace, fontSize = 12.sp)
+                    }
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         OutlinedButton(
                             onClick = { clipboard.setPrimaryClip(ClipData.newPlainText("Config path", state.path)) },
@@ -142,7 +148,7 @@ internal fun TerminalConfigScreen(
                     ActivationStatus(state.activation)
                     if (state.activation is ConfigActivation.Retained) {
                         Text(
-                            "terminal.toml was rejected, so the bar keeps the settings it last accepted. " +
+                            "terminal.toml was rejected, so the terminal keeps the settings it last accepted. " +
                                 "Fix the errors below and save; the file on disk is untouched until it validates.",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -150,7 +156,7 @@ internal fun TerminalConfigScreen(
                     }
                     if (state.activation is ConfigActivation.Defaults) {
                         Text(
-                            "Nothing has been accepted yet, so the bar is using the built-in defaults.",
+                            "Nothing has been accepted yet, so the terminal is using the built-in defaults.",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
@@ -162,6 +168,8 @@ internal fun TerminalConfigScreen(
             Surface(shape = MaterialTheme.shapes.large, color = MaterialTheme.colorScheme.surfaceContainerHigh) {
                 Column(Modifier.fillMaxWidth().padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     ResolvedValue("version", state.config.version.toString())
+                    ResolvedValue("terminal.margin_top_dp", state.config.terminal.marginTopDp.toString())
+                    ResolvedValue("terminal.margin_left_dp", state.config.terminal.marginLeftDp.toString())
                     ResolvedValue("bar.visible", state.config.bar.visible.name.lowercase())
                     ResolvedValue("bar.fullscreen", state.config.bar.fullscreen.name.lowercase())
                     ResolvedValue("bar.reveal_on_tap", state.config.bar.revealOnTap.toString())

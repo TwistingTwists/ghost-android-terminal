@@ -33,6 +33,11 @@ class ConfigParserTest {
         assertTrue(text.contains("\"esc\", \"ctrl\", \"tab\", \"interrupt\", \"arrows\""))
         // Omitted settings keep their documented default instead of being written out.
         assertFalse(text.contains("expanded_keys"))
+        // The new terminal margins are spelled out so the range is discoverable.
+        assertTrue(text.contains("[terminal]"))
+        assertTrue(text.contains("margin_top_dp = $MIN_TERMINAL_MARGIN_DP"))
+        assertTrue(text.contains("margin_left_dp = $MIN_TERMINAL_MARGIN_DP"))
+        assertEquals(TerminalLayoutConfig(), result.config.terminal)
     }
 
     @Test
@@ -51,6 +56,7 @@ class ConfigParserTest {
         assertEquals(listOf(BarKey.Left, BarKey.Right, BarKey.Up, BarKey.Down), bar.expandedKeys)
         assertEquals(ModifierPinning.Never, bar.pinModifiers)
         assertEquals(mapOf(BarKey.Interrupt to "Kill", BarKey.Arrows to "Move"), bar.labels)
+        assertEquals(TerminalLayoutConfig(marginTopDp = 8, marginLeftDp = 12), result.config.terminal)
         assertEquals(2, bar.custom.size)
         assertEquals(CustomKey(label = "Clr", send = "clear\n"), bar.custom[0])
         assertEquals(
@@ -148,6 +154,88 @@ class ConfigParserTest {
         assertTrue(result.problems.all { it.message.contains("unknown") })
         // Warnings cost only the keys they name; the parts this release understands still load.
         assertEquals(BarVisibility.Hidden, result.config.bar.visible)
+    }
+
+    @Test
+    fun terminalMarginsDefaultToZero() {
+        val result = parseConfig("version = 1\n[bar]\nvisible = \"hidden\"\n")
+
+        assertEquals(emptyList<ConfigProblem>(), result.problems)
+        assertEquals(TerminalLayoutConfig(), result.config.terminal)
+        assertEquals(0, result.config.terminal.marginTopDp)
+        assertEquals(0, result.config.terminal.marginLeftDp)
+    }
+
+    @Test
+    fun terminalMarginsAreReadFromTheTerminalSection() {
+        val result = parseConfig("version = 1\n[terminal]\nmargin_top_dp = 12\nmargin_left_dp = 4\n")
+
+        assertEquals(emptyList<ConfigProblem>(), result.problems)
+        assertTrue(result.valid)
+        assertEquals(TerminalLayoutConfig(marginTopDp = 12, marginLeftDp = 4), result.config.terminal)
+    }
+
+    @Test
+    fun terminalMarginsAcceptBothBoundsInclusive() {
+        val lowest = parseConfig("version = 1\n[terminal]\nmargin_top_dp = 0\nmargin_left_dp = 0\n")
+        val highest = parseConfig(
+            "version = 1\n[terminal]\nmargin_top_dp = $MAX_TERMINAL_MARGIN_DP\n" +
+                "margin_left_dp = $MAX_TERMINAL_MARGIN_DP\n",
+        )
+
+        assertEquals(emptyList<ConfigProblem>(), lowest.problems)
+        assertEquals(TerminalLayoutConfig(), lowest.config.terminal)
+        assertEquals(emptyList<ConfigProblem>(), highest.problems)
+        assertEquals(
+            TerminalLayoutConfig(MAX_TERMINAL_MARGIN_DP, MAX_TERMINAL_MARGIN_DP),
+            highest.config.terminal,
+        )
+    }
+
+    @Test
+    fun aTerminalMarginOutsideTheRangeRejectsTheFile() {
+        val tooLarge = parseConfig("version = 1\n[terminal]\nmargin_top_dp = 65\n")
+        val negative = parseConfig("version = 1\n[terminal]\nmargin_left_dp = -1\n")
+
+        for (result in listOf(tooLarge, negative)) {
+            assertFalse(result.valid)
+            assertEquals(TerminalConfig(), result.config)
+            val problem = result.problems.single()
+            assertEquals(ConfigSeverity.Error, problem.severity)
+            assertEquals(3, problem.line)
+            assertTrue(problem.message.contains("0 to 64"))
+        }
+    }
+
+    @Test
+    fun aTerminalMarginMustBeAWholeNumber() {
+        val results = listOf(
+            parseConfig("version = 1\n[terminal]\nmargin_top_dp = \"8\"\n"),
+            parseConfig("version = 1\n[terminal]\nmargin_left_dp = true\n"),
+        )
+
+        for (result in results) {
+            assertFalse(result.valid)
+            assertEquals(TerminalConfig(), result.config)
+            val problem = result.problems.single()
+            assertEquals(ConfigSeverity.Error, problem.severity)
+            assertEquals(3, problem.line)
+            assertTrue(problem.message.contains("whole number"))
+        }
+    }
+
+    @Test
+    fun anUnknownTerminalKeyWarnsWithoutBlockingTheFile() {
+        val result = parseConfig(
+            "version = 1\n[terminal]\nmargin_top_dp = 6\nmargin_right_dp = 2\n",
+        )
+
+        assertTrue(result.valid)
+        assertEquals(TerminalLayoutConfig(marginTopDp = 6), result.config.terminal)
+        val problem = result.problems.single()
+        assertEquals(ConfigSeverity.Warning, problem.severity)
+        assertEquals(4, problem.line)
+        assertTrue(problem.message.contains("terminal.margin_right_dp"))
     }
 
     @Test

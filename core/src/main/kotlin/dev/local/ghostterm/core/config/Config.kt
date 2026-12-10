@@ -6,6 +6,12 @@ const val CURRENT_CONFIG_VERSION: Int = 1
 /** The oldest schema this release can migrate from. Version 1 is the first shipped schema. */
 const val OLDEST_CONFIG_VERSION: Int = 1
 
+/** The smallest accepted terminal margin, in dp. Zero keeps the shipped edge-to-edge look. */
+const val MIN_TERMINAL_MARGIN_DP: Int = 0
+
+/** The largest terminal margin, in dp, so a typo cannot push the terminal off screen. */
+const val MAX_TERMINAL_MARGIN_DP: Int = 64
+
 /** Which keys the bar holds and how it behaves. */
 data class BarConfig(
     val visible: BarVisibility = BarVisibility.Always,
@@ -48,10 +54,19 @@ data class CustomKey(
     val description: String = "",
 )
 
+/** The terminal surface itself, under `[terminal]`. */
+data class TerminalLayoutConfig(
+    /** Space between the terminal and the top edge, in dp. */
+    val marginTopDp: Int = MIN_TERMINAL_MARGIN_DP,
+    /** Space between the terminal and the left edge, in dp. */
+    val marginLeftDp: Int = MIN_TERMINAL_MARGIN_DP,
+)
+
 /** The whole file, resolved. */
 data class TerminalConfig(
     val version: Int = CURRENT_CONFIG_VERSION,
     val bar: BarConfig = BarConfig(),
+    val terminal: TerminalLayoutConfig = TerminalLayoutConfig(),
 )
 
 /**
