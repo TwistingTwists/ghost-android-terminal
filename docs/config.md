@@ -1,11 +1,7 @@
 # Ghost Terminal configuration file
 
-Ghost Terminal reads one TOML file that describes the terminal's shortcut bar and, later, the
-other settings that a power user wants to change without rebuilding the app. The file is the
-single source of truth for these settings: the app never writes it except when the user asks for a
-reset, and every edit comes from the user or from an agent acting for the user.
-
-This document is the contract. `core` parses it, the app applies it, and the guest sees it.
+Ghost Terminal reads `terminal.toml` for shortcut bar visibility, key order, labels, and custom
+actions. Open **Terminal options → Terminal config** to see the active settings and file path.
 
 ## Where the file lives
 
@@ -14,13 +10,12 @@ This document is the contract. `core` parses it, the app applies it, and the gue
 | On the phone | `<filesDir>/config/terminal.toml` |
 | In an Alpine or Ubuntu shell | `~/.config/ghost-terminal/terminal.toml` |
 
-The phone path is canonical. The app bind-mounts the canonical file into guest shells, so the
-guest path is the same bytes. The directory `~/.config/ghost-terminal` already exists after the
-Alpine bootstrap.
+The phone path is canonical. The app mounts the config directory into new guest shells, so an
+editor can replace `terminal.toml` atomically and both paths still point to the same file.
 
-The file survives app upgrades and survives reinstalling a distro. It does not survive a factory
-reset, and Android's automatic backup is off (`android:allowBackup="false"`), so **Export** in the
-app's Terminal config screen is the backup path.
+The file lives in app storage and survives app upgrades and distro reinstalls. A factory reset
+clears app storage, and Ghost Terminal disables Android automatic backup. Use **Export** to keep
+a copy.
 
 ## Format
 
@@ -37,8 +32,8 @@ The supported subset is:
 - inline tables, `{ label = "Clr", send = "clear\n" }`,
 - array-of-tables, `[[bar.custom]]`.
 
-Anything outside that subset is a parse error with a line number. The app does not silently skip
-what it does not understand.
+Unsupported syntax produces an error with a line number. The app validates the whole file
+before making it active.
 
 ## Schema, version 1
 
@@ -50,12 +45,12 @@ version = 1
 # keyboard is up, "hidden" never.
 visible = "always"
 
-# What the bar does in fullscreen. "follow" uses the `visible` rule,
-# "always" keeps the bar up, "hidden" hides it.
+# What the bar does in fullscreen. "follow" uses the visible rule.
+# "always" shows it, "hidden" hides it, and "keyboard" shows it with the keyboard.
 fullscreen = "follow"
 
-# When the bar is hidden, the first tap on the terminal shows the keyboard and
-# the bar with it.
+# Tap the terminal to show the keyboard. The bar appears with it when its
+# visibility depends on the keyboard.
 reveal_on_tap = true
 
 # Which keys the bar holds, in order. See "Keys" below.
@@ -63,6 +58,7 @@ keys = ["esc", "ctrl", "tab", "interrupt", "arrows", "dictation", "keyboard", "e
 
 # Whether the second row of arrows opens when the keyboard is down.
 expanded_row = true
+expanded_keys = ["arrows"]
 
 # Whether Esc, Ctrl and Tab stay pinned left of the scrolling rail.
 # "auto" keeps them pinned while the rail keeps at least 88 dp of room,
@@ -79,7 +75,11 @@ label = "Clr"
 send = "clear\n"
 ```
 
-Every key is optional. A file that sets nothing is valid and means "use the defaults".
+Only `version` is required. All omitted settings use their defaults.
+
+To hide the bar in fullscreen until you tap the terminal, set `fullscreen = "keyboard"`
+and `reveal_on_tap = true` under `[bar]`. Keep `visible = "always"` to keep the bar
+visible outside fullscreen.
 
 ### Keys
 
@@ -100,8 +100,9 @@ Every key is optional. A file that sets nothing is valid and means "use the defa
 | `keyboard` | ⌨ | Shows or hides the keyboard |
 | `exit_fullscreen` | Exit | Leaves fullscreen |
 
-The `arrows` group is how the shipped bar is written today. A user who wants the arrows but not
-PgUp and PgDn lists `left`, `down`, `up` and `right` instead.
+The `arrows` group expands to all six arrow and page keys. To show the four arrow keys
+without PgUp and PgDn, list `left`, `down`, `up`, and `right` in both `keys` and
+`expanded_keys`.
 
 ### Custom keys
 
@@ -118,180 +119,97 @@ with neither is an error. A custom key with both is an error.
 
 ## Rules that keep the file working across upgrades
 
-1. **A version integer is required.** `version = 1` is the current schema. A file without one is
-   an error that names the line.
-2. **A version newer than the app understands is an error** that says so plainly. The app does not
-   guess at a schema it does not know.
-3. **A version older than the app understands is migrated.** `core` carries a migration ladder, and
-   the test suite holds a fixture for every shipped version.
-4. **An unknown key is a warning, not an error.** A config written for a newer release still loads
-   the parts this release understands, and the app shows the warning so the user knows.
-5. **A key added by a later release gets its documented default.** The user's file is not rewritten
-   and does not need editing.
-6. **A bad value falls back to the default for that one setting** and reports the line. The bar
-   still works.
+- `version = 1` is required. Unsupported versions produce an error. The core test suite loads
+  a version 1 fixture to check compatibility.
+- Unknown settings in a supported version produce warnings. Missing settings use their
+  documented defaults.
+- Invalid values for known settings and malformed TOML produce errors. The app keeps the last
+  accepted config active, including after a restart. On first launch, the app uses defaults
+  until it accepts a file.
+- A rejected live edit stays on disk so you can fix it. An invalid import or API update
+  leaves the current file byte-for-byte intact.
 
 ## Where the app shows it
 
-**Terminal options → Terminal config** opens a screen that shows:
+Open **Terminal options → Terminal config** to see the file path, the active values, and
+any line-numbered diagnostics. The screen has these file actions.
 
-- the absolute path of the file on the phone,
-- the resolved values, one per setting,
-- any warnings and any errors, with line numbers,
-- **Open in editor**, which hands the file to any Android editor through a FileProvider,
-- **Export**, which writes a copy through the system file picker,
-- **Import**, which reads a copy back through the system file picker,
-- **Reset**, which restores the defaults after saving the old copy into the app's history.
+| Action | What it does |
+| --- | --- |
+| **Open in editor** | Opens the file in an installed Android text editor. |
+| **Export** | Saves a copy through Android's file picker. |
+| **Import** | Validates a file from the picker and applies it if it passes. |
+| **Reset to defaults** | Applies the defaults and keeps accepted versions in history. |
+| **Restore** | Applies a previous accepted version from history. |
 
-The app watches the file and reloads it when it changes, so an edit from an agent in Alpine shows
-up in the bar without restarting the app.
+The app watches the file. A valid edit from an agent in Alpine appears in the bar without
+restarting the app. If validation fails, **Terminal config** shows the errors and the settings
+that are still active. History keeps up to ten distinct accepted versions.
 
 ## Control API
 
-The device-local control API gains three methods, alongside the existing `session.*` and
-`distro.*` ones:
+In the sessions drawer, open **Control** and enable it to use the authenticated device-local API.
+The API has three config methods.
 
 | Method | Result |
 | --- | --- |
 | `config.get` | The resolved configuration and the file's absolute path |
-| `config.validate` | The warnings and errors, each with a line number |
+| `config.validate` | Whether the candidate is valid, with line-numbered warnings and errors |
 | `config.set` | Sets one key, writes the file, and returns the new resolved configuration |
 
-`config.set` writes the file. It is the one path by which the app writes the config, and it exists
-so that an agent can change a setting without editing the file by hand.
+`config.validate` checks the current file. Pass a `text` string to check a candidate before
+writing it. Validation leaves the file and active settings as they are.
+
+`config.set` takes a dotted `key` and a `value` string containing the TOML value. For
+example, send `bar.fullscreen` with the TOML literal `"keyboard"`, including the quotes.
+This updates one setting in the file.
 
 ## The agent skill
 
-The Alpine bootstrap installs a skill at `/root/.agents/skills/terminal-config/SKILL.md`, which PiG
-discovers. It carries this schema, the list of valid values for each setting, and the rules for
-editing the file.
+New Alpine and Ubuntu shells have a skill at `~/.agents/skills/terminal-config/SKILL.md`.
+PiG uses it to find the config file, look up allowed values, and validate edits.
 
-The skill tells the agent to edit the file in place, to keep `version = 1`, and to run the
-`ghost-terminal-config validate` helper afterwards.
+The skill tells the agent to keep `version = 1`, validate a staged copy, and move it over the
+active file only if validation succeeds.
 
 ## The helper
 
-`ghost-terminal-config` is installed into Alpine at `/usr/local/bin/ghost-terminal-config`:
+`ghost-terminal-config` is available in new Alpine and Ubuntu shells.
 
 ```sh
-ghost-terminal-config path      # print the path of the config file
-ghost-terminal-config show      # print the resolved configuration
-ghost-terminal-config validate  # report warnings and errors with line numbers
+ghost-terminal-config path               # print the path of the config file
+ghost-terminal-config show               # print the active configuration
+ghost-terminal-config validate           # check the current file
+ghost-terminal-config validate draft.toml # check a candidate without applying it
 ```
 
-It is a small shell script that reads the file and reports on it. It does not need the app to be
-running.
+`path` works directly in the shell. For `show` and `validate`, enable **Control** in the
+sessions drawer and set `GHOSTTERM_TOKEN` in the shell to the token shown there. These
+commands use the app's parser for the same diagnostics that **Terminal config** shows.
+Install `jq` to pass a candidate file to `validate`. The command exits with status 1 if
+validation finds errors.
 
-## The Kotlin API
+## Validation and activation
 
-`core` owns the format. The app applies what `core` resolves. This is the surface the two halves
-share, so it is fixed here rather than left to either side.
+The core config module parses and validates TOML into a typed `TerminalConfig` and
+line-numbered `ConfigProblem` values. The app's config store uses that result before
+applying a disk edit, import, or Control API update. The guest helper calls the same
+validator through `config.validate`. [Core config code](../core/src/main/kotlin/dev/local/ghostterm/core/config/) · [App config store](../app/src/main/java/dev/local/ghostterm/config/ConfigStore.kt)
 
-Everything below lives in `core/src/main/kotlin/dev/local/ghostterm/core/config/` and is pure Kotlin
-with no Android dependency, so `core`'s unit tests can cover it.
+## Bar visibility
 
-```kotlin
-package dev.local.ghostterm.core.config
+Outside fullscreen, `visible` always controls whether the bar appears. In fullscreen,
+`fullscreen` controls it.
 
-/** Which keys the bar holds and how it behaves. */
-data class BarConfig(
-    val visible: BarVisibility = BarVisibility.Always,
-    val fullscreen: FullscreenBar = FullscreenBar.Follow,
-    val revealOnTap: Boolean = true,
-    val keys: List<BarKey> = defaultBarKeys(),
-    val expandedRow: Boolean = true,
-    val pinModifiers: ModifierPinning = ModifierPinning.Auto,
-    val labels: Map<BarKey, String> = emptyMap(),
-    val custom: List<CustomKey> = emptyList(),
-)
+| Mode | Keyboard hidden | Keyboard shown |
+| --- | --- | --- |
+| Fullscreen `follow` | Uses `visible` | Uses `visible` |
+| Fullscreen `always` | Shown | Shown |
+| Fullscreen `hidden` | Hidden | Hidden |
+| Fullscreen `keyboard` | Hidden | Shown |
+| `visible = "always"` | Shown | Shown |
+| `visible = "hidden"` | Hidden | Hidden |
+| `visible = "keyboard"` | Hidden | Shown |
 
-enum class BarVisibility { Always, Keyboard, Hidden }
-enum class FullscreenBar { Follow, Always, Hidden }
-enum class ModifierPinning { Auto, Always, Never }
-
-/** A key the bar can show. `Arrows` stands for the six arrow and page keys. */
-enum class BarKey {
-    Escape, Control, Tab, Interrupt,
-    Left, Down, Up, Right, PageUp, PageDown,
-    Arrows, Dictation, Keyboard, ExitFullscreen,
-}
-
-/** A key the user added. `send` types text; `key` reuses a built-in action. */
-data class CustomKey(
-    val label: String,
-    val send: String? = null,
-    val key: BarKey? = null,
-    val description: String = "",
-)
-
-/** The whole file, resolved. */
-data class TerminalConfig(
-    val version: Int = CURRENT_CONFIG_VERSION,
-    val bar: BarConfig = BarConfig(),
-)
-
-/** A problem in the file. `line` is 1-based; 0 means the problem is in the file as a whole. */
-data class ConfigProblem(val line: Int, val message: String, val fatal: Boolean)
-
-/** What the parser produced. A fatal problem leaves `config` at the defaults. */
-data class ConfigResult(
-    val config: TerminalConfig,
-    val problems: List<ConfigProblem> = emptyList(),
-)
-```
-
-The parser and the resolver:
-
-```kotlin
-/** Parses the file's text. Never throws; problems come back in the result. */
-fun parseConfig(text: String): ConfigResult
-
-/** Parses, then migrates from an older version. */
-fun loadConfig(text: String): ConfigResult
-
-/** The file's default text, written when the app creates the file. */
-fun defaultConfigText(): String
-
-/** The settings that apply right now, given what the terminal is showing. */
-fun effectiveBar(
-    config: TerminalConfig,
-    fullscreen: Boolean,
-    keyboardVisible: Boolean,
-): EffectiveBar
-
-/** Whether the bar is on screen. */
-data class EffectiveBar(
-    val visible: Boolean,
-    val keys: List<BarKey>,
-    val custom: List<CustomKey>,
-    val labels: Map<BarKey, String>,
-    val expandedRow: Boolean,
-    val pinModifiers: ModifierPinning,
-)
-```
-
-The truth table for `effectiveBar` is:
-
-| `visible` | `fullscreen` | Fullscreen | Keyboard | Bar shown |
-| --- | --- | --- | --- | --- |
-| Always | Follow | no | no | yes |
-| Always | Follow | no | yes | yes |
-| Always | Follow | yes | no | yes |
-| Always | Follow | yes | yes | yes |
-| Always | Always | either | either | yes |
-| Always | Hidden | either | either | no |
-| Keyboard | Follow | no | no | no |
-| Keyboard | Follow | no | yes | yes |
-| Keyboard | Follow | yes | no | no |
-| Keyboard | Follow | yes | yes | yes |
-| Keyboard | Always | either | either | yes |
-| Keyboard | Hidden | either | either | no |
-| Hidden | Follow | either | either | no |
-| Hidden | Always | either | either | yes |
-| Hidden | Hidden | either | either | no |
-
-`fullscreen = "follow"` means the bar follows the `visible` rule. That is what the shipped app
-does today, and it is the default.
-
-The app calls `effectiveBar` and renders what it says. `reveal_on_tap` decides whether a tap on the
-terminal raises the keyboard, which raises the bar with it when `visible = "keyboard"`.
+Fullscreen defaults to `follow`. `reveal_on_tap` controls whether a tap on the terminal
+raises the keyboard.

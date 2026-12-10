@@ -14,6 +14,26 @@ adb install -r app/build/outputs/apk/debug/app-debug.apk
 
 The debug APK targets ARM64. The preparation script checks the hashes of the Ghostty static library and Termux runtime packages. Runtime sources are [Ghostty at the packaged revision](https://github.com/ghostty-org/ghostty/tree/b0947378349eff70f7030dda0e6d022fae1e6fbd), [Termux PRoot](https://github.com/termux/proot/tree/v5.1.107.104), [Termux package recipes](https://github.com/termux/termux-packages/tree/master/packages), [talloc](https://talloc.samba.org/), and [libandroid-shmem](https://github.com/termux/libandroid-shmem). The distro importer uses pinned official ARM64 root filesystem archives and packages Termux's PRoot plus its loader. It implements the two-distro install workflow in Kotlin.
 
+## Customize the shortcut bar
+
+Open **Terminal options → Terminal config** to find `terminal.toml`, check the active
+settings, and export or import a copy. You can change the keys, their order and labels,
+or add a key that types a command. Use this setting to hide the bar in fullscreen until
+you tap the terminal and open the keyboard.
+
+```toml
+version = 1
+
+[bar]
+fullscreen = "keyboard"
+reveal_on_tap = true
+```
+
+From a new Alpine shell, you or your agent can edit
+`~/.config/ghost-terminal/terminal.toml`. The app applies valid edits while it is running
+and keeps the last accepted settings if an edit fails validation.
+[Terminal configuration reference](docs/config.md)
+
 ## Dictate into a terminal
 
 Tap the microphone in the terminal shortcut bar. On first use, download Phonon 2.5 (183 MB), then tap the microphone again and grant microphone access. After setup, dictation runs offline in 25 languages.

@@ -3,6 +3,14 @@
 Each release has one entry in [`changelog/`](changelog/) with its date, Android version code, feature
 IDs, and notes. This file is only the index; write the entry before you release that version.
 
+## Unreleased
+
+- GT-17 makes the shortcut bar configurable through `terminal.toml`. Set
+  `fullscreen = "keyboard"` to reveal the bar with the keyboard in fullscreen.
+- Terminal options shows the active config and line-numbered diagnostics. Export the
+  file to keep a backup, or edit it from a new Alpine shell to apply changes live.
+  If validation reports an error, the last accepted config stays active.
+
 <!-- changelog:index:start -->
 | Version | Released | Code | Notes |
 | --- | --- | --- | --- |
@@ -50,3 +58,5 @@ IDs, and notes. This file is only the index; write the entry before you release 
 `tools/check-release` fails when a version file is malformed or out of order, when the index is
 stale, when `app/build.gradle.kts` disagrees with the newest entry, when the version being released
 has no entry, or when a shipped version has no `v*` tag.
+
+Before releasing a config change, run `just test` to check the fixtures for shipped config schemas.
