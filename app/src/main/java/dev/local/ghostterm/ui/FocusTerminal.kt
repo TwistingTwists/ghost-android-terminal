@@ -33,6 +33,9 @@ import dev.local.ghostterm.core.config.effectiveBar
 import dev.local.ghostterm.core.dictation.Recorder
 import dev.local.ghostterm.runtime.DictationModel
 import dev.local.ghostterm.runtime.DictationStore
+import dev.local.ghostterm.ui.shortcuts.TerminalShortcut
+import dev.local.ghostterm.ui.shortcuts.TerminalShortcutBar
+import dev.local.ghostterm.ui.shortcuts.barModel
 import java.text.DateFormat
 import java.util.Date
 import kotlinx.coroutines.flow.first
@@ -95,11 +98,12 @@ internal fun FocusTerminal(
     var drawerKeyboardHeight by rememberSaveable { mutableIntStateOf(0) }
     val immersive = fullscreen && snapshot == null
     val terminalInsets = if (immersive) WindowInsets.ime.only(WindowInsetsSides.Bottom) else WindowInsets.safeDrawing
-    val bar = remember(configState.config, immersive, keyboardVisible) {
-        effectiveBar(configState.config, fullscreen = immersive, keyboardVisible = keyboardVisible)
-    }
-    val barRows = remember(bar, immersive, keyboardVisible) {
-        barModel(bar, fullscreen = immersive, keyboardVisible = keyboardVisible)
+    val barRows = remember(configState.config, immersive, keyboardVisible) {
+        barModel(
+            effectiveBar(configState.config, fullscreen = immersive, keyboardVisible = keyboardVisible),
+            fullscreen = immersive,
+            keyboardVisible = keyboardVisible,
+        )
     }
 
     DisposableEffect(immersive, configScreen, snapshot != null) {
@@ -276,9 +280,13 @@ internal fun FocusTerminal(
                 ctrlLatched = ctrl,
                 keyboardVisible = keyboardVisible,
                 expandedAllowed = snapshot == null,
-                dictation = { description ->
+                dictation = { label, description ->
                     if (snapshot == null) {
-                        DictationButton(dictation, dictationModel, dictationState, description)
+                        DictationButton(
+                            dictation, dictationModel, dictationState,
+                            label = label,
+                            description = description,
+                        )
                     }
                 },
                 modifier = railInsets,

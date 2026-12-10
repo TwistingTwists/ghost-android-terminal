@@ -241,7 +241,7 @@ internal fun TerminalConfigScreen(
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
 
-            SectionLabel("History · last ${state.history.size}")
+            SectionLabel("History · ${state.history.size} saved")
             Surface(shape = MaterialTheme.shapes.large, color = MaterialTheme.colorScheme.surfaceContainerHigh) {
                 Column(Modifier.fillMaxWidth().padding(12.dp)) {
                     if (state.history.isEmpty()) {

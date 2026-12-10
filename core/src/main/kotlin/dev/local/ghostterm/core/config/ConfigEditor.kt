@@ -107,14 +107,15 @@ private fun tomlLiteral(valueLiteral: String): String? {
     val trimmed = valueLiteral.trim()
     if (trimmed.isEmpty()) return null
     val prefix = "setting = "
+    val source = prefix + trimmed
     val document = try {
-        Toml.parse(prefix + trimmed)
+        Toml.parse(source)
     } catch (error: TomlParseException) {
         return quoteLiteral(trimmed)
     }
     if (document.tables.isNotEmpty() || document.entries.size != 1) return null
     val entry = document.entries.single()
-    if (!isTrivia(prefix + trimmed, entry.valueEnd)) return null
+    if (!isTrivia(source, entry.valueEnd)) return null
     return trimmed.substring(entry.valueStart - prefix.length, entry.valueEnd - prefix.length)
 }
 

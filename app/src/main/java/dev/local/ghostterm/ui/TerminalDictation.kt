@@ -30,8 +30,11 @@ import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LifecycleEventEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -83,11 +86,19 @@ internal fun DictationSubtitle(state: DictationState, modifier: Modifier = Modif
     }
 }
 
+/**
+ * The accessible name of the dictation button: the file's `description` when it set one, otherwise
+ * the shipped words for what the next tap does.
+ */
+internal fun dictationDescription(description: String?, recording: Boolean): String =
+    description ?: if (recording) "Stop dictation" else "Dictate"
+
 @Composable
 internal fun DictationButton(
     dictation: Dictation,
     model: DictationModel,
     state: DictationState,
+    label: String? = null,
     description: String? = null,
 ) {
     val context = LocalContext.current
@@ -118,10 +129,20 @@ internal fun DictationButton(
     ) {
         if (state == DictationState.Starting) {
             CircularProgressIndicator(modifier = Modifier.size(20.dp))
+        } else if (label != null) {
+            // The file gave this key a label, so it is the key; the shipped icon is the default.
+            Text(
+                label,
+                modifier = Modifier.semantics { if (recording) stateDescription = "Recording" },
+                fontFamily = FontFamily.Monospace,
+                fontSize = 12.sp,
+                maxLines = 1,
+                color = if (recording) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurface,
+            )
         } else {
             Icon(
                 painterResource(if (recording) R.drawable.ic_dictation_stop else R.drawable.ic_dictation_mic),
-                contentDescription = if (recording) "Stop dictation" else "Dictate",
+                contentDescription = dictationDescription(description, recording),
                 tint = if (recording) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurface,
             )
         }

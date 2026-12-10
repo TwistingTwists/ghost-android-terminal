@@ -1,4 +1,4 @@
-package dev.local.ghostterm.ui
+package dev.local.ghostterm.ui.shortcuts
 
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.expandVertically
@@ -47,7 +47,7 @@ internal sealed interface TerminalShortcut {
 /** One 48 dp key and the peek of the next one, so the rail is worth scrolling. */
 internal const val MIN_RAIL_DP = 88f
 
-/** Where the Esc/Ctrl/Tab modifiers render: outside the scrolling rail or inside it. */
+/** Where the configured modifier keys render: outside the scrolling rail or inside it. */
 internal enum class RailLayout { Pinned, Scrolling }
 
 /**
@@ -73,15 +73,6 @@ internal fun railLayout(
     return if (railWidthDp >= MIN_RAIL_DP) RailLayout.Pinned else RailLayout.Scrolling
 }
 
-/** The shipped bar: three modifiers and dictation, keyboard and Exit in fullscreen. */
-internal fun railLayout(contentWidthDp: Float, keyWidthDp: Float, fullscreen: Boolean): RailLayout =
-    railLayout(
-        contentWidthDp = contentWidthDp,
-        keyWidthDp = keyWidthDp,
-        pinnedModifiers = 3,
-        trailingKeys = if (fullscreen) 3 else 2,
-    )
-
 /**
  * Keys above the terminal, resolved from the config file by [barModel].
  *
@@ -95,7 +86,7 @@ internal fun TerminalShortcutBar(
     ctrlLatched: Boolean,
     keyboardVisible: Boolean,
     expandedAllowed: Boolean,
-    dictation: @Composable (description: String?) -> Unit,
+    dictation: @Composable (label: String?, description: String?) -> Unit,
     modifier: Modifier = Modifier,
     onShortcut: (TerminalShortcut) -> Unit,
 ) {
@@ -153,7 +144,7 @@ private fun RowScope.BarEntries(
     keyWidth: Dp,
     ctrlLatched: Boolean,
     weightEach: Boolean,
-    dictation: @Composable (description: String?) -> Unit,
+    dictation: @Composable (label: String?, description: String?) -> Unit,
     onShortcut: (TerminalShortcut) -> Unit,
 ) {
     entries.forEach { entry ->
@@ -162,7 +153,7 @@ private fun RowScope.BarEntries(
             is BarEntry.Dictation -> Box(
                 modifier = if (weightEach) Modifier.weight(1f) else Modifier,
                 contentAlignment = Alignment.Center,
-            ) { dictation(entry.description) }
+            ) { dictation(entry.label, entry.description) }
             is BarEntry.Key -> ShortcutKey(
                 label = entry.label,
                 description = entry.description,

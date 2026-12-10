@@ -145,6 +145,7 @@ private fun readBar(document: TomlDocument, problems: Problems): BarConfig {
     var pinModifiers = ModifierPinning.Auto
     var expandedKeys = defaultExpandedKeys()
     val labels = LinkedHashMap<BarKey, String>()
+    val customFields = mutableListOf<TomlEntry>()
     val custom = mutableListOf<CustomKey>()
 
     for (entry in document.entries) {
@@ -154,7 +155,7 @@ private fun readBar(document: TomlDocument, problems: Problems): BarConfig {
             continue
         }
         when {
-            table.array && table.path == customPath -> Unit // read below, one table at a time
+            table.array && table.path == customPath -> customFields += entry
 
             table.array -> problems.unknownSection(table)
 
@@ -184,10 +185,7 @@ private fun readBar(document: TomlDocument, problems: Problems): BarConfig {
         }
     }
 
-    val customFields = document.entries.filter { entry ->
-        val table = entry.table ?: return@filter false
-        table.array && table.path == customPath
-    }
+    // Each `[[bar.custom]]` is one key: its fields were collected table by table above.
     for (fields in customFields.groupBy { it.table!!.id }.values) {
         readCustomKey(fields, problems)?.let { custom += it }
     }

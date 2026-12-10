@@ -151,10 +151,23 @@ internal class ConfigEngine(
     private fun adopt(text: String): ConfigState {
         val result = codec.validate(text)
         if (!result.valid) return retain(text, result.problems)
+        val acceptedAt = accept(text)
+        // The settings work either way, so an unsaved snapshot is a warning rather than an error:
+        // it costs the next restart's fallback, not this session's bar.
+        val problems = if (acceptedAt != null) {
+            result.problems
+        } else {
+            result.problems + ConfigProblem(
+                line = 0,
+                message = "These settings are active but could not be saved for the next start. " +
+                    "A restart recovers the last version that was.",
+                severity = ConfigSeverity.Warning,
+            )
+        }
         return publish(
             text = text,
-            activation = ConfigActivation.Active(text, result.config, accept(text)),
-            problems = result.problems,
+            activation = ConfigActivation.Active(text, result.config, acceptedAt),
+            problems = problems,
         )
     }
 
@@ -205,13 +218,13 @@ internal class ConfigEngine(
     /**
      * Records accepted text and returns when it was accepted. Re-recording the newest version is a
      * no-op in [ConfigHistory], so a restart keeps the original timestamp instead of duplicating.
+     * Null means the snapshot could not be written, which [adopt] reports as a warning.
      */
     private fun accept(text: String): Long? = try {
         val at = clock()
         historyStore.record(text, at)
         historyStore.versions().firstOrNull { it.text == text }?.savedAt ?: at
     } catch (_: Exception) {
-        // The active settings still work; without a durable snapshot a restart falls back further.
         null
     }
 
