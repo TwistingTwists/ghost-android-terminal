@@ -187,6 +187,53 @@ class DictationControllerTest {
         assertNull(record.audio)
     }
 
+    @Test(timeout = 5_000)
+    fun aTakeKeepsTheEngineItStartedWith() = runBlocking {
+        val finishRecording = CompletableDeferred<Unit>()
+        var current = Transcriber { _, _ -> "phonon text" }
+        val recorder = Recorder { _, emit, started ->
+            started()
+            finishRecording.await()
+            emit(PcmChunk(shortArrayOf(1), 16_000))
+        }
+        val dictation = DictationController({ current }, recorder, TestCorrections(), this) {}
+
+        dictation.start(granted = true)
+        dictation.state.filterIsInstance<DictationState.Recording>().first()
+        // Switching engines while the microphone is open must not change this take.
+        current = Transcriber { _, _ -> "whistle text" }
+        dictation.stop()
+        finishRecording.complete(Unit)
+
+        val first = dictation.state.filterIsInstance<DictationState.Review>().first()
+        assertEquals("phonon text", first.draft.heard)
+
+        // The next take picks up the engine that is selected now.
+        dictation.cancel()
+        dictation.start(granted = true)
+        val second = dictation.state.filterIsInstance<DictationState.Review>().first()
+        assertEquals("whistle text", second.draft.heard)
+    }
+
+    @Test(timeout = 5_000)
+    fun releasesTheLatchedEngineOnceWhenTheTakeEnds() = runBlocking {
+        var releases = 0
+        val transcriber = object : Transcriber {
+            override suspend fun transcribe(pcm: ShortArray, sampleRate: Int): String = "ls"
+            override fun release() {
+                releases++
+            }
+        }
+        val dictation = DictationController(transcriber, oneChunk, TestCorrections(), this) {}
+
+        dictation.start(granted = true)
+        dictation.state.filterIsInstance<DictationState.Review>().first()
+        assertEquals(1, releases)
+
+        dictation.cancel()
+        assertEquals(1, releases)
+    }
+
     private class FailingWriteArchive : AudioArchive {
         var opens = 0
         var writes = 0

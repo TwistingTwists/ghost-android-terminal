@@ -36,9 +36,11 @@ and keeps the last accepted settings if an edit fails validation.
 
 ## Dictate into a terminal
 
-Tap the microphone in the terminal shortcut bar. On first use, download Phonon 2.5 (183 MB), then tap the microphone again and grant microphone access. After setup, dictation runs offline in 25 languages.
+Tap the microphone in the terminal shortcut bar. On first use, download Phonon 2.5 (183 MB), then tap the microphone again and grant microphone access. Phonon is the default and runs offline in 25 languages.
 
-For manual setup, save the model archive to your phone. Tap the microphone, choose **Install from file**, and select the archive. The app verifies the archive before installation. [Phonon 2.5 model archive](https://huggingface.co/eschmidbauer/phonon-2.5-c/resolve/d137463efa79e61f8eecd528fe3760f53af5a1f5/phonon-2.5-c-weights-v1.tar.gz)
+To try Whistle, open **Terminal options → Dictation settings** and choose Whistle. Its weights download separately. Use the same mic button with either model and switch back to Phonon in settings. Whistle supports English, German, French, Spanish, Italian, Dutch, and Polish. [Whistle model](https://www.cactuscompute.com/blog/whistle)
+
+For manual Phonon setup, save the model archive to your phone. Tap the microphone, choose **Install from file**, and select the archive. The app verifies the archive before installation. [Phonon 2.5 model archive](https://huggingface.co/eschmidbauer/phonon-2.5-c/resolve/d137463efa79e61f8eecd528fe3760f53af5a1f5/phonon-2.5-c-weights-v1.tar.gz)
 
 Speak and watch for subtitles above the shortcuts. Tap **Stop dictation** to review the full transcript. Edit it if needed, then tap **Insert** to paste it at the terminal cursor. Press Enter separately to submit a shell command. [Dictation details and attribution](docs/offline-stt-plan.md)
 

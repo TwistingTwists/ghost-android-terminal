@@ -7,7 +7,7 @@ import dev.local.ghostterm.config.ConfigStore
 import dev.local.ghostterm.core.Feedback
 import dev.local.ghostterm.core.SessionInfo
 import dev.local.ghostterm.core.dictation.Recorder
-import dev.local.ghostterm.runtime.DictationModel
+import dev.local.ghostterm.runtime.dictation.DictationEngines
 import dev.local.ghostterm.runtime.DictationStore
 import dev.local.ghostterm.ui.FocusTerminal
 
@@ -18,7 +18,7 @@ internal fun TerminalScreen(
     actions: Workspace,
     window: WorkspaceWindow,
     feedback: Feedback,
-    dictationModel: DictationModel,
+    dictationEngines: DictationEngines,
     dictationStore: DictationStore,
     recorder: Recorder,
     config: ConfigStore,
@@ -44,7 +44,7 @@ internal fun TerminalScreen(
             onOpenLink = window.openInBrowser,
             onSystemBars = window.systemBars,
             feedback = feedback,
-            dictationModel = dictationModel,
+            dictationEngines = dictationEngines,
             dictationStore = dictationStore,
             recorder = recorder,
             config = config,

@@ -15,10 +15,18 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.util.UUID
+import java.util.concurrent.atomic.AtomicBoolean
 
 fun interface Transcriber {
     suspend fun transcribe(pcm: ShortArray, sampleRate: Int): String
     fun preload() = Unit
+
+    /**
+     * Releases the engine hold this transcriber took when the controller latched it for a take.
+     * The controller calls this once when the take ends or is cancelled. Models that do not hold a
+     * native engine open leave the default no-op.
+     */
+    fun release() = Unit
 }
 
 data class PcmChunk(val pcm: ShortArray, val sampleRate: Int)
@@ -68,21 +76,40 @@ interface Dictation {
  * Drives one recording at a time: capture, transcription, review, and the archive record that
  * outlives it. Every take that captured audio is kept, whether it was inserted, edited, or thrown
  * away, so the corpus also contains what the user rejected.
+ *
+ * [transcriberForTake] is called once when a take starts and that transcriber serves the whole
+ * take. A user who changes the speech engine while a recording is being transcribed still gets
+ * the engine's result for the take they started, and the next take uses the new choice.
  */
 class DictationController(
-    private val transcriber: Transcriber,
+    private val transcriberForTake: () -> Transcriber,
     private val recorder: Recorder,
     private val corrections: Corrections,
     private val scope: CoroutineScope,
     private val paste: (String) -> Unit,
 ) : Dictation {
+    /** The single-engine form, for callers that never change engines. */
+    constructor(
+        transcriber: Transcriber,
+        recorder: Recorder,
+        corrections: Corrections,
+        scope: CoroutineScope,
+        paste: (String) -> Unit,
+    ) : this({ transcriber }, recorder, corrections, scope, paste)
+
     /** Everything one recording owns, held apart from the controller so a cancel cannot race a restart. */
-    private class Take(val id: String) {
+    private class Take(val id: String, val transcriber: Transcriber) {
         val heard = StringBuilder()
         var pasted: String? = null
         var audio: AudioCapture? = null
         var sink: AudioSink? = null
         var saved = false
+        private val released = AtomicBoolean()
+
+        /** Releases the latched engine once, whether the take finished or was cancelled. */
+        fun release() {
+            if (released.compareAndSet(false, true)) transcriber.release()
+        }
     }
 
     private val current = MutableStateFlow<DictationState>(DictationState.Idle)
@@ -100,7 +127,9 @@ class DictationController(
         }
 
         val stop = CompletableDeferred<Unit>()
-        val active = Take(UUID.randomUUID().toString())
+        // Latch the engine at the tap, before capture starts, so a selection made while the
+        // microphone is open cannot split one take across two engines.
+        val active = Take(UUID.randomUUID().toString(), transcriberForTake())
         stopRecording = stop
         take = active
         current.value = DictationState.Starting
@@ -166,6 +195,7 @@ class DictationController(
         stopRecording = null
         current.value = DictationState.Idle
         finished?.cancel()
+        active?.release()
         if (active == null) return
         scope.launch(start = CoroutineStart.UNDISPATCHED) {
             withContext(NonCancellable) {
@@ -201,7 +231,7 @@ class DictationController(
                 recorder.record({ stop.isCompleted }, { chunks.trySend(it).getOrThrow() }) {
                     ensureActive()
                     current.value = DictationState.Recording()
-                    transcriber.preload()
+                    active.transcriber.preload()
                 }
                 ensureActive()
                 current.value = DictationState.Transcribing
@@ -214,7 +244,7 @@ class DictationController(
             for (chunk in chunks) {
                 keepAudio(active, chunk)
                 if (chunk.pcm.all { it == 0.toShort() }) continue
-                val heard = transcriber.transcribe(chunk.pcm, chunk.sampleRate).trim()
+                val heard = active.transcriber.transcribe(chunk.pcm, chunk.sampleRate).trim()
                 if (heard.isBlank()) continue
                 if (active.heard.isNotEmpty()) active.heard.append(' ')
                 active.heard.append(heard)
@@ -227,6 +257,7 @@ class DictationController(
         } finally {
             active.sink?.let { audio -> active.audio = runCatching { audio.close() }.getOrNull() }
             active.sink = null
+            active.release()
         }
         active.heard.toString()
     }

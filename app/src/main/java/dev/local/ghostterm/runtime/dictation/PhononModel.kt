@@ -38,6 +38,13 @@ internal interface DictationModel : Transcriber {
     fun install(source: Uri? = null)
     fun cancelInstall()
     fun dismissFailure()
+
+    /**
+     * Tells the model whether the terminal is on screen. A model closes its native engine when
+     * the app goes to the background and may reopen it on the next take. Models that do not keep
+     * a native engine open can leave this alone.
+     */
+    fun setVisible(visible: Boolean) = Unit
 }
 
 internal class PhononModel(private val context: Context, private val scope: CoroutineScope) : DictationModel {
@@ -185,7 +192,7 @@ internal class PhononModel(private val context: Context, private val scope: Coro
         check(remaining.isEmpty()) { "The model archive is incomplete." }
     }
 
-    fun setVisible(visible: Boolean) {
+    override fun setVisible(visible: Boolean) {
         this.visible = visible
         if (visible) return
         scope.launch {

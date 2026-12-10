@@ -33,7 +33,7 @@ import dev.local.ghostterm.core.TerminalSession
 import dev.local.ghostterm.core.config.effectiveBar
 import dev.local.ghostterm.core.dictation.DictationState
 import dev.local.ghostterm.core.dictation.Recorder
-import dev.local.ghostterm.runtime.DictationModel
+import dev.local.ghostterm.runtime.dictation.DictationEngines
 import dev.local.ghostterm.runtime.DictationStore
 import dev.local.ghostterm.ui.input.TerminalPaste
 import dev.local.ghostterm.ui.shortcuts.TerminalShortcut
@@ -63,7 +63,7 @@ internal fun FocusTerminal(
     onOpenLink: (Uri) -> Unit,
     onSystemBars: (fullscreen: Boolean, reader: Boolean) -> Unit,
     feedback: Feedback,
-    dictationModel: DictationModel,
+    dictationEngines: DictationEngines,
     dictationStore: DictationStore,
     recorder: Recorder,
     config: ConfigStore,
@@ -74,7 +74,7 @@ internal fun FocusTerminal(
     val liveKeyboardHeight by rememberUpdatedState(keyboardHeight)
     val context = LocalContext.current.applicationContext
     val scope = rememberCoroutineScope()
-    val dictation = rememberTerminalDictation(session, dictationModel, dictationStore, recorder)
+    val dictation = rememberTerminalDictation(session, dictationEngines, dictationStore, recorder)
     val dictationState by dictation.state.collectAsStateWithLifecycle()
     val configState by config.observe().collectAsStateWithLifecycle()
     val input = remember(session) { TerminalInput(session) }
@@ -176,7 +176,7 @@ internal fun FocusTerminal(
     }
 
     if (dictationSettings) {
-        DictationSettings(dictationStore) { dictationSettings = false }
+        DictationSettings(dictationStore, dictationEngines) { dictationSettings = false }
     }
 
     BackHandler(enabled = configScreen || snapshot != null || fullscreen || selecting) {
@@ -189,7 +189,7 @@ internal fun FocusTerminal(
     }
 
     val onDictation = if (snapshot == null) {
-        terminalDictationAction(dictation, dictationModel, dictationState)
+        terminalDictationAction(dictation, dictationEngines, dictationState)
     } else null
     val keepScreen = if (dictationState is DictationState.Recording) Modifier.keepScreenOn() else Modifier
     Box(Modifier.fillMaxSize().then(keepScreen)) {

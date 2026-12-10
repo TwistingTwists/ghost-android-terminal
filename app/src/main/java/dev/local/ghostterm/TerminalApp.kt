@@ -20,9 +20,9 @@ import dev.local.ghostterm.runtime.BackgroundServices
 import dev.local.ghostterm.runtime.DictationAudio
 import dev.local.ghostterm.runtime.DictationRecorder
 import dev.local.ghostterm.runtime.DictationStore
+import dev.local.ghostterm.runtime.dictation.newDictationEngines
 import dev.local.ghostterm.runtime.LocalShells
 import dev.local.ghostterm.runtime.PhoneStorage
-import dev.local.ghostterm.runtime.PhononModel
 import dev.local.ghostterm.runtime.guestBootstrap
 import java.io.File
 import kotlinx.coroutines.CoroutineScope
@@ -65,7 +65,7 @@ internal class TerminalGraph(context: Context) {
     val feedback = Feedback()
     private val dictationAudio = File(context.noBackupFilesDir, "dictation-audio")
     val dictationStore by lazy { DictationStore(context, dictationAudio) }
-    val phononModel by lazy { PhononModel(context, scope) }
+    val dictationEngines by lazy { newDictationEngines(context, scope) }
     val recorder = DictationRecorder(DictationAudio(dictationAudio))
 }
 
@@ -82,11 +82,11 @@ internal class TerminalApp : Application(), TerminalGraphOwner {
             }
             override fun onActivityCreated(activity: Activity, state: Bundle?) = Unit
             override fun onActivityStarted(activity: Activity) {
-                if (++visibleActivities == 1) graph.phononModel.setVisible(true)
+                if (++visibleActivities == 1) graph.dictationEngines.setVisible(true)
             }
             override fun onActivityPaused(activity: Activity) = Unit
             override fun onActivityStopped(activity: Activity) {
-                if (--visibleActivities == 0) graph.phononModel.setVisible(false)
+                if (--visibleActivities == 0) graph.dictationEngines.setVisible(false)
             }
             override fun onActivitySaveInstanceState(activity: Activity, state: Bundle) = Unit
             override fun onActivityDestroyed(activity: Activity) = Unit

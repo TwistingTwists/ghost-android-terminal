@@ -18,10 +18,12 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
@@ -45,8 +47,8 @@ import dev.local.ghostterm.core.dictation.Dictation
 import dev.local.ghostterm.core.dictation.DictationController
 import dev.local.ghostterm.core.dictation.DictationState
 import dev.local.ghostterm.core.dictation.Recorder
-import dev.local.ghostterm.core.dictation.Transcriber
-import dev.local.ghostterm.runtime.DictationModel
+import dev.local.ghostterm.runtime.dictation.DictationEngine
+import dev.local.ghostterm.runtime.dictation.DictationEngines
 import dev.local.ghostterm.runtime.ModelInstallation
 import dev.local.ghostterm.runtime.PermissionGrant
 import dev.local.ghostterm.runtime.appPermissionSettings
@@ -54,13 +56,15 @@ import dev.local.ghostterm.runtime.appPermissionSettings
 @Composable
 internal fun rememberTerminalDictation(
     session: TerminalSession,
-    model: Transcriber,
+    engines: DictationEngines,
     corrections: Corrections,
     recorder: Recorder,
 ): Dictation {
     val scope = rememberCoroutineScope()
-    return remember(session, model, corrections, recorder) {
-        DictationController(model, recorder, corrections, scope, session::paste)
+    return remember(session, engines, corrections, recorder) {
+        // The provider is read once per take, so switching engines never splits a recording or
+        // changes the engine of a transcript that is already being reviewed.
+        DictationController(engines::transcriber, recorder, corrections, scope, session::paste)
     }
 }
 
@@ -96,17 +100,32 @@ internal fun dictationDescription(description: String?, recording: Boolean): Str
 @Composable
 internal fun terminalDictationAction(
     dictation: Dictation,
-    model: DictationModel,
+    engines: DictationEngines,
     state: DictationState,
 ): () -> Unit {
     val context = LocalContext.current
     val permission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission(), dictation::start)
-    val installation by model.installation.collectAsStateWithLifecycle()
-    var offerSetup by remember { mutableStateOf(false) }
+    val active by engines.active.collectAsStateWithLifecycle()
+    val installation by active.model.installation.collectAsStateWithLifecycle()
+    val phononInstallation by engines.phonon.model.installation.collectAsStateWithLifecycle()
+    var offerSetup by rememberSaveable { mutableStateOf(false) }
+    var importing by rememberSaveable { mutableStateOf<String?>(null) }
+    var takeEngine by remember { mutableStateOf(active) }
+    // The labels below describe the engine the open take started with. Selecting another engine
+    // while a draft is on screen changes the next take, not the transcript already in review.
+    LaunchedEffect(state) {
+        when (state) {
+            DictationState.Idle, DictationState.Starting -> takeEngine = active
+            else -> Unit
+        }
+    }
+    val shown = if (state == DictationState.Idle) active else takeEngine
     val pickArchive = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { archive ->
-        if (archive != null) {
+        val target = importing
+        importing = null
+        if (archive != null && target != null) {
             offerSetup = false
-            model.install(archive)
+            engines.install(target, archive)
         }
     }
     DisposableEffect(dictation) { onDispose { dictation.cancel() } }
@@ -114,24 +133,42 @@ internal fun terminalDictationAction(
 
     when (state) {
         DictationState.Idle -> ModelSetupDialog(
+            engine = active,
             installation = installation,
             offerSetup = offerSetup,
             onDownload = {
                 offerSetup = false
-                model.install()
+                engines.install(active.info.id)
             },
-            onImport = { pickArchive.launch(arrayOf("*/*")) },
+            onImport = {
+                importing = active.info.id
+                pickArchive.launch(arrayOf("*/*"))
+            },
             onDismiss = {
                 offerSetup = false
-                model.dismissFailure()
+                engines.dismissFailure(active.info.id)
             },
-            onCancel = model::cancelInstall,
+            onCancel = { engines.cancelInstall(active.info.id) },
+            onUseDefault = {
+                offerSetup = false
+                engines.useDefault()
+            },
         )
         DictationState.Starting, is DictationState.Recording -> Unit
         DictationState.Transcribing -> AlertDialog(
             onDismissRequest = dictation::cancel,
             title = { Text("Transcribing") },
-            text = { LinearProgressIndicator(modifier = Modifier.fillMaxWidth()) },
+            text = {
+                Column {
+                    LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+                    Text(
+                        "${shown.info.label} is finishing the recording.",
+                        modifier = Modifier.padding(top = 12.dp),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            },
             confirmButton = { TextButton(onClick = dictation::cancel) { Text("Cancel") } },
         )
         DictationState.PermissionDenied -> AlertDialog(
@@ -148,7 +185,7 @@ internal fun terminalDictationAction(
         )
         is DictationState.Review -> AlertDialog(
             onDismissRequest = dictation::cancel,
-            title = { Text("Review dictation") },
+            title = { Text("Review ${shown.info.shortLabel} dictation") },
             text = {
                 OutlinedTextField(
                     value = state.text,
@@ -178,11 +215,32 @@ internal fun terminalDictationAction(
                 DictationState.Failure.NoSpeech -> "No speech detected."
                 is DictationState.Failure.Transcription -> state.message ?: "Could not transcribe the recording."
             }
+            val canFallBack = shown.info.optional && phononInstallation is ModelInstallation.Installed
             AlertDialog(
                 onDismissRequest = dictation::cancel,
-                title = { Text("Dictation") },
-                text = { Text(message) },
+                title = { Text("${shown.info.shortLabel} dictation") },
+                text = {
+                    Column {
+                        Text(message)
+                        if (canFallBack) {
+                            Text(
+                                "Phonon 2.5 is installed and can take the next recording.",
+                                modifier = Modifier.padding(top = 12.dp),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                    }
+                },
                 confirmButton = { TextButton(onClick = dictation::cancel) { Text("OK") } },
+                dismissButton = if (canFallBack) {
+                    {
+                        TextButton(onClick = {
+                            dictation.cancel()
+                            engines.useDefault()
+                        }) { Text("Use Phonon 2.5") }
+                    }
+                } else null,
             )
         }
     }
@@ -237,12 +295,14 @@ internal fun DictationButton(
 
 @Composable
 private fun ModelSetupDialog(
+    engine: DictationEngine,
     installation: ModelInstallation,
     offerSetup: Boolean,
     onDownload: () -> Unit,
     onImport: () -> Unit,
     onDismiss: () -> Unit,
     onCancel: () -> Unit,
+    onUseDefault: () -> Unit,
 ) {
     when (installation) {
         ModelInstallation.Installed -> Unit
@@ -264,15 +324,20 @@ private fun ModelSetupDialog(
             val failure = installation as? ModelInstallation.Failed
             AlertDialog(
                 onDismissRequest = onDismiss,
-                title = { Text(if (failure == null) "Set up offline dictation" else "Could not install Phonon 2.5") },
+                title = { Text(if (failure == null) engine.info.setupTitle else engine.info.installFailedTitle) },
                 text = {
                     Column {
-                        Text(failure?.message ?: "Download Phonon 2.5 (183 MB) to transcribe speech on this device.")
+                        Text(failure?.message ?: engine.info.setupMessage)
                         TextButton(onClick = onImport) { Text("Install from file") }
+                        if (engine.info.optional) {
+                            TextButton(onClick = onUseDefault) { Text("Use Phonon 2.5") }
+                        }
                     }
                 },
                 confirmButton = {
-                    TextButton(onClick = onDownload) { Text(if (failure == null) "Download" else "Retry download") }
+                    TextButton(onClick = onDownload) {
+                        Text(if (failure == null) engine.info.downloadAction else engine.info.retryAction)
+                    }
                 },
                 dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } },
             )

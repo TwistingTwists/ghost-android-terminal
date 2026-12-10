@@ -13,12 +13,13 @@ android {
         applicationId = "dev.local.ghostterm"
         minSdk = 26
         targetSdk = 36
-        versionCode = 33
-        versionName = "0.20.4"
+        versionCode = 34
+        versionName = "0.20.5"
         ndk { abiFilters += "arm64-v8a" }
         externalNativeBuild.cmake {
             arguments += "-DGHOSTTY_HOME=${rootProject.file("native-deps/ghostty")}"
             arguments += "-DPHONON25_HOME=${rootProject.file("native-deps/phonon25")}"
+            arguments += "-DCACTUS_HOME=${rootProject.file("native-deps/cactus")}"
         }
     }
     compileOptions {
@@ -57,4 +58,5 @@ dependencies {
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.10.2")
     implementation("org.apache.commons:commons-compress:1.28.0")
     testImplementation("junit:junit:4.13.2")
+    testImplementation("org.json:json:20240303")
 }

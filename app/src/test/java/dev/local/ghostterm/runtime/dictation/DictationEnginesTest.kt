@@ -1,0 +1,159 @@
+package dev.local.ghostterm.runtime.dictation
+
+import android.net.Uri
+import dev.local.ghostterm.runtime.DictationModel
+import dev.local.ghostterm.runtime.ModelInstallation
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.runBlocking
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+/**
+ * The engine choice without Android: what survives a restart, what a missing optional model does,
+ * and what the settings row is allowed to select. The device flow uses the same functions.
+ */
+class DictationEnginesTest {
+    private val phonon = DictationEngineCatalog.PhononId
+    private val whistle = DictationEngineCatalog.WhistleId
+    private val known = setOf(phonon, whistle)
+
+    @Test
+    fun theShippedDefaultIsPhonon() {
+        assertEquals(phonon, resolveDictationEngine(preferred = null, ready = emptySet(), known = known))
+    }
+
+    @Test
+    fun anUnknownSavedEngineFallsBackToPhonon() {
+        assertEquals(phonon, resolveDictationEngine(preferred = "nope", ready = setOf(whistle), known = known))
+    }
+
+    @Test
+    fun aSavedOptionalEngineOnlyWinsWhileItIsReady() {
+        assertEquals(phonon, resolveDictationEngine(preferred = whistle, ready = emptySet(), known = known))
+        assertEquals(whistle, resolveDictationEngine(preferred = whistle, ready = setOf(whistle), known = known))
+    }
+
+    @Test
+    fun phononStaysSelectedBeforeItsFirstInstall() {
+        assertEquals(phonon, resolveDictationEngine(preferred = phonon, ready = emptySet(), known = known))
+        assertEquals(phonon, resolveDictationEngine(preferred = phonon, ready = setOf(phonon), known = known))
+    }
+
+    @Test
+    fun anOptionalEngineCannotBeSelectedBeforeItIsInstalled() {
+        assertFalse(canSelectDictationEngine(DictationEngineCatalog.whistle, installed = false))
+        assertTrue(canSelectDictationEngine(DictationEngineCatalog.whistle, installed = true))
+    }
+
+    @Test
+    fun phononCanBeSelectedEvenWhenItStillNeedsInstalling() {
+        assertTrue(canSelectDictationEngine(DictationEngineCatalog.phonon, installed = false))
+        assertTrue(canSelectDictationEngine(DictationEngineCatalog.phonon, installed = true))
+    }
+
+    @Test
+    fun theSetupCopyNamesTheEngineItWillInstall() {
+        assertTrue(DictationEngineCatalog.phonon.setupMessage.contains("Phonon 2.5"))
+        assertEquals("Download 183 MB", DictationEngineCatalog.phonon.downloadAction)
+        assertEquals("Set up Phonon 2.5", DictationEngineCatalog.phonon.setupTitle)
+        assertEquals("Could not install Phonon 2.5", DictationEngineCatalog.phonon.installFailedTitle)
+    }
+
+    @Test
+    fun anEngineStaysVisibleWhileItsTakeIsInProgress() = runBlocking {
+        val phonon = FakeModel(DictationEngineCatalog.PhononId, installed = true)
+        val whistle = FakeModel(DictationEngineCatalog.WhistleId, installed = false)
+        val job = Job()
+        val scope = CoroutineScope(job + Dispatchers.Unconfined)
+        try {
+            val engines = DictationEngines(
+                engines = listOf(
+                    DictationEngine(DictationEngineCatalog.phonon, phonon),
+                    DictationEngine(DictationEngineCatalog.whistle, whistle),
+                ),
+                scope = scope,
+                readPreference = { DictationEngineCatalog.PhononId },
+                writePreference = {},
+            )
+            engines.setVisible(true)
+            assertTrue(phonon.visible)
+            assertFalse(whistle.visible)
+
+            val take = engines.transcriber()
+            assertEquals("phonon", take.transcribe(shortArrayOf(1), 16_000))
+
+            whistle.install()
+            assertTrue(engines.select(DictationEngineCatalog.WhistleId))
+            // Selecting Whistle opens it, but the running take still holds Phonon open.
+            assertTrue(whistle.visible)
+            assertTrue(phonon.visible)
+            assertEquals("phonon", take.transcribe(shortArrayOf(1), 16_000))
+
+            take.release()
+            take.release()
+            assertFalse(phonon.visible)
+            assertTrue(whistle.visible)
+
+            // The next take latches the newly selected engine.
+            assertEquals(
+                "whistle",
+                engines.transcriber().transcribe(shortArrayOf(1), 16_000),
+            )
+        } finally {
+            job.cancel()
+        }
+    }
+
+    @Test
+    fun theWhistleDownloadActionShowsItsSize() {
+        assertEquals("Download 16.9 MB", DictationEngineCatalog.whistle.downloadAction)
+        assertEquals("Retry 16.9 MB", DictationEngineCatalog.whistle.retryAction)
+    }
+
+    @Test
+    fun theOptionalSetupCopyNamesWhistleAndItsSize() {
+        assertTrue(DictationEngineCatalog.whistle.setupMessage.contains("Whistle"))
+        assertEquals("Download 16.9 MB", DictationEngineCatalog.whistle.downloadAction)
+        assertEquals("Set up Whistle", DictationEngineCatalog.whistle.setupTitle)
+        assertEquals("Could not install Whistle", DictationEngineCatalog.whistle.installFailedTitle)
+    }
+
+    @Test
+    fun theDefaultEngineIsNotOptional() {
+        assertFalse(DictationEngineCatalog.phonon.optional)
+        assertTrue(DictationEngineCatalog.whistle.optional)
+    }
+
+    /** A model that refuses to infer when it was hidden, like PhononModel's visibility check. */
+    private class FakeModel(private val name: String, installed: Boolean) : DictationModel {
+        private val state = MutableStateFlow<ModelInstallation>(
+            if (installed) ModelInstallation.Installed else ModelInstallation.Absent,
+        )
+        override val installation: StateFlow<ModelInstallation> = state.asStateFlow()
+        var visible = false
+            private set
+
+        override fun install(source: Uri?) {
+            state.value = ModelInstallation.Installed
+        }
+
+        override fun cancelInstall() = Unit
+        override fun dismissFailure() = Unit
+        override fun setVisible(visible: Boolean) {
+            this.visible = visible
+        }
+
+        override suspend fun transcribe(pcm: ShortArray, sampleRate: Int): String {
+            if (!visible) throw CancellationException("$name is hidden.")
+            return name
+        }
+    }
+}
