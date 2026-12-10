@@ -17,9 +17,14 @@ class GuestToolsTest {
         val mounts = guestConfigMounts(
             configDirectory = File("/data/files/config"),
             helper = File("/data/files/ghost-terminal-config"),
+            dotfiles = File("/data/files/dotfiles"),
         )
         assertEquals(
-            listOf("/root/.config/ghost-terminal/app", "/usr/local/bin/ghost-terminal-config"),
+            listOf(
+                "/root/.config/ghost-terminal/app",
+                "/usr/local/bin/ghost-terminal-config",
+                "/root/.config/ghost-terminal/shared",
+            ),
             mounts.map { it.guest },
         )
         assertEquals(
@@ -43,6 +48,7 @@ class GuestToolsTest {
             GuestTools.prepareRoot(root)
             listOf(
                 "root/.config/ghost-terminal/app",
+                "root/.config/ghost-terminal/shared",
                 "root/.agents/skills/terminal-config",
             ).forEach { assertTrue("$it exists", File(root, it).isDirectory) }
         } finally {
@@ -72,6 +78,51 @@ class GuestToolsTest {
         } finally {
             root.deleteRecursively()
             shared.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun aFreshDistroSourcesTheSharedShellConfiguration() {
+        val root = Files.createTempDirectory("distro").toFile()
+        try {
+            GuestTools.prepareRoot(root)
+            assertTrue(GuestTools.ensureShellStartup(root))
+            assertEquals(
+                "one source line into the shared file",
+                true,
+                File(root, "root/.zshrc").readText().trim().endsWith(GuestTools.SHELL_CONFIGURATION_SOURCE),
+            )
+            assertTrue("the login shell is pointed at Zsh", File(root, "root/.profile").readText().contains("exec \"\$SHELL\" -l"))
+            assertFalse("the second launch writes nothing", GuestTools.ensureShellStartup(root))
+        } finally {
+            root.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun anExistingAlpineStartupKeepsItsEditsAndMovesToTheSharedFile() {
+        val root = Files.createTempDirectory("distro").toFile()
+        try {
+            GuestTools.prepareRoot(root)
+            File(root, "root/.zshrc").writeText(
+                "source \"\$HOME/.config/ghost-terminal/alpine.zsh\"\nalias work='cd ~/src'\n",
+            )
+            File(root, "root/.config/ghost-terminal/alpine.zsh").writeText("# guest prompt tweak\n")
+
+            assertTrue(GuestTools.ensureShellStartup(root))
+
+            val zshrc = File(root, "root/.zshrc").readText()
+            assertTrue("the shared file is sourced", zshrc.contains(GuestTools.SHELL_CONFIGURATION_SOURCE))
+            assertTrue("the edit survives", zshrc.contains("alias work='cd ~/src'"))
+            assertFalse("the old path is gone", zshrc.contains("/alpine.zsh"))
+            assertEquals(
+                "the old per-distro file is kept and sourced last",
+                "# guest prompt tweak\n",
+                File(root, "root/.config/ghost-terminal/local.zsh").readText(),
+            )
+            assertFalse(File(root, "root/.config/ghost-terminal/alpine.zsh").exists())
+        } finally {
+            root.deleteRecursively()
         }
     }
 

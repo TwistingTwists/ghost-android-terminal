@@ -26,11 +26,16 @@ internal class LocalShells(
     // distro. The app's config store creates the file before any session starts, so a shell never
     // starts against a missing directory.
     private val configDirectory = File(context.filesDir, TERMINAL_CONFIG_DIR).apply { mkdirs() }
+
+    // One writable directory shared by both guests: the prompt, completion, fzf and alias settings
+    // live here, so editing the file in either shell changes the other.
+    private val dotfiles = File(context.filesDir, "dotfiles").apply { mkdirs() }
     private val proot = PRootCommand(
         File(context.applicationInfo.nativeLibraryDir),
         temp,
         File(context.filesDir, PastedImages.DIRECTORY).apply { mkdirs() },
         configDirectory,
+        dotfiles,
         assets,
     )
     private val alpine = AlpineLauncher(context, { distroRoot(Environment.Alpine) }, proot, phoneStorage, assets)
@@ -112,14 +117,21 @@ private class PRootCommand(
     private val temp: File,
     private val pastedImages: File,
     private val configDirectory: File,
+    private val dotfiles: File,
     private val assets: AssetStaging,
 ) {
     private val helper by lazy { assets.file("ghost-terminal-config", executable = true) }
     private val skill by lazy { assets.file("terminal-config-skill.md") }
 
-    /** The config file and the helper that reads or explains it, for every PRoot distro. */
+    /** The shared Zsh settings, written once so a guest edit is never overwritten. */
+    private val shellConfiguration by lazy {
+        assets.fileOnce("ghost-shell.zsh", File(dotfiles, "ghost-shell.zsh"))
+    }
+
+    /** The config, the helper and the shared shell settings every PRoot distro gets. */
     private val guestTools by lazy {
-        guestConfigMounts(configDirectory = configDirectory, helper = helper)
+        check(shellConfiguration.isFile) { "Could not stage the shared shell configuration." }
+        guestConfigMounts(configDirectory = configDirectory, helper = helper, dotfiles = dotfiles)
     }
 
     fun launch(
@@ -133,6 +145,7 @@ private class PRootCommand(
         // PRoot translates the bind targets.
         GuestTools.prepareRoot(root)
         if (environment == Environment.Alpine) GuestTools.restoreAlpineStartup(root, configDirectory)
+        GuestTools.ensureShellStartup(root)
         GuestTools.installSkill(root, skill)
         val proot = File(libraryDir, "libproot.so")
         val loader = File(libraryDir, "libproot-loader.so")
@@ -214,6 +227,24 @@ private class AlpineLauncher(
  * started with and the next shell picks up an updated APK.
  */
 private class AssetStaging(private val context: Context) {
+    /**
+     * Writes [asset] to [target] only when it is absent, so a file the user edits in a guest keeps
+     * the edit across app restarts and upgrades.
+     */
+    fun fileOnce(asset: String, target: File): File {
+        if (target.isFile) return target
+        val staged = File.createTempFile("$asset-", ".tmp", target.parentFile)
+        try {
+            context.assets.open(asset).use { source ->
+                staged.outputStream().use { source.copyTo(it) }
+            }
+            Files.move(staged.toPath(), target.toPath(), ATOMIC_MOVE, REPLACE_EXISTING)
+        } finally {
+            staged.delete()
+        }
+        return target
+    }
+
     fun file(asset: String, executable: Boolean = false): File {
         val target = File(context.filesDir, asset)
         val staged = File.createTempFile("$asset-", ".tmp", context.filesDir)
