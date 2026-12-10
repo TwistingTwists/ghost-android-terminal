@@ -18,6 +18,19 @@ The file lives in app storage and survives app upgrades and distro reinstalls. A
 clears app storage, and Ghost Terminal disables Android automatic backup. Use **Export** to keep
 a copy.
 
+## Shared Zsh settings
+
+The same mount carries the shell settings. Both guests source
+`~/.config/ghost-terminal/shared/ghost-shell.zsh`, which the app writes once from the APK and
+mounts from `<filesDir>/dotfiles`. It holds the prompt, completion setup, fzf bindings, mise
+activation, the `SHELL` fix and the Git aliases. Edit it inside either guest and the file on the
+phone changes, so the next prompt in both uses the edit. The app never overwrites it after the
+first write.
+
+Each distro keeps its own startup files. `~/.zshrc` sources the shared file. An Alpine install
+from before the shared file keeps its own `~/.config/ghost-terminal/local.zsh`, which the shared
+file sources last, so guest additions still win over a default.
+
 ## Format
 
 A deliberately small subset of TOML, parsed by hand in `core` so the app needs no new dependency.

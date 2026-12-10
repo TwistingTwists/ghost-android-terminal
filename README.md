@@ -52,11 +52,13 @@ Add an entry to `changelog/<version>.md` with its release date, Android version 
 
 Use `./tools/release --build-only` to build the bumped version for device testing, then `./tools/release --publish-current` to upload that exact APK. Use `--publish-current` to retry if an upload fails after the APK builds. Tag the release after committing it: `git tag v<version>`.
 
-## Set up Alpine
+## Set up Alpine or Ubuntu
 
-Tap **Set up Alpine** to install Alpine and its shell tools, including Zsh, mise, Herdr, PiG, OpenSSH, and Codex. The first setup needs internet access. If interrupted, tap **Set up Alpine** or **Retry setup** to continue in the same distro. For an existing Alpine install, the setup adds tools in place and keeps your files and SSH keys.
+Tap **Set up Alpine** or **Set up Ubuntu LTS** to install the distro and its shell tools, including Zsh, mise, Herdr, PiG, OpenSSH, and Codex. The first setup needs internet access. If interrupted, tap the same action or **Retry setup** to continue in the same distro; the setup holds a lock, so a second run waits instead of duplicating work. For an existing install, the setup adds tools in place and keeps your files and SSH keys. An Ubuntu image installed by an older version gets the same setup on its next start.
 
-Open the sessions drawer (≡) and choose **SSH** to pair a public key or reuse the existing keys. Ghost Terminal runs the listener through Oxmgr and shows the connection command and host-key fingerprint.
+Open the sessions drawer (≡) and choose **SSH** for Alpine or **Ubuntu SSH** for Ubuntu to pair a public key or reuse the existing keys. Ghost Terminal runs each listener through its own Oxmgr service and shows the connection command and host-key fingerprint.
+
+Both guests source one Zsh configuration at `~/.config/ghost-terminal/shared/ghost-shell.zsh`. It holds the prompt, completion, fzf bindings, mise activation, the `SHELL` fix, and the Git aliases. Edit it in either guest and the next prompt in both uses the change; a guest can add its own settings in `~/.config/ghost-terminal/local.zsh`.
 
 ## Search the demo catalog with PiG
 
@@ -90,19 +92,19 @@ New Alpine sessions mount the phone’s primary shared storage at `/mnt/phone` a
 
 Use **Distros → Alpine → Mount phone storage** to opt out for new sessions. After changing the switch or granting access, open a new Alpine session to apply the setting. UI and API sessions use the same setting.
 
-## SSH into Alpine
+## SSH into a guest
 
-Open a new Alpine session in Ghost Terminal and run `ghost-ssh`. The first run installs OpenSSH. If Alpine has no authorized keys yet, paste the contents of `~/.ssh/id_ed25519.pub` from the Mac when prompted.
+Open a new Alpine or Ubuntu session in Ghost Terminal and run `ghost-ssh`. The first run installs OpenSSH in that guest. If the guest has no authorized keys yet, paste the contents of `~/.ssh/id_ed25519.pub` from the Mac when prompted. Each guest keeps its own keys and host key.
 
-From the Mac, run `ssh -p 2222 root@PHONE_ADDRESS` using the phone’s reachable IP address or Tailscale name. OpenSSH listens on all local addresses by default, including addresses that become available after startup. Pass an IP to `ghost-ssh` to select one address. Compare the host-key fingerprint in the SSH prompt with the one printed in Ghost Terminal. Keep the Alpine session open while using SSH. Press Ctrl-C in that session to stop the listener.
+From the Mac, run `ssh -p 2222 root@PHONE_ADDRESS` for Alpine or `ssh -p 2223 root@PHONE_ADDRESS` for Ubuntu, using the phone’s reachable IP address or Tailscale name. `ghost-ssh --port PORT` picks another port. OpenSSH listens on all local addresses by default, including addresses that become available after startup. Pass an IP to `ghost-ssh` to select one address. Compare the host-key fingerprint in the SSH prompt with the one printed in Ghost Terminal. Keep the session open while using SSH. Press Ctrl-C in that session to stop the listener.
 
 ## Run services in the background
 
-In Alpine, run `oxmgr enable` once. Ghost Terminal keeps the manager running when you close the terminal tab. It restores enabled services when you reopen the app.
+In Alpine or Ubuntu, run `oxmgr enable` once. Ghost Terminal keeps the manager running when you close the terminal tab. It restores enabled services when you reopen the app. Each guest has its own manager and its own state, so enabling services in one does not start the other.
 
 Run any command with `oxmgr start 'COMMAND' --name NAME`. Use `oxmgr list`, `oxmgr logs NAME`, `oxmgr stop NAME`, and `oxmgr restart NAME` to manage services.
 
-To move SSH into the background, stop any foreground SSH listener first. Run `ghost-ssh --background` after enabling Oxmgr. It reuses your existing SSH keys and registers the `ghost-ssh` service. Existing background SSH jobs also accept connections on all local addresses after upgrading. Use `oxmgr stop ghost-ssh` to stop SSH or `oxmgr disable` to turn off the manager.
+To move SSH into the background, stop any foreground SSH listener first. Run `ghost-ssh --background` after enabling Oxmgr, or use the drawer's **SSH** and **Ubuntu SSH** actions, which do both. It reuses your existing SSH keys and registers the `ghost-ssh` service. Existing background SSH jobs also accept connections on all local addresses after upgrading. Use `oxmgr stop ghost-ssh` to stop SSH or `oxmgr disable` to turn off the manager.
 
 ## Terminal workspace
 

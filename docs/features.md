@@ -11,32 +11,38 @@ Use the `GT-` ID when referring to a feature in a plan, changelog entry, or comm
 | GT-5 | Scrollback selection and clipboard paste | Available |
 | GT-6 | Device-local control API and CLI | Available |
 | GT-7 | Phone storage mount in Alpine | Available |
-| GT-8 | [Incoming public-key SSH for Alpine](../README.md#ssh-into-alpine) | Available |
+| GT-8 | [Incoming public-key SSH for Alpine and Ubuntu](../README.md#ssh-into-a-guest) | Available |
 | GT-9 | [Offline dictation into a session](offline-stt-plan.md) | Available |
 | GT-10 | [Offline read-aloud for terminal text](offline-tts-plan.md) | Planned |
 | GT-11 | Control API events and streaming output | Planned |
 | GT-12 | Scheduled jobs and cron | Planned |
 | GT-13 | Inline terminal graphics | Planned |
 | GT-14 | Saved remote hosts and persistent connections | Planned |
-| GT-15 | [First-run Alpine setup](#gt-15-first-run-alpine-setup) | Planned |
+| GT-15 | [First-run guest setup](#gt-15-first-run-guest-setup) | Available |
 | GT-16 | [Private device discovery and remote shells](../PRD.md#gt-16-private-device-discovery-and-remote-shells) | Deferred |
 | GT-17 | [Configurable terminal shortcut bar](config.md) | Available |
+| GT-18 | [Shared Zsh settings in every guest](#gt-18-shared-zsh-settings) | Available |
 
 The [product requirements](../PRD.md) describe the terminal features and roadmap. The [changelog](../CHANGELOG.md) indexes shipped versions, with one entry per version in [`changelog/`](../changelog/).
 
-## GT-15 First-run Alpine setup
+## GT-15 First-run guest setup
 
-A new user can open a fresh Alpine session and run a bundled bootstrap script. It guides them from a clean install to a shell with their tools and optional key-only SSH, without a separate download or an existing dotfiles checkout.
+One setup path serves Alpine and Ubuntu LTS. A new user taps **Set up** for a distro and the app installs it, runs the bundled bootstrap in the guest, and opens a shell. No separate download or existing dotfiles checkout is needed.
 
-1. Install Zsh, curl, and Git using Alpine packages. Install mise and configure Zsh to find and activate it. Preserve an existing `.zshrc` on rerun.
-2. Let the user select Node.js with npm, Python, and Codex CLI. Use mise for the selected runtimes and verify the Codex installation path on ARM64 Alpine under Ghost Terminal's PRoot.
-3. Offer SSH setup. Let the user paste a client public key or reuse a key already authorized in Alpine. Show the connection command and host key fingerprint. Let the user skip SSH and return to it later. Reuse the [existing SSH helper](../app/src/main/assets/ghost-ssh).
+1. [guest-prerequisites.sh](../app/src/main/assets/guest-prerequisites.sh) installs the base packages each guest needs with `apk` or `apt-get`: curl, CA certificates, Git, xz, Zsh, OpenSSH, and flock/jq where the distro has them.
+2. [mise-bootstrap.sh](../app/src/main/assets/mise-bootstrap.sh) installs one pinned mise archive: the musl build on Alpine, the glibc build on Ubuntu. It reuses an existing install and verifies `mise --version` and `mise exec -- TOOL --version`.
+3. [guest-bootstrap.sh](../app/src/main/assets/guest-bootstrap.sh) installs Herdr, PiG, and Codex through mise and pinned archives, then checks the terminal config helper, the skill, and the shell tools.
+4. Each distro writes its own completion marker after those checks pass. A rerun continues in place behind a lock and changes nothing that is already installed.
 
-The [current Alpine bootstrap](../tools/alpine-bootstrap.sh) provides a reference for mise installation and Zsh activation.
+The [Alpine bootstrap reference](../tools/guest-bootstrap.sh) is the same script the app mounts, distro-agnostic.
 
 ### Acceptance checks
 
-- On a fresh Alpine install, one bootstrap command installs the base tools. A new shell can run `mise --version`, `zsh --version`, `curl --version`, and `git --version`.
-- When selected, `node --version`, `npm --version`, `python --version`, and `codex --version` succeed on a physical ARM64 phone.
-- With SSH enabled, a client with the authorized key can open an interactive shell in the same Alpine home. Password authentication is disabled.
-- A rerun after success or interruption preserves existing shell settings and authorized keys. It installs only missing selected components and reports any step that still needs attention.
+- On a fresh Alpine or Ubuntu install, one setup action installs the base tools. A new shell can run `mise --version`, `zsh --version`, `curl --version`, and `git --version`.
+- mise runs in both guests, including `mise exec -- pig --version` and `mise exec -- herdr --version`, and `codex --version` succeeds on an ARM64 phone.
+- An existing install without a completion marker is set up in place, and the flock keeps a second run from duplicating the work.
+- A rerun after success or interruption preserves existing shell settings and authorized keys. It installs only missing components and reports any step that still needs attention.
+
+## GT-18 Shared Zsh settings
+
+Both guests source one configuration file at `~/.config/ghost-terminal/shared/ghost-shell.zsh`, mounted from app storage. It holds the prompt, completion setup, fzf bindings, mise activation, the `SHELL` fix and the Git aliases. Editing it in either guest changes both shells, and it survives a distro reinstall. Startup files stay per-distro: `~/.zshrc` sources the shared file, and an older Alpine install keeps its additions in `~/.config/ghost-terminal/local.zsh`, which loads last. [Configuration reference](config.md)
