@@ -1,5 +1,8 @@
 package dev.local.ghostterm.control
 
+import dev.local.ghostterm.config.ConfigState
+import dev.local.ghostterm.config.ConfigStore
+import dev.local.ghostterm.config.ConfigVersion
 import dev.local.ghostterm.core.Distros
 import dev.local.ghostterm.core.Control
 import dev.local.ghostterm.core.DistroState
@@ -8,6 +11,11 @@ import dev.local.ghostterm.core.Grid
 import dev.local.ghostterm.core.SessionId
 import dev.local.ghostterm.core.Sessions
 import dev.local.ghostterm.core.TerminalKey
+import dev.local.ghostterm.core.config.BarKey
+import dev.local.ghostterm.core.config.ConfigProblem
+import dev.local.ghostterm.core.config.CustomKey
+import dev.local.ghostterm.core.config.TerminalConfig
+import dev.local.ghostterm.core.config.configName
 import java.io.ByteArrayOutputStream
 import java.io.InputStream
 import java.net.InetAddress
@@ -24,6 +32,7 @@ import org.json.JSONObject
 internal class ControlServer(
     private val sessions: Sessions,
     private val distros: Distros,
+    private val config: ConfigStore,
     private val installArchive: (Environment) -> Unit,
 ) : Control {
     private data class Listener(val socket: ServerSocket, val token: String) {
@@ -127,6 +136,14 @@ internal class ControlServer(
             }
             "distro.install" -> true.also { installArchive(environment) }
             "distro.cancel" -> true.also { distros.cancel(environment) }
+            "config.get" -> config.state().describe()
+            "config.validate" -> JSONObject()
+                .put("path", config.state().path)
+                .put("problems", problemsJson(config.state().problems))
+            "config.set" -> config.set(
+                key = request.getString("key"),
+                valueLiteral = request.getString("value"),
+            ).describe()
             else -> throw IllegalArgumentException("Unknown method.")
         }
     }
@@ -142,6 +159,54 @@ internal class ControlServer(
     }
 
     private fun JSONObject.grid() = Grid(optInt("columns", 80), optInt("rows", 24))
+
+    /** The resolved values, the file's path and its problems, as `config.get` and `config.set` say. */
+    private fun ConfigState.describe(): JSONObject = JSONObject()
+        .put("path", path)
+        .put("text", text)
+        .put("config", config.json())
+        .put("problems", problemsJson(problems))
+        .put("history", JSONArray().apply {
+            history.forEach { version -> put(version.json()) }
+        })
+
+    private fun TerminalConfig.json(): JSONObject = JSONObject()
+        .put("version", version)
+        .put("bar", JSONObject()
+            .put("visible", bar.visible.name.lowercase())
+            .put("fullscreen", bar.fullscreen.name.lowercase())
+            .put("reveal_on_tap", bar.revealOnTap)
+            .put("keys", keysJson(bar.keys))
+            .put("expanded_row", bar.expandedRow)
+            .put("expanded_keys", keysJson(bar.expandedKeys))
+            .put("pin_modifiers", bar.pinModifiers.name.lowercase())
+            .put("labels", JSONObject().apply {
+                bar.labels.forEach { (key, label) -> put(key.configName, label) }
+            })
+            .put("custom", JSONArray().apply {
+                bar.custom.forEach { put(it.json()) }
+            }))
+
+    private fun keysJson(keys: List<BarKey>): JSONArray = JSONArray().apply {
+        keys.forEach { put(it.configName) }
+    }
+
+    private fun CustomKey.json(): JSONObject = JSONObject().apply {
+        put("label", label)
+        send?.let { put("send", it) }
+        key?.let { put("key", it.configName) }
+        if (description.isNotEmpty()) put("description", description)
+    }
+
+    private fun problemsJson(problems: List<ConfigProblem>): JSONArray = JSONArray().apply {
+        problems.forEach { problem ->
+            put(JSONObject().put("line", problem.line).put("message", problem.message).put("fatal", problem.fatal))
+        }
+    }
+
+    private fun ConfigVersion.json(): JSONObject = JSONObject()
+        .put("id", id)
+        .put("savedAt", savedAt)
 
     private fun InputStream.readLineBounded(): String {
         val data = ByteArrayOutputStream()

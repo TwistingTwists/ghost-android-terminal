@@ -3,6 +3,7 @@ package dev.local.ghostterm.ui.workspace
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.key
 import androidx.compose.runtime.remember
+import dev.local.ghostterm.config.ConfigStore
 import dev.local.ghostterm.core.Feedback
 import dev.local.ghostterm.core.SessionInfo
 import dev.local.ghostterm.core.dictation.Recorder
@@ -20,6 +21,7 @@ internal fun TerminalScreen(
     dictationModel: DictationModel,
     dictationStore: DictationStore,
     recorder: Recorder,
+    config: ConfigStore,
     openDrawer: () -> Unit,
 ) = key(current.id) {
     val session = remember(current.id) { actions.attach(current.id) }
@@ -45,6 +47,7 @@ internal fun TerminalScreen(
             dictationModel = dictationModel,
             dictationStore = dictationStore,
             recorder = recorder,
+            config = config,
         )
     }
 }

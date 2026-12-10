@@ -33,16 +33,16 @@ import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import dev.local.ghostterm.core.TerminalKey
+import dev.local.ghostterm.core.config.ModifierPinning
 
 internal sealed interface TerminalShortcut {
     data class Key(val key: TerminalKey) : TerminalShortcut
+    data class Send(val text: String) : TerminalShortcut
     data object ToggleCtrl : TerminalShortcut
     data object Interrupt : TerminalShortcut
     data object ToggleKeyboard : TerminalShortcut
     data object ExitFullscreen : TerminalShortcut
 }
-
-private class Shortcut(val label: String, val description: String, val shortcut: TerminalShortcut)
 
 /** One 48 dp key and the peek of the next one, so the rail is worth scrolling. */
 internal const val MIN_RAIL_DP = 88f
@@ -51,100 +51,96 @@ internal const val MIN_RAIL_DP = 88f
 internal enum class RailLayout { Pinned, Scrolling }
 
 /**
- * Decides whether Esc, Ctrl and Tab stay pinned left of the scrolling rail.
+ * Decides whether the configured modifier keys stay pinned left of the scrolling rail.
  *
  * The row is [contentWidthDp] wide, already net of the bar's 4 dp horizontal padding, so do not
- * subtract that padding again here. Pinned modifiers take `3 * [keyWidthDp]`; the actions on the
- * right take two more keys for dictation and the keyboard, plus Exit's key in fullscreen. What is
- * left is the scrolling rail that holds `^C` and the arrows, and the modifiers stay pinned only
- * while that rail keeps at least [MIN_RAIL_DP]. Below that they scroll with it instead of
- * squeezing the rail into a sliver.
+ * subtract that padding again here. Pinned modifiers take `pinnedModifiers * [keyWidthDp]`; the
+ * trailing actions take `trailingKeys * [keyWidthDp]`. What is left is the scrolling rail, and the
+ * modifiers stay pinned only while that rail keeps at least [MIN_RAIL_DP]. Below that they scroll
+ * with it instead of squeezing the rail into a sliver.
  *
  * Pure: no density or layout reads, so callers pass the width and key size as plain dp values.
  */
-internal fun railLayout(contentWidthDp: Float, keyWidthDp: Float, fullscreen: Boolean): RailLayout {
-    val modifierKeys = 3f * keyWidthDp
-    val actionKeys = (if (fullscreen) 3f else 2f) * keyWidthDp
-    val railWidthDp = contentWidthDp - modifierKeys - actionKeys
+internal fun railLayout(
+    contentWidthDp: Float,
+    keyWidthDp: Float,
+    pinnedModifiers: Int,
+    trailingKeys: Int,
+): RailLayout {
+    val pinnedWidth = pinnedModifiers * keyWidthDp
+    val trailingWidth = trailingKeys * keyWidthDp
+    val railWidthDp = contentWidthDp - pinnedWidth - trailingWidth
     return if (railWidthDp >= MIN_RAIL_DP) RailLayout.Pinned else RailLayout.Scrolling
 }
 
-private val arrows = listOf(
-    Shortcut("←", "Left arrow", TerminalShortcut.Key(TerminalKey.Left)),
-    Shortcut("↓", "Down arrow", TerminalShortcut.Key(TerminalKey.Down)),
-    Shortcut("↑", "Up arrow", TerminalShortcut.Key(TerminalKey.Up)),
-    Shortcut("→", "Right arrow", TerminalShortcut.Key(TerminalKey.Right)),
-    Shortcut("PgUp", "Page up", TerminalShortcut.Key(TerminalKey.PageUp)),
-    Shortcut("PgDn", "Page down", TerminalShortcut.Key(TerminalKey.PageDown)),
-)
+/** The shipped bar: three modifiers and dictation, keyboard and Exit in fullscreen. */
+internal fun railLayout(contentWidthDp: Float, keyWidthDp: Float, fullscreen: Boolean): RailLayout =
+    railLayout(
+        contentWidthDp = contentWidthDp,
+        keyWidthDp = keyWidthDp,
+        pinnedModifiers = 3,
+        trailingKeys = if (fullscreen) 3 else 2,
+    )
 
 /**
- * Keys above the terminal. The rail scrolls while the keyboard is up and opens a second row of
- * arrows and page keys when the keyboard is down and there is height to spare.
+ * Keys above the terminal, resolved from the config file by [barModel].
+ *
+ * The rail scrolls while the keyboard is up. When the keyboard is down and `expanded_row` is on,
+ * a second row opens with the `expanded_keys` group; the default is the six arrows and page keys,
+ * so the shipped bar looks and behaves the same.
  */
 @Composable
 internal fun TerminalShortcutBar(
+    model: BarModel,
     ctrlLatched: Boolean,
     keyboardVisible: Boolean,
-    expanded: Boolean,
-    fullscreen: Boolean,
-    dictation: @Composable () -> Unit,
+    expandedAllowed: Boolean,
+    dictation: @Composable (description: String?) -> Unit,
     modifier: Modifier = Modifier,
     onShortcut: (TerminalShortcut) -> Unit,
 ) {
+    if (!model.visible) return
     val scroll = rememberScrollState()
     BoxWithConstraints(Modifier.fillMaxWidth().then(modifier).padding(horizontal = 4.dp)) {
         val keyWidth = maxOf(48.dp, 32.dp * LocalDensity.current.fontScale)
-        val pinPrimary = railLayout(
-            contentWidthDp = maxWidth.value,
-            keyWidthDp = keyWidth.value,
-            fullscreen = fullscreen,
-        ) == RailLayout.Pinned
-        val primaryKeys: @Composable () -> Unit = {
-            ShortcutKey("Esc", "Escape", Modifier.widthIn(min = keyWidth)) {
-                onShortcut(TerminalShortcut.Key(TerminalKey.Escape))
-            }
-            ShortcutKey("Ctrl", "Control", Modifier.widthIn(min = keyWidth), latched = ctrlLatched) {
-                onShortcut(TerminalShortcut.ToggleCtrl)
-            }
-            ShortcutKey("Tab", "Tab", Modifier.widthIn(min = keyWidth)) {
-                onShortcut(TerminalShortcut.Key(TerminalKey.Tab))
-            }
+        val pinPrimary = when (model.pinModifiers) {
+            ModifierPinning.Always -> model.pinned.isNotEmpty()
+            ModifierPinning.Never -> false
+            ModifierPinning.Auto -> model.pinned.isNotEmpty() && railLayout(
+                contentWidthDp = maxWidth.value,
+                keyWidthDp = keyWidth.value,
+                pinnedModifiers = model.pinned.size,
+                trailingKeys = model.trailing.size,
+            ) == RailLayout.Pinned
         }
         Column(Modifier.fillMaxWidth()) {
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                if (pinPrimary) primaryKeys()
+                if (pinPrimary) {
+                    Row { BarEntries(model.pinned, keyWidth, ctrlLatched, false, dictation, onShortcut) }
+                }
                 Box(Modifier.weight(1f).clipToBounds().scrollEdgeFades(scroll)) {
                     Row(Modifier.horizontalScroll(scroll)
                         .semantics { contentDescription = "Scrollable terminal keys" }) {
-                        if (!pinPrimary) primaryKeys()
-                        ShortcutKey("^C", "Interrupt foreground process", Modifier.widthIn(min = keyWidth)) {
-                            onShortcut(TerminalShortcut.Interrupt)
+                        // Pinned modifiers are drawn outside; unpinned ones keep their file order.
+                        val rail = if (pinPrimary) {
+                            model.rail.filterNot { it is BarEntry.Key && it.modifier }
+                        } else {
+                            model.rail
                         }
-                        if (!expanded) arrows.forEach { arrow -> arrowKey(arrow, keyWidth, onShortcut) }
+                        BarEntries(rail, keyWidth, ctrlLatched, false, dictation, onShortcut)
                     }
                 }
-                dictation()
-                ShortcutKey(if (keyboardVisible) "⌄" else "⌨",
-                    if (keyboardVisible) "Hide keyboard" else "Show keyboard",
-                    Modifier.widthIn(min = keyWidth), labelSize = 14.sp) {
-                    onShortcut(TerminalShortcut.ToggleKeyboard)
-                }
-                if (fullscreen) {
-                    ShortcutKey("Exit", "Exit fullscreen", Modifier.widthIn(min = keyWidth), emphasized = true) {
-                        onShortcut(TerminalShortcut.ExitFullscreen)
-                    }
+                Row {
+                    BarEntries(model.trailing, keyWidth, ctrlLatched, false, dictation, onShortcut)
                 }
             }
             AnimatedVisibility(
-                visible = expanded,
+                visible = model.expandedVisible && expandedAllowed,
                 enter = expandVertically() + fadeIn(),
                 exit = shrinkVertically() + fadeOut(),
             ) {
                 Row(Modifier.fillMaxWidth().padding(top = 2.dp)) {
-                    arrows.forEach { arrow ->
-                        arrowKey(arrow, keyWidth, onShortcut, Modifier.weight(1f))
-                    }
+                    BarEntries(model.expanded, keyWidth, ctrlLatched, true, dictation, onShortcut)
                 }
             }
         }
@@ -152,13 +148,31 @@ internal fun TerminalShortcutBar(
 }
 
 @Composable
-private fun arrowKey(
-    arrow: Shortcut,
+private fun RowScope.BarEntries(
+    entries: List<BarEntry>,
     keyWidth: Dp,
+    ctrlLatched: Boolean,
+    weightEach: Boolean,
+    dictation: @Composable (description: String?) -> Unit,
     onShortcut: (TerminalShortcut) -> Unit,
-    modifier: Modifier = Modifier.widthIn(min = keyWidth),
 ) {
-    ShortcutKey(arrow.label, arrow.description, modifier) { onShortcut(arrow.shortcut) }
+    entries.forEach { entry ->
+        val modifier = if (weightEach) Modifier.weight(1f) else Modifier.widthIn(min = keyWidth)
+        when (entry) {
+            is BarEntry.Dictation -> Box(
+                modifier = if (weightEach) Modifier.weight(1f) else Modifier,
+                contentAlignment = Alignment.Center,
+            ) { dictation(entry.description) }
+            is BarEntry.Key -> ShortcutKey(
+                label = entry.label,
+                description = entry.description,
+                modifier = modifier,
+                latched = ctrlLatched.takeIf { entry.shortcut == TerminalShortcut.ToggleCtrl },
+                emphasized = entry.emphasized,
+                labelSize = entry.labelSizeSp.sp,
+            ) { onShortcut(entry.shortcut) }
+        }
+    }
 }
 
 private fun Modifier.scrollEdgeFades(scroll: ScrollState): Modifier = drawWithContent {

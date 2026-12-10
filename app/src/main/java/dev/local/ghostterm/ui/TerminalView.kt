@@ -27,6 +27,12 @@ import dev.local.ghostterm.core.Grid
 import dev.local.ghostterm.core.KeyModifiers
 import dev.local.ghostterm.core.TerminalKey
 
+/**
+ * `reveal_on_tap`: a plain, eligible terminal tap raises the keyboard. A tap a program in mouse
+ * mode consumed is not a plain terminal tap, so it keeps its shipped behaviour either way.
+ */
+internal fun tapShowsKeyboard(revealOnTap: Boolean, consumed: Boolean): Boolean = !consumed && revealOnTap
+
 internal class TerminalView(context: Context) : View(context) {
     var onInput: (String) -> Unit = {}
     var onKey: (TerminalKey, KeyModifiers) -> Unit = { _, _ -> }
@@ -116,6 +122,9 @@ internal class TerminalView(context: Context) : View(context) {
     var onPaste: () -> Unit = {}
     var onImage: (InputContentInfo, Int) -> Boolean = { _, _ -> false }
     var isCtrlLatched: () -> Boolean = { false }
+
+    /** `reveal_on_tap`: a plain terminal tap raises the keyboard, and keyboard-only bars with it. */
+    var revealOnTap: Boolean = true
     private var handleGesture = false
     private var dragging = false
     private var dragColumn = 0
@@ -211,7 +220,16 @@ internal class TerminalView(context: Context) : View(context) {
             } else null
             val modifiers = KeyModifiers(meta and KeyEvent.META_SHIFT_ON != 0, ctrl, meta and KeyEvent.META_ALT_ON != 0)
             if (link != null) onOpenLink(link)
-            else if (!hadSelection && !onTap(event.x, event.y, modifiers)) performClick()
+            else if (!hadSelection) {
+                // A program in mouse mode consumes its own tap; that is not a plain terminal tap.
+                val consumed = onTap(event.x, event.y, modifiers)
+                if (tapShowsKeyboard(revealOnTap, consumed)) {
+                    performClick()
+                } else if (!consumed) {
+                    // reveal_on_tap = false keeps the soft keyboard down, not the hardware one.
+                    requestFocus()
+                }
+            }
             return true
         }
 

@@ -21,6 +21,7 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import dev.local.ghostterm.config.ConfigStore
 import dev.local.ghostterm.core.Feedback
 import dev.local.ghostterm.core.SelectionEdit
 import dev.local.ghostterm.core.KeyModifiers
@@ -28,6 +29,7 @@ import dev.local.ghostterm.core.SessionInfo
 import dev.local.ghostterm.core.TerminalInput
 import dev.local.ghostterm.core.TerminalKey
 import dev.local.ghostterm.core.TerminalSession
+import dev.local.ghostterm.core.config.effectiveBar
 import dev.local.ghostterm.core.dictation.Recorder
 import dev.local.ghostterm.runtime.DictationModel
 import dev.local.ghostterm.runtime.DictationStore
@@ -58,6 +60,7 @@ internal fun FocusTerminal(
     dictationModel: DictationModel,
     dictationStore: DictationStore,
     recorder: Recorder,
+    config: ConfigStore,
 ) {
     val frame by session.frame.collectAsStateWithLifecycle()
     val keyboardHeight = WindowInsets.ime.getBottom(LocalDensity.current)
@@ -67,6 +70,7 @@ internal fun FocusTerminal(
     val scope = rememberCoroutineScope()
     val dictation = rememberTerminalDictation(session, dictationModel, dictationStore, recorder)
     val dictationState by dictation.state.collectAsStateWithLifecycle()
+    val configState by config.observe().collectAsStateWithLifecycle()
     val input = remember(session) { TerminalInput(session) }
     val ctrl by input.ctrlLatched.collectAsStateWithLifecycle()
     val paste = remember(session, info.environment, feedback) {
@@ -81,6 +85,7 @@ internal fun FocusTerminal(
         }
     }
     var dictationSettings by rememberSaveable { mutableStateOf(false) }
+    var configScreen by rememberSaveable { mutableStateOf(false) }
     var selecting by remember { mutableStateOf(false) }
     var snapshot by rememberSaveable { mutableStateOf<String?>(null) }
     var takenAt by rememberSaveable { mutableStateOf("") }
@@ -90,9 +95,17 @@ internal fun FocusTerminal(
     var drawerKeyboardHeight by rememberSaveable { mutableIntStateOf(0) }
     val immersive = fullscreen && snapshot == null
     val terminalInsets = if (immersive) WindowInsets.ime.only(WindowInsetsSides.Bottom) else WindowInsets.safeDrawing
+    val bar = remember(configState.config, immersive, keyboardVisible) {
+        effectiveBar(configState.config, fullscreen = immersive, keyboardVisible = keyboardVisible)
+    }
+    val barRows = remember(bar, immersive, keyboardVisible) {
+        barModel(bar, fullscreen = immersive, keyboardVisible = keyboardVisible)
+    }
 
-    DisposableEffect(immersive, snapshot != null) {
-        onSystemBars(immersive, snapshot != null)
+    DisposableEffect(immersive, configScreen, snapshot != null) {
+        // The reader is a light page and the config screen a dark one; neither keeps the immersive
+        // bars the terminal hides.
+        onSystemBars(immersive && !configScreen, snapshot != null && !configScreen)
         onDispose { onSystemBars(false, false) }
     }
 
@@ -100,6 +113,12 @@ internal fun FocusTerminal(
         feedback.perform { input.key(key, modifiers) }
 
     fun enter(text: String) = feedback.perform { input.type(text) }
+
+    /**
+     * A custom key's `send` is literal: `\n` is Enter and a latched Ctrl must not turn a single
+     * letter into a control code. The latch is consumed, as every other key press consumes it.
+     */
+    fun sendLiteral(text: String) = feedback.perform { input.sendLiteral(text) }
 
     fun clearSelection() {
         session.selectCell(0, 0, SelectionEdit.Clear)
@@ -153,8 +172,13 @@ internal fun FocusTerminal(
         DictationSettings(dictationStore) { dictationSettings = false }
     }
 
-    BackHandler(enabled = snapshot != null || fullscreen || selecting) {
-        if (snapshot != null) closeReader() else if (selecting) clearSelection() else onFullscreen(false)
+    BackHandler(enabled = configScreen || snapshot != null || fullscreen || selecting) {
+        when {
+            configScreen -> configScreen = false
+            snapshot != null -> closeReader()
+            selecting -> clearSelection()
+            else -> onFullscreen(false)
+        }
     }
 
     Box(Modifier.fillMaxSize()) {
@@ -187,6 +211,11 @@ internal fun FocusTerminal(
                             TerminalMenuAction("Copy screen") { onCopy(frame.text()) },
                             TerminalMenuAction("Paste", ::pasteClipboard),
                             TerminalMenuAction("Dictation settings") { dictationSettings = true },
+                            TerminalMenuAction("Terminal config") {
+                                view?.clearFocus()
+                                view?.hideKeyboard()
+                                configScreen = true
+                            },
                             TerminalMenuAction("Rename session", onRename),
                             TerminalMenuAction("Close session", onClose),
                         ),
@@ -229,6 +258,7 @@ internal fun FocusTerminal(
                             }
                         }
                         terminalView.isCtrlLatched = input::isCtrlLatched
+                        terminalView.revealOnTap = configState.config.bar.revealOnTap
                         terminalView.onPaste = ::pasteClipboard
                         terminalView.onImage = { content, flags -> snapshot == null && paste.keyboard(content, flags) }
                         terminalView.reportGrid()
@@ -242,15 +272,20 @@ internal fun FocusTerminal(
                 Modifier.windowInsetsPadding(WindowInsets.displayCutout.only(WindowInsetsSides.Horizontal + WindowInsetsSides.Bottom))
             } else Modifier
             TerminalShortcutBar(
+                model = barRows,
                 ctrlLatched = ctrl,
                 keyboardVisible = keyboardVisible,
-                expanded = !keyboardVisible && snapshot == null,
-                fullscreen = immersive,
-                dictation = { if (snapshot == null) DictationButton(dictation, dictationModel, dictationState) },
+                expandedAllowed = snapshot == null,
+                dictation = { description ->
+                    if (snapshot == null) {
+                        DictationButton(dictation, dictationModel, dictationState, description)
+                    }
+                },
                 modifier = railInsets,
                 onShortcut = { shortcut ->
                     when (shortcut) {
                         is TerminalShortcut.Key -> press(shortcut.key)
+                        is TerminalShortcut.Send -> sendLiteral(shortcut.text)
                         TerminalShortcut.ToggleCtrl -> input.toggleCtrl()
                         TerminalShortcut.Interrupt -> enter("\u0003")
                         TerminalShortcut.ToggleKeyboard -> if (keyboardVisible) view?.hideKeyboard() else view?.performClick()
@@ -262,7 +297,9 @@ internal fun FocusTerminal(
         if (immersive) {
             Box(Modifier.align(Alignment.TopStart).displayCutoutPadding()) { FeedbackBanner(feedback) }
         }
-        snapshot?.let { captured ->
+        if (configScreen) {
+            TerminalConfigScreen(config, configState, onDismiss = { configScreen = false })
+        } else snapshot?.let { captured ->
             Surface(Modifier.fillMaxSize(), color = Color(0xfff8f7f3), contentColor = Color(0xff222b34)) {
                 Column(Modifier.safeDrawingPadding().padding(horizontal = 16.dp, vertical = 10.dp)) {
                     FeedbackBanner(feedback)
