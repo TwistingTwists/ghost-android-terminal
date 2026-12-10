@@ -273,10 +273,11 @@ internal class ConfigEngine(
     private fun ConfigResult.rejection(prefix: String): IllegalArgumentException =
         IllegalArgumentException(prefix + ". " + errors.joinToString("; ") { it.describe() })
 
-    /** `version` and the `[bar]` keys the contract lets a caller set. `bar.custom` is not one. */
+    /** `version`, the `[bar]` keys and the `[terminal]` margins the contract lets a caller set. */
     private fun isSettableKey(key: String): Boolean =
         key == "version" ||
             key in SETTABLE_BAR_KEYS ||
+            key in SETTABLE_TERMINAL_KEYS ||
             key.startsWith("bar.labels.")
 
     companion object {
@@ -288,6 +289,11 @@ internal class ConfigEngine(
             "bar.expanded_row",
             "bar.expanded_keys",
             "bar.pin_modifiers",
+        )
+
+        private val SETTABLE_TERMINAL_KEYS = setOf(
+            "terminal.margin_top_dp",
+            "terminal.margin_left_dp",
         )
     }
 }

@@ -24,9 +24,10 @@ fun parseConfig(text: String): ConfigResult {
     // A version this release cannot use makes every other diagnostic a guess, so stop there.
     if (problems.hasError) return ConfigResult(TerminalConfig(), problems.all())
     val bar = readBar(document, problems)
+    val terminal = readTerminal(document, problems)
     // A known setting with an unusable value rejects the file as a whole.
     if (problems.hasError) return ConfigResult(TerminalConfig(), problems.all())
-    return ConfigResult(TerminalConfig(version, bar), problems.all())
+    return ConfigResult(TerminalConfig(version, bar, terminal), problems.all())
 }
 
 /**
@@ -78,6 +79,11 @@ internal fun migrateConfig(result: ConfigResult): ConfigResult {
 fun defaultConfigText(): String = """
     # Ghost Terminal configuration. Open it from Terminal options -> Terminal config.
     version = 1
+
+    [terminal]
+    # Extra space inside the terminal viewport, in dp. 0 to 64, applies in fullscreen too.
+    margin_top_dp = 0
+    margin_left_dp = 0
 
     [bar]
     # "always", "keyboard" while the keyboard is up, or "hidden".
@@ -131,6 +137,7 @@ private fun readVersion(document: TomlDocument, problems: Problems): Int {
 private val barPath = listOf("bar")
 private val labelPath = listOf("bar", "labels")
 private val customPath = listOf("bar", "custom")
+private val terminalPath = listOf("terminal")
 private val barSettings = setOf(
     "visible", "fullscreen", "reveal_on_tap", "keys",
     "expanded_row", "expanded_keys", "pin_modifiers",
@@ -181,6 +188,8 @@ private fun readBar(document: TomlDocument, problems: Problems): BarConfig {
 
             table.path == labelPath -> readLabel(entry, labels, problems)
 
+            table.path == terminalPath -> {}
+
             else -> problems.unknownSection(table)
         }
     }
@@ -201,6 +210,48 @@ private fun readBar(document: TomlDocument, problems: Problems): BarConfig {
         custom = custom,
         expandedKeys = expandedKeys,
     )
+}
+
+private fun readTerminal(document: TomlDocument, problems: Problems): TerminalLayoutConfig {
+    var marginTopDp = MIN_TERMINAL_MARGIN_DP
+    var marginLeftDp = MIN_TERMINAL_MARGIN_DP
+
+    for (entry in document.entries) {
+        val table = entry.table ?: continue
+        if (table.array || table.path != terminalPath) continue
+        when (entry.key) {
+            "margin_top_dp" -> marginTopDp = readMarginDp(
+                entry, "terminal.margin_top_dp", marginTopDp, problems,
+            )
+            "margin_left_dp" -> marginLeftDp = readMarginDp(
+                entry, "terminal.margin_left_dp", marginLeftDp, problems,
+            )
+            else -> problems.warn(entry.line, "unknown setting `terminal.${entry.key}`")
+        }
+    }
+
+    return TerminalLayoutConfig(marginTopDp = marginTopDp, marginLeftDp = marginLeftDp)
+}
+
+/** Reads a dp margin, which must be a whole number inside the accepted range. */
+private fun readMarginDp(entry: TomlEntry, setting: String, default: Int, problems: Problems): Int {
+    val number = (entry.value as? TomlValue.Number)?.value
+    if (number == null) {
+        problems.error(
+            entry.line,
+            "`$setting` must be a whole number from $MIN_TERMINAL_MARGIN_DP to " +
+                "$MAX_TERMINAL_MARGIN_DP, not ${entry.value.describe()}",
+        )
+        return default
+    }
+    if (number < MIN_TERMINAL_MARGIN_DP || number > MAX_TERMINAL_MARGIN_DP) {
+        problems.error(
+            entry.line,
+            "`$setting` must be from $MIN_TERMINAL_MARGIN_DP to $MAX_TERMINAL_MARGIN_DP dp, not $number",
+        )
+        return default
+    }
+    return number.toInt()
 }
 
 private fun readLabel(entry: TomlEntry, labels: MutableMap<BarKey, String>, problems: Problems) {

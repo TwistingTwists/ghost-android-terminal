@@ -1,11 +1,11 @@
 ---
 name: terminal-config
-description: Change Ghost Terminal's shortcut bar, keys, labels and fullscreen rules in terminal.toml from inside the Alpine or Ubuntu shell, check the edit with ghost-terminal-config validate, and only then replace the file. Use when asked to add, remove, relabel or reorder a terminal shortcut key, hide the bar, or change what the bar does in fullscreen.
+description: Change Ghost Terminal's margins, shortcut bar, keys, labels and fullscreen rules in terminal.toml from inside the Alpine or Ubuntu shell, check the edit with ghost-terminal-config validate, and only then replace the file. Use when asked to add, remove, relabel or reorder a terminal shortcut key, hide the bar, or change what the bar does in fullscreen.
 ---
 
 # Terminal config
 
-Ghost Terminal reads one TOML file for its shortcut bar. Edit it in place from this shell; the app
+Ghost Terminal reads one TOML file for terminal margins and the shortcut bar. Edit it in place from this shell; the app
 watches the file and the bar changes without a restart.
 
 ```sh
@@ -64,6 +64,11 @@ The `mv` is atomic on the same filesystem and the app reloads the directory, not
 
 ```toml
 version = 1
+
+[terminal]
+# Extra space inside the terminal viewport, in dp (0–64). Applies in fullscreen too.
+margin_top_dp = 0
+margin_left_dp = 0
 
 [bar]
 visible = "always"          # "always" | "keyboard" | "hidden"

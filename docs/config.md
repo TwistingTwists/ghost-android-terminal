@@ -1,6 +1,6 @@
 # Ghost Terminal configuration file
 
-Ghost Terminal reads `terminal.toml` for shortcut bar visibility, key order, labels, and custom
+Ghost Terminal reads `terminal.toml` for terminal margins, shortcut bar visibility, key order, labels, and custom
 actions. Open **Terminal options → Terminal config** to see the active settings and file path.
 
 ## Where the file lives
@@ -40,6 +40,11 @@ before making it active.
 
 ```toml
 version = 1
+
+[terminal]
+# Extra space inside the terminal viewport, in dp (0–64). Applies in fullscreen too.
+margin_top_dp = 0
+margin_left_dp = 0
 
 [bar]
 # When the bar is shown. "always" shows it always, "keyboard" only while the

@@ -234,10 +234,15 @@ internal fun FocusTerminal(
                 }
             }
 
-            Box(Modifier.weight(1f).fillMaxWidth()) {
+            BoxWithConstraints(Modifier.weight(1f).fillMaxWidth()) {
+                val margins = configState.config.terminal
                 AndroidView(
-                    modifier = Modifier.matchParentSize().background(Color(0xff101214))
-                        .padding(horizontal = if (immersive) 0.dp else 8.dp),
+                    modifier = Modifier.fillMaxSize().background(Color(0xff101214))
+                        .padding(horizontal = if (immersive) 0.dp else 8.dp)
+                        .absolutePadding(
+                            left = margins.marginLeftDp.dp.coerceAtMost(maxWidth / 2),
+                            top = margins.marginTopDp.dp.coerceAtMost(maxHeight / 2),
+                        ),
                     factory = { TerminalView(it).also { terminalView -> view = terminalView } },
                     update = { terminalView ->
                         terminalView.isFocusableInTouchMode = snapshot == null
