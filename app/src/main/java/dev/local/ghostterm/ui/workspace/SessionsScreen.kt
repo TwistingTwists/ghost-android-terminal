@@ -21,7 +21,7 @@ internal fun SessionsScreen(state: WorkspaceState, actions: Workspace) {
         when {
             alpine.isReady -> {
                 Button(onClick = { actions.open(Environment.Alpine) }) { Text("Open Alpine") }
-                TextButton(onClick = actions::openSsh) { Text("Connect via SSH") }
+                TextButton(onClick = { actions.openSsh(Environment.Alpine) }) { Text("Connect via SSH") }
             }
             alpine is DistroState.Failed -> {
                 Text(alpine.message, color = MaterialTheme.colorScheme.error)

@@ -5,6 +5,7 @@ import android.net.ConnectivityManager
 import dev.local.ghostterm.config.TERMINAL_CONFIG_DIR
 import dev.local.ghostterm.core.Environment
 import dev.local.ghostterm.core.Grid
+import dev.local.ghostterm.core.GuestPorts
 import dev.local.ghostterm.core.Mission
 import dev.local.ghostterm.core.Shell
 import dev.local.ghostterm.core.Shells
@@ -15,7 +16,7 @@ import java.nio.file.StandardCopyOption.ATOMIC_MOVE
 import java.nio.file.StandardCopyOption.REPLACE_EXISTING
 
 internal class LocalShells(
-    context: Context,
+    private val context: Context,
     distroRoot: (Environment) -> File,
     phoneStorage: PhoneStorage,
 ) : Shells {
@@ -30,6 +31,7 @@ internal class LocalShells(
     // One writable directory shared by both guests: the prompt, completion, fzf and alias settings
     // live here, so editing the file in either shell changes the other.
     private val dotfiles = File(context.filesDir, "dotfiles").apply { mkdirs() }
+    private val services = File(context.filesDir, "services").apply { mkdirs() }
     private val proot = PRootCommand(
         File(context.applicationInfo.nativeLibraryDir),
         temp,
@@ -38,11 +40,21 @@ internal class LocalShells(
         dotfiles,
         assets,
     )
-    private val alpine = AlpineLauncher(context, { distroRoot(Environment.Alpine) }, proot, phoneStorage, assets)
     private val launchers = mapOf(
         Environment.Android to AndroidLauncher(File(context.filesDir, "home").apply { mkdirs() }, temp),
-        Environment.Alpine to alpine,
-        Environment.Ubuntu to UbuntuLauncher({ distroRoot(Environment.Ubuntu) }, proot, assets),
+        Environment.Alpine to GuestLauncher(
+            Environment.Alpine, { distroRoot(Environment.Alpine) }, proot, assets,
+            serviceDirectory = serviceDirectory(Environment.Alpine),
+            sshAddress = ::reachableAddress,
+            extraMounts = {
+                phoneStorage.sharedDirectory()?.let { Mount(it.path, PhoneStorage.ALPINE_PATH) }
+            },
+        ),
+        Environment.Ubuntu to GuestLauncher(
+            Environment.Ubuntu, { distroRoot(Environment.Ubuntu) }, proot, assets,
+            serviceDirectory = serviceDirectory(Environment.Ubuntu),
+            sshAddress = ::reachableAddress,
+        ),
     )
 
     override fun open(environment: Environment, mission: Mission, grid: Grid): Shell {
@@ -50,8 +62,30 @@ internal class LocalShells(
         return PtyShell.open(launch.argv, launch.variables, grid)
     }
 
+    /**
+     * One supervisor per guest, each with its own state directory and management port, so
+     * enabling background services in Alpine says nothing about Ubuntu and vice versa.
+     */
     fun backgroundServices(): Map<Environment, BackgroundServices> =
-        mapOf(Environment.Alpine to BackgroundServices(alpine.serviceDirectory, Environment.Alpine, this))
+        listOf(Environment.Alpine, Environment.Ubuntu).associateWith { environment ->
+            BackgroundServices(serviceDirectory(environment), environment, this)
+        }
+
+    /** The first non-loopback IPv4 address, so the SSH help line names the phone rather than a wildcard. */
+    private fun reachableAddress(): String? {
+        val network = context.getSystemService(ConnectivityManager::class.java) ?: return null
+        return network.getLinkProperties(network.activeNetwork)?.linkAddresses
+            ?.map { it.address }?.firstOrNull { it is Inet4Address && !it.isLoopbackAddress }?.hostAddress
+    }
+
+    /**
+     * One state directory per guest, because each guest runs its own Oxmgr daemon on its own
+     * loopback port. The port file is what `oxmgr` reads inside the guest.
+     */
+    fun serviceDirectory(environment: Environment) = File(services, environment.name.lowercase()).apply {
+        mkdirs()
+        File(this, "port").writeText("${GuestPorts.services(environment)}\n")
+    }
 }
 
 private interface EnvironmentLauncher {
@@ -73,18 +107,6 @@ internal data class Mount(val source: String, val guest: String? = null) {
 }
 
 private val terminalVariables = mapOf("TERM" to "xterm-256color", "COLORTERM" to "truecolor", "LANG" to "C.UTF-8")
-private val loginCommand = listOf("/bin/sh", "-l")
-private val setupCommand = listOf("/bin/sh", "/usr/local/bin/ghost-guest-bootstrap")
-
-/**
- * The setup script and the two steps it calls. Both guests mount the same three files, because the
- * setup path is one script with the distro detected inside it.
- */
-private fun setupTools(assets: AssetStaging): List<Mount> = listOf(
-    Mount(assets.file("guest-bootstrap.sh", executable = true).path, "/usr/local/bin/ghost-guest-bootstrap"),
-    Mount(assets.file("guest-prerequisites.sh", executable = true).path, "/usr/local/bin/guest-prerequisites"),
-    Mount(assets.file("mise-bootstrap.sh", executable = true).path, "/usr/local/bin/mise-bootstrap"),
-)
 
 private class AndroidLauncher(private val home: File, private val temp: File) : EnvironmentLauncher {
     override fun launch(mission: Mission): Launch {
@@ -100,16 +122,52 @@ private class AndroidLauncher(private val home: File, private val temp: File) : 
     }
 }
 
-private class UbuntuLauncher(
+/**
+ * One PRoot guest: Alpine and Ubuntu differ in their root and in the mounts a login shell adds
+ * (phone storage is Alpine-only), not in the commands or the tool set. The setup script and the
+ * Oxmgr tools are the same files in both, so a mission is one `when` for every distro.
+ */
+private class GuestLauncher(
+    private val environment: Environment,
     private val root: () -> File,
     private val proot: PRootCommand,
     private val assets: AssetStaging,
+    private val serviceDirectory: File,
+    private val sshAddress: () -> String?,
+    private val extraMounts: (Mission) -> Mount? = { null },
 ) : EnvironmentLauncher {
-    override fun launch(mission: Mission): Launch = when (mission) {
-        Mission.LoginShell -> proot.launch(Environment.Ubuntu, root(), loginCommand)
-        Mission.SetupTools -> proot.launch(Environment.Ubuntu, root(), setupCommand) { setupTools(assets) }
-        else -> throw IllegalArgumentException("This shell is only available on Alpine.")
+    private val setup by lazy {
+        listOf(
+            tool("guest-bootstrap.sh", "ghost-guest-bootstrap"),
+            tool("guest-prerequisites.sh", "guest-prerequisites"),
+            tool("mise-bootstrap.sh", "mise-bootstrap"),
+        )
     }
+    private val tools by lazy {
+        listOf(
+            tool("oxmgr-cli", "oxmgr"),
+            tool("oxmgr-bin", ".ghost-oxmgr"),
+            Mount(serviceDirectory.path, "/run/ghost-terminal-services"),
+            tool("ghost-ssh"),
+            tool("ghost-android-mcp"),
+        )
+    }
+
+    override fun launch(mission: Mission): Launch {
+        val command = when (mission) {
+            Mission.LoginShell -> GuestCommands.login()
+            Mission.ServeSsh -> GuestCommands.ssh(environment, sshAddress())
+            Mission.ManageServices -> GuestCommands.manageServices()
+            Mission.SetupTools -> GuestCommands.setup()
+        }
+        return proot.launch(environment, root(), command) {
+            val mounted = if (mission == Mission.SetupTools) setup else tools
+            mounted + listOfNotNull(extraMounts(mission))
+        }
+    }
+
+    private fun tool(asset: String, command: String = asset): Mount =
+        Mount(assets.file(asset, executable = true).path, "/usr/local/bin/$command")
 }
 
 private class PRootCommand(
@@ -169,57 +227,6 @@ private class PRootCommand(
             command = listOf("-w", "/root") + command,
         )
     }
-}
-
-private class AlpineLauncher(
-    private val context: Context,
-    private val root: () -> File,
-    private val proot: PRootCommand,
-    private val phoneStorage: PhoneStorage,
-    private val assets: AssetStaging,
-) : EnvironmentLauncher {
-    val serviceDirectory by lazy {
-        File(context.filesDir, "services/alpine").apply {
-            mkdirs()
-            File(this, "port").writeText("4750\n")
-        }
-    }
-    private val tools by lazy {
-        val serviceMount = Mount(serviceDirectory.path, "/run/ghost-terminal-services")
-        listOf(
-            tool("oxmgr-cli", "oxmgr"),
-            tool("oxmgr-bin", ".ghost-oxmgr"),
-            serviceMount,
-            tool("ghost-ssh"),
-            tool("ghost-android-mcp"),
-        )
-    }
-
-    override fun launch(mission: Mission): Launch {
-        val command = when (mission) {
-            Mission.LoginShell -> loginCommand
-            Mission.ServeSsh -> sshCommand()
-            Mission.ManageServices -> listOf("/usr/local/bin/oxmgr", "--ghost-terminal-service")
-            Mission.SetupTools -> setupCommand
-        }
-        return proot.launch(Environment.Alpine, root(), command) {
-            val alpineTools = tools
-            val extra = if (mission == Mission.SetupTools) setupTools(assets)
-            else listOfNotNull(phoneStorage.sharedDirectory()?.let { Mount(it.path, PhoneStorage.ALPINE_PATH) })
-            alpineTools + extra
-        }
-    }
-
-    private fun sshCommand(): List<String> {
-        val command = listOf("/bin/sh", "-c", "oxmgr enable && exec ghost-ssh --background", "ghost-ssh")
-        val network = context.getSystemService(ConnectivityManager::class.java) ?: return command
-        val address = network.getLinkProperties(network.activeNetwork)?.linkAddresses
-            ?.map { it.address }?.firstOrNull { it is Inet4Address && !it.isLoopbackAddress }?.hostAddress
-        return if (address == null) command else listOf("/usr/bin/env", "GHOST_SSH_DISPLAY_ADDRESS=$address") + command
-    }
-
-    private fun tool(asset: String, command: String = asset): Mount =
-        Mount(assets.file(asset, executable = true).path, "/usr/local/bin/$command")
 }
 
 /**

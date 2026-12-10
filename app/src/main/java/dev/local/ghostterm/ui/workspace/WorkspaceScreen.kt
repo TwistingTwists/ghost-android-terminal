@@ -140,7 +140,7 @@ private fun DrawerPane(
         running = state.sessions.drawerRunning(current),
         exited = state.sessions.drawerExited(current),
         current = current,
-        environments = drawerEnvironments(state, actions),
+        environments = drawerEnvironments(state, actions::open, actions::openSsh),
         modes = listOf(
             DrawerAction("Distros") { actions.show(WorkspaceTab.Distros) },
             DrawerAction("Control") { actions.show(WorkspaceTab.Control) },
@@ -200,17 +200,29 @@ internal fun WorkspaceState.drawerNotice(actions: Workspace): DrawerNotice? {
 }
 
 /**
- * A new shell per environment that can actually start one, plus the SSH listener, which used to
- * live in the connections sheet and has nowhere else to be reached from once a session is open.
+ * A new shell per environment that can actually start one, plus one SSH action per ready guest.
+ * Alpine keeps the plain "SSH" label and port 2222; Ubuntu's listener is the second action.
  */
-internal fun drawerEnvironments(state: WorkspaceState, actions: Workspace): List<DrawerAction> =
+internal fun drawerEnvironments(
+    state: WorkspaceState,
+    open: (Environment) -> Unit,
+    openSsh: (Environment) -> Unit,
+): List<DrawerAction> =
     Environment.entries
         .filter { environment -> environment == Environment.Android || state.distro(environment).hasShell }
-        .map { environment -> DrawerAction(environment.label) { actions.open(environment) } }
+        .map { environment -> DrawerAction(environment.label) { open(environment) } }
         .let { shells ->
-            if (state.distro(Environment.Alpine).isReady) shells + DrawerAction("SSH") { actions.openSsh() }
-            else shells
+            shells + Environment.entries
+                .filter { it != Environment.Android && state.distro(it).isReady }
+                .map { environment -> DrawerAction(sshLabel(environment)) { openSsh(environment) } }
         }
+
+/** The drawer's label for a guest's SSH listener; Alpine keeps the name it shipped with. */
+internal fun sshLabel(environment: Environment): String = when (environment) {
+    Environment.Alpine -> "SSH"
+    Environment.Ubuntu -> "Ubuntu SSH"
+    Environment.Android -> throw IllegalArgumentException("Android has no SSH listener.")
+}
 
 @Composable
 private fun PhoneStoragePrompt(actions: Workspace) {

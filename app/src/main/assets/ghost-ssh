@@ -1,18 +1,60 @@
 #!/bin/sh
+# Manage the Ghost Terminal SSH listener inside an Alpine or Ubuntu guest.
+#
+# One script for both guests: the distro decides the package manager, the default
+# port and the files OpenSSH reads, and nothing else differs. The listener runs
+# through Oxmgr so it survives the terminal tab that started it.
 set -eu
 umask 077
 
+usage() {
+    printf 'Usage: ghost-ssh [--background] [--port PORT] [bind-ip]\n' >&2
+    exit 2
+}
+
+if [ -f /etc/alpine-release ]; then
+    distro=alpine
+    default_port=2222
+elif [ -r /etc/os-release ] && . /etc/os-release && [ "${ID:-}" = ubuntu ]; then
+    distro=ubuntu
+    default_port=2223
+else
+    printf 'Run this from the Ghost Terminal Alpine or Ubuntu shell.\n' >&2
+    exit 1
+fi
+if [ "$(id -u)" != 0 ]; then
+    printf 'Run this as the default %s root user.\n' "$distro" >&2
+    exit 1
+fi
+
 mode=foreground
-case "${1:-}" in
-    --serve|--background) mode=$1; shift ;;
+port=$default_port
+while [ "$#" -gt 0 ]; do
+    case $1 in
+        --serve|--background) mode=$1; shift ;;
+        --port)
+            [ "$#" -ge 2 ] || usage
+            port=$2
+            shift 2
+            ;;
+        --port=*) port=${1#--port=}; shift ;;
+        -h|--help) usage ;;
+        -*) printf 'Unknown option: %s\n' "$1" >&2; usage ;;
+        *) break ;;
+    esac
+done
+[ "$#" -le 1 ] || usage
+case $port in
+    ''|*[!0-9]*) printf 'The port must be a number.\n' >&2; exit 2 ;;
 esac
-if [ "$#" -gt 1 ]; then
-    printf 'Usage: ghost-ssh [--background] [bind-ip]\n' >&2
+if [ "$port" -lt 1 ] || [ "$port" -gt 65535 ]; then
+    printf 'The port must be between 1 and 65535.\n' >&2
     exit 2
 fi
-if [ ! -f /etc/alpine-release ] || [ "$(id -u)" != 0 ]; then
-    printf 'Run this from the Ghost Terminal Alpine shell.\n' >&2
-    exit 1
+if [ "$mode" = --background ] && [ "$#" -eq 1 ]; then
+    case "$1" in
+        ''|*[!0-9a-fA-F.:]*) printf 'Enter the phone’s numeric IP address.\n' >&2; exit 2 ;;
+    esac
 fi
 
 authorized_keys=/root/.ssh/authorized_keys
@@ -25,7 +67,7 @@ serve() {
     }
     mkdir -p /run/sshd
     if [ "$#" -eq 1 ]; then set -- -o "ListenAddress=$1"; fi
-    exec /usr/sbin/sshd -D -e -f /dev/null -h "$host_key" -p 2222 \
+    exec /usr/sbin/sshd -D -e -f /dev/null -h "$host_key" -p "$port" \
         -o AllowUsers=root -o PermitRootLogin=prohibit-password \
         -o AuthenticationMethods=publickey -o PasswordAuthentication=no \
         -o KbdInteractiveAuthentication=no -o AuthorizedKeysFile=.ssh/authorized_keys "$@"
@@ -35,14 +77,16 @@ if [ "$mode" = --serve ]; then
     # Older Oxmgr jobs pass a saved address. Let OpenSSH listen on any local address.
     serve
 fi
-if [ "$mode" = --background ] && [ "$#" -eq 1 ]; then
-    case "$1" in
-        ''|*[!0-9a-fA-F.:]*) printf 'Enter the phone’s numeric IP address.\n' >&2; exit 2 ;;
-    esac
-fi
 
 if ! command -v sshd >/dev/null 2>&1; then
-    apk add --no-cache openssh-server
+    printf 'Installing OpenSSH...\n' >&2
+    if [ "$distro" = alpine ]; then
+        apk add --no-cache openssh-server
+    else
+        export DEBIAN_FRONTEND=noninteractive
+        apt-get update -qq
+        apt-get install -y -qq --no-install-recommends openssh-server
+    fi
 fi
 
 mkdir -p /etc/ssh /run/sshd /root/.ssh
@@ -68,7 +112,7 @@ ssh-keygen -A
 exec 9>&-
 
 address=${1:-}
-printf 'From your computer:\nssh -p 2222 root@%s\n' "${address:-${GHOST_SSH_DISPLAY_ADDRESS:-PHONE_ADDRESS}}"
+printf 'From your computer:\nssh -p %s root@%s\n' "$port" "${address:-${GHOST_SSH_DISPLAY_ADDRESS:-PHONE_ADDRESS}}"
 printf 'Server host key: '
 ssh-keygen -lf "$host_key"
 
@@ -80,7 +124,7 @@ version = 1
 
 [[apps]]
 name = "ghost-ssh"
-command = "/usr/local/bin/ghost-ssh${address:+ $address}"
+command = "/usr/local/bin/ghost-ssh --port $port${address:+ $address}"
 restart_policy = "always"
 EOF
     oxmgr apply "$staging/oxfile.toml"

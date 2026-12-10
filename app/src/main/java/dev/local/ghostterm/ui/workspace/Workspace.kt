@@ -170,7 +170,8 @@ internal class Workspace(
         }
     }
 
-    fun openSsh() = openShell(Environment.Alpine, Mission.ServeSsh, showKeyboard = false)
+    /** Open the SSH listener of one guest; the command and port are the runtime's. */
+    fun openSsh(environment: Environment) = openShell(environment, Mission.ServeSsh, showKeyboard = false)
 
     private fun openShell(
         environment: Environment,

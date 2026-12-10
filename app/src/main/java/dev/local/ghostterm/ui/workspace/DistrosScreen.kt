@@ -14,6 +14,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import dev.local.ghostterm.core.DistroState
 import dev.local.ghostterm.core.Environment
+import dev.local.ghostterm.core.GuestPorts
 import dev.local.ghostterm.runtime.PhoneStorage
 import dev.local.ghostterm.ui.DistroRow
 import dev.local.ghostterm.ui.RowStatus
@@ -27,26 +28,45 @@ internal fun DistrosScreen(state: WorkspaceState, actions: Workspace) {
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
         SectionLabel("Installed")
-        val alpine = state.distro(Environment.Alpine)
-        Column {
-            DistroCard(Environment.Alpine, alpine, actions)
-            if (alpine.isReady) {
-                TextButton(onClick = actions::openSsh, modifier = Modifier.heightIn(min = 48.dp)) {
-                    Text("Connect via SSH")
-                }
-            } else if (alpine.hasUnconfiguredShell) {
-                TextButton(onClick = { actions.open(Environment.Alpine) }, modifier = Modifier.heightIn(min = 48.dp)) {
-                    Text("Open existing Alpine shell")
-                }
-            }
+        Environment.entries.filter { it != Environment.Android }.forEach { environment ->
+            DistroSection(environment, state.distro(environment), actions)
         }
-        DistroCard(Environment.Ubuntu, state.distro(Environment.Ubuntu), actions)
         PhoneStorageControls(
             enabled = state.mountPhone,
             hasPermission = state.phonePermission,
             onToggle = actions::mountPhone,
             onGrant = { actions.requestPhoneStorage(openAlpineAfter = false) },
         )
+    }
+}
+
+/**
+ * One guest: its row, then the actions that only make sense once it is ready. Both guests offer
+ * the same three, with the SSH label naming the port so 2222 and 2223 cannot be confused.
+ */
+@Composable
+private fun DistroSection(environment: Environment, state: DistroState, actions: Workspace) {
+    Column {
+        DistroCard(environment, state, actions)
+        when {
+            state.isReady -> Row {
+                TextButton(onClick = { actions.openSsh(environment) }, modifier = Modifier.heightIn(min = 48.dp)) {
+                    Text(if (environment == Environment.Alpine) "Connect via SSH" else "SSH on ${GuestPorts.ssh(environment)}")
+                }
+                TextButton(
+                    onClick = { actions.setup(environment, rerun = true) },
+                    modifier = Modifier.heightIn(min = 48.dp),
+                ) {
+                    Text("Run setup again")
+                }
+            }
+            state.hasUnconfiguredShell -> TextButton(
+                onClick = { actions.open(environment) },
+                modifier = Modifier.heightIn(min = 48.dp),
+            ) {
+                Text("Open existing ${environment.label} shell")
+            }
+        }
     }
 }
 
