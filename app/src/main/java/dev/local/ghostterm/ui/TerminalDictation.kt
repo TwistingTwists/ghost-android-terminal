@@ -28,6 +28,7 @@ import androidx.compose.ui.keepScreenOn
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
@@ -133,7 +134,10 @@ internal fun DictationButton(
             // The file gave this key a label, so it is the key; the shipped icon is the default.
             Text(
                 label,
-                modifier = Modifier.semantics { if (recording) stateDescription = "Recording" },
+                modifier = Modifier.semantics {
+                    if (description != null) contentDescription = description
+                    if (recording) stateDescription = "Recording"
+                },
                 fontFamily = FontFamily.Monospace,
                 fontSize = 12.sp,
                 maxLines = 1,
