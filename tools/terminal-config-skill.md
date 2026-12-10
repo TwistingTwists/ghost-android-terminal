@@ -1,0 +1,1 @@
+../app/src/main/assets/terminal-config-skill.md

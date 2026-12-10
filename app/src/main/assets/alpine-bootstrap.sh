@@ -28,7 +28,7 @@ herdr_sha=17d7536f2da50859523680ef279dffcac8e4a235f4e46fe8da6c2ec44141897c
 mise_archive_sha=d6e63b239f20ec9ea657d98d34e05c687151e64ac2982069a4ef592be6331c2f
 codex_archive_sha=9f1bb312a958178ac3e08a1cadb39a9f1a7eaa8db49de69108e53c4500a5e90a
 
-set -- ca-certificates curl flock git openssh-server xz zsh
+set -- ca-certificates curl flock git jq openssh-server xz zsh
 if ! apk info -e "$@" >/dev/null; then
     step 'Installing Alpine packages'
     apk add --no-cache "$@"
@@ -316,4 +316,28 @@ zsh --version
 mise exec -- pig --version
 mise exec -- herdr --version
 codex --version
+
+# The app bind-mounts the helper and writes the skill into $HOME before this
+# session starts; verify them so an old APK gets a useful message instead of a
+# shell that cannot report on terminal.toml.
+step 'Checking the terminal config helper and skill'
+config_helper=/usr/local/bin/ghost-terminal-config
+config_skill="$HOME/.agents/skills/terminal-config/SKILL.md"
+if [ -x "$config_helper" ]; then
+    printf '%s\n' "$config_helper"
+else
+    printf 'ghost-terminal-config is missing. Update Ghost Terminal, then open a new session.\n' >&2
+fi
+if [ -f "$config_skill" ]; then
+    printf '%s\n' "$config_skill"
+else
+    printf '%s is missing. Update Ghost Terminal, then open a new session.\n' "$config_skill" >&2
+fi
+config_file="$config_dir/terminal.toml"
+if [ -f "$config_file" ]; then
+    printf '%s\n' "$config_file"
+else
+    printf '%s is not written yet; the app creates it on the next start.\n' "$config_file" >&2
+fi
+
 printf '\nNew Ghost Terminal Alpine sessions will start Zsh. For this session, run: exec zsh -l\n'

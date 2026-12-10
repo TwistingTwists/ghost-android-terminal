@@ -56,9 +56,10 @@ _require:
     @[ -x "{{ jdk }}/bin/java" ] || { echo "No JDK found. Set JAVA_HOME in .env or run: mise install java@21"; exit 1; }
     @[ -d "{{ sdk }}/platforms" ] || { echo "No Android SDK found. Set ANDROID_HOME in .env"; exit 1; }
 
-# Unit tests for the pure Kotlin core and the Android app.
+# Unit tests for the pure Kotlin core and the Android app, then the guest tools.
 test: _require
     ./gradlew :core:test :app:testDebugUnitTest --console=plain
+    python3 tools/test_terminal_config_helper.py
 
 # Build the debug APK.
 build: _require
