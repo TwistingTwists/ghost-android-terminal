@@ -23,7 +23,7 @@ import dev.local.ghostterm.runtime.DictationStore
 import dev.local.ghostterm.runtime.LocalShells
 import dev.local.ghostterm.runtime.PhoneStorage
 import dev.local.ghostterm.runtime.PhononModel
-import dev.local.ghostterm.runtime.alpineBootstrap
+import dev.local.ghostterm.runtime.guestBootstrap
 import java.io.File
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -46,7 +46,7 @@ internal class TerminalGraph(context: Context) {
     // the bar, and the config watcher owns every edit from here on.
     val config = ConfigStore(context, scope)
     private val shells = LocalShells(context, { distroRoot(distroDirectory, it) }, phoneStorage)
-    private val localDistros = DistroStore(distroDirectory, scope, alpineBootstrap(shells), Os::chmod)
+    private val localDistros = DistroStore(distroDirectory, scope, guestBootstrap(shells), Os::chmod)
     val distros: Distros = localDistros
     val sessions: Sessions = SessionStore(shells)
     val control = ControlServer(sessions, distros, config, localDistros::installArchive)

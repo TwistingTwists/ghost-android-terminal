@@ -315,6 +315,18 @@ esac
 ALPINE_PROFILE
 fi
 
+# An SSH session starts the login shell directly. Alpine's .profile hands an
+# interactive sh to Zsh; Ubuntu's root shell is bash, so name Zsh here and the
+# shared configuration loads for an SSH login as well.
+if [ "$distro" = ubuntu ] && [ "$(getent passwd root | cut -d: -f7)" != /usr/bin/zsh ]; then
+    step 'Making Zsh the login shell'
+    if command -v usermod >/dev/null 2>&1; then
+        usermod -s /usr/bin/zsh root
+    else
+        chsh -s /usr/bin/zsh root
+    fi
+fi
+
 zsh --version
 mise exec -- pig --version
 mise exec -- herdr --version

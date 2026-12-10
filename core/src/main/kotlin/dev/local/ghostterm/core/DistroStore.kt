@@ -23,7 +23,7 @@ import kotlinx.coroutines.flow.update
 import org.apache.commons.compress.archivers.tar.TarArchiveInputStream
 
 fun interface SetupStep {
-    suspend fun run(progress: (String) -> Unit)
+    suspend fun run(environment: Environment, progress: (String) -> Unit)
 }
 
 class DistroStore(
@@ -50,11 +50,13 @@ class DistroStore(
     override val states = current.asStateFlow()
 
     private fun root(environment: Environment) = distroRoot(directory, environment)
-    private fun marker() = File(root(Environment.Alpine), ".ghost-terminal-setup-v1")
+
+    /** One marker per distro root; the name is the setup contract, the root is the distro. */
+    private fun marker(environment: Environment) = File(root(environment), ".ghost-terminal-setup-v1")
 
     private fun onDisk(environment: Environment): DistroState = when {
         !root(environment).isDirectory -> DistroState.Absent
-        environment == Environment.Alpine && !marker().isFile -> DistroState.NeedsSetup
+        !marker(environment).isFile -> DistroState.NeedsSetup
         else -> DistroState.Ready
     }
 
@@ -75,11 +77,11 @@ class DistroStore(
         jobs[environment]?.let { return it }
 
         val initial = onDisk(environment)
-        val includesSetup = setup && environment == Environment.Alpine
+        val includesSetup = setup && environment != Environment.Android
         val wasReady = initial == DistroState.Ready
         val needsSetup = includesSetup && (!wasReady || rerunSetup)
         if (initial != DistroState.Absent && !needsSetup) return null
-        val setupStage = "Preparing Alpine".takeIf { needsSetup }
+        val setupStage = "Preparing ${environment.label}".takeIf { needsSetup }
         update(environment, if (initial == DistroState.Absent) DistroState.Installing("Downloading", setupStage = setupStage)
             else DistroState.SettingUp(checkNotNull(setupStage), wasReady))
 
@@ -87,9 +89,11 @@ class DistroStore(
             try {
                 if (initial == DistroState.Absent) install(environment, image, setupStage)
                 if (needsSetup) {
-                    bootstrap.run { stage -> update(environment, DistroState.SettingUp(stage, wasReady)) }
+                    bootstrap.run(environment) { stage -> update(environment, DistroState.SettingUp(stage, wasReady)) }
                     currentCoroutineContext().ensureActive()
-                    check(marker().createNewFile() || marker().isFile) { "Could not save Alpine setup status." }
+                    check(marker(environment).createNewFile() || marker(environment).isFile) {
+                        "Could not save ${environment.label} setup status."
+                    }
                 }
                 onDisk(environment)
             } catch (cancelled: CancellationException) {
@@ -97,7 +101,7 @@ class DistroStore(
             } catch (failure: Exception) {
                 val disk = onDisk(environment)
                 DistroState.Failed(
-                    failure.message ?: if (disk == DistroState.Absent) "Installation failed." else "Alpine setup failed.",
+                    failure.message ?: if (disk == DistroState.Absent) "Installation failed." else "${environment.label} setup failed.",
                     installed = disk != DistroState.Absent,
                     wasReady = disk.isReady,
                 )

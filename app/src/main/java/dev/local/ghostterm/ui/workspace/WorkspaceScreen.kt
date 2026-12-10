@@ -176,26 +176,26 @@ private fun dialogs(state: WorkspaceState, actions: Workspace) {
     state.rename?.let { RenameDialog(it, actions) }
 }
 
-/** What the drawer says about Alpine when it is not ready to open a shell. */
+/** What the drawer says about a guest that is not ready to open a shell yet. */
 internal fun WorkspaceState.drawerNotice(actions: Workspace): DrawerNotice? {
-    val alpine = distro(Environment.Alpine)
-    return when {
-        alpine is DistroState.Installing -> DrawerNotice("Downloading Alpine · ${alpine.stage}", "Cancel") {
-            actions.cancelSetup(Environment.Alpine)
+    val environment = Environment.entries.firstOrNull { it != Environment.Android && distro(it) !is DistroState.Ready }
+        ?: return null
+    return when (val state = distro(environment)) {
+        is DistroState.Installing -> DrawerNotice("Downloading ${environment.label} · ${state.stage}", "Cancel") {
+            actions.cancelSetup(environment)
         }
-        alpine is DistroState.SettingUp -> DrawerNotice("Setting up Alpine · ${alpine.stage}", "Cancel") {
-            actions.cancelSetup(Environment.Alpine)
+        is DistroState.SettingUp -> DrawerNotice("Setting up ${environment.label} · ${state.stage}", "Cancel") {
+            actions.cancelSetup(environment)
         }
-        alpine is DistroState.Failed -> DrawerNotice(alpine.message, if (alpine.installed) "Retry" else "Install") {
-            actions.setup(Environment.Alpine)
+        is DistroState.Failed -> DrawerNotice(state.message, if (state.installed) "Retry" else "Install") {
+            actions.setup(environment)
         }
-        alpine == DistroState.Absent -> DrawerNotice("Alpine is not installed.", "Install") {
-            actions.setup(Environment.Alpine)
+        DistroState.Absent -> DrawerNotice("${environment.label} is not installed.", "Install") {
+            actions.setup(environment)
         }
-        alpine == DistroState.NeedsSetup -> DrawerNotice("Alpine needs its shell tools.", "Set up") {
-            actions.setup(Environment.Alpine)
+        else -> DrawerNotice("${environment.label} needs its shell tools.", "Set up") {
+            actions.setup(environment)
         }
-        else -> null
     }
 }
 

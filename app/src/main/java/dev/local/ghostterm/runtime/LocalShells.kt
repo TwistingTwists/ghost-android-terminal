@@ -37,7 +37,7 @@ internal class LocalShells(
     private val launchers = mapOf(
         Environment.Android to AndroidLauncher(File(context.filesDir, "home").apply { mkdirs() }, temp),
         Environment.Alpine to alpine,
-        Environment.Ubuntu to UbuntuLauncher({ distroRoot(Environment.Ubuntu) }, proot),
+        Environment.Ubuntu to UbuntuLauncher({ distroRoot(Environment.Ubuntu) }, proot, assets),
     )
 
     override fun open(environment: Environment, mission: Mission, grid: Grid): Shell {
@@ -69,6 +69,17 @@ internal data class Mount(val source: String, val guest: String? = null) {
 
 private val terminalVariables = mapOf("TERM" to "xterm-256color", "COLORTERM" to "truecolor", "LANG" to "C.UTF-8")
 private val loginCommand = listOf("/bin/sh", "-l")
+private val setupCommand = listOf("/bin/sh", "/usr/local/bin/ghost-guest-bootstrap")
+
+/**
+ * The setup script and the two steps it calls. Both guests mount the same three files, because the
+ * setup path is one script with the distro detected inside it.
+ */
+private fun setupTools(assets: AssetStaging): List<Mount> = listOf(
+    Mount(assets.file("guest-bootstrap.sh", executable = true).path, "/usr/local/bin/ghost-guest-bootstrap"),
+    Mount(assets.file("guest-prerequisites.sh", executable = true).path, "/usr/local/bin/guest-prerequisites"),
+    Mount(assets.file("mise-bootstrap.sh", executable = true).path, "/usr/local/bin/mise-bootstrap"),
+)
 
 private class AndroidLauncher(private val home: File, private val temp: File) : EnvironmentLauncher {
     override fun launch(mission: Mission): Launch {
@@ -84,10 +95,15 @@ private class AndroidLauncher(private val home: File, private val temp: File) : 
     }
 }
 
-private class UbuntuLauncher(private val root: () -> File, private val proot: PRootCommand) : EnvironmentLauncher {
-    override fun launch(mission: Mission): Launch {
-        require(mission == Mission.LoginShell) { "This shell is only available on Alpine." }
-        return proot.launch(Environment.Ubuntu, root(), loginCommand)
+private class UbuntuLauncher(
+    private val root: () -> File,
+    private val proot: PRootCommand,
+    private val assets: AssetStaging,
+) : EnvironmentLauncher {
+    override fun launch(mission: Mission): Launch = when (mission) {
+        Mission.LoginShell -> proot.launch(Environment.Ubuntu, root(), loginCommand)
+        Mission.SetupTools -> proot.launch(Environment.Ubuntu, root(), setupCommand) { setupTools(assets) }
+        else -> throw IllegalArgumentException("This shell is only available on Alpine.")
     }
 }
 
@@ -165,20 +181,19 @@ private class AlpineLauncher(
             tool("ghost-android-mcp"),
         )
     }
-    private val bootstrap by lazy { tool("alpine-bootstrap.sh", "ghost-alpine-bootstrap") }
 
     override fun launch(mission: Mission): Launch {
         val command = when (mission) {
             Mission.LoginShell -> loginCommand
             Mission.ServeSsh -> sshCommand()
             Mission.ManageServices -> listOf("/usr/local/bin/oxmgr", "--ghost-terminal-service")
-            Mission.SetupTools -> listOf("/bin/sh", "/usr/local/bin/ghost-alpine-bootstrap")
+            Mission.SetupTools -> setupCommand
         }
         return proot.launch(Environment.Alpine, root(), command) {
             val alpineTools = tools
-            val extra = if (mission == Mission.SetupTools) bootstrap
-            else phoneStorage.sharedDirectory()?.let { Mount(it.path, PhoneStorage.ALPINE_PATH) }
-            alpineTools + listOfNotNull(extra)
+            val extra = if (mission == Mission.SetupTools) setupTools(assets)
+            else listOfNotNull(phoneStorage.sharedDirectory()?.let { Mount(it.path, PhoneStorage.ALPINE_PATH) })
+            alpineTools + extra
         }
     }
 

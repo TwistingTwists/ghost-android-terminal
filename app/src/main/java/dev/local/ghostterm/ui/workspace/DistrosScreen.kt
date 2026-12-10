@@ -72,7 +72,14 @@ private fun DistroCard(environment: Environment, state: DistroState, actions: Wo
             name = name,
             status = RowStatus.Failed,
             detail = state.message,
-            actionLabel = if (alpine) "Retry setup" else "Retry",
+            actionLabel = if (state.installed) "Retry setup" else "Retry",
+            onAction = { actions.setup(environment) },
+        )
+        state == DistroState.NeedsSetup -> DistroRow(
+            name = name,
+            status = RowStatus.Off,
+            detail = "Shell tools are not set up",
+            actionLabel = "Set up $name",
             onAction = { actions.setup(environment) },
         )
         else -> DistroRow(

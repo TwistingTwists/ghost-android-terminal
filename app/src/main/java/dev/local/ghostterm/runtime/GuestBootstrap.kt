@@ -11,10 +11,16 @@ import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
-internal fun alpineBootstrap(shells: Shells) = SetupStep { progress ->
+/**
+ * Runs the setup shell inside one guest and reports each `Ghost setup:` stage it prints.
+ *
+ * The same bundled script serves Alpine and Ubuntu, so the only thing this adapter adds is the
+ * environment to open and the sentence a failed stage ends with.
+ */
+internal fun guestBootstrap(shells: Shells) = SetupStep { environment, progress ->
     coroutineScope {
-        progress("Installing Alpine tools")
-        val shell = shells.open(Environment.Alpine, Mission.SetupTools)
+        progress("Installing ${environment.label} tools")
+        val shell = shells.open(environment, Mission.SetupTools)
         val exited = CompletableDeferred<Int>()
         try {
             shell.start { exited.complete(it) }
@@ -33,7 +39,7 @@ internal fun alpineBootstrap(shells: Shells) = SetupStep { progress ->
             stages.cancelAndJoin()
             if (code != 0) {
                 val lastLine = shell.frame.value.text().lineSequence().lastOrNull { it.isNotBlank() }
-                error(lastLine?.take(180) ?: "Alpine setup exited with code $code.")
+                error(lastLine?.take(180) ?: "${environment.label} setup exited with code $code.")
             }
         } finally {
             shell.close()
