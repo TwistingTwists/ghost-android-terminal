@@ -20,6 +20,12 @@ class TerminalInput(private val session: TerminalSession) {
         session.send(input.toByteArray())
     }
 
+    /** Types [text] literally: no Ctrl-latch translation. The latch is still consumed. */
+    fun sendLiteral(text: String) {
+        clearCtrl()
+        session.send(text.toByteArray())
+    }
+
     fun key(key: TerminalKey, modifiers: KeyModifiers = KeyModifiers()) {
         session.key(key, modifiers.copy(ctrl = control.value || modifiers.ctrl))
         clearCtrl()

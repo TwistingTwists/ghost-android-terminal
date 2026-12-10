@@ -23,6 +23,18 @@ class TerminalInputTest {
     }
 
     @Test
+    fun aLiteralSendIgnoresALatchedCtrlAndConsumesIt() {
+        val session = RecordingSession()
+        val input = TerminalInput(session)
+
+        input.toggleCtrl()
+        input.sendLiteral("clear\n")
+        input.type("c")
+
+        assertEquals(listOf("clear\n", "c"), session.text)
+    }
+
+    @Test
     fun stickyCtrlAppliesToOneSpecialKeyAlongsidePhysicalModifiers() {
         val session = RecordingSession()
         val input = TerminalInput(session)

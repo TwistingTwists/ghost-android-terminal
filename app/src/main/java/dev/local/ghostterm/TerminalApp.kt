@@ -6,6 +6,7 @@ import android.content.Context
 import android.content.Intent
 import android.os.Bundle
 import android.system.Os
+import dev.local.ghostterm.config.ConfigStore
 import dev.local.ghostterm.control.ControlServer
 import dev.local.ghostterm.core.Distros
 import dev.local.ghostterm.core.DistroStore
@@ -40,11 +41,15 @@ internal class TerminalGraph(context: Context) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
     private val distroDirectory = File(context.filesDir, "distros")
     val phoneStorage = PhoneStorage(context)
+
+    // Created before any session can start: the canonical file must exist for the guest bind and
+    // the bar, and the config watcher owns every edit from here on.
+    val config = ConfigStore(context, scope)
     private val shells = LocalShells(context, { distroRoot(distroDirectory, it) }, phoneStorage)
     private val localDistros = DistroStore(distroDirectory, scope, alpineBootstrap(shells), Os::chmod)
     val distros: Distros = localDistros
     val sessions: Sessions = SessionStore(shells)
-    val control = ControlServer(sessions, distros, localDistros::installArchive)
+    val control = ControlServer(sessions, distros, config, localDistros::installArchive)
     val backgroundServices = shells.backgroundServices().values
     val presence = ForegroundPresence(
         scope, sessions, distros, control,

@@ -83,7 +83,7 @@ class MainActivity : ComponentActivity() {
                     WorkspaceScreen(workspace, platform, graph.feedback) { state, session, openDrawer ->
                         TerminalScreen(
                             state, session, workspace, platform, graph.feedback,
-                            graph.phononModel, graph.dictationStore, graph.recorder, openDrawer,
+                            graph.phononModel, graph.dictationStore, graph.recorder, graph.config, openDrawer,
                         )
                     }
                 }

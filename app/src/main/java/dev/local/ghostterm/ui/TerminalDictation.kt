@@ -84,7 +84,12 @@ internal fun DictationSubtitle(state: DictationState, modifier: Modifier = Modif
 }
 
 @Composable
-internal fun DictationButton(dictation: Dictation, model: DictationModel, state: DictationState) {
+internal fun DictationButton(
+    dictation: Dictation,
+    model: DictationModel,
+    state: DictationState,
+    description: String? = null,
+) {
     val context = LocalContext.current
     val permission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission(), dictation::start)
     val installation by model.installation.collectAsStateWithLifecycle()
