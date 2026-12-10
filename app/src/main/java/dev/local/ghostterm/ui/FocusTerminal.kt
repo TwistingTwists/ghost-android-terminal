@@ -16,6 +16,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.keepScreenOn
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.dp
@@ -30,6 +31,7 @@ import dev.local.ghostterm.core.TerminalInput
 import dev.local.ghostterm.core.TerminalKey
 import dev.local.ghostterm.core.TerminalSession
 import dev.local.ghostterm.core.config.effectiveBar
+import dev.local.ghostterm.core.dictation.DictationState
 import dev.local.ghostterm.core.dictation.Recorder
 import dev.local.ghostterm.runtime.DictationModel
 import dev.local.ghostterm.runtime.DictationStore
@@ -185,7 +187,11 @@ internal fun FocusTerminal(
         }
     }
 
-    Box(Modifier.fillMaxSize()) {
+    val onDictation = if (snapshot == null) {
+        terminalDictationAction(dictation, dictationModel, dictationState)
+    } else null
+    val keepScreen = if (dictationState is DictationState.Recording) Modifier.keepScreenOn() else Modifier
+    Box(Modifier.fillMaxSize().then(keepScreen)) {
         Column(
             Modifier.fillMaxSize()
                 .background(MaterialTheme.colorScheme.surface)
@@ -281,12 +287,8 @@ internal fun FocusTerminal(
                 keyboardVisible = keyboardVisible,
                 expandedAllowed = snapshot == null,
                 dictation = { label, description ->
-                    if (snapshot == null) {
-                        DictationButton(
-                            dictation, dictationModel, dictationState,
-                            label = label,
-                            description = description,
-                        )
+                    if (onDictation != null) {
+                        DictationButton(dictationState, label, description, onDictation)
                     }
                 },
                 modifier = railInsets,

@@ -24,7 +24,6 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.keepScreenOn
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.LiveRegionMode
@@ -95,13 +94,11 @@ internal fun dictationDescription(description: String?, recording: Boolean): Str
     description ?: if (recording) "Stop dictation" else "Dictate"
 
 @Composable
-internal fun DictationButton(
+internal fun terminalDictationAction(
     dictation: Dictation,
     model: DictationModel,
     state: DictationState,
-    label: String? = null,
-    description: String? = null,
-) {
+): () -> Unit {
     val context = LocalContext.current
     val permission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission(), dictation::start)
     val installation by model.installation.collectAsStateWithLifecycle()
@@ -114,43 +111,6 @@ internal fun DictationButton(
     }
     DisposableEffect(dictation) { onDispose { dictation.cancel() } }
     LifecycleEventEffect(Lifecycle.Event.ON_STOP) { dictation.cancel() }
-
-    val recording = state is DictationState.Recording
-    IconButton(
-        onClick = {
-            if (recording) dictation.stop()
-            else if (installation == ModelInstallation.Installed) {
-                val grant = PermissionGrant.Microphone
-                if (grant.granted(context)) dictation.start(granted = true)
-                else grant.launch({ permission.launch(it.single()) }, context::startActivity)
-            } else offerSetup = true
-        },
-        modifier = Modifier.size(48.dp).then(if (recording) Modifier.keepScreenOn() else Modifier),
-        enabled = state == DictationState.Idle || recording,
-    ) {
-        if (state == DictationState.Starting) {
-            CircularProgressIndicator(modifier = Modifier.size(20.dp))
-        } else if (label != null) {
-            // The file gave this key a label, so it is the key; the shipped icon is the default.
-            Text(
-                label,
-                modifier = Modifier.semantics {
-                    if (description != null) contentDescription = description
-                    if (recording) stateDescription = "Recording"
-                },
-                fontFamily = FontFamily.Monospace,
-                fontSize = 12.sp,
-                maxLines = 1,
-                color = if (recording) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurface,
-            )
-        } else {
-            Icon(
-                painterResource(if (recording) R.drawable.ic_dictation_stop else R.drawable.ic_dictation_mic),
-                contentDescription = dictationDescription(description, recording),
-                tint = if (recording) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurface,
-            )
-        }
-    }
 
     when (state) {
         DictationState.Idle -> ModelSetupDialog(
@@ -223,6 +183,53 @@ internal fun DictationButton(
                 title = { Text("Dictation") },
                 text = { Text(message) },
                 confirmButton = { TextButton(onClick = dictation::cancel) { Text("OK") } },
+            )
+        }
+    }
+
+    return {
+        if (state is DictationState.Recording) dictation.stop()
+        else if (installation == ModelInstallation.Installed) {
+            val grant = PermissionGrant.Microphone
+            if (grant.granted(context)) dictation.start(granted = true)
+            else grant.launch({ permission.launch(it.single()) }, context::startActivity)
+        } else offerSetup = true
+    }
+}
+
+@Composable
+internal fun DictationButton(
+    state: DictationState,
+    label: String?,
+    description: String?,
+    onClick: () -> Unit,
+) {
+    val recording = state is DictationState.Recording
+    IconButton(
+        onClick = onClick,
+        modifier = Modifier.size(48.dp),
+        enabled = state == DictationState.Idle || recording,
+    ) {
+        if (state == DictationState.Starting) {
+            CircularProgressIndicator(modifier = Modifier.size(20.dp))
+        } else if (label != null) {
+            // The file gave this key a label, so it is the key; the shipped icon is the default.
+            Text(
+                label,
+                modifier = Modifier.semantics {
+                    if (description != null) contentDescription = description
+                    if (recording) stateDescription = "Recording"
+                },
+                fontFamily = FontFamily.Monospace,
+                fontSize = 12.sp,
+                maxLines = 1,
+                color = if (recording) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurface,
+            )
+        } else {
+            Icon(
+                painterResource(if (recording) R.drawable.ic_dictation_stop else R.drawable.ic_dictation_mic),
+                contentDescription = dictationDescription(description, recording),
+                tint = if (recording) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurface,
             )
         }
     }
