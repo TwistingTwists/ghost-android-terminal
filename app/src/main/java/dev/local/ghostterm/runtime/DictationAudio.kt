@@ -8,7 +8,9 @@ import java.io.File
 import java.io.FileOutputStream
 
 /**
- * Keeps emitted recording chunks as raw mono PCM16 at the microphone's sample rate.
+ * Keeps emitted recording chunks as raw mono PCM16 at the rate the microphone opened. Each engine
+ * resamples to the rate it needs, so the archive records exactly what the device captured and can
+ * be replayed through any engine.
  */
 internal class DictationAudio(private val directory: File) : AudioArchive {
     override fun open(recordingId: String, sampleRate: Int): AudioSink {
