@@ -31,9 +31,15 @@ internal data class TomlEntry(
     val lineEnd: Int,
 )
 
-internal data class TomlDocument(val tables: List<TomlTable>, val entries: List<TomlEntry>) {
-    fun table(id: Int): TomlTable? = tables.firstOrNull { it.id == id }
-}
+internal data class TomlDocument(val tables: List<TomlTable>, val entries: List<TomlEntry>)
+
+/**
+ * How deep arrays and inline tables may nest before the file is refused.
+ *
+ * The scanner is recursive descent, so the bound is what keeps a hostile file from exhausting the
+ * stack and throwing something [parseConfig] is not allowed to throw.
+ */
+internal const val MAX_TOML_NESTING: Int = 32
 
 /**
  * The deliberately small TOML subset from `docs/config.md`: comments, dotted table headers,
@@ -47,10 +53,13 @@ internal object Toml {
 private class Scanner(private val text: String) {
     private var index = 0
     private var line = 1
+    private var depth = 0
     private val tables = mutableListOf<TomlTable>()
     private val entries = mutableListOf<TomlEntry>()
 
     fun document(): TomlDocument {
+        // A byte-order mark is not part of the file, and an editor on Android may leave one.
+        if (text.startsWith('\uFEFF')) index++
         var table: TomlTable? = null
         while (true) {
             skipBlankLines()
@@ -181,43 +190,56 @@ private class Scanner(private val text: String) {
     }
 
     private fun readArray(): TomlValue {
+        enter()
         index++
         val values = mutableListOf<TomlValue>()
-        while (true) {
+        while (!atEnd()) {
             skipArraySpace()
-            if (atEnd()) fail("unterminated array")
-            if (peek() == ']') { index++; return TomlValue.Items(values) }
+            if (atEnd()) break
+            if (peek() == ']') { index++; leave(); return TomlValue.Items(values) }
             values += readValue()
             skipArraySpace()
-            if (atEnd()) fail("unterminated array")
+            if (atEnd()) break
             when (peek()) {
                 ',' -> index++
-                ']' -> { index++; return TomlValue.Items(values) }
+                ']' -> { index++; leave(); return TomlValue.Items(values) }
                 else -> fail("expected `,` or `]` in the array")
             }
         }
+        fail("unterminated array")
     }
 
     private fun readInlineTable(): TomlValue {
+        enter()
         index++
         val members = mutableListOf<Pair<String, TomlValue>>()
-        while (true) {
+        while (!atEnd()) {
             skipArraySpace()
-            if (atEnd()) fail("unterminated inline table")
-            if (peek() == '}') { index++; return TomlValue.Inline(members) }
+            if (atEnd()) break
+            if (peek() == '}') { index++; leave(); return TomlValue.Inline(members) }
             val key = readKeyName()
             skipInlineSpace()
             expect('=', "`=` after `$key` in the inline table")
             skipInlineSpace()
             members += key to readValue()
             skipArraySpace()
-            if (atEnd()) fail("unterminated inline table")
+            if (atEnd()) break
             when (peek()) {
                 ',' -> index++
-                '}' -> { index++; return TomlValue.Inline(members) }
+                '}' -> { index++; leave(); return TomlValue.Inline(members) }
                 else -> fail("expected `,` or `}` in the inline table")
             }
         }
+        fail("unterminated inline table")
+    }
+
+    private fun enter() {
+        depth++
+        if (depth > MAX_TOML_NESTING) fail("arrays and inline tables nest deeper than $MAX_TOML_NESTING levels")
+    }
+
+    private fun leave() {
+        depth--
     }
 
     private fun skipArraySpace() {

@@ -89,7 +89,9 @@ internal class ConfigStore(
         directory.path,
         CREATE or MOVED_TO or CLOSE_WRITE or DELETE or MOVED_FROM,
     ) {
-        override fun onEvent(event: Int, path: String?) = scheduleReload()
+        override fun onEvent(event: Int, path: String?) {
+            if (path == TERMINAL_CONFIG_FILE) scheduleReload()
+        }
     }
 
     init {

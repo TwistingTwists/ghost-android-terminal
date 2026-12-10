@@ -133,6 +133,42 @@ class ConfigEditorTest {
     }
 
     @Test
+    fun aValueThatSmugglesASecondSettingIsRefused() {
+        val text = "version = 1\n[bar]\nvisible = \"always\"\nfullscreen = \"follow\"\n"
+
+        assertEquals(text, updateConfigSetting(text, "bar.visible", "true\nfullscreen = \"hidden\""))
+        assertEquals(text, updateConfigSetting(text, "bar.visible", "true\n[other]\nx = 1"))
+        assertEquals(text, updateConfigSetting(text, "bar.visible", "true\n\nversion = 2"))
+        assertEquals(
+            text,
+            updateConfigSetting(text, "bar.visible", "true\nvisible = \"hidden\""),
+        )
+    }
+
+    @Test
+    fun aMultilineArrayValueIsKeptWhole() {
+        val updated = updateConfigSetting(
+            "version = 1\n[bar]\nkeys = []\n",
+            "bar.keys",
+            "[\n  \"left\",\n  \"right\",\n]",
+        )
+
+        assertTrue(updated.contains("keys = [\n  \"left\",\n  \"right\",\n]"))
+        assertEquals(listOf(BarKey.Left, BarKey.Right), parseConfig(updated).config.bar.keys)
+    }
+
+    @Test
+    fun aTrailingCommentInTheValueIsNotWrittenBack() {
+        val updated = updateConfigSetting(
+            "version = 1\n[bar]\nvisible = \"always\"\n",
+            "bar.visible",
+            "\"hidden\"   # the value is what counts",
+        )
+
+        assertEquals("version = 1\n[bar]\nvisible = \"hidden\"\n", updated)
+    }
+
+    @Test
     fun aBrokenFileIsReturnedUntouched() {
         val text = "version = 1\n[bar\nvisible = \"always\"\n"
 

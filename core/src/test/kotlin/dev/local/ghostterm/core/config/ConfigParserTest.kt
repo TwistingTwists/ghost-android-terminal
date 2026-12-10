@@ -204,19 +204,37 @@ class ConfigParserTest {
     }
 
     @Test
-    fun expandedKeysAreReadInOrderAndCannotHoldTheGroup() {
+    fun expandedKeysAreReadInOrderAndTheGroupMeansItsOwnMembers() {
         val result = parseConfig(
             """
                 version = 1
                 [bar]
-                expanded_keys = ["right", "arrows", "left", "page_down"]
+                expanded_keys = ["right", "arrows", "page_down"]
             """.trimIndent(),
         )
 
-        assertEquals(listOf(BarKey.Right, BarKey.Left, BarKey.PageDown), result.config.bar.expandedKeys)
-        val problem = result.problems.single()
-        assertEquals(3, problem.line)
-        assertTrue(problem.message.contains("arrows"))
+        assertEquals(
+            listOf(BarKey.Right) + defaultExpandedKeys() + listOf(BarKey.PageDown),
+            result.config.bar.expandedKeys,
+        )
+        assertEquals(emptyList<ConfigProblem>(), result.problems)
+    }
+
+    @Test
+    fun anExplicitArrowsGroupResolvesToTheDefaultSecondRowWithoutAWarning() {
+        val result = parseConfig("version = 1\n[bar]\nexpanded_keys = [\"arrows\"]\n")
+
+        assertEquals(defaultExpandedKeys(), result.config.bar.expandedKeys)
+        assertEquals(emptyList<ConfigProblem>(), result.problems)
+    }
+
+    @Test
+    fun anExplicitArrowsGroupIsStillAnArrayOfNames() {
+        val result = parseConfig("version = 1\n[bar]\nexpanded_keys = \"arrows\"\n")
+
+        assertEquals(defaultExpandedKeys(), result.config.bar.expandedKeys)
+        assertEquals(1, result.problems.size)
+        assertFalse(result.problems.single().fatal)
     }
 
     @Test
@@ -270,6 +288,40 @@ class ConfigParserTest {
             result.config.bar.custom,
         )
         assertEquals(emptyList<ConfigProblem>(), result.problems)
+    }
+
+    @Test
+    fun aByteOrderMarkIsNotPartOfTheFile() {
+        val result = parseConfig("\uFEFFversion = 1\n[bar]\nvisible = \"hidden\"\n")
+
+        assertEquals(emptyList<ConfigProblem>(), result.problems)
+        assertEquals(BarVisibility.Hidden, result.config.bar.visible)
+    }
+
+    @Test
+    fun deepNestingIsAnErrorRatherThanAStackTrace() {
+        val levels = MAX_TOML_NESTING + 8
+        val arrays = parseConfig("version = 1\ndeep = " + "[".repeat(levels) + "]".repeat(levels) + "\n")
+        val tables = parseConfig("version = 1\ndeep = " + "{ a = ".repeat(levels) + "1" + " }".repeat(levels) + "\n")
+
+        for (result in listOf(arrays, tables)) {
+            val problem = result.problems.single()
+            assertTrue(problem.fatal)
+            assertEquals(2, problem.line)
+            assertTrue(problem.message.contains("nest"))
+            assertEquals(TerminalConfig(), result.config)
+        }
+    }
+
+    @Test
+    fun reasonableNestingStillParses() {
+        val text = "version = 1\ndeep = " + "[".repeat(8) + "]".repeat(8) + "\n"
+
+        val result = parseConfig(text)
+
+        assertEquals(1, result.problems.size)
+        assertFalse(result.problems.single().fatal)
+        assertTrue(result.problems.single().message.contains("deep"))
     }
 
     @Test

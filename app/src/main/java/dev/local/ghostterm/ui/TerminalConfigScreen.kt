@@ -80,7 +80,7 @@ internal fun TerminalConfigScreen(
 
     fun openInEditor() = perform(io = false) {
         val uri = config.shareUri()
-        val intent = Intent(Intent.ACTION_VIEW)
+        val intent = Intent(Intent.ACTION_EDIT)
             .setDataAndType(uri, "text/plain")
             .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION)
         try {

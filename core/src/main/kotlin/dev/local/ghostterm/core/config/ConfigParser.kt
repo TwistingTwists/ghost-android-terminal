@@ -166,7 +166,7 @@ private fun readBar(document: TomlDocument, problems: Problems): BarConfig {
                 entry.key == "keys" -> readKeys(entry, "bar.keys", problems)?.let { keys = it }
                 entry.key == "expanded_row" -> expandedRow = readBoolean(entry, "bar.expanded_row", expandedRow, problems)
                 entry.key == "expanded_keys" -> {
-                    val read = readKeys(entry, "bar.expanded_keys", problems, forbidden = BarKey.Arrows)
+                    val read = readKeys(entry, "bar.expanded_keys", problems, expandGroup = true)
                     if (read != null) expandedKeys = read
                 }
                 entry.key == "pin_modifiers" -> pinModifiers = readEnum(
@@ -324,12 +324,17 @@ private fun readBoolean(entry: TomlEntry, setting: String, default: Boolean, pro
     return parsed
 }
 
-/** Reads an array of key names. Null means the value was not an array at all. */
+/**
+ * Reads an array of key names. Null means the value was not an array at all.
+ *
+ * With [expandGroup], `arrows` stands for the group's members — which is what makes an explicit
+ * `expanded_keys = ["arrows"]` the default again — instead of being a nested group marker.
+ */
 private fun readKeys(
     entry: TomlEntry,
     setting: String,
     problems: Problems,
-    forbidden: BarKey? = null,
+    expandGroup: Boolean = false,
 ): List<BarKey>? {
     val items = (entry.value as? TomlValue.Items)?.values
     if (items == null) {
@@ -343,10 +348,7 @@ private fun readKeys(
         when {
             name == null -> problems.warn(entry.line, "`$setting` holds a non-string ${item.describe()}")
             key == null -> problems.warn(entry.line, "unknown key \"$name\" in `$setting`")
-            key == forbidden -> problems.warn(
-                entry.line,
-                "`$setting` cannot hold \"${key.configName}\"; it stands for its own row",
-            )
+            expandGroup && key == BarKey.Arrows -> keys += defaultExpandedKeys()
             else -> keys += key
         }
     }

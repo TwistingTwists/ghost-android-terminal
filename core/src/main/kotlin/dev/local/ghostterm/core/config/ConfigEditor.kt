@@ -10,9 +10,12 @@ package dev.local.ghostterm.core.config
  * the end of its section, or with a new section header when the section does not exist. A value
  * that spans lines is replaced whole, so a comment inside the old value goes with it.
  *
- * [key] is dotted, `bar.visible` or `version`. [valueLiteral] is a TOML value: `"always"`, `true`,
- * `1`, `["esc", "tab"]`. A bare word such as `always` is taken as a string, so an agent can pass
- * the value it means without quoting it.
+ * [key] is dotted, `bar.visible` or `version`. [valueLiteral] is exactly one TOML value:
+ * `"always"`, `true`, `1`, `["esc", "tab"]`, or an array spread over lines. A bare word such as
+ * `always` is taken as a string, so an agent can pass the value it means without quoting it. A
+ * newline that starts a second setting, a table header, or anything else after the value is
+ * refused: a patch writes one setting and cannot smuggle in another. A trailing comment on the
+ * value is dropped for the same reason.
  *
  * The text comes back unchanged when the file already has a syntax error, when the key names an
  * array-of-tables entry such as `bar.custom` (one element cannot be addressed by name), or when
@@ -92,16 +95,40 @@ private fun appendSection(text: String, section: List<String>, line: String, new
     return out.toString()
 }
 
-/** The value as a TOML literal, quoting a bare word so `always` becomes the string it means. */
+/**
+ * The value as a single TOML literal, quoting a bare word so `always` becomes the string it means.
+ *
+ * The literal has to be exactly one value: a newline that starts a second setting, a table header,
+ * or anything else after the value is refused rather than pasted into the file, so `config.set`
+ * cannot leak a second edit through its value. A value that spans lines, such as a long array, is
+ * kept whole. Null means the literal is unusable.
+ */
 private fun tomlLiteral(valueLiteral: String): String? {
     val trimmed = valueLiteral.trim()
     if (trimmed.isEmpty()) return null
-    return try {
-        Toml.parse("setting = $trimmed")
-        trimmed
+    val prefix = "setting = "
+    val document = try {
+        Toml.parse(prefix + trimmed)
     } catch (error: TomlParseException) {
-        quoteLiteral(trimmed)
+        return quoteLiteral(trimmed)
     }
+    if (document.tables.isNotEmpty() || document.entries.size != 1) return null
+    val entry = document.entries.single()
+    if (!isTrivia(prefix + trimmed, entry.valueEnd)) return null
+    return trimmed.substring(entry.valueStart - prefix.length, entry.valueEnd - prefix.length)
+}
+
+/** Whether only spaces, newlines and comments follow [from]. */
+private fun isTrivia(text: String, from: Int): Boolean {
+    var index = from
+    while (index < text.length) {
+        when (text[index]) {
+            ' ', '\t', '\r', '\n' -> index++
+            '#' -> while (index < text.length && text[index] != '\n') index++
+            else -> return false
+        }
+    }
+    return true
 }
 
 private fun quoteLiteral(value: String): String = buildString {

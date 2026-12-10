@@ -137,9 +137,9 @@ internal class ControlServer(
             "distro.install" -> true.also { installArchive(environment) }
             "distro.cancel" -> true.also { distros.cancel(environment) }
             "config.get" -> config.state().describe()
-            "config.validate" -> JSONObject()
-                .put("path", config.state().path)
-                .put("problems", problemsJson(config.state().problems))
+            "config.validate" -> config.reload().let { current ->
+                JSONObject().put("path", current.path).put("problems", problemsJson(current.problems))
+            }
             "config.set" -> config.set(
                 key = request.getString("key"),
                 valueLiteral = request.getString("value"),
