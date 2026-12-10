@@ -3,17 +3,10 @@
 Each release has one entry in [`changelog/`](changelog/) with its date, Android version code, feature
 IDs, and notes. This file is only the index; write the entry before you release that version.
 
-## Unreleased
-
-- GT-17 makes the shortcut bar configurable through `terminal.toml`. Set
-  `fullscreen = "keyboard"` to reveal the bar with the keyboard in fullscreen.
-- Terminal options shows the active config and line-numbered diagnostics. Export the
-  file to keep a backup, or edit it from a new Alpine shell to apply changes live.
-  If validation reports an error, the last accepted config stays active.
-
 <!-- changelog:index:start -->
 | Version | Released | Code | Notes |
 | --- | --- | --- | --- |
+| [0.20.1](changelog/0.20.1.md) | 2026-12-10 | 30 | Customize the terminal shortcut bar in `terminal.toml`, including key order, la… |
 | [0.20.0](changelog/0.20.0.md) | 2026-12-09 | 29 | Replace the connections sheet and home session list with one sessions drawer. |
 | [0.19.0](changelog/0.19.0.md) | 2026-12-09 | 28 | Keeps dictation takes and available audio on the device, including discards. |
 | [0.18.4](changelog/0.18.4.md) | 2026-12-09 | 27 | Device test build of 0.18.3, so the phone receives the deep-module refactor as… |

@@ -20,7 +20,7 @@ Use the `GT-` ID when referring to a feature in a plan, changelog entry, or comm
 | GT-14 | Saved remote hosts and persistent connections | Planned |
 | GT-15 | [First-run Alpine setup](#gt-15-first-run-alpine-setup) | Planned |
 | GT-16 | [Private device discovery and remote shells](../PRD.md#gt-16-private-device-discovery-and-remote-shells) | Deferred |
-| GT-17 | [Configurable terminal shortcut bar](config.md) | Implemented locally |
+| GT-17 | [Configurable terminal shortcut bar](config.md) | Available |
 
 The [product requirements](../PRD.md) describe the terminal features and roadmap. The [changelog](../CHANGELOG.md) indexes shipped versions, with one entry per version in [`changelog/`](../changelog/).
 
