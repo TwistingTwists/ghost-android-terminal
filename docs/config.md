@@ -181,3 +181,117 @@ ghost-terminal-config validate  # report warnings and errors with line numbers
 
 It is a small shell script that reads the file and reports on it. It does not need the app to be
 running.
+
+## The Kotlin API
+
+`core` owns the format. The app applies what `core` resolves. This is the surface the two halves
+share, so it is fixed here rather than left to either side.
+
+Everything below lives in `core/src/main/kotlin/dev/local/ghostterm/core/config/` and is pure Kotlin
+with no Android dependency, so `core`'s unit tests can cover it.
+
+```kotlin
+package dev.local.ghostterm.core.config
+
+/** Which keys the bar holds and how it behaves. */
+data class BarConfig(
+    val visible: BarVisibility = BarVisibility.Always,
+    val fullscreen: FullscreenBar = FullscreenBar.Follow,
+    val revealOnTap: Boolean = true,
+    val keys: List<BarKey> = defaultBarKeys(),
+    val expandedRow: Boolean = true,
+    val pinModifiers: ModifierPinning = ModifierPinning.Auto,
+    val labels: Map<BarKey, String> = emptyMap(),
+    val custom: List<CustomKey> = emptyList(),
+)
+
+enum class BarVisibility { Always, Keyboard, Hidden }
+enum class FullscreenBar { Follow, Always, Hidden }
+enum class ModifierPinning { Auto, Always, Never }
+
+/** A key the bar can show. `Arrows` stands for the six arrow and page keys. */
+enum class BarKey {
+    Escape, Control, Tab, Interrupt,
+    Left, Down, Up, Right, PageUp, PageDown,
+    Arrows, Dictation, Keyboard, ExitFullscreen,
+}
+
+/** A key the user added. `send` types text; `key` reuses a built-in action. */
+data class CustomKey(
+    val label: String,
+    val send: String? = null,
+    val key: BarKey? = null,
+    val description: String = "",
+)
+
+/** The whole file, resolved. */
+data class TerminalConfig(
+    val version: Int = CURRENT_CONFIG_VERSION,
+    val bar: BarConfig = BarConfig(),
+)
+
+/** A problem in the file. `line` is 1-based; 0 means the problem is in the file as a whole. */
+data class ConfigProblem(val line: Int, val message: String, val fatal: Boolean)
+
+/** What the parser produced. A fatal problem leaves `config` at the defaults. */
+data class ConfigResult(
+    val config: TerminalConfig,
+    val problems: List<ConfigProblem> = emptyList(),
+)
+```
+
+The parser and the resolver:
+
+```kotlin
+/** Parses the file's text. Never throws; problems come back in the result. */
+fun parseConfig(text: String): ConfigResult
+
+/** Parses, then migrates from an older version. */
+fun loadConfig(text: String): ConfigResult
+
+/** The file's default text, written when the app creates the file. */
+fun defaultConfigText(): String
+
+/** The settings that apply right now, given what the terminal is showing. */
+fun effectiveBar(
+    config: TerminalConfig,
+    fullscreen: Boolean,
+    keyboardVisible: Boolean,
+): EffectiveBar
+
+/** Whether the bar is on screen. */
+data class EffectiveBar(
+    val visible: Boolean,
+    val keys: List<BarKey>,
+    val custom: List<CustomKey>,
+    val labels: Map<BarKey, String>,
+    val expandedRow: Boolean,
+    val pinModifiers: ModifierPinning,
+)
+```
+
+The truth table for `effectiveBar` is:
+
+| `visible` | `fullscreen` | Fullscreen | Keyboard | Bar shown |
+| --- | --- | --- | --- | --- |
+| Always | Follow | no | no | yes |
+| Always | Follow | no | yes | yes |
+| Always | Follow | yes | no | yes |
+| Always | Follow | yes | yes | yes |
+| Always | Always | either | either | yes |
+| Always | Hidden | either | either | no |
+| Keyboard | Follow | no | no | no |
+| Keyboard | Follow | no | yes | yes |
+| Keyboard | Follow | yes | no | no |
+| Keyboard | Follow | yes | yes | yes |
+| Keyboard | Always | either | either | yes |
+| Keyboard | Hidden | either | either | no |
+| Hidden | Follow | either | either | no |
+| Hidden | Always | either | either | yes |
+| Hidden | Hidden | either | either | no |
+
+`fullscreen = "follow"` means the bar follows the `visible` rule. That is what the shipped app
+does today, and it is the default.
+
+The app calls `effectiveBar` and renders what it says. `reveal_on_tap` decides whether a tap on the
+terminal raises the keyboard, which raises the bar with it when `visible = "keyboard"`.
