@@ -19,7 +19,9 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 HELPER = ROOT / "app/src/main/assets/ghost-terminal-config"
 SKILL = ROOT / "app/src/main/assets/terminal-config-skill.md"
-BOOTSTRAP = ROOT / "app/src/main/assets/alpine-bootstrap.sh"
+BOOTSTRAP = ROOT / "app/src/main/assets/guest-bootstrap.sh"
+PREREQUISITES = ROOT / "app/src/main/assets/guest-prerequisites.sh"
+MISE = ROOT / "app/src/main/assets/mise-bootstrap.sh"
 TOKEN = "0123456789abcdef" * 4
 HAS_JQ = shutil.which("jq") is not None
 
@@ -376,11 +378,17 @@ def test_the_bootstrap_checks_what_the_app_installs():
     text = BOOTSTRAP.read_text()
     check("ghost-terminal-config" in text, "the bootstrap checks the helper")
     check(".agents/skills/terminal-config/SKILL.md" in text, "the bootstrap checks the skill")
-    check("jq" in text, "the bootstrap installs jq for readable show and validate")
-    result = subprocess.run(["sh", "-n", str(BOOTSTRAP)], capture_output=True, text=True)
-    check(result.returncode == 0, f"the bootstrap parses: {result.stderr}")
-    parsed = subprocess.run(["sh", "-n", str(HELPER)], capture_output=True, text=True)
-    check(parsed.returncode == 0, f"the helper parses: {parsed.stderr}")
+    packages = PREREQUISITES.read_text()
+    check("jq" in packages, "the prerequisite step installs jq for readable show and validate")
+    check("apk add" in packages and "apt-get install" in packages,
+          "the prerequisite step covers both guests")
+    mise = MISE.read_text()
+    check("linux-arm64-musl" in mise and "linux-arm64.tar.xz" in mise,
+          "the mise step picks the archive by libc")
+    check("mise exec --" in mise, "the mise step runs a tool through mise")
+    for script in (BOOTSTRAP, PREREQUISITES, MISE, HELPER):
+        result = subprocess.run(["sh", "-n", str(script)], capture_output=True, text=True)
+        check(result.returncode == 0, f"{script.name} parses: {result.stderr}")
     check(os.access(HELPER, os.X_OK), "the helper is committed executable")
 
 

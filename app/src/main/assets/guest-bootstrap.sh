@@ -1,4 +1,10 @@
 #!/bin/sh
+# Set up the shell tools inside a Ghost Terminal guest.
+#
+# Ghost Terminal runs this as `/bin/sh /usr/local/bin/ghost-guest-bootstrap` in
+# both PRoot guests. The base packages live in guest-prerequisites.sh and mise
+# in mise-bootstrap.sh because both distros share them; this file owns the tool
+# installs, the Zsh startup files and the checks a finished setup has to pass.
 set -eu
 
 fail() {
@@ -6,9 +12,18 @@ fail() {
     exit 1
 }
 
-[ -f /etc/alpine-release ] || fail "Run this inside the Alpine shell."
+if [ -f /etc/alpine-release ]; then
+    distro=alpine
+    distro_name=Alpine
+elif [ -r /etc/os-release ] && . /etc/os-release && [ "${ID:-}" = ubuntu ]; then
+    distro=ubuntu
+    distro_name='Ubuntu LTS'
+else
+    fail "Run this inside the Ghost Terminal Alpine or Ubuntu shell."
+fi
+
 [ "$(uname -m)" = aarch64 ] || fail "This bootstrap uses Linux ARM64 release binaries."
-[ "$(id -u)" = 0 ] || fail "Run this as the default Alpine root user."
+[ "$(id -u)" = 0 ] || fail "Run this as the default $distro root user."
 
 step() {
     printf 'Ghost setup: %s\n' "$1"
@@ -21,18 +36,10 @@ download() {
 
 pig_version=0.9.0
 herdr_version=0.9.5
-mise_version=v2026.12.1
 codex_version=0.174.0
 pig_archive_sha=57c25f639c941210bc73300d6aee8deb69032b4fd30e2691364b6d04e3c79ec2
 herdr_sha=17d7536f2da50859523680ef279dffcac8e4a235f4e46fe8da6c2ec44141897c
-mise_archive_sha=d6e63b239f20ec9ea657d98d34e05c687151e64ac2982069a4ef592be6331c2f
 codex_archive_sha=9f1bb312a958178ac3e08a1cadb39a9f1a7eaa8db49de69108e53c4500a5e90a
-
-set -- ca-certificates curl flock git jq openssh-server xz zsh
-if ! apk info -e "$@" >/dev/null; then
-    step 'Installing Alpine packages'
-    apk add --no-cache "$@"
-fi
 
 bin_dir="$HOME/.local/bin"
 config_dir="$HOME/.config/ghost-terminal"
@@ -40,7 +47,7 @@ tool_dir="$HOME/.local/share/ghost-terminal"
 mkdir -p "$bin_dir" "$config_dir" "$tool_dir"
 export PATH="$bin_dir:$PATH"
 exec 9>"$config_dir/bootstrap.lock"
-flock -n 9 || fail 'Alpine setup is already running.'
+flock -n 9 || fail 'Guest setup is already running.'
 
 # A retry reuses the same staging directory after the previous process exits.
 stage="$tool_dir/.bootstrap"
@@ -50,15 +57,11 @@ trap 'rm -rf "$stage"' EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM
 
+step 'Installing base packages'
+sh /usr/local/bin/guest-prerequisites
+
 if ! command -v mise >/dev/null 2>&1; then
-    step 'Installing mise'
-    archive="mise-$mise_version-linux-arm64-musl.tar.xz"
-    download "https://github.com/jdx/mise/releases/download/$mise_version/$archive" \
-        "$mise_archive_sha" "$stage/mise.tar.xz"
-    tar -xJf "$stage/mise.tar.xz" -C "$stage"
-    install -m 755 "$stage/mise/bin/mise" "$stage/mise-executable"
-    mv "$stage/mise-executable" "$bin_dir/mise"
-    rm -rf "$stage/mise" "$stage/mise.tar.xz"
+    sh /usr/local/bin/mise-bootstrap
 fi
 
 step 'Installing Herdr and PiG'
@@ -340,4 +343,5 @@ else
     printf '%s is not written yet; the app creates it on the next start.\n' "$config_file" >&2
 fi
 
-printf '\nNew Ghost Terminal Alpine sessions will start Zsh. For this session, run: exec zsh -l\n'
+printf '\nNew Ghost Terminal %s sessions will start Zsh. For this session, run: exec zsh -l\n' \
+    "$distro_name"
