@@ -17,7 +17,7 @@ set -eu
 
 program=ghost-terminal-config
 port=${GHOSTTERM_PORT:-4739}
-config_file=${HOME:-/root}/.config/ghost-terminal/terminal.toml
+config_file=${HOME:-/root}/.config/ghost-terminal/app/terminal.toml
 
 usage() {
     cat <<'USAGE'

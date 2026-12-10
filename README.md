@@ -30,7 +30,7 @@ reveal_on_tap = true
 ```
 
 From a new Alpine shell, you or your agent can edit
-`~/.config/ghost-terminal/terminal.toml`. The app applies valid edits while it is running
+`~/.config/ghost-terminal/app/terminal.toml`. The app applies valid edits while it is running
 and keeps the last accepted settings if an edit fails validation.
 [Terminal configuration reference](docs/config.md)
 

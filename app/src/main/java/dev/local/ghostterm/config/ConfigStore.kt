@@ -11,7 +11,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.launch
 
-/** The canonical file, handed to the guest as `~/.config/ghost-terminal/terminal.toml`. */
+/** The canonical file, handed to the guest as `~/.config/ghost-terminal/app/terminal.toml`. */
 internal const val TERMINAL_CONFIG_FILE = "terminal.toml"
 
 /** The canonical directory. The guest binds this directory, not the file, to survive replacement. */

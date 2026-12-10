@@ -8,10 +8,11 @@ actions. Open **Terminal options → Terminal config** to see the active setting
 | Context | Path |
 | --- | --- |
 | On the phone | `<filesDir>/config/terminal.toml` |
-| In an Alpine or Ubuntu shell | `~/.config/ghost-terminal/terminal.toml` |
+| In an Alpine or Ubuntu shell | `~/.config/ghost-terminal/app/terminal.toml` |
 
 The phone path is canonical. The app mounts the config directory into new guest shells, so an
 editor can replace `terminal.toml` atomically and both paths still point to the same file.
+Use `ghost-terminal-config path` to find the current path after an upgrade.
 
 The file lives in app storage and survives app upgrades and distro reinstalls. A factory reset
 clears app storage, and Ghost Terminal disables Android automatic backup. Use **Export** to keep

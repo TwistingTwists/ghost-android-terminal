@@ -113,7 +113,7 @@ def run(home, arguments, environment=None):
 
 
 def helper_path(home):
-    return str(home / ".config/ghost-terminal/terminal.toml")
+    return str(home / ".config/ghost-terminal/app/terminal.toml")
 
 
 def credentials(server, token=TOKEN):
@@ -131,8 +131,8 @@ def test_path_needs_no_app():
         check(result.returncode == 0, f"path exits 0 without the app: {result.returncode}")
         check(result.stdout.strip() == helper_path(home), f"path prints the guest path: {result.stdout!r}")
         check("writes this file" in result.stderr, f"path mentions the missing file: {result.stderr!r}")
-        (home / ".config/ghost-terminal").mkdir(parents=True)
-        (home / ".config/ghost-terminal/terminal.toml").write_text("version = 1\n")
+        (home / ".config/ghost-terminal/app").mkdir(parents=True)
+        (home / ".config/ghost-terminal/app/terminal.toml").write_text("version = 1\n")
         result = run(home, ["path"])
         check(result.returncode == 0 and result.stderr == "", "path is quiet once the file exists")
 
@@ -163,8 +163,8 @@ def test_show_ignores_the_file_beside_it():
     """A second parser would read this file. The helper must report the app's answer."""
     with tempfile.TemporaryDirectory() as directory:
         home = Path(directory)
-        (home / ".config/ghost-terminal").mkdir(parents=True)
-        (home / ".config/ghost-terminal/terminal.toml").write_text(
+        (home / ".config/ghost-terminal/app").mkdir(parents=True)
+        (home / ".config/ghost-terminal/app/terminal.toml").write_text(
             'version = 1\n[bar]\nfullscreen = "hidden"\n'
         )
         control = FakeControl({"ok": True, "result": config_result()})
@@ -256,7 +256,7 @@ def test_validate_a_staged_candidate_before_mv():
         check("Candidate:" in result.stdout, f"the output names the candidate: {result.stdout!r}")
         check("would reject" in result.stdout, f"the output says not to move it: {result.stdout!r}")
         check(candidate.read_text() == text, "the helper never rewrites the candidate")
-        check(not (home / ".config/ghost-terminal/terminal.toml").exists(),
+        check(not (home / ".config/ghost-terminal/app/terminal.toml").exists(),
               "the helper never writes terminal.toml")
 
         server = FakeControl({"ok": True, "result": config_result()})

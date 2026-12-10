@@ -116,6 +116,7 @@ private class PRootCommand(
         // The config directory and the skill's home have to exist under the distro root before
         // PRoot translates the bind targets.
         GuestTools.prepareRoot(root)
+        if (environment == Environment.Alpine) GuestTools.restoreAlpineStartup(root, configDirectory)
         GuestTools.installSkill(root, skill)
         val proot = File(libraryDir, "libproot.so")
         val loader = File(libraryDir, "libproot-loader.so")

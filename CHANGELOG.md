@@ -6,6 +6,7 @@ IDs, and notes. This file is only the index; write the entry before you release 
 <!-- changelog:index:start -->
 | Version | Released | Code | Notes |
 | --- | --- | --- | --- |
+| [0.20.2](changelog/0.20.2.md) | 2026-12-10 | 31 | Restore Alpine Zsh startup after upgrading to 0.20.1. |
 | [0.20.1](changelog/0.20.1.md) | 2026-12-10 | 30 | Customize the terminal shortcut bar in `terminal.toml`, including key order, la… |
 | [0.20.0](changelog/0.20.0.md) | 2026-12-09 | 29 | Replace the connections sheet and home session list with one sessions drawer. |
 | [0.19.0](changelog/0.19.0.md) | 2026-12-09 | 28 | Keeps dictation takes and available audio on the device, including discards. |

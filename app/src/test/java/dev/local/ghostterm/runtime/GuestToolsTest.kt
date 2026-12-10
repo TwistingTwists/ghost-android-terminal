@@ -19,7 +19,7 @@ class GuestToolsTest {
             helper = File("/data/files/ghost-terminal-config"),
         )
         assertEquals(
-            listOf("/root/.config/ghost-terminal", "/usr/local/bin/ghost-terminal-config"),
+            listOf("/root/.config/ghost-terminal/app", "/usr/local/bin/ghost-terminal-config"),
             mounts.map { it.guest },
         )
         assertEquals(
@@ -33,7 +33,7 @@ class GuestToolsTest {
     fun theSkillIsInstalledWherePigDiscoversIt() {
         assertTrue(GuestTools.SKILL.startsWith("/root/.agents/skills/"))
         assertTrue(GuestTools.SKILL.endsWith("/terminal-config/SKILL.md"))
-        assertTrue(GuestTools.CONFIG_DIRECTORY.endsWith("/.config/ghost-terminal"))
+        assertTrue(GuestTools.CONFIG_DIRECTORY.endsWith("/.config/ghost-terminal/app"))
     }
 
     @Test
@@ -42,11 +42,36 @@ class GuestToolsTest {
         try {
             GuestTools.prepareRoot(root)
             listOf(
-                "root/.config/ghost-terminal",
+                "root/.config/ghost-terminal/app",
                 "root/.agents/skills/terminal-config",
             ).forEach { assertTrue("$it exists", File(root, it).isDirectory) }
         } finally {
             root.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun startupRecoveryRestoresTheMaskedFileAndPreservesGuestEdits() {
+        val root = Files.createTempDirectory("distro").toFile()
+        val shared = Files.createTempDirectory("shared-config").toFile()
+        try {
+            GuestTools.prepareRoot(root)
+            val legacy = File(shared, "alpine.zsh").apply { writeText("autoload -Uz add-zsh-hook\n") }
+            val startup = File(root, "root/.config/ghost-terminal/alpine.zsh")
+            GuestTools.restoreAlpineStartup(root, shared)
+            assertFalse("a fresh distro has no startup file to recover", startup.exists())
+
+            File(root, "root/.zshrc").writeText("source \"\$HOME/.config/ghost-terminal/alpine.zsh\"\n")
+            GuestTools.restoreAlpineStartup(root, shared)
+            assertEquals("autoload -Uz add-zsh-hook\n", startup.readText())
+
+            startup.writeText("# guest customization\n")
+            GuestTools.restoreAlpineStartup(root, shared)
+            assertEquals("# guest customization\n", startup.readText())
+            assertEquals("autoload -Uz add-zsh-hook\n", legacy.readText())
+        } finally {
+            root.deleteRecursively()
+            shared.deleteRecursively()
         }
     }
 

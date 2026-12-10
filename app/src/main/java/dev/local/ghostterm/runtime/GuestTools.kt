@@ -1,7 +1,9 @@
 package dev.local.ghostterm.runtime
 
 import java.io.File
+import java.nio.file.FileAlreadyExistsException
 import java.nio.file.Files
+import java.nio.file.LinkOption.NOFOLLOW_LINKS
 import java.nio.file.StandardCopyOption.ATOMIC_MOVE
 import java.nio.file.StandardCopyOption.REPLACE_EXISTING
 
@@ -18,10 +20,11 @@ import java.nio.file.StandardCopyOption.REPLACE_EXISTING
  * `~/.agents/skills/terminal-config/SKILL.md` and Ubuntu has no setup step to install one.
  */
 internal object GuestTools {
-    private const val CONFIG_RELATIVE = "root/.config/ghost-terminal"
+    private const val GUEST_DIRECTORY = "root/.config/ghost-terminal"
+    private const val CONFIG_RELATIVE = "$GUEST_DIRECTORY/app"
     private const val SKILL_RELATIVE = "root/.agents/skills/terminal-config/SKILL.md"
 
-    /** `~/.config/ghost-terminal` in a PRoot distro, where HOME is `/root`. */
+    /** Mount the app config below the directory that contains the guest’s shell setup. */
     const val CONFIG_DIRECTORY = "/$CONFIG_RELATIVE"
 
     const val HELPER = "/usr/local/bin/ghost-terminal-config"
@@ -37,6 +40,19 @@ internal object GuestTools {
     fun prepareRoot(root: File) {
         File(root, CONFIG_RELATIVE).mkdirs()
         File(root, SKILL_RELATIVE).parentFile?.mkdirs()
+    }
+
+    /** Restores the startup file if Alpine setup wrote it into the 0.20.1 mount. */
+    @Synchronized
+    fun restoreAlpineStartup(root: File, configDirectory: File) {
+        val legacy = File(configDirectory, "alpine.zsh").toPath()
+        if (!Files.isRegularFile(legacy, NOFOLLOW_LINKS) || !File(root, "root/.zshrc").isFile) return
+        val startup = File(root, "$GUEST_DIRECTORY/alpine.zsh").toPath()
+        try {
+            Files.copy(legacy, startup)
+        } catch (_: FileAlreadyExistsException) {
+            // The distro already has its own startup file.
+        }
     }
 
     /**

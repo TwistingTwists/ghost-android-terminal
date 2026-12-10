@@ -9,7 +9,7 @@ Ghost Terminal reads one TOML file for its shortcut bar. Edit it in place from t
 watches the file and the bar changes without a restart.
 
 ```sh
-ghost-terminal-config path              # the file, usually ~/.config/ghost-terminal/terminal.toml
+ghost-terminal-config path              # the file, usually ~/.config/ghost-terminal/app/terminal.toml
 ghost-terminal-config show              # what the app is using right now
 ghost-terminal-config validate          # warnings and errors for the live file
 ghost-terminal-config validate FILE     # check a staged candidate before mv
