@@ -26,6 +26,8 @@ import dev.local.ghostterm.core.SelectionEdit
 import dev.local.ghostterm.core.Grid
 import dev.local.ghostterm.core.KeyModifiers
 import dev.local.ghostterm.core.TerminalKey
+import dev.local.ghostterm.ui.input.CompositionEdit
+import dev.local.ghostterm.ui.input.TerminalComposition
 
 /**
  * `reveal_on_tap`: a plain, eligible terminal tap raises the keyboard. A tap a program in mouse
@@ -273,6 +275,7 @@ internal class TerminalView(context: Context) : View(context) {
         contentDescription = "Terminal output. Tap links to open them. Tap to interact or swipe to scroll. Long press to select text. Drag either handle to adjust."
     }
 
+    private val composition = TerminalComposition()
     private var keyboardRequested = false
     private val showRequestedKeyboard = Runnable {
         if (keyboardRequested && isAttachedToWindow && hasWindowFocus()) {
@@ -461,28 +464,29 @@ internal class TerminalView(context: Context) : View(context) {
 
             override fun setComposingText(text: CharSequence?, newCursorPosition: Int): Boolean {
                 if (isCtrlLatched() && text?.length == 1) return commitText(text, newCursorPosition)
-                return super.setComposingText(text, newCursorPosition)
+                sendImeEdit(composition.composing(text?.toString().orEmpty()))
+                return true
             }
 
             override fun commitText(text: CharSequence?, newCursorPosition: Int): Boolean {
-                sendImeText(text)
-                editable?.clear()
+                sendImeEdit(composition.committed(text?.toString().orEmpty()))
                 return true
             }
 
             override fun finishComposingText(): Boolean {
-                sendImeText(editable)
-                editable?.clear()
-                return super.finishComposingText()
+                // The composing text already reached the terminal as it was typed.
+                composition.reset()
+                return true
             }
 
             override fun deleteSurroundingText(beforeLength: Int, afterLength: Int): Boolean {
-                if (!editable.isNullOrEmpty()) return super.deleteSurroundingText(beforeLength, afterLength)
-                if (beforeLength > 0 || afterLength > 0) resetCursorBlink()
-                repeat(beforeLength.coerceIn(0, 64)) { onKey(TerminalKey.Backspace, KeyModifiers()) }
-                repeat(afterLength.coerceIn(0, 64)) { onKey(TerminalKey.Delete, KeyModifiers()) }
+                sendImeEdit(composition.deleted(beforeLength, afterLength))
                 return true
             }
+
+            /** Keyboards that measure deletions in code points skip [deleteSurroundingText]. */
+            override fun deleteSurroundingTextInCodePoints(beforeLength: Int, afterLength: Int): Boolean =
+                deleteSurroundingText(beforeLength, afterLength)
 
             override fun performEditorAction(actionCode: Int): Boolean {
                 resetCursorBlink()
@@ -492,10 +496,13 @@ internal class TerminalView(context: Context) : View(context) {
         }
     }
 
-    private fun sendImeText(text: CharSequence?) {
-        if (!text.isNullOrEmpty()) {
+    private fun sendImeEdit(edit: CompositionEdit) {
+        if (edit.backspaces > 0 || edit.deletes > 0) resetCursorBlink()
+        repeat(edit.backspaces) { onKey(TerminalKey.Backspace, KeyModifiers()) }
+        repeat(edit.deletes) { onKey(TerminalKey.Delete, KeyModifiers()) }
+        if (edit.text.isNotEmpty()) {
             resetCursorBlink()
-            onInput(text.toString().replace("\n", "\r"))
+            onInput(edit.text.replace("\n", "\r"))
         }
     }
 

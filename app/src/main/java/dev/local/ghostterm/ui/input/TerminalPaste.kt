@@ -1,4 +1,4 @@
-package dev.local.ghostterm.ui
+package dev.local.ghostterm.ui.input
 
 import android.content.ClipData
 import android.content.Context

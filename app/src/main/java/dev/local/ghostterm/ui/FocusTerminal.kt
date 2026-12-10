@@ -35,6 +35,7 @@ import dev.local.ghostterm.core.dictation.DictationState
 import dev.local.ghostterm.core.dictation.Recorder
 import dev.local.ghostterm.runtime.DictationModel
 import dev.local.ghostterm.runtime.DictationStore
+import dev.local.ghostterm.ui.input.TerminalPaste
 import dev.local.ghostterm.ui.shortcuts.TerminalShortcut
 import dev.local.ghostterm.ui.shortcuts.TerminalShortcutBar
 import dev.local.ghostterm.ui.shortcuts.barModel
