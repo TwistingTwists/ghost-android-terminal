@@ -1,0 +1,24 @@
+# A version-1 file with every documented setting, kept as the shipped-version fixture.
+version = 1
+
+[bar]
+visible = "keyboard"
+fullscreen = "keyboard"
+reveal_on_tap = false
+keys = ["esc", "ctrl", "tab", "interrupt", "arrows", "dictation", "keyboard", "exit_fullscreen"]
+expanded_row = false
+expanded_keys = ["left", "right", "up", "down"]
+pin_modifiers = "never"
+
+[bar.labels]
+interrupt = "Kill"
+arrows = "Move"
+
+[[bar.custom]]
+label = "Clr"
+send = "clear\n"
+
+[[bar.custom]]
+label = "Left"
+key = "left"
+description = "Go left one column"
