@@ -19,17 +19,30 @@ internal class LocalShells(
     phoneStorage: PhoneStorage,
 ) : Shells {
     private val temp = File(context.cacheDir, "proot").apply { mkdirs() }
+    private val assets = AssetStaging(context)
+
+    // The canonical file lives at filesDir/config/terminal.toml; the directory is bound into every
+    // distro. The app's config store creates the file before any session starts, so a shell never
+    // starts against a missing directory.
+    private val configDirectory = File(context.filesDir, CONFIG_DIRECTORY).apply { mkdirs() }
     private val proot = PRootCommand(
         File(context.applicationInfo.nativeLibraryDir),
         temp,
         File(context.filesDir, PastedImages.DIRECTORY).apply { mkdirs() },
+        configDirectory,
+        assets,
     )
-    private val alpine = AlpineLauncher(context, { distroRoot(Environment.Alpine) }, proot, phoneStorage)
+    private val alpine = AlpineLauncher(context, { distroRoot(Environment.Alpine) }, proot, phoneStorage, assets)
     private val launchers = mapOf(
         Environment.Android to AndroidLauncher(File(context.filesDir, "home").apply { mkdirs() }, temp),
         Environment.Alpine to alpine,
         Environment.Ubuntu to UbuntuLauncher({ distroRoot(Environment.Ubuntu) }, proot),
     )
+
+    private companion object {
+        /** The canonical directory from `docs/config.md`, under `filesDir`. */
+        const val CONFIG_DIRECTORY = "config"
+    }
 
     override fun open(environment: Environment, mission: Mission, grid: Grid): Shell {
         val launch = launchers.getValue(environment).launch(mission)
@@ -53,7 +66,7 @@ private class Launch(
     val argv = prefix + mounts.flatMap(Mount::arguments) + command
 }
 
-private data class Mount(val source: String, val guest: String? = null) {
+internal data class Mount(val source: String, val guest: String? = null) {
     fun arguments(): List<String> =
         if (guest == null) listOf("-b", source) else listOf("--bind=$source:$guest!")
 }
@@ -86,7 +99,17 @@ private class PRootCommand(
     private val libraryDir: File,
     private val temp: File,
     private val pastedImages: File,
+    private val configDirectory: File,
+    private val assets: AssetStaging,
 ) {
+    private val helper by lazy { assets.file("ghost-terminal-config", executable = true) }
+    private val skill by lazy { assets.file("terminal-config-skill.md") }
+
+    /** The config file and the helper that reads or explains it, for every PRoot distro. */
+    private val guestTools by lazy {
+        guestConfigMounts(configDirectory = configDirectory, helper = helper)
+    }
+
     fun launch(
         environment: Environment,
         root: File,
@@ -94,6 +117,10 @@ private class PRootCommand(
         extraMounts: () -> List<Mount> = { emptyList() },
     ): Launch {
         check(root.isDirectory) { "Install ${environment.label} first." }
+        // The config directory and the skill's home have to exist under the distro root before
+        // PRoot translates the bind targets.
+        GuestTools.prepareRoot(root)
+        GuestTools.installSkill(root, skill)
         val proot = File(libraryDir, "libproot.so")
         val loader = File(libraryDir, "libproot-loader.so")
         check(proot.canExecute() && loader.canExecute()) { "The APK is missing the PRoot runtime." }
@@ -112,7 +139,7 @@ private class PRootCommand(
             ),
             mounts = listOf(
                 Mount("/dev"), Mount("/proc"), Mount("/sys"), Mount(pastedImages.path, PastedImages.GUEST_PATH),
-            ) + extraMounts(),
+            ) + guestTools + extraMounts(),
             command = listOf("-w", "/root") + command,
         )
     }
@@ -123,6 +150,7 @@ private class AlpineLauncher(
     private val root: () -> File,
     private val proot: PRootCommand,
     private val phoneStorage: PhoneStorage,
+    private val assets: AssetStaging,
 ) : EnvironmentLauncher {
     val serviceDirectory by lazy {
         File(context.filesDir, "services/alpine").apply {
@@ -165,18 +193,27 @@ private class AlpineLauncher(
         return if (address == null) command else listOf("/usr/bin/env", "GHOST_SSH_DISPLAY_ADDRESS=$address") + command
     }
 
-    private fun tool(asset: String, command: String = asset): Mount {
-        val executable = File(context.filesDir, asset)
+    private fun tool(asset: String, command: String = asset): Mount =
+        Mount(assets.file(asset, executable = true).path, "/usr/local/bin/$command")
+}
+
+/**
+ * Copies an asset into `filesDir` once per launch, atomically, so a running shell keeps the bytes it
+ * started with and the next shell picks up an updated APK.
+ */
+private class AssetStaging(private val context: Context) {
+    fun file(asset: String, executable: Boolean = false): File {
+        val target = File(context.filesDir, asset)
         val staged = File.createTempFile("$asset-", ".tmp", context.filesDir)
         try {
             context.assets.open(asset).use { source ->
                 staged.outputStream().use { source.copyTo(it) }
             }
-            check(staged.setExecutable(true, true)) { "Could not make $asset executable." }
-            Files.move(staged.toPath(), executable.toPath(), ATOMIC_MOVE, REPLACE_EXISTING)
+            if (executable) check(staged.setExecutable(true, true)) { "Could not make $asset executable." }
+            Files.move(staged.toPath(), target.toPath(), ATOMIC_MOVE, REPLACE_EXISTING)
         } finally {
             staged.delete()
         }
-        return Mount(executable.path, "/usr/local/bin/$command")
+        return target
     }
 }

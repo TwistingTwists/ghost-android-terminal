@@ -1,0 +1,168 @@
+#!/bin/sh
+# Report on Ghost Terminal's terminal.toml from inside a distro shell.
+#
+# `core` owns the format, so this helper never parses the file. `show` and
+# `validate` ask the app over its control API, which returns what the running
+# bar actually resolved, and the same diagnostics the Terminal config screen
+# shows. `path` needs nothing at all.
+#
+# The app bind-mounts this file at /usr/local/bin/ghost-terminal-config in every
+# PRoot distro. It carries no token: the user exports the access token from
+# Terminal options -> Control for the shell that asks.
+set -eu
+
+program=ghost-terminal-config
+port=${GHOSTTERM_PORT:-4739}
+config_file=${HOME:-/root}/.config/ghost-terminal/terminal.toml
+
+usage() {
+    cat <<'USAGE'
+Report on the Ghost Terminal terminal.toml in this shell.
+
+  ghost-terminal-config path       Print the path of the config file.
+  ghost-terminal-config show       Print the configuration the app resolved.
+  ghost-terminal-config validate   Print the file's warnings and errors.
+  ghost-terminal-config --json     Print the control API result as one JSON line.
+
+`show` and `validate` read the app's resolved configuration, so an edit is only
+reported once the app has reloaded it. They need Ghost Terminal running with
+Terminal options -> Control enabled, and the token it shows:
+
+  export GHOSTTERM_TOKEN=<token>
+
+`path` works without the app.
+
+Exit codes: 0 ok, 1 the file has an error, 2 bad usage, 3 the app is unavailable.
+USAGE
+}
+
+fail() {
+    code=$1
+    shift
+    printf '%s: %s\n' "$program" "$*" >&2
+    exit "$code"
+}
+
+unavailable() {
+    printf '%s: %s\n' "$program" "$1" >&2
+    cat >&2 <<MESSAGE
+Ghost Terminal must be running with Terminal options -> Control enabled.
+Copy the access token from that screen, then run:
+  export GHOSTTERM_TOKEN=<token>
+The file is still editable without control; only show and validate need the app.
+MESSAGE
+    exit 3
+}
+
+mode=
+json=0
+for argument in "$@"; do
+    case "$argument" in
+        path|show|validate)
+            [ -z "$mode" ] || { usage >&2; exit 2; }
+            mode=$argument
+            ;;
+        --json) json=1 ;;
+        -h|--help) usage; exit 0 ;;
+        *) usage >&2; exit 2 ;;
+    esac
+done
+[ -n "$mode" ] || { usage >&2; exit 2; }
+
+if [ "$mode" = path ]; then
+    printf '%s\n' "$config_file"
+    [ -f "$config_file" ] ||
+        printf '%s: the app writes this file when it starts.\n' "$program" >&2
+    exit 0
+fi
+
+token=${GHOSTTERM_TOKEN:-}
+[ -n "$token" ] || unavailable 'GHOSTTERM_TOKEN is not set in this shell.'
+case "$token" in
+    *\"*|*\\*) fail 2 'GHOSTTERM_TOKEN contains a character this helper cannot send' ;;
+esac
+case "$port" in
+    ''|*[!0-9]*) fail 2 "invalid control port \"$port\"" ;;
+esac
+
+# One request on one connection, as docs/config.md specifies. busybox nc ships
+# with Alpine, netcat with a desktop; bash's /dev/tcp covers Ubuntu's base image.
+request() {
+    payload=$(printf '{"token":"%s","method":"%s"}' "$token" "$1")
+    if command -v nc >/dev/null 2>&1; then
+        printf '%s\n' "$payload" | nc -w 10 127.0.0.1 "$port" 2>/dev/null | head -n 1
+    elif command -v bash >/dev/null 2>&1; then
+        GHOSTTERM_REQUEST=$payload bash -c '
+            exec 3<>"/dev/tcp/127.0.0.1/$1" || exit 1
+            printf "%s\n" "$GHOSTTERM_REQUEST" >&3
+            IFS= read -r line <&3 || [ -n "$line" ] || exit 1
+            printf "%s\n" "$line"
+        ' -- "$port"
+    else
+        fail 3 'this shell needs nc or bash to reach the app'
+    fi
+}
+
+if [ "$mode" = show ]; then method=config.get; else method=config.validate; fi
+if ! response=$(request "$method") || [ -z "$response" ]; then
+    unavailable "the app did not answer on 127.0.0.1:$port."
+fi
+
+compact=$(printf '%s' "$response" | tr -d ' \t\r\n')
+case "$compact" in
+    *'"ok":true'*) ;;
+    *)
+        message=$(printf '%s' "$response" | sed -n 's/.*"error"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p')
+        case "$message" in
+            Unauthorized.*) unavailable 'the app rejected GHOSTTERM_TOKEN.' ;;
+            *) fail 3 "${message:-the app returned an unreadable answer.}" ;;
+        esac
+        ;;
+esac
+
+fatal_in_response() {
+    case "$compact" in
+        *'"fatal":true'*) exit 1 ;;
+        *) exit 0 ;;
+    esac
+}
+
+if [ "$json" = 1 ]; then
+    printf '%s\n' "$response"
+    if [ "$mode" = validate ]; then fatal_in_response; fi
+    exit 0
+fi
+
+printf 'Path: %s\n' "$config_file"
+
+if ! command -v jq >/dev/null 2>&1; then
+    # No formatter: the app's own line is still authoritative and complete.
+    printf '%s\n' "$response"
+    printf 'Install jq to print this in a readable form.\n' >&2
+    if [ "$mode" = validate ]; then fatal_in_response; fi
+    exit 0
+fi
+
+if [ "$mode" = show ]; then
+    printf '%s\n' "$response" | jq '.result.config'
+    if [ "$(printf '%s\n' "$response" | jq '.result.problems | length')" -gt 0 ]; then
+        printf 'Problems:\n'
+        printf '%s\n' "$response" | jq -r '.result.problems[] | "  line \(.line): \(.message)"'
+    fi
+    exit 0
+fi
+
+total=$(printf '%s\n' "$response" | jq '.result.problems | length')
+if [ "$total" -eq 0 ]; then
+    printf 'No problems.\n'
+    exit 0
+fi
+printf '%s\n' "$response" | jq -r '.result.problems[] | "\(.line): \(.message)"'
+errors=$(printf '%s\n' "$response" | jq '[.result.problems[] | select(.fatal)] | length')
+warnings=$((total - errors))
+if [ "$errors" -gt 0 ]; then
+    printf '%s error(s), %s warning(s). The app is using defaults where a value is bad.\n' "$errors" "$warnings"
+    exit 1
+fi
+printf '0 errors, %s warning(s).\n' "$warnings"
+exit 0

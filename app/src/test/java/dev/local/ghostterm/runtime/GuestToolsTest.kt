@@ -1,0 +1,73 @@
+package dev.local.ghostterm.runtime
+
+import java.io.File
+import java.nio.file.Files
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+/**
+ * The guest-facing half of the terminal config contract: the config directory is bound (not the
+ * file) into every PRoot distro, and the skill lands where PiG scans for it.
+ */
+class GuestToolsTest {
+    @Test
+    fun theConfigDirectoryIsBoundAtTheDocumentedGuestPath() {
+        val mounts = guestConfigMounts(
+            configDirectory = File("/data/files/config"),
+            helper = File("/data/files/ghost-terminal-config"),
+        )
+        assertEquals(
+            listOf("/root/.config/ghost-terminal", "/usr/local/bin/ghost-terminal-config"),
+            mounts.map { it.guest },
+        )
+        assertEquals(
+            "the canonical directory, so an atomic replace on either side is read live",
+            "config",
+            File(mounts.first().source).name,
+        )
+    }
+
+    @Test
+    fun theSkillIsInstalledWherePigDiscoversIt() {
+        assertTrue(GuestTools.SKILL.startsWith("/root/.agents/skills/"))
+        assertTrue(GuestTools.SKILL.endsWith("/terminal-config/SKILL.md"))
+        assertTrue(GuestTools.CONFIG_DIRECTORY.endsWith("/.config/ghost-terminal"))
+    }
+
+    @Test
+    fun aDistroRootGetsTheMountPointsBeforeProotStarts() {
+        val root = Files.createTempDirectory("distro").toFile()
+        try {
+            GuestTools.prepareRoot(root)
+            listOf(
+                "root/.config/ghost-terminal",
+                "root/.agents/skills/terminal-config",
+            ).forEach { assertTrue("$it exists", File(root, it).isDirectory) }
+        } finally {
+            root.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun theSkillIsWrittenOnceAndReplacedWhenItChanges() {
+        val root = Files.createTempDirectory("distro").toFile()
+        val source = Files.createTempDirectory("assets").toFile()
+        try {
+            val skill = File(source, "terminal-config-skill.md").apply { writeText("# one\n") }
+            assertTrue("first launch writes the skill", GuestTools.installSkill(root, skill))
+            val installed = File(root, "root/.agents/skills/terminal-config/SKILL.md")
+            assertEquals("# one\n", installed.readText())
+            assertFalse("an unchanged skill is not rewritten", GuestTools.installSkill(root, skill))
+
+            skill.writeText("# two\n")
+            assertTrue("an upgraded APK replaces the skill", GuestTools.installSkill(root, skill))
+            assertEquals("# two\n", installed.readText())
+            assertEquals("no staging file is left behind", 1, installed.parentFile!!.listFiles()!!.size)
+        } finally {
+            root.deleteRecursively()
+            source.deleteRecursively()
+        }
+    }
+}
