@@ -1,7 +1,9 @@
 package dev.local.ghostterm.core
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertThrows
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 /**
@@ -31,6 +33,17 @@ class SessionCommandTest {
         assertEquals("xterm-256color", command.variables["TERM"])
         assertEquals(SessionMode.OneShot, command.mode)
         assertEquals(command, SessionCommand(listOf("/bin/sh", "-l"), command.variables))
+    }
+
+    @Test
+    fun onlyACommandThatSaysSoReadsItsCleanExitAsTheFarEndEndingTheSession() {
+        // A raw pipe cannot tell a closed session from a cut link, so its clean exit stays a drop
+        // unless the command opts in the way a real transport does.
+        assertFalse(SessionCommand(listOf("nc", "10.0.2.2", "4757"), mode = SessionMode.Supervised).reportsEndedSession)
+        assertTrue(
+            SessionCommand(listOf("ssh", "example"), mode = SessionMode.Supervised, reportsEndedSession = true)
+                .reportsEndedSession,
+        )
     }
 
     @Test

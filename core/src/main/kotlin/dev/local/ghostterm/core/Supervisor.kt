@@ -33,11 +33,17 @@ class ThreadTimers : Scheduler {
     }
 }
 
-/** What a supervisor tells its session about the command it owns. */
+/**
+ * What a supervisor tells its session about the command it owns.
+ *
+ * [exitCode] is set only when the command said the session is over rather than unreachable: it is
+ * the status the session records, and nothing is started again after it.
+ */
 data class Supervision(
     val disconnected: Boolean = true,
     val attempt: Int = 0,
     val lastError: String? = null,
+    val exitCode: Int? = null,
 )
 
 /**
@@ -50,10 +56,16 @@ data class Supervision(
  * screen is ready does the gate reopen, in one step. Nothing typed while the gate was shut is
  * replayed, because answering a question the user never saw is worse than losing the keystroke.
  *
- * [Supervision.attempt] counts the tries made since the last healthy connection, so 0 means the
- * first retry is still pending and the overlay can name the try it is on. A readiness timeout keeps
- * the overlay up and repeats the reveal instead of the command: the child is fine, the screen is
- * not — and the frame it holds is still the last clean one.
+ * [Supervision.attempt] counts the tries made since the last screen came back, so 0 means the
+ * first retry is still pending and the overlay can name the try it is on. It is reset by a
+ * reconnect, never by a child leaving: a ladder that keeps failing reads 1, 2, 3… rather than
+ * starting over on every exit. A readiness timeout keeps the overlay up and repeats the reveal
+ * instead of the command: the child is fine, the screen is not — and the frame it holds is still
+ * the last clean one.
+ *
+ * A command that [endsOnCleanExit] can also say the session itself is over: a status of
+ * [ENDED_STATUS] is the far end closing it, not a link that failed, so the session ends where a
+ * one-shot's does — the gate shut, the frame held, and nothing started again.
  *
  * `report` runs under the supervisor's lock, so it must report and return — never call back in.
  */
@@ -64,6 +76,8 @@ internal class Supervisor(
     private val scope: CoroutineScope,
     private val report: (Supervision) -> Unit,
     private val healthy: Long = HEALTHY_RUN_MS,
+    /** The command's clean status is the far end closing the session; see [SessionCommand.reportsEndedSession]. */
+    private val endsOnCleanExit: Boolean = false,
 ) {
     private enum class Phase {
         /** A child is running and the gate is open. Nothing is pending. */
@@ -74,6 +88,9 @@ internal class Supervisor(
 
         /** A child is running; the overlay stays up until its screen is ready to reveal. */
         Revealing,
+
+        /** The command said the session is over: the frame is held and nothing runs again. */
+        Ended,
     }
 
     private val lock = Any()
@@ -115,27 +132,56 @@ internal class Supervisor(
         pending.forEach(Timer::cancel)
     }
 
-    /** A child left without being asked to. Hold the frame, shut the gate, and line up another try. */
+    /**
+     * A child left without being asked to. Hold the frame, shut the gate, and line up another try —
+     * unless the command said its clean status is the far end closing the session, which ends it.
+     */
     private fun exited(code: Int) {
         val state = synchronized(lock) {
-            if (!live || stopped) return
-            hold("exited ($code)")
-            Supervision(disconnected = true, attempt = attempt, lastError = lastError)
+            if (!live || stopped || phase == Phase.Ended) return
+            if (endsOnCleanExit && code == ENDED_STATUS) {
+                end()
+                Supervision(disconnected = false, attempt = attempt, exitCode = code)
+            } else {
+                hold("exited ($code)")
+                Supervision(disconnected = true, attempt = attempt, lastError = lastError)
+            }
         }
         report(state)
-        waitToRetry()
+        if (state.exitCode == null) waitToRetry()
     }
 
-    /** Called with the lock held: the session is disconnected as of this exit. */
+    /**
+     * Called with the lock held: the session is disconnected as of this exit.
+     *
+     * The attempt count stays: it belongs to the ladder, and this exit is one more rung of it. Only
+     * a reconnect resets it, so an outage the overlay is naming keeps climbing.
+     */
     private fun hold(reason: String) {
         gate.close()
         health?.cancel()
         health = null
         epoch++
-        attempt = 0
         lastError = reason
         spawned = false
         phase = Phase.Waiting
+        shell.hold()
+    }
+
+    /**
+     * Called with the lock held: the command said the far end closed the session. The gate shuts,
+     * the frame stays, and nothing is started again: a new session is the user's decision.
+     */
+    private fun end() {
+        gate.close()
+        retry?.cancel()
+        retry = null
+        health?.cancel()
+        health = null
+        epoch++
+        spawned = false
+        lastError = null
+        phase = Phase.Ended
         shell.hold()
     }
 
@@ -143,7 +189,7 @@ internal class Supervisor(
     private fun waitToRetry() {
         val delay = backoff.next()
         synchronized(lock) {
-            if (stopped) return
+            if (stopped || phase == Phase.Ended) return
             retry?.cancel()
             retry = timers.after(delay) { retry() }
         }
@@ -155,7 +201,7 @@ internal class Supervisor(
     /** The ladder says it is time: run the command again, or re-reveal the child already running. */
     private fun retry() {
         val step = synchronized(lock) {
-            if (stopped) return
+            if (stopped || phase == Phase.Ended) return
             retry = null
             attempt++
             Step(Supervision(disconnected = true, attempt = attempt, lastError = lastError), spawned)
@@ -234,6 +280,12 @@ internal class Supervisor(
     companion object {
         /** A connection that lives this long resets the retry ladder. */
         const val HEALTHY_RUN_MS = 5_000L
+
+        /**
+         * The status a command that [endsOnCleanExit] leaves to say the far end closed the session,
+         * the way ssh leaves with the remote program's status and with 255 for a failed link.
+         */
+        const val ENDED_STATUS = 0
     }
 }
 

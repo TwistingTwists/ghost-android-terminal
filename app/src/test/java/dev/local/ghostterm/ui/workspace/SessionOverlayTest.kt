@@ -4,6 +4,7 @@ import dev.local.ghostterm.core.Environment
 import dev.local.ghostterm.core.SessionId
 import dev.local.ghostterm.core.SessionInfo
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Test
 
@@ -47,5 +48,16 @@ class SessionOverlayTest {
     @Test
     fun theEndOfTheSessionWinsOverADisconnect() {
         assertEquals(SessionOverlay.Ended(0), sessionOverlay(session(exitCode = 0, disconnected = true)))
+    }
+
+    @Test
+    fun aSessionTheHostEndedIsWordedAsEndedAndNeverAsAReconnect() {
+        // A transport that reports the far end closed the session leaves the same state a one-shot
+        // command does, so the overlay offers a new session instead of counting tries.
+        val ended = sessionOverlay(session(exitCode = 0))!!
+
+        assertEquals(SessionOverlay.Ended(0), ended)
+        assertEquals("Session ended", ended.text())
+        assertFalse(ended is SessionOverlay.Reconnecting)
     }
 }

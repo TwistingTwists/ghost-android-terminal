@@ -13,7 +13,8 @@ import kotlinx.coroutines.flow.update
  * A session owns one [SessionCommand], chosen when it opens and kept for its whole life: the child
  * that runs first and every child that runs after it read that one value. A `oneShot` command's
  * exit ends the session and records its code; a `supervised` command's exit is a drop, and the
- * session's supervisor runs the command again while the frame and the gate hold.
+ * session's supervisor runs the command again while the frame and the gate hold — unless the
+ * command reports the far end closed the session, which ends it the same way a one-shot's does.
  */
 class SessionStore(
     private val launcher: Shells,
@@ -50,7 +51,7 @@ class SessionStore(
         val shell = launcher.open(chosen, grid)
         val id = SessionId(UUID.randomUUID().toString())
         val session = Open(shell, chosen, gate)
-        session.supervisor = supervised(chosen.mode, shell, gate, id)
+        session.supervisor = supervised(chosen, shell, gate, id)
         synchronized(lock) { sessions[id] = session }
         items.update { it + SessionInfo(id, environment, name, command = chosen) }
         try {
@@ -63,9 +64,13 @@ class SessionStore(
     }
 
     /** A supervised command runs under a supervisor; the rest end with their child. */
-    private fun supervised(mode: SessionMode, shell: Shell, gate: InputGate, id: SessionId): Supervisor? {
-        if (mode != SessionMode.Supervised) return null
-        return Supervisor(shell, gate, timers, scope, report = { state -> report(id, state) })
+    private fun supervised(command: SessionCommand, shell: Shell, gate: InputGate, id: SessionId): Supervisor? {
+        if (command.mode != SessionMode.Supervised) return null
+        return Supervisor(
+            shell, gate, timers, scope,
+            report = { state -> report(id, state) },
+            endsOnCleanExit = command.reportsEndedSession,
+        )
     }
 
     /** What the supervisor sees, as the drawer and the control API see it. */
@@ -73,7 +78,12 @@ class SessionStore(
         items.update { list ->
             list.map {
                 if (it.id != id) it
-                else it.copy(disconnected = state.disconnected, attempt = state.attempt, lastError = state.lastError)
+                else it.copy(
+                    disconnected = state.disconnected,
+                    attempt = state.attempt,
+                    lastError = state.lastError,
+                    exitCode = state.exitCode ?: it.exitCode,
+                )
             }
         }
     }

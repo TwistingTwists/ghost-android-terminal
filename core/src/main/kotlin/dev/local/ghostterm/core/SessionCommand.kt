@@ -25,11 +25,19 @@ enum class SessionMode {
  * It is chosen once, when the session opens, and kept from then on. The pty's first child and every
  * respawn after it run this one value, so a session that is restored knows what to run without the
  * mission that opened it.
+ *
+ * [reportsEndedSession] is the one thing a supervised command can add: whether its own exit status
+ * says the far end closed the session, rather than that the link failed. A transport can say it —
+ * ssh leaves with the remote program's status when the session ends and 255 when the connection
+ * breaks, so status 0 is the host confirming the session is over. A raw pipe cannot: `nc` leaves
+ * with status 0 for a cut link just as readily as for a closed session (measured on emulator-5556,
+ * 2026-12-12), so the default keeps every exit of such a command a drop to recover from.
  */
 data class SessionCommand(
     val argv: List<String>,
     val variables: Map<String, String> = emptyMap(),
     val mode: SessionMode = SessionMode.OneShot,
+    val reportsEndedSession: Boolean = false,
 ) {
     init {
         require(argv.isNotEmpty() && argv.none { it.isEmpty() }) { "A session command needs a program to run." }

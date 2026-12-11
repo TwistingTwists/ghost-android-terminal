@@ -102,6 +102,16 @@ class SupervisorTest {
 
     private fun started(): Supervisor = supervisor.also { it.start() }
 
+    /** The same supervisor over a command whose clean exit is the far end closing the session. */
+    private fun reportedEnd(): Supervisor = Supervisor(
+        shell = shell,
+        gate = gate,
+        timers = timers,
+        scope = CoroutineScope(Dispatchers.Unconfined),
+        report = { reports += it },
+        endsOnCleanExit = true,
+    ).also { it.start() }
+
     @Test
     fun theFirstChildIsTheOpenersAndTheSupervisorTakesOverItsExit() {
         started()
@@ -239,7 +249,8 @@ class SupervisorTest {
     @Test
     fun aChildThatLeavesDuringItsOwnSpawnKeepsTheOverlayUpAndClimbsTheLadder() {
         // The child leaving inside the restart has already lined up the next try: there is no screen
-        // to reveal, and no second ladder to start.
+        // to reveal, and no second ladder to start. The exit that follows the try is rung one, not
+        // a reset, so the overlay has a number to name.
         started()
         shell.exitOnRestart = 255
 
@@ -249,8 +260,80 @@ class SupervisorTest {
         assertEquals(1, shell.restarts)
         assertEquals(0, shell.resyncs)
         assertEquals(false, gate.isOpen)
-        assertEquals(Supervision(disconnected = true, attempt = 0, lastError = "exited (255)"), reports.last())
+        assertEquals(Supervision(disconnected = true, attempt = 1, lastError = "exited (255)"), reports.last())
         assertEquals(1_000L, timers.waiting)
+    }
+
+    @Test
+    fun everyFailedTryIsCountedAndOnlyAReconnectStartsItOver() {
+        started()
+        shell.exitOnRestart = 255
+
+        shell.exit(255)
+        assertEquals(0, reports.last().attempt)
+
+        repeat(3) { index ->
+            timers.fire()
+            assertEquals(index + 1, reports.last().attempt)
+            assertEquals(index + 1, shell.restarts)
+        }
+
+        // The next try finds a screen: that is the reconnect, and the count starts over there.
+        shell.exitOnRestart = null
+        timers.fire()
+
+        assertEquals(4, shell.restarts)
+        assertEquals(Supervision(disconnected = false), reports.last())
+
+        shell.exit(255)
+        assertEquals(Supervision(disconnected = true, attempt = 0, lastError = "exited (255)"), reports.last())
+    }
+
+    @Test
+    fun aCleanExitIsStillADropForACommandThatCannotTellIt() {
+        // nc leaves with status 0 when the link is cut, so a command that has not asked to be read
+        // that way keeps the ladder and never claims the session ended.
+        started()
+
+        shell.exit(0)
+
+        assertEquals(Supervision(disconnected = true, attempt = 0, lastError = "exited (0)"), reports.single())
+        assertEquals(false, gate.isOpen)
+        assertEquals(500L, timers.waiting)
+    }
+
+    @Test
+    fun aTransportThatSaysTheFarEndClosedEndsTheSession() {
+        reportedEnd()
+
+        shell.exit(0)
+
+        assertEquals(Supervision(disconnected = false, attempt = 0, exitCode = 0), reports.single())
+        assertEquals(false, gate.isOpen)
+        // The frame is still held, so the ended session keeps the screen it stopped on.
+        assertEquals(1, shell.holds.size)
+        assertEquals(0, shell.restarts)
+        assertEquals(false, timers.fire())
+    }
+
+    @Test
+    fun aSessionTheFarEndClosedMidOutageStopsTheLadder() {
+        reportedEnd()
+        shell.exitOnRestart = 255
+
+        shell.exit(255)
+        timers.fire()
+        assertEquals(1, reports.last().attempt)
+
+        // The next try connects and the far end closes it: that is an end, not another rung.
+        shell.exitOnRestart = 0
+        timers.fire()
+
+        assertEquals(Supervision(disconnected = false, attempt = 2, exitCode = 0), reports.last())
+        assertEquals(2, shell.restarts)
+        assertEquals(false, timers.fire())
+        // Held on the drop, on the failed try's exit, and on the end: the frame is never dropped.
+        assertEquals(3, shell.holds.size)
     }
 
     @Test

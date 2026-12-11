@@ -29,9 +29,13 @@ class SessionStoreTest {
             exit = onExit
         }
 
+        /** When set, the child a restart spawns leaves at once with this status. */
+        var failOnRestart: Int? = null
+
         override fun restart(onExit: (Int) -> Unit) {
             restarts++
             exit = onExit
+            failOnRestart?.let(onExit)
         }
 
         fun exit(code: Int) = exit!!.invoke(code)
@@ -147,6 +151,59 @@ class SessionStoreTest {
         assertNull(back.lastError)
         assertEquals(1, shell.restarts)
         assertFalse(shell.closed)
+    }
+
+    @Test
+    fun theAttemptCounterClimbsThroughAnOutageAndResetsOnTheReconnect() {
+        supervised()
+        val shell = shells.opened.single()
+        // Every try's child leaves at once, as a transport that cannot connect does.
+        shell.failOnRestart = 255
+
+        shell.exit(255)
+        assertEquals(0, store.list.value.single().attempt)
+
+        timers.fire()
+        assertEquals(1, store.list.value.single().attempt)
+
+        timers.fire()
+        assertEquals(2, store.list.value.single().attempt)
+
+        shell.failOnRestart = null
+        timers.fire()
+
+        val back = store.list.value.single()
+        assertTrue(back.connected)
+        assertEquals(0, back.attempt)
+    }
+
+    @Test
+    fun aTransportThatReportsTheFarEndClosedEndsTheSession() {
+        // A transport can say the far end closed the session (ssh: the remote program's status).
+        // That ends the session and keeps its last frame; it is not a rung of the retry ladder.
+        val id = store.open(
+            Environment.Alpine,
+            Mission.LoginShell,
+            command = SessionCommand(
+                listOf("ssh", "example"),
+                mode = SessionMode.Supervised,
+                reportsEndedSession = true,
+            ),
+        )
+        val shell = shells.opened.single()
+
+        shell.exit(0)
+
+        val session = store.list.value.single()
+        assertEquals(0, session.exitCode)
+        assertFalse(session.disconnected)
+        assertFalse(session.connected)
+        assertFalse(timers.fire())
+        assertEquals(0, shell.restarts)
+
+        // A session that ended takes no input, and nothing is replayed into a new one.
+        store.attach(id).send("whoami\r".toByteArray())
+        assertTrue(shell.sent.isEmpty())
     }
 
     @Test

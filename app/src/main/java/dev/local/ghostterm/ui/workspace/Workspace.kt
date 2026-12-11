@@ -173,6 +173,23 @@ internal class Workspace(
     /** Open the SSH listener of one guest; the command and port are the runtime's. */
     fun openSsh(environment: Environment) = openShell(environment, Mission.ServeSsh, showKeyboard = false)
 
+    /**
+     * A session that ended is replaced, not revived: the same command starts as a new session, the
+     * way opening a shell does, so the ended session keeps the frame it stopped on.
+     */
+    fun reopen(info: SessionInfo) = feedback.perform("Operation failed.") {
+        keepRunning()
+        val id = sessions.open(info.environment, title = info.title, command = info.command)
+        val showKeyboard = info.environment == Environment.Alpine
+        mutableState.update {
+            it.copy(
+                tab = WorkspaceTab.Sessions,
+                selected = id,
+                keyboardSession = id.takeIf { showKeyboard },
+            )
+        }
+    }
+
     private fun openShell(
         environment: Environment,
         mission: Mission = Mission.LoginShell,

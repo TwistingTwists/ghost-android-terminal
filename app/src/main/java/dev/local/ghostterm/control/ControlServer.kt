@@ -165,7 +165,8 @@ internal class ControlServer(
     /**
      * A session's own command, for the callers that need one the missions cannot express: a
      * transport whose argv is a host and a port, run [SessionMode.Supervised] so a child leaving is
-     * a drop the supervisor recovers from.
+     * a drop the supervisor recovers from. [SessionCommand.reportsEndedSession] is how a harness
+     * says its transport can tell a closed session from a failed link.
      */
     private fun JSONObject.command(): SessionCommand? = optJSONArray("argv")?.let { argv ->
         SessionCommand(
@@ -175,6 +176,7 @@ internal class ControlServer(
                 "oneShot" -> SessionMode.OneShot
                 else -> throw IllegalArgumentException("Choose a mode of oneShot or supervised.")
             },
+            reportsEndedSession = optBoolean("reportsEndedSession", false),
         )
     }
 
@@ -183,6 +185,7 @@ internal class ControlServer(
         .put("argv", JSONArray(argv))
         .put("environment", JSONObject(variables.toMap()))
         .put("mode", if (mode == SessionMode.Supervised) "supervised" else "oneShot")
+        .put("reportsEndedSession", reportsEndedSession)
 
     private fun DistroState.archiveStatus(): JSONObject = when (this) {
         DistroState.Absent -> JSONObject().put("status", "absent")

@@ -60,6 +60,7 @@ internal fun FocusTerminal(
     onOpenDrawer: () -> Unit,
     onRename: () -> Unit,
     onClose: () -> Unit,
+    onNewSession: () -> Unit,
     onCopy: (String) -> Unit,
     onPaste: () -> ClipData?,
     onOpenLink: (Uri) -> Unit,
@@ -286,7 +287,11 @@ internal fun FocusTerminal(
                 )
                 if (snapshot == null) {
                     notice?.let {
-                        SessionOverlayBanner(it, Modifier.align(Alignment.TopCenter).padding(top = 8.dp))
+                        SessionOverlayBanner(
+                            it,
+                            Modifier.align(Alignment.TopCenter).padding(top = 8.dp),
+                            onNewSession = onNewSession,
+                        )
                     }
                     DictationSubtitle(dictationState, Modifier.align(Alignment.BottomCenter).padding(12.dp))
                 }
