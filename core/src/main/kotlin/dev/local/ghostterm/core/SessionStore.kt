@@ -1,12 +1,32 @@
 package dev.local.ghostterm.core
 
 import java.util.UUID
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
 
-class SessionStore(private val launcher: Shells) : Sessions {
-    /** One open session: the shell behind it, and the gate every keystroke has to pass. */
-    private class Open(val shell: Shell, val gate: InputGate = InputGate())
+/**
+ * The sessions the app has open.
+ *
+ * A session owns one [SessionCommand], chosen when it opens and kept for its whole life: the child
+ * that runs first and every child that runs after it read that one value. A `oneShot` command's
+ * exit ends the session and records its code; a `supervised` command's exit is a drop, and the
+ * session's supervisor runs the command again while the frame and the gate hold.
+ */
+class SessionStore(
+    private val launcher: Shells,
+    private val timers: Scheduler = ThreadTimers(),
+    private val scope: CoroutineScope = CoroutineScope(Dispatchers.Default),
+) : Sessions {
+    /** One open session: the command it runs, the shell behind it, and the gate in front of it. */
+    private class Open(
+        val shell: Shell,
+        val command: SessionCommand,
+        val gate: InputGate = InputGate(),
+        var supervisor: Supervisor? = null,
+    )
 
     private val lock = Any()
     private val sessions = mutableMapOf<SessionId, Open>()
@@ -18,42 +38,48 @@ class SessionStore(private val launcher: Shells) : Sessions {
         mission: Mission,
         title: String?,
         grid: Grid,
-    ): SessionId = synchronized(lock) {
-        check(sessions.size < 24) { "Close a session before opening another." }
+    ): SessionId {
+        check(synchronized(lock) { sessions.size } < 24) { "Close a session before opening another." }
         val name = title?.let(::sessionTitle) ?: when (mission) {
             Mission.ServeSsh -> "Connect via SSH"
             else -> environment.label
         }
+        val command = launcher.command(environment, mission)
+        val gate = InputGate()
+        val shell = launcher.open(command, grid)
         val id = SessionId(UUID.randomUUID().toString())
-        val session = Open(launcher.open(environment, mission, grid))
-        sessions[id] = session
-        items.value += SessionInfo(id, environment, name)
+        val session = Open(shell, command, gate)
+        session.supervisor = supervised(command.mode, shell, gate, id)
+        synchronized(lock) { sessions[id] = session }
+        items.update { it + SessionInfo(id, environment, name, command = command) }
         try {
-            // A login shell is a session the user keeps: its child leaving freezes the frame and
-            // turns the session disconnected. The mission shells print and exit, so they end.
-            session.shell.start { code -> exited(id, code, resumable = mission == Mission.LoginShell) }
+            session.supervisor?.start() ?: shell.start { code -> exited(id, code) }
         } catch (failure: Exception) {
             close(id)
             throw failure
         }
-        id
+        return id
     }
 
-    /**
-     * The child left. A resumable session keeps its engine and its last frame, shuts its input
-     * gate and goes on saying [SessionInfo.disconnected]; anything else is over, which
-     * [SessionInfo.exitCode] records.
-     */
-    private fun exited(id: SessionId, code: Int, resumable: Boolean) = synchronized(lock) {
-        val session = sessions[id] ?: return@synchronized
-        if (resumable) session.gate.close()
-        items.value = items.value.map {
-            when {
-                it.id != id -> it
-                resumable -> it.copy(disconnected = true, attempt = 0)
-                else -> it.copy(exitCode = code)
+    /** A supervised command runs under a supervisor; the rest end with their child. */
+    private fun supervised(mode: SessionMode, shell: Shell, gate: InputGate, id: SessionId): Supervisor? {
+        if (mode != SessionMode.Supervised) return null
+        return Supervisor(shell, gate, timers, scope, report = { state -> report(id, state) })
+    }
+
+    /** What the supervisor sees, as the drawer and the control API see it. */
+    private fun report(id: SessionId, state: Supervision) {
+        items.update { list ->
+            list.map {
+                if (it.id != id) it
+                else it.copy(disconnected = state.disconnected, attempt = state.attempt, lastError = state.lastError)
             }
         }
+    }
+
+    /** A one-shot mission's child left: the session is over, and its exit code is the record of it. */
+    private fun exited(id: SessionId, code: Int) {
+        items.update { list -> list.map { if (it.id == id) it.copy(exitCode = code) else it } }
     }
 
     override fun attach(id: SessionId): TerminalSession = synchronized(lock) {
@@ -63,18 +89,15 @@ class SessionStore(private val launcher: Shells) : Sessions {
 
     override fun rename(id: SessionId, title: String) {
         val name = sessionTitle(title)
-        synchronized(lock) {
-            check(id in sessions) { "Session not found." }
-            items.value = items.value.map { if (it.id == id) it.copy(title = name) else it }
-        }
+        synchronized(lock) { check(id in sessions) { "Session not found." } }
+        items.update { list -> list.map { if (it.id == id) it.copy(title = name) else it } }
     }
 
+    /** The user's own close: the session goes, and nothing starts it again. */
     override fun close(id: SessionId) {
-        val session = synchronized(lock) {
-            val removed = sessions.remove(id) ?: return
-            items.value = items.value.filterNot { it.id == id }
-            removed
-        }
+        val session = synchronized(lock) { sessions.remove(id) ?: return }
+        items.update { list -> list.filterNot { it.id == id } }
+        session.supervisor?.stop()
         session.gate.close()
         session.shell.close()
     }

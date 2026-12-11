@@ -47,10 +47,14 @@ data class Frame(
  * still holds the last frame, so the session stays open and takes no input: [attempt] counts the
  * reconnect tries and [lastError] says why the link went down, when that is known. A session whose
  * child left and will not be started again records its [exitCode] instead.
+ *
+ * [command] is what the session runs, kept so a respawn — or a restore after the app is gone — runs
+ * the same thing without asking the mission again.
  */
 data class SessionInfo(
     val id: SessionId, val environment: Environment, val title: String, val exitCode: Int? = null,
     val disconnected: Boolean = false, val attempt: Int = 0, val lastError: String? = null,
+    val command: SessionCommand? = null,
 ) {
     /** True while there is a child to take input: neither ended nor disconnected. */
     val connected: Boolean get() = exitCode == null && !disconnected

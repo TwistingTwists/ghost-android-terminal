@@ -146,7 +146,7 @@ Paste the token at the silent `read` prompt, then press Enter. Use the ID return
 | Method | Fields |
 | --- | --- |
 | `ping` | None. Returns the protocol version. |
-| `session.list` | None. Each session reports `exitCode`, and `disconnected`, `attempt` and `lastError` while its link is down. |
+| `session.list` | None. Each session reports the `command` it runs (`argv`, `environment`, `mode`), `exitCode`, and `disconnected`, `attempt` and `lastError` while its link is down. |
 | `session.open` | `environment` (`android`, `alpine`, `ubuntu`), optional `title`, `columns`, `rows` |
 | `session.rename` | `id`, `title` |
 | `session.send`, `session.paste` | `id`, `text`. Send a carriage return with `"\r"` to submit a command. |
