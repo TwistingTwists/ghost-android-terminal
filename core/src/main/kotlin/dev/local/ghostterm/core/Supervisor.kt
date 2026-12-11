@@ -185,11 +185,17 @@ internal class Supervisor(
         shell.hold()
     }
 
-    /** Arms the ladder for the next try. Called with the child already gone. */
+    /**
+     * Arms the ladder for the next try. Called with the child already gone.
+     *
+     * The step is taken under the lock because the ladder is shared with the exit path and the
+     * health timer: two callers that both took a step would skip one, and `reset` on the health
+     * timer runs on the same field.
+     */
     private fun waitToRetry() {
-        val delay = backoff.next()
         synchronized(lock) {
             if (stopped || phase == Phase.Ended) return
+            val delay = backoff.next()
             retry?.cancel()
             retry = timers.after(delay) { retry() }
         }
