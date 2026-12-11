@@ -12,7 +12,7 @@ class RowStatusTest {
         // One vocabulary for every row: no screen invents "Installed" or "On" again, and both
         // "Stopped" and "Exited" are first-class states.
         assertEquals(
-            listOf("Ready", "Running", "Active", "Installing", "Failed", "Stopped", "Off", "Exited"),
+            listOf("Ready", "Running", "Active", "Installing", "Failed", "Stopped", "Off", "Exited", "Reconnecting"),
             RowStatus.entries.map { it.label() },
         )
     }
@@ -39,6 +39,22 @@ class RowStatusTest {
         assertFalse(RowStatus.Stopped.isHealthy())
         assertFalse(RowStatus.Off.isHealthy())
         assertFalse(RowStatus.Exited.isHealthy())
+    }
+
+    @Test
+    fun takesAReconnectingRowOutOfTheHealthyStates() {
+        // The shell is not there yet, so the row must not claim it is running, but it is on its
+        // way back and earns the warm dot rather than the hollow ring.
+        assertFalse(RowStatus.Reconnecting.isHealthy())
+        assertTrue(RowStatus.Reconnecting.isWarm())
+    }
+
+    @Test
+    fun keepsOnlyWorkUnderWayHardAndWarm() {
+        assertEquals(
+            listOf(RowStatus.Installing, RowStatus.Failed, RowStatus.Reconnecting),
+            RowStatus.entries.filter { it.isWarm() },
+        )
     }
 
     @Test

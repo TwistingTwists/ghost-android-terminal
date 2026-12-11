@@ -30,8 +30,10 @@ class PresenceTest {
         }
         val services = MutableStateFlow<PresenceSummary.Services?>(null)
         val sessions = SessionStore(object : Shells {
-            override fun open(environment: Environment, mission: Mission, grid: Grid): Shell =
-                error("Unexpected shell")
+            override fun command(environment: Environment, mission: Mission): SessionCommand =
+                error("Unexpected command")
+
+            override fun open(command: SessionCommand, grid: Grid): Shell = error("Unexpected shell")
         })
         var starts = 0
         val presence: Presence = ForegroundPresence(lifetime, sessions, distros, control, services, start = { starts++ }) {

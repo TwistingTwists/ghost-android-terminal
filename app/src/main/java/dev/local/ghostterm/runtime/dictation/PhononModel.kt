@@ -3,10 +3,9 @@ package dev.local.ghostterm.runtime
 import android.content.Context
 import android.net.Uri
 import dev.local.ghostterm.core.dictation.Transcriber
+import dev.local.ghostterm.core.httpConnection
 import java.io.File
 import java.io.InputStream
-import java.net.HttpURLConnection
-import java.net.URI
 import java.nio.file.Files
 import java.security.MessageDigest
 import java.util.zip.GZIPInputStream
@@ -132,7 +131,7 @@ internal class PhononModel(private val context: Context, private val scope: Coro
     }
 
     private suspend fun download(archive: File, onProgress: (Long) -> Unit) {
-        val connection = URI(ARCHIVE_URL).toURL().openConnection() as HttpURLConnection
+        val connection = httpConnection(ARCHIVE_URL)
         connection.connectTimeout = 15_000
         connection.readTimeout = 15_000
         try {

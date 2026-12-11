@@ -1,5 +1,6 @@
 #include <jni.h>
 #include "command_selection.h"
+#include "vt_scan.h"
 #include <ghostty/vt.h>
 #include <algorithm>
 #include <array>
@@ -122,6 +123,17 @@ struct Engine {
         ghostty_terminal_free(terminal);
     }
     int master;
+    // The geometry the terminal was last resized to, so a repaint can be forced without
+    // asking the JVM for numbers it already gave us.
+    int gridColumns = 0;
+    int gridRows = 0;
+    int gridWidth = 0;
+    int gridHeight = 0;
+    // Every byte read from the pty is written to the terminal and shown to the scanner. They
+    // are counted separately so a test can prove the two saw the same bytes.
+    unsigned long long written = 0;
+    unsigned long long scanned = 0;
+    vt_scan::Scanner scanner;
     bool automaticCommand = false;
     GhosttyTerminal terminal = nullptr;
     GhosttyRenderState render = nullptr;
@@ -149,6 +161,8 @@ extern "C" JNIEXPORT jlong JNICALL JNI(create)(JNIEnv* env, jobject, jint fd, ji
         fail(env, "Could not start the Ghostty terminal.");
         return 0;
     }
+    engine->gridColumns = columns;
+    engine->gridRows = rows;
     const auto default_cursor = GHOSTTY_TERMINAL_CURSOR_STYLE_BAR;
     const bool default_blink = true;
     ghostty_terminal_set(engine->terminal, GHOSTTY_TERMINAL_OPT_DEFAULT_CURSOR_STYLE, &default_cursor);
@@ -160,6 +174,19 @@ extern "C" JNIEXPORT jlong JNICALL JNI(create)(JNIEnv* env, jobject, jint fd, ji
 
 extern "C" JNIEXPORT void JNICALL JNI(destroy)(JNIEnv*, jobject, jlong handle) {
     delete reinterpret_cast<Engine*>(handle);
+}
+
+/**
+ * Points the engine at the pty of a child that was just spawned on it.
+ *
+ * A session outlives its children: `restart` keeps the same engine — the parser, the scrollback
+ * and the frame the user is reading — and only the pty is new, so the engine has to be told about
+ * it before its pump polls. The channel is one int, which is why the engine holds a pointer to
+ * `master` rather than the value: everything that writes (key, paste, the terminal's own replies)
+ * follows the same int.
+ */
+extern "C" JNIEXPORT void JNICALL JNI(attach)(JNIEnv*, jobject, jlong handle, jint fd) {
+    reinterpret_cast<Engine*>(handle)->master = fd;
 }
 
 extern "C" JNIEXPORT jint JNICALL JNI(pump)(JNIEnv*, jobject, jlong handle) {
@@ -180,7 +207,12 @@ extern "C" JNIEXPORT jint JNICALL JNI(consume)(JNIEnv*, jobject, jlong handle) {
         if (count < 0 && errno == EINTR) continue;
         if (count < 0 && errno == EAGAIN) return received ? 1 : 0;
         if (count <= 0) return -1;
+        // The scanner reads the same bytes the terminal is about to parse, and only reports:
+        // the buffer it is handed is what ghostty_terminal_vt_write() gets, unchanged.
+        engine.scanner.scan(buffer, count);
+        engine.scanned += count;
         ghostty_terminal_vt_write(engine.terminal, buffer, count);
+        engine.written += count;
         received = true;
     }
     return 1;
@@ -235,11 +267,12 @@ extern "C" JNIEXPORT jboolean JNICALL JNI(bracketedPaste)(JNIEnv*, jobject, jlon
     return enabled;
 }
 
-extern "C" JNIEXPORT void JNICALL JNI(resize)(
-    JNIEnv*, jobject, jlong handle, jint columns, jint rows, jint width, jint height
-) {
-    auto& engine = *reinterpret_cast<Engine*>(handle);
+static void apply_size(Engine& engine, int columns, int rows, int width, int height) {
     ghostty_terminal_resize(engine.terminal, columns, rows, width, height);
+    engine.gridColumns = columns;
+    engine.gridRows = rows;
+    engine.gridWidth = width;
+    engine.gridHeight = height;
     engine.mouseSize.screen_width = columns * width;
     engine.mouseSize.screen_height = rows * height;
     engine.mouseSize.cell_width = width;
@@ -250,6 +283,95 @@ extern "C" JNIEXPORT void JNICALL JNI(resize)(
         static_cast<unsigned short>(engine.mouseSize.screen_height),
     };
     ioctl(engine.master, TIOCSWINSZ, &size);
+}
+
+extern "C" JNIEXPORT void JNICALL JNI(resize)(
+    JNIEnv*, jobject, jlong handle, jint columns, jint rows, jint width, jint height
+) {
+    auto& engine = *reinterpret_cast<Engine*>(handle);
+    apply_size(engine, columns, rows, width, height);
+}
+
+// What a resync reports back: which actions it took, and what it found in the parser.
+enum ResyncAction : jint {
+    RESYNC_CANCELLED = 1 << 0,
+    RESYNC_SOFT_RESET = 1 << 1,
+    RESYNC_JIGGLED = 1 << 2,
+    RESYNC_STATE_SHIFT = 8,
+};
+
+/**
+ * One column narrower and back, so the child — and, behind a transport, the remote program — sees
+ * a window-size change. The only way to ask a full-screen program to repaint from this side.
+ */
+static bool jiggle(Engine& engine) {
+    // Read before the first resize: apply_size() writes the new geometry back into the engine.
+    const int columns = engine.gridColumns;
+    const int rows = engine.gridRows;
+    if (columns >= 3) {
+        apply_size(engine, columns - 1, rows, engine.gridWidth, engine.gridHeight);
+    } else if (rows >= 3) {
+        apply_size(engine, columns, rows - 1, engine.gridWidth, engine.gridHeight);
+    } else {
+        return false;
+    }
+    apply_size(engine, columns, rows, engine.gridWidth, engine.gridHeight);
+    return true;
+}
+
+/**
+ * Cancels a sequence the parser is half-way through, and only when there is one: in the ground
+ * state CAN is a control byte the terminal draws, so nothing is written there.
+ *
+ * Returns the parser state it found, shifted, plus [RESYNC_CANCELLED] when it fed the cancel.
+ */
+static jint cancel_pending(Engine& engine) {
+    jint report = static_cast<jint>(engine.scanner.at()) << RESYNC_STATE_SHIFT;
+    if (!engine.scanner.pending()) return report;
+    constexpr uint8_t cancel[] = {0x18};
+    engine.scanner.scan(cancel, sizeof(cancel));
+    ghostty_terminal_vt_write(engine.terminal, cancel, sizeof(cancel));
+    // The cancel is ours, not the stream's: what it lit up is not news for the JVM.
+    engine.scanner.take();
+    return report | RESYNC_CANCELLED;
+}
+
+/**
+ * The reconnect boundary, in one call: cancel a half-read escape sequence, put the modes back to
+ * their defaults, then make the grid one column narrower and back so the child (and, behind a
+ * real transport, the remote program) sees a window-size change and repaints.
+ *
+ * Order matters. A cut inside `ESC[48;5;` leaves the parser waiting for a final byte, so the
+ * next bytes to arrive — `Terminated`, a prompt, the first bytes of the reattached stream — are
+ * eaten as its parameters. CAN aborts any sequence in this grammar, string states included
+ * (verified against this build of libghostty-vt by tools/diag/ssh-drop/vt_resync.cpp), so the
+ * cancel is fed through the parser before anything else can reach it.
+ */
+extern "C" JNIEXPORT jint JNICALL JNI(resync)(JNIEnv*, jobject, jlong handle) {
+    auto& engine = *reinterpret_cast<Engine*>(handle);
+    jint report = cancel_pending(engine);
+    constexpr uint8_t soft_reset[] = {0x1b, '[', '!', 'p'};  // DECSTR
+    engine.scanner.scan(soft_reset, sizeof(soft_reset));
+    ghostty_terminal_vt_write(engine.terminal, soft_reset, sizeof(soft_reset));
+    report |= RESYNC_SOFT_RESET;
+    // The bytes above are ours, not the stream's: what they lit up is not news for the JVM.
+    engine.scanner.take();
+    if (jiggle(engine)) report |= RESYNC_JIGGLED;
+    return report;
+}
+
+/** The milestones seen since the last call: clear, RIS, DECSTR, OSC 133. */
+extern "C" JNIEXPORT jint JNICALL JNI(events)(JNIEnv*, jobject, jlong handle) {
+    return reinterpret_cast<Engine*>(handle)->scanner.take();
+}
+
+/** Bytes the scanner saw and bytes the terminal got: equal unless a byte was dropped. */
+extern "C" JNIEXPORT jlongArray JNICALL JNI(counters)(JNIEnv* env, jobject, jlong handle) {
+    auto& engine = *reinterpret_cast<Engine*>(handle);
+    jlong pair[] = {static_cast<jlong>(engine.scanned), static_cast<jlong>(engine.written)};
+    auto output = env->NewLongArray(2);
+    if (output) env->SetLongArrayRegion(output, 0, 2, pair);
+    return output;
 }
 
 extern "C" JNIEXPORT void JNICALL JNI(scroll)(JNIEnv*, jobject, jlong handle, jint lines) {

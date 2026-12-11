@@ -6,6 +6,10 @@ internal object Native {
     external fun spawn(command: Array<String>, environment: Array<String>, columns: Int, rows: Int): IntArray
     external fun create(fd: Int, columns: Int, rows: Int): Long
     external fun destroy(handle: Long)
+
+    /** Points the engine at the pty of a child just spawned on it: the session, not the pty, is
+     * what lives. */
+    external fun attach(handle: Long, fd: Int)
     external fun pump(handle: Long): Int
     external fun consume(handle: Long): Int
     external fun send(handle: Long, bytes: ByteArray)
@@ -20,6 +24,28 @@ internal object Native {
     external fun tapInput(handle: Long, x: Float, y: Float, shift: Boolean, ctrl: Boolean, alt: Boolean): Boolean
     external fun frame(handle: Long): ByteArray?
     external fun reap(fd: Int, pid: Int, stop: Boolean): Int
+
+    /** The milestones the scanner in consume() saw since the last call, one bit each. */
+    external fun events(handle: Long): Int
+
+    /** Cancel, soft reset, repaint: the reconnect boundary. Returns what it did and found. */
+    external fun resync(handle: Long): Int
+
+    /** Bytes the scanner saw and bytes the terminal got, in that order. */
+    external fun counters(handle: Long): LongArray
+
+    /** What `events` reports: a screen about to be painted from scratch, a hard reset, the modes
+     * back to their defaults, and a shell prompt mark (OSC 133). */
+    const val Clear = 1
+    const val Reset = 2
+    const val SoftReset = 4
+    const val Prompt = 8
+
+    /** What `resync` reports: which actions it took, and the parser state before the cancel. */
+    const val Cancelled = 1
+    const val ResetModes = 2
+    const val Repainted = 4
+    const val StateShift = 8
 
     private val usePhononDotprod by lazy {
         if (!supportsPhononDotprod()) false

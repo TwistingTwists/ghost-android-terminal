@@ -44,7 +44,7 @@ import java.util.Locale
  */
 
 /** The only status vocabulary the app shows on a row. */
-internal enum class RowStatus { Ready, Running, Active, Installing, Failed, Stopped, Off, Exited }
+internal enum class RowStatus { Ready, Running, Active, Installing, Failed, Stopped, Off, Exited, Reconnecting }
 
 /** The word the row prints next to the dot. */
 internal fun RowStatus.label(): String = when (this) {
@@ -56,11 +56,16 @@ internal fun RowStatus.label(): String = when (this) {
     RowStatus.Stopped -> "Stopped"
     RowStatus.Off -> "Off"
     RowStatus.Exited -> "Exited"
+    RowStatus.Reconnecting -> "Reconnecting"
 }
 
 /** True for the states that earn the mint dot; every other state is warm or a hollow ring. */
 internal fun RowStatus.isHealthy(): Boolean =
     this == RowStatus.Ready || this == RowStatus.Running || this == RowStatus.Active
+
+/** True for the states that earn the warm, filled dot: work under way, a link being restored, or a failure. */
+internal fun RowStatus.isWarm(): Boolean =
+    this == RowStatus.Installing || this == RowStatus.Failed || this == RowStatus.Reconnecting
 
 private const val BYTES_PER_GB = 1_000_000_000.0
 
@@ -90,18 +95,18 @@ private val DistroShape = RoundedCornerShape(16.dp)
 private const val MIN_TARGET_DP = 48
 
 /**
- * The status dot: mint when healthy, warm while installing or after a failure, and a hollow ring
- * when the row is stopped, off or exited. Decorative — the row always prints the same state as a
- * word.
+ * The status dot: mint when healthy, warm while a link is being restored, installing or after a
+ * failure, and a hollow ring when the row is stopped, off or exited.
+ * Decorative — the row always prints the same state as a word.
  */
 @Composable
 internal fun StatusDot(status: RowStatus, modifier: Modifier = Modifier) {
     val tint = when {
         status.isHealthy() -> MaterialTheme.colorScheme.primary
-        status == RowStatus.Installing || status == RowStatus.Failed -> WarmDot
+        status.isWarm() -> WarmDot
         else -> MaterialTheme.colorScheme.outline
     }
-    if (status.isHealthy() || status == RowStatus.Installing || status == RowStatus.Failed) {
+    if (status.isHealthy() || status.isWarm()) {
         Box(modifier.size(DotSize).background(tint, CircleShape))
     } else {
         Box(modifier.size(DotSize).border(1.5.dp, tint, CircleShape))

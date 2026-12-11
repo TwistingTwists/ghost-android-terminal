@@ -6,8 +6,13 @@ import dev.local.ghostterm.core.CursorStyle
 import dev.local.ghostterm.core.Frame
 import dev.local.ghostterm.core.Grid
 import dev.local.ghostterm.core.KeyModifiers
-import dev.local.ghostterm.core.Shell
+import dev.local.ghostterm.core.ParserState
+import dev.local.ghostterm.core.RESYNC_TIMEOUT_MS
+import dev.local.ghostterm.core.Readiness
+import dev.local.ghostterm.core.Resync
 import dev.local.ghostterm.core.SelectionEdit
+import dev.local.ghostterm.core.SessionCommand
+import dev.local.ghostterm.core.Shell
 import dev.local.ghostterm.core.TerminalKey
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
@@ -16,43 +21,83 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 
 internal class PtyShell private constructor(
-    private val fd: Int,
-    private val pid: Int,
+    private val command: SessionCommand,
+    private var fd: Int,
+    private var pid: Int,
     private var handle: Long,
     private var grid: Grid,
 ) : Shell {
     private val lock = Any()
     @Volatile private var stopping = false
     private var started = false
-    private var ended = false
+    private var exited = false
+    @Volatile private var revealing: Reveal? = null
+    @Volatile private var revealed: Readiness? = null
+    private val revealSignal = Object()
+    /** When the armed reveal started waiting, and what the native boundary reported for it. */
+    private var armedAt = 0L
+    private var boundary = 0
+    /** A restart armed this child's boundary, so a later [resync] waits instead of doing it again. */
+    private var restartArmed = false
+    /** The supervisor's verdict that the session is down: nothing is drawn while it holds. */
+    @Volatile private var holding = false
+    /** Bumped by every publish, so a caller can count the updates a repaint caused. */
+    @Volatile private var drawn = 0L
     private val latest = MutableStateFlow(Frame(emptyList(), 0xff101214.toInt(), null))
     override val frame = latest.asStateFlow()
+    override val frames: Long get() = drawn
 
     companion object {
-        fun open(argv: List<String>, variables: Map<String, String>, grid: Grid): Shell {
-            val env = variables.map { "${it.key}=${it.value}" }.toTypedArray()
-            val (fd, pid) = Native.spawn(argv.toTypedArray(), env, grid.columns, grid.rows)
+        fun open(command: SessionCommand, grid: Grid): Shell {
+            val (fd, pid) = spawn(command, grid)
             return try {
-                PtyShell(fd, pid, Native.create(fd, grid.columns, grid.rows), grid)
+                PtyShell(command, fd, pid, Native.create(fd, grid.columns, grid.rows), grid)
             } catch (failure: Exception) {
                 Native.reap(fd, pid, true)
                 throw failure
             }
         }
+
+        private fun spawn(command: SessionCommand, grid: Grid): Pair<Int, Int> {
+            val environment = command.variables.map { "${it.key}=${it.value}" }.toTypedArray()
+            val (fd, pid) = Native.spawn(command.argv.toTypedArray(), environment, grid.columns, grid.rows)
+            return fd to pid
+        }
     }
 
+    /**
+     * Starts the pump for the child this shell holds now.
+     *
+     * [restart] spawns, re-points the engine and then calls this, so a user closing the session in
+     * between is the one case where this runs against a child that is already gone: [close] reaped
+     * it and destroyed the engine. Starting a thread there would pump a destroyed handle and reap
+     * the same child a second time, which closes an fd and signals a pid somebody else may own by
+     * then. A closed session has nothing left to start, so this says so instead.
+     */
     override fun start(onExit: (Int) -> Unit) {
         synchronized(lock) {
             check(!started)
-            publish()
+            check(!stopping) { "This session has ended." }
+            if (!holding) publish()
             thread(name = "terminal-$pid", isDaemon = true) {
                 try {
                     while (!stopping) {
                         val ready = Native.pump(handle)
-                        if (ready == 0) continue
+                        if (ready == 0) {
+                            // Nothing to read. The only thing that can happen is a reveal whose
+                            // quiet window has passed: then the frame it holds goes out. poll()
+                            // waits 33 ms, which is too coarse to catch a 50 ms window, so a
+                            // waiting reveal is woken a few milliseconds at a time.
+                            val waiting = synchronized(lock) {
+                                settle(System.nanoTime())
+                                revealing != null
+                            }
+                            if (waiting) Thread.sleep(4)
+                            continue
+                        }
                         val count = synchronized(lock) {
                             val result = if (ready < 0) -1 else Native.consume(handle)
-                            if (result != 0) publish()
+                            if (result != 0) drew(result > 0)
                             result
                         }
                         if (count < 0) break
@@ -60,9 +105,10 @@ internal class PtyShell private constructor(
                     }
                 } finally {
                     synchronized(lock) {
-                        ended = true
+                        exited = true
                         if (stopping) destroyEngine()
                     }
+                    synchronized(revealSignal) { revealSignal.notifyAll() }
                     onExit(Native.reap(fd, pid, stopping))
                 }
             }
@@ -73,11 +119,45 @@ internal class PtyShell private constructor(
     override fun close() {
         stopping = true
         synchronized(lock) {
-            if ((!started || ended) && handle != 0L) {
+            if ((!started || exited) && handle != 0L) {
                 destroyEngine()
                 if (!started) Native.reap(fd, pid, true)
             }
         }
+    }
+
+    /**
+     * Runs the session's command again on the engine the last child left, so the frame the user was
+     * reading stays on screen until the new child paints over it. Only the pty and the pump thread
+     * are new; the parser, its scrollback and the frame it holds are the same ones.
+     *
+     * The order of the three steps is the point. The engine keeps the frame, so it is re-pointed at
+     * the new pty ([Native.attach]); the boundary then runs on that pty — cancel whatever escape
+     * sequence the cut left half-read, soft reset, force a repaint and arm the reveal that holds the
+     * frame until the repaint is finished; and only then does the pump start. Nothing can reach the
+     * parser before the cancel, because the pump is the only reader and it does not exist yet. The
+     * scanner decides whether there is anything to cancel, so a clean cut writes nothing.
+     */
+    override fun restart(onExit: (Int) -> Unit) {
+        synchronized(lock) { check(started && exited && !stopping) { "This session has ended." } }
+        val (newFd, newPid) = spawn(command, grid)
+        synchronized(lock) {
+            if (stopping) {
+                Native.reap(newFd, newPid, true)
+                throw IllegalStateException("This session has ended.")
+            }
+            fd = newFd
+            pid = newPid
+            exited = false
+            started = false
+            // The engine is the thing that survives: it has to be given the new pty before its
+            // pump polls a descriptor whose child is gone, and the boundary has to be behind it
+            // so the repaint it forces is asked of the child that is actually connected.
+            Native.attach(handle, newFd)
+            armBoundary()
+            restartArmed = true
+        }
+        start(onExit)
     }
 
     private fun destroyEngine() {
@@ -85,27 +165,79 @@ internal class PtyShell private constructor(
         handle = 0
     }
 
-    override fun send(bytes: ByteArray) = active {
+    override fun send(bytes: ByteArray) {
         require(bytes.size <= 65_536) { "Send up to 64 KiB at a time." }
-        Native.send(handle, bytes)
+        input { Native.send(handle, bytes) }
     }
 
-    override fun key(key: TerminalKey, modifiers: KeyModifiers) = active {
+    override fun key(key: TerminalKey, modifiers: KeyModifiers) = input {
         Native.key(handle, key.ordinal, modifiers.shift, modifiers.ctrl, modifiers.alt)
     }
 
-    override fun paste(text: String) = active {
+    override fun paste(text: String) = input {
         val safeText = text.replace("\u001b", "").replace("\u0000", "")
         val payload = if (Native.bracketedPaste(handle)) "\u001b[200~${safeText}\u001b[201~" else safeText
-        send(payload.toByteArray())
+        Native.send(handle, payload.toByteArray())
     }
 
     override fun resize(grid: Grid) = synchronized(lock) {
-        if (this.grid != grid && handle != 0L && !stopping && !ended) {
+        if (this.grid != grid && handle != 0L && !stopping && !exited) {
             this.grid = grid
             Native.resize(handle, grid.columns, grid.rows, grid.cellWidth, grid.cellHeight)
             publish()
         }
+    }
+
+    /**
+     * Freezes the frame until a [resync] reveals a repainted one: bytes from the pty are still
+     * parsed, and none of them are drawn. A dropped transport's child writes its own failure into
+     * that pty, and that text must not land on the screen the user is still reading.
+     */
+    override fun hold() = synchronized(lock) { holding = true }
+
+    override fun resync(): Resync {
+        val armed = synchronized(lock) {
+            check(handle != 0L && !stopping) { "This session has ended." }
+            // A restart armed the boundary before its child's first byte and started a reveal for
+            // it: that reveal is this call's answer. Every other call — a live session asking for
+            // a repaint, or a retry after one timed out — arms its own.
+            if (!restartArmed && revealing == null) armBoundary()
+            restartArmed = false
+            armedAt
+        }
+        val counters = await(armed)
+        return Resync(
+            state = ParserState.entries.getOrElse(boundary shr Native.StateShift and 0xff) { ParserState.Ground },
+            cancelled = boundary and Native.Cancelled != 0,
+            softReset = boundary and Native.ResetModes != 0,
+            jiggled = boundary and Native.Repainted != 0,
+            ready = revealed ?: Readiness.Timeout,
+            waited = (System.nanoTime() - armed) / 1_000_000,
+            scanned = counters[0],
+            written = counters[1],
+        )
+    }
+
+    /** Called with the lock held: the reconnect boundary, and the reveal that holds the frame for it. */
+    private fun armBoundary() {
+        val now = System.nanoTime()
+        armedAt = now
+        revealing = Reveal(now)
+        revealed = null
+        boundary = if (handle != 0L) Native.resync(handle) else 0
+    }
+
+    /** Wait for the reveal [resync] armed to publish the repainted screen, then read the counters. */
+    private fun await(armedAt: Long): LongArray {
+        val deadline = armedAt + RESYNC_TIMEOUT_MS * 1_000_000L + 250_000_000L
+        synchronized(revealSignal) {
+            while (revealing != null && !stopping && !exited) {
+                val left = (deadline - System.nanoTime()) / 1_000_000
+                if (left <= 0) break
+                revealSignal.wait(left)
+            }
+        }
+        return synchronized(lock) { if (handle != 0L) Native.counters(handle) else LongArray(2) }
     }
 
     override fun scroll(lines: Int) = synchronized(lock) {
@@ -117,12 +249,12 @@ internal class PtyShell private constructor(
 
     override fun scrollAt(lines: Int, x: Float, y: Float) = synchronized(lock) {
         if (lines == 0 || handle == 0L || stopping) return@synchronized
-        if (!ended && Native.scrollInput(handle, lines, x, y)) return@synchronized
+        if (!exited && Native.scrollInput(handle, lines, x, y)) return@synchronized
         scroll(lines)
     }
 
     override fun tap(x: Float, y: Float, modifiers: KeyModifiers): Boolean = synchronized(lock) {
-        handle != 0L && !stopping && !ended &&
+        handle != 0L && !stopping && !exited &&
             Native.tapInput(handle, x, y, modifiers.shift, modifiers.ctrl, modifiers.alt)
     }
 
@@ -145,13 +277,20 @@ internal class PtyShell private constructor(
         selected
     }
 
-    private fun active(action: () -> Unit) = synchronized(lock) {
-        check(handle != 0L && !stopping && !ended) { "This session has ended." }
-        action()
+    /**
+     * Input reaches the pty only while the child is there. Once it has exited the engine keeps the
+     * frame but nothing is written: what the user types is dropped, never queued for a shell that
+     * is not the one they were typing at.
+     */
+    private fun input(action: () -> Unit) = synchronized(lock) {
+        check(handle != 0L && !stopping) { "This session has ended." }
+        if (!exited) action()
     }
 
     private fun publish() {
-        val chars = ByteBuffer.wrap(Native.frame(handle) ?: return).order(ByteOrder.nativeOrder()).asCharBuffer()
+        val data = Native.frame(handle) ?: return
+        drawn += 1
+        val chars = ByteBuffer.wrap(data).order(ByteOrder.nativeOrder()).asCharBuffer()
         fun number() = chars.get().code
         fun color(): Int = 0xff000000.toInt() or (number() shl 8) or number()
         val columns = number()
@@ -189,5 +328,34 @@ internal class PtyShell private constructor(
         val cursor = if (x < columns && y < rows) x to y else null
         latest.value = Frame(cells, background, cursor, cursorStyle, cursorBlinking,
             selectionStart, selectionEnd, continuedRows, lastRowWraps)
+    }
+
+    /** A consume() drew: draw it, unless the frame is held for a finished screen. */
+    private fun drew(arrived: Boolean) {
+        val now = System.nanoTime()
+        val events = Native.events(handle)
+        val reveal = revealing
+        if (reveal == null) {
+            if (!holding) publish()
+            return
+        }
+        reveal.observed(now, arrived, events and Native.Prompt != 0)
+        settle(now)
+    }
+
+    /** End the reveal if it can end, and publish what it was holding — once. */
+    private fun settle(now: Long) {
+        val reveal = revealing ?: return
+        val verdict = reveal.decision(now) ?: return
+        revealing = null
+        revealed = verdict
+        // A repaint counts only for a child that is still there. A respawn whose connect fails
+        // writes its own error into the pty and exits; that text, and a repaint that never
+        // finished, must not be drawn over the last clean frame — the caller retries instead.
+        if (verdict != Readiness.Timeout && !exited) {
+            holding = false
+            publish()
+        }
+        synchronized(revealSignal) { revealSignal.notifyAll() }
     }
 }

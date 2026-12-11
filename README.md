@@ -146,12 +146,13 @@ Paste the token at the silent `read` prompt, then press Enter. Use the ID return
 | Method | Fields |
 | --- | --- |
 | `ping` | None. Returns the protocol version. |
-| `session.list` | None |
+| `session.list` | None. Each session reports the `command` it runs (`argv`, `environment`, `mode`), `exitCode`, and `disconnected`, `attempt` and `lastError` while its link is down. |
 | `session.open` | `environment` (`android`, `alpine`, `ubuntu`), optional `title`, `columns`, `rows` |
 | `session.rename` | `id`, `title` |
 | `session.send`, `session.paste` | `id`, `text`. Send a carriage return with `"\r"` to submit a command. |
 | `session.key` | `id`, `key`, such as `Enter` or `Up` |
-| `session.screen`, `session.close` | `id` |
+| `session.screen`, `session.close` | `id`. `session.screen` also reports `frames`, the number of frames the session has published, so a script can count how many updates a redraw took. |
+| `session.resync` | `id`. The reconnect boundary: cancel a half-read escape sequence, put the modes back to their defaults, nudge the grid a column and back to force a repaint, and hold the frame until the repainted screen is finished. Reports `state` (the parser state it found: `ground`, `escape`, `csi`, `osc`, `string`), `cancelled`, `softReset`, `jiggled`, `ready` (`event` for a prompt mark, `idle` for a quiet window, `timeout` for the deadline), `ms`, and the byte counters `scanned`/`written`. |
 | `session.resize` | `id`, `columns`, `rows` |
 | `session.scroll` | `id`, signed `lines`. Zero returns to the live viewport. |
 | `distro.list` | None |

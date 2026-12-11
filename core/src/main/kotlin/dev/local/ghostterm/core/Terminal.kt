@@ -40,9 +40,25 @@ data class Frame(
     }.trimEnd()
 }
 
+/**
+ * One session as the drawer and the control API see it.
+ *
+ * A session outlives the process behind it. While [disconnected] the child is gone but the engine
+ * still holds the last frame, so the session stays open and takes no input: [attempt] counts the
+ * reconnect tries and [lastError] says why the link went down, when that is known. A session whose
+ * child left and will not be started again records its [exitCode] instead.
+ *
+ * [command] is what the session runs, kept so a respawn — or a restore after the app is gone — runs
+ * the same thing without asking the mission again.
+ */
 data class SessionInfo(
     val id: SessionId, val environment: Environment, val title: String, val exitCode: Int? = null,
-)
+    val disconnected: Boolean = false, val attempt: Int = 0, val lastError: String? = null,
+    val command: SessionCommand? = null,
+) {
+    /** True while there is a child to take input: neither ended nor disconnected. */
+    val connected: Boolean get() = exitCode == null && !disconnected
+}
 
 enum class TerminalKey {
     Escape, Tab, Enter, Backspace, Up, Down, Left, Right, Home, End, PageUp, PageDown, Delete,
@@ -50,8 +66,43 @@ enum class TerminalKey {
 
 data class KeyModifiers(val shift: Boolean = false, val ctrl: Boolean = false, val alt: Boolean = false)
 
+/** Where a resync found the escape parser: [Ground] means nothing was half-read. */
+enum class ParserState { Ground, Escape, Csi, Osc, String }
+
+/** What ended a reveal: a prompt mark, a quiet window, or the deadline. */
+enum class Readiness { Event, Idle, Timeout }
+
+/**
+ * How long a [TerminalSession.resync] waits for the repainted screen before it gives up on it.
+ *
+ * Long enough for a respawn and a connect, short enough that a program which never goes quiet
+ * cannot hold the frame for long. A resync that reaches it reports [Readiness.Timeout] and keeps
+ * the last clean frame: the caller retries instead of revealing a half-painted screen.
+ */
+const val RESYNC_TIMEOUT_MS = 2_000L
+
+/**
+ * What [TerminalSession.resync] found and did at a reconnect boundary.
+ *
+ * [state] is the parser state before the cancel and [cancelled] says a half-read sequence was
+ * thrown away; [softReset] and [jiggled] say the modes went back to their defaults and a repaint
+ * was forced. [ready] says which signal ended the reveal for the repainted screen and [waited]
+ * how long that took. [scanned] and [written] are the byte counters behind the terminal — equal,
+ * unless a byte went missing between the scanner and the parser.
+ */
+data class Resync(
+    val state: ParserState = ParserState.Ground, val cancelled: Boolean = false,
+    val softReset: Boolean = false, val jiggled: Boolean = false,
+    val ready: Readiness = Readiness.Timeout, val waited: Long = 0,
+    val scanned: Long = 0, val written: Long = 0,
+)
+
 interface TerminalSession {
     val frame: StateFlow<Frame>
+
+    /** Frames published so far: one per consume that drew, plus resizes and scrolls. */
+    val frames: Long
+
     fun send(bytes: ByteArray)
     fun key(key: TerminalKey, modifiers: KeyModifiers = KeyModifiers())
     fun paste(text: String)
@@ -62,15 +113,33 @@ interface TerminalSession {
     fun scroll(lines: Int)
     fun scrollAt(lines: Int, x: Float, y: Float)
     fun tap(x: Float, y: Float, modifiers: KeyModifiers): Boolean
+
+    /**
+     * The reconnect boundary: cancel a half-read escape sequence, soft reset, force a repaint and
+     * hold the frame until the repainted screen is finished — at most [RESYNC_TIMEOUT_MS].
+     *
+     * Called by a supervisor after it restarts a dropped command, and by the diagnostic harness. A
+     * [Readiness.Timeout] means the frame is still the last clean one: the repaint never finished.
+     */
+    fun resync(): Resync
 }
 
 interface Sessions {
     val list: StateFlow<List<SessionInfo>>
+
+    /**
+     * Opens a session on [environment] and starts it.
+     *
+     * [command] replaces the mission's command, which is how a transport — the thing a drop has to
+     * survive — becomes a session of its own: its argv, its environment, and a [SessionMode] that
+     * says a child leaving is a drop, not the end.
+     */
     fun open(
         environment: Environment,
         mission: Mission = Mission.LoginShell,
         title: String? = null,
         grid: Grid = mission.grid,
+        command: SessionCommand? = null,
     ): SessionId
     fun attach(id: SessionId): TerminalSession
     fun rename(id: SessionId, title: String)

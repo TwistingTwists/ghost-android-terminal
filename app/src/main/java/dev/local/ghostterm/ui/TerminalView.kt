@@ -35,6 +35,19 @@ import dev.local.ghostterm.ui.input.TerminalComposition
  */
 internal fun tapShowsKeyboard(revealOnTap: Boolean, consumed: Boolean): Boolean = !consumed && revealOnTap
 
+/**
+ * The cell a selection handle sits on, read from the frame the caller already has.
+ *
+ * A handle is drawn and dragged against the frame that is on screen. Looking the cell up a second
+ * time re-read the mutable `frame` field, so a frame that arrived between the two reads could take
+ * the handle away and leave the caller asserting a null inside `onDraw` or `onTouchEvent`.
+ *
+ * Resolving the cell from the one frame it is painted on makes "this frame has no such handle" the
+ * ordinary answer rather than a crash: `null` here means skip the draw, or ignore the touch.
+ */
+internal fun selectionHandleCell(frame: Frame, edit: SelectionEdit): Pair<Int, Int>? =
+    if (edit == SelectionEdit.MoveStart) frame.selectionStart else frame.selectionEnd
+
 internal class TerminalView(context: Context) : View(context) {
     var onInput: (String) -> Unit = {}
     var onKey: (TerminalKey, KeyModifiers) -> Unit = { _, _ -> }
@@ -59,22 +72,19 @@ internal class TerminalView(context: Context) : View(context) {
     private var menuColumn = 0
     private var menuRow = 0
 
-    private fun handleCell(edit: SelectionEdit) =
-        if (edit == SelectionEdit.MoveStart) frame?.selectionStart else frame?.selectionEnd
-
-    private fun handleCenter(edit: SelectionEdit): PointF? {
-        val (column, row) = handleCell(edit) ?: return null
+    private fun handleCenter(screen: Frame, edit: SelectionEdit): PointF? {
+        val (column, row) = selectionHandleCell(screen, edit) ?: return null
         val isStart = edit == SelectionEdit.MoveStart
-        val anchorX = if (isStart) column else column + (frame?.rows?.getOrNull(row)?.getOrNull(column)?.columns ?: 1).coerceAtLeast(1)
+        val anchorX = if (isStart) column else column + (screen.rows.getOrNull(row)?.getOrNull(column)?.columns ?: 1).coerceAtLeast(1)
         val x = anchorX * cellWidth + if (isStart) -radius else radius
         return PointF(x.coerceIn(radius, (width - radius).coerceAtLeast(radius)),
             ((row + 1) * cellHeight + radius).coerceAtMost(height - radius))
     }
 
-    private fun touchedHandle(x: Float, y: Float): SelectionEdit? {
+    private fun touchedHandle(screen: Frame, x: Float, y: Float): SelectionEdit? {
         if (!selected) return null
         return listOf(SelectionEdit.MoveStart, SelectionEdit.MoveEnd).mapNotNull { edit ->
-            handleCenter(edit)?.let { point ->
+            handleCenter(screen, edit)?.let { point ->
                 val dx = x - point.x
                 val dy = y - point.y
                 edit to (dx * dx + dy * dy)
@@ -276,6 +286,17 @@ internal class TerminalView(context: Context) : View(context) {
     }
 
     private val composition = TerminalComposition()
+
+    /**
+     * True while the session has no shell to type at. The keyboard may still hold a half-typed
+     * word; it is dropped here, so it cannot be committed to whatever shell comes next.
+     */
+    var inputSuspended: Boolean = false
+        set(value) {
+            if (field == value) return
+            field = value
+            if (value) composition.reset()
+        }
     private var keyboardRequested = false
     private val showRequestedKeyboard = Runnable {
         if (keyboardRequested && isAttachedToWindow && hasWindowFocus()) {
@@ -341,16 +362,15 @@ internal class TerminalView(context: Context) : View(context) {
             canvas.clipRect(0, 0, width, height)
             val screen = frame
             if (screen == null) canvas.drawColor(0xff101214.toInt()) else renderer.draw(canvas, screen, cursorVisible)
-            if (selected) {
+            if (selected && screen != null) {
                 for (edit in listOf(SelectionEdit.MoveStart, SelectionEdit.MoveEnd)) {
-                    handleCenter(edit)?.let { center ->
-                        val cell = handleCell(edit)!!
-                        val span = screen?.rows?.getOrNull(cell.second)?.getOrNull(cell.first)?.columns ?: 1
-                        val anchorX = (cell.first + if (edit == SelectionEdit.MoveEnd) span.coerceAtLeast(1) else 0) * cellWidth
-                        handlePaint.strokeWidth = radius / 3
-                        canvas.drawLine(anchorX.toFloat(), (cell.second + 1) * cellHeight.toFloat(), center.x, center.y, handlePaint)
-                        canvas.drawCircle(center.x, center.y, radius, handlePaint)
-                    }
+                    val cell = selectionHandleCell(screen, edit) ?: continue
+                    val center = handleCenter(screen, edit) ?: continue
+                    val span = screen.rows.getOrNull(cell.second)?.getOrNull(cell.first)?.columns ?: 1
+                    val anchorX = (cell.first + if (edit == SelectionEdit.MoveEnd) span.coerceAtLeast(1) else 0) * cellWidth
+                    handlePaint.strokeWidth = radius / 3
+                    canvas.drawLine(anchorX.toFloat(), (cell.second + 1) * cellHeight.toFloat(), center.x, center.y, handlePaint)
+                    canvas.drawCircle(center.x, center.y, radius, handlePaint)
                 }
             }
         } finally {
@@ -366,10 +386,12 @@ internal class TerminalView(context: Context) : View(context) {
     }
 
     override fun onTouchEvent(event: MotionEvent): Boolean {
-        if (event.actionMasked == MotionEvent.ACTION_DOWN) {
-            val handle = touchedHandle(event.x, event.y)
-            if (handle != null) {
-                val (column, row) = handleCell(handle)!!
+        val screen = frame
+        if (event.actionMasked == MotionEvent.ACTION_DOWN && screen != null) {
+            val handle = touchedHandle(screen, event.x, event.y)
+            val cell = handle?.let { selectionHandleCell(screen, it) }
+            if (handle != null && cell != null) {
+                val (column, row) = cell
                 activeHandle = handle
                 handleGesture = true
                 dragging = true

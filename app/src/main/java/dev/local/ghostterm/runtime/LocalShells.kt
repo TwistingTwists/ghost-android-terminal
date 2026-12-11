@@ -7,6 +7,7 @@ import dev.local.ghostterm.core.Environment
 import dev.local.ghostterm.core.Grid
 import dev.local.ghostterm.core.GuestPorts
 import dev.local.ghostterm.core.Mission
+import dev.local.ghostterm.core.SessionCommand
 import dev.local.ghostterm.core.Shell
 import dev.local.ghostterm.core.Shells
 import java.io.File
@@ -57,10 +58,13 @@ internal class LocalShells(
         ),
     )
 
-    override fun open(environment: Environment, mission: Mission, grid: Grid): Shell {
+    /** A mission's command: one child that prints and exits, so every child is the last one. */
+    override fun command(environment: Environment, mission: Mission): SessionCommand {
         val launch = launchers.getValue(environment).launch(mission)
-        return PtyShell.open(launch.argv, launch.variables, grid)
+        return SessionCommand(launch.argv, launch.variables)
     }
+
+    override fun open(command: SessionCommand, grid: Grid): Shell = PtyShell.open(command, grid)
 
     /**
      * One supervisor per guest, each with its own state directory and management port, so

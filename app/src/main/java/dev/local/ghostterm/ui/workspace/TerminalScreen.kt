@@ -39,6 +39,7 @@ internal fun TerminalScreen(
             onOpenDrawer = openDrawer,
             onRename = { actions.rename(current) },
             onClose = { actions.close(current.id) },
+            onNewSession = { actions.reopen(current) },
             onCopy = { window.copy("Terminal", it, false) },
             onPaste = window.clip,
             onOpenLink = window.openInBrowser,

@@ -10,7 +10,12 @@ import dev.local.ghostterm.core.Control
 import dev.local.ghostterm.core.DistroState
 import dev.local.ghostterm.core.Environment
 import dev.local.ghostterm.core.Grid
+import dev.local.ghostterm.core.SessionCommand
+import dev.local.ghostterm.core.ParserState
+import dev.local.ghostterm.core.Readiness
+import dev.local.ghostterm.core.Resync
 import dev.local.ghostterm.core.SessionId
+import dev.local.ghostterm.core.SessionMode
 import dev.local.ghostterm.core.Sessions
 import dev.local.ghostterm.core.TerminalKey
 import dev.local.ghostterm.core.config.BarKey
@@ -111,17 +116,23 @@ internal class ControlServer(
             "session.list" -> JSONArray().apply {
                 sessions.list.value.forEach {
                     put(JSONObject().put("id", it.id.value).put("title", it.title)
-                        .put("environment", it.environment.name.lowercase()).put("exitCode", it.exitCode ?: JSONObject.NULL))
+                        .put("environment", it.environment.name.lowercase()).put("exitCode", it.exitCode ?: JSONObject.NULL)
+                        .put("disconnected", it.disconnected).put("attempt", it.attempt)
+                        .put("lastError", it.lastError ?: JSONObject.NULL)
+                        .put("command", it.command?.describe() ?: JSONObject.NULL))
                 }
             }
             "session.open" -> JSONObject().put("id", sessions.open(
                 environment,
                 title = request.optString("title").takeIf { request.has("title") },
                 grid = request.grid(),
+                command = request.command(),
             ).value)
             "session.rename" -> true.also { sessions.rename(id, request.getString("title")) }
             "session.close" -> true.also { sessions.close(id) }
             "session.screen" -> JSONObject().put("text", session.frame.value.text())
+                .put("frames", session.frames)
+            "session.resync" -> session.resync().json()
             "session.send" -> true.also { session.send(request.getString("text").toByteArray()) }
             "session.paste" -> true.also { session.paste(request.getString("text")) }
             "session.resize" -> true.also { session.resize(request.grid()) }
@@ -150,6 +161,31 @@ internal class ControlServer(
             else -> throw IllegalArgumentException("Unknown method.")
         }
     }
+
+    /**
+     * A session's own command, for the callers that need one the missions cannot express: a
+     * transport whose argv is a host and a port, run [SessionMode.Supervised] so a child leaving is
+     * a drop the supervisor recovers from. [SessionCommand.reportsEndedSession] is how a harness
+     * says its transport can tell a closed session from a failed link.
+     */
+    private fun JSONObject.command(): SessionCommand? = optJSONArray("argv")?.let { argv ->
+        SessionCommand(
+            argv = List(argv.length()) { argv.getString(it) },
+            mode = when (optString("mode", "oneShot")) {
+                "supervised" -> SessionMode.Supervised
+                "oneShot" -> SessionMode.OneShot
+                else -> throw IllegalArgumentException("Choose a mode of oneShot or supervised.")
+            },
+            reportsEndedSession = optBoolean("reportsEndedSession", false),
+        )
+    }
+
+    /** What a session runs, as the control API reports it: the argv it spawns, how, and in what. */
+    private fun SessionCommand.describe(): JSONObject = JSONObject()
+        .put("argv", JSONArray(argv))
+        .put("environment", JSONObject(variables.toMap()))
+        .put("mode", if (mode == SessionMode.Supervised) "supervised" else "oneShot")
+        .put("reportsEndedSession", reportsEndedSession)
 
     private fun DistroState.archiveStatus(): JSONObject = when (this) {
         DistroState.Absent -> JSONObject().put("status", "absent")
@@ -181,6 +217,17 @@ internal class ControlServer(
         .put("valid", valid)
         .put("problems", problemsJson(problems))
         .put("active", active.json())
+
+    /** What a resync found and did, as the harness reads it back. */
+    private fun Resync.json(): JSONObject = JSONObject()
+        .put("state", state.name.lowercase())
+        .put("cancelled", cancelled)
+        .put("softReset", softReset)
+        .put("jiggled", jiggled)
+        .put("ready", ready.name.lowercase())
+        .put("ms", waited)
+        .put("scanned", scanned)
+        .put("written", written)
 
     private fun ConfigActivation.json(): JSONObject = when (this) {
         is ConfigActivation.Active -> JSONObject()

@@ -15,6 +15,7 @@ import dev.local.ghostterm.ui.RowStatus
 internal fun SessionInfo.drawerRow(current: SessionId?): DrawerSession {
     val status = when {
         exitCode != null -> RowStatus.Exited
+        disconnected -> RowStatus.Reconnecting
         id == current -> RowStatus.Active
         else -> RowStatus.Running
     }
@@ -27,7 +28,10 @@ internal fun SessionInfo.drawerRow(current: SessionId?): DrawerSession {
     )
 }
 
-/** Live shells first, in the order the store opened them. */
+/**
+ * Live shells first, in the order the store opened them. A disconnected session is still open —
+ * the engine holds its last frame — so it stays here rather than joining the exited shells.
+ */
 internal fun List<SessionInfo>.drawerRunning(current: SessionId?): List<DrawerSession> =
     filter { it.exitCode == null }.map { it.drawerRow(current) }
 
