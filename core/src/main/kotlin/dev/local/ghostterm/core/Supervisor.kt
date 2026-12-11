@@ -195,8 +195,8 @@ internal class Supervisor(
         }
     }
 
-    /** A try's report and what it has to do next. */
-    private class Step(val state: Supervision, val spawned: Boolean)
+    /** A try's report, what it has to do next, and the child it is for. */
+    private class Step(val state: Supervision, val spawned: Boolean, val epoch: Int)
 
     /** The ladder says it is time: run the command again, or re-reveal the child already running. */
     private fun retry() {
@@ -204,10 +204,10 @@ internal class Supervisor(
             if (stopped || phase == Phase.Ended) return
             retry = null
             attempt++
-            Step(Supervision(disconnected = true, attempt = attempt, lastError = lastError), spawned)
+            Step(Supervision(disconnected = true, attempt = attempt, lastError = lastError), spawned, epoch)
         }
         report(step.state)
-        if (step.spawned) reveal() else respawn()
+        if (step.spawned) reveal(step.epoch) else respawn()
     }
 
     private fun respawn() {
@@ -228,12 +228,20 @@ internal class Supervisor(
             if (epoch == spawnedIn) spawned = true
             epoch == spawnedIn
         }
-        if (current) reveal()
+        if (current) reveal(spawnedIn)
     }
 
-    /** The child is back; the screen is not. Hold the overlay until it is, then open in one step. */
-    private fun reveal() {
+    /**
+     * The child is back; the screen is not. Hold the overlay until it is, then open in one step.
+     *
+     * [expected] is the epoch the child this reveal is for was spawned in. A reveal that runs after
+     * that child has left — the far end closed the session, or it dropped again — has nothing to
+     * say about the screen, and saying it would be worse than quiet: it would put the overlay back
+     * up over a session a later exit has already settled, and line up a try of its own.
+     */
+    private fun reveal(expected: Int) {
         val revealedIn = synchronized(lock) {
+            if (stopped || epoch != expected) return
             phase = Phase.Revealing
             epoch
         }

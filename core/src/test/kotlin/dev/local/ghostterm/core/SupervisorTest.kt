@@ -337,6 +337,39 @@ class SupervisorTest {
     }
 
     @Test
+    fun aCleanExitWhileATryIsBeingReportedEndsTheSessionInsteadOfRevealingIt() {
+        // The far end closes while the supervisor is publishing the try: after the ladder decided
+        // to re-reveal the child it still believes is there, before the reveal runs. That exit owns
+        // the session, so the reveal must not put the overlay back up over it or line up a try.
+        val exits = mutableListOf<Supervision>()
+        val supervised = Supervisor(
+            shell = shell,
+            gate = gate,
+            timers = timers,
+            scope = CoroutineScope(Dispatchers.Unconfined),
+            report = { state ->
+                exits += state
+                if (state.exitCode == null && state.attempt == 2) shell.exit(Supervisor.ENDED_STATUS)
+            },
+            endsOnCleanExit = true,
+        )
+        supervised.start()
+        shell.ready = false
+
+        shell.exit(255)
+        timers.fire()
+        assertEquals(1, shell.resyncs)
+
+        timers.fire()
+
+        assertEquals(Supervision(disconnected = false, attempt = 2, exitCode = 0), exits.last())
+        // No second reveal: the child it was for is gone, and the session is over.
+        assertEquals(1, shell.resyncs)
+        assertEquals(false, gate.isOpen)
+        assertEquals(false, timers.fire())
+    }
+
+    @Test
     fun theUsersCloseCancelsEveryTimerAndEveryTry() {
         started()
         shell.exit(255)
