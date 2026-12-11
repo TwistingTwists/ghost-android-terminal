@@ -109,14 +109,61 @@ guard:
     grep -q '^No new violations from ' <<<"$out" \
         || { echo "semguard found a new violation: fix it, or baseline it deliberately"; exit 1; }
 
-# Release checks, both test modules, the architectural linter, then the semguard gate
-# (`just guard`) last, so a structural regression cannot ride along with a green build.
-# Everything a release has to pass before the version bump.
+# Release checks, both test modules, an instrumentation compile, the architectural linter,
+# then the semguard gate (`just guard`) last, so a structural regression cannot ride along
+# with a green build. Everything a release has to pass before the version bump.
+#
+# Order is cheapest first: the release tools fail in a second, the unit tests are one warm
+# Gradle call, the androidTest compile is a second incremental Gradle call (seconds once the
+# daemon is up), and the tree-wide deslop scan and semguard graph build are the slow tail. A
+# broken androidTest file therefore reports its file and line from Gradle before two linters
+# have run. The instrumentation suite itself needs a device and is `just check-device`.
 check: _require
     ./tools/check-release
     ./gradlew :core:test :app:testDebugUnitTest --console=plain
+    ./gradlew :app:assembleDebugAndroidTest --console=plain
     {{ deslop }} --lang kotlin
     @just guard
+
+# Run the instrumentation suite (app/src/androidTest) on a booted device or emulator.
+# Separate from `check` on purpose: it needs a device and takes minutes, so a release gate
+# must not depend on it, and a release must not ship androidTest code that never compiled.
+#
+# Do NOT replace this with Gradle's `:app:connectedDebugAndroidTest`. It hangs at the
+# connected task in this environment (two attempts, the test APK never installed, killed by
+# hand), so the steps are driven through adb here instead. `-w` waits for the result.
+check-device: _require
+    #!/usr/bin/env bash
+    set -euo pipefail
+    command -v adb >/dev/null \
+        || { echo "adb not on PATH; install Android platform-tools or add it"; exit 1; }
+    serial="${ANDROID_SERIAL:-}"
+    if [ -n "$serial" ]; then
+        state="$(adb -s "$serial" get-state 2>/dev/null | tr -d '\r' || true)"
+        [ "$state" = "device" ] \
+            || { echo "ANDROID_SERIAL=$serial is not an attached device (state: ${state:-none})"; exit 1; }
+    else
+        # Like the release smoke, never boot one: take the first device that finished booting.
+        serial=""
+        while IFS= read -r candidate; do
+            boot="$(adb -s "$candidate" shell getprop sys.boot_completed 2>/dev/null | tr -d '\r' || true)"
+            if [ "$boot" = "1" ]; then serial="$candidate"; break; fi
+            echo "$candidate is online but still booting"
+        done < <(adb devices | awk '$2 == "device" { print $1 }')
+        [ -n "$serial" ] \
+            || { echo "no booted device: start an emulator or attach a phone, or set ANDROID_SERIAL (adb devices shows none ready)"; exit 1; }
+    fi
+    echo "using $serial"
+    ./gradlew :app:assembleDebug :app:assembleDebugAndroidTest --console=plain
+    adb -s "$serial" install -r app/build/outputs/apk/debug/app-debug.apk
+    adb -s "$serial" install -r app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk
+    status=0
+    out="$(adb -s "$serial" shell am instrument -w dev.local.ghostterm.test/androidx.test.runner.AndroidJUnitRunner 2>&1)" || status=$?
+    printf '%s\n' "$out"
+    [ "$status" -eq 0 ] || { echo "instrumentation failed (adb exit $status)"; exit "$status"; }
+    # `am instrument` can exit 0 on a failing suite, so the runner's own verdict is the gate.
+    grep -q '^OK (' <<<"$out" \
+        || { echo "instrumentation did not report OK: tests failed or the runner crashed"; exit 1; }
 
 # Bump the patch version, build and verify the release APK, then publish it.
 release: _require
