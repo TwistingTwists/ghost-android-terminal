@@ -632,9 +632,8 @@ class ConfigParserTest {
         assertEquals(TerminalConfig(), result.config)
     }
 
-    private fun fixture(name: String): String {
-        val stream = javaClass.classLoader?.getResourceAsStream("config/$name")
-        assertNotNull("missing fixture $name", stream)
-        return stream!!.bufferedReader().use { it.readText() }
-    }
+    private fun fixture(name: String): String =
+        requireNotNull(javaClass.classLoader?.getResourceAsStream("config/$name")) {
+            "missing fixture $name"
+        }.bufferedReader().use { it.readText() }
 }
