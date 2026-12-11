@@ -6,6 +6,9 @@ import dev.local.ghostterm.core.CursorStyle
 import dev.local.ghostterm.core.Frame
 import dev.local.ghostterm.core.Grid
 import dev.local.ghostterm.core.KeyModifiers
+import dev.local.ghostterm.core.ParserState
+import dev.local.ghostterm.core.Readiness
+import dev.local.ghostterm.core.Resync
 import dev.local.ghostterm.core.SelectionEdit
 import dev.local.ghostterm.core.SessionCommand
 import dev.local.ghostterm.core.Shell
@@ -27,8 +30,14 @@ internal class PtyShell private constructor(
     @Volatile private var stopping = false
     private var started = false
     private var exited = false
+    @Volatile private var revealing: Reveal? = null
+    @Volatile private var revealed: Readiness? = null
+    private val revealSignal = Object()
+    /** Bumped by every publish, so a caller can count the updates a repaint caused. */
+    @Volatile private var drawn = 0L
     private val latest = MutableStateFlow(Frame(emptyList(), 0xff101214.toInt(), null))
     override val frame = latest.asStateFlow()
+    override val frames: Long get() = drawn
 
     companion object {
         fun open(command: SessionCommand, grid: Grid): Shell {
@@ -56,10 +65,21 @@ internal class PtyShell private constructor(
                 try {
                     while (!stopping) {
                         val ready = Native.pump(handle)
-                        if (ready == 0) continue
+                        if (ready == 0) {
+                            // Nothing to read. The only thing that can happen is a reveal whose
+                            // quiet window has passed: then the frame it holds goes out. poll()
+                            // waits 33 ms, which is too coarse to catch a 50 ms window, so a
+                            // waiting reveal is woken a few milliseconds at a time.
+                            val waiting = synchronized(lock) {
+                                settle(System.nanoTime())
+                                revealing != null
+                            }
+                            if (waiting) Thread.sleep(4)
+                            continue
+                        }
                         val count = synchronized(lock) {
                             val result = if (ready < 0) -1 else Native.consume(handle)
-                            if (result != 0) publish()
+                            if (result != 0) drew(result > 0)
                             result
                         }
                         if (count < 0) break
@@ -70,6 +90,7 @@ internal class PtyShell private constructor(
                         exited = true
                         if (stopping) destroyEngine()
                     }
+                    synchronized(revealSignal) { revealSignal.notifyAll() }
                     onExit(Native.reap(fd, pid, stopping))
                 }
             }
@@ -136,6 +157,40 @@ internal class PtyShell private constructor(
         }
     }
 
+    override fun resync(): Resync {
+        val armedAt = System.nanoTime()
+        val report = synchronized(lock) {
+            check(handle != 0L && !stopping) { "This session has ended." }
+            revealing = Reveal(armedAt)
+            revealed = null
+            Native.resync(handle)
+        }
+        val counters = await(armedAt)
+        return Resync(
+            state = ParserState.entries.getOrElse(report shr Native.StateShift and 0xff) { ParserState.Ground },
+            cancelled = report and Native.Cancelled != 0,
+            softReset = report and Native.ResetModes != 0,
+            jiggled = report and Native.Repainted != 0,
+            ready = revealed ?: Readiness.Timeout,
+            waited = (System.nanoTime() - armedAt) / 1_000_000,
+            scanned = counters[0],
+            written = counters[1],
+        )
+    }
+
+    /** Wait for the reveal [resync] armed to publish the repainted screen, then read the counters. */
+    private fun await(armedAt: Long): LongArray {
+        val deadline = armedAt + Reveal.Limit + 250_000_000L
+        synchronized(revealSignal) {
+            while (revealing != null && !stopping && !exited) {
+                val left = (deadline - System.nanoTime()) / 1_000_000
+                if (left <= 0) break
+                revealSignal.wait(left)
+            }
+        }
+        return synchronized(lock) { if (handle != 0L) Native.counters(handle) else LongArray(2) }
+    }
+
     override fun scroll(lines: Int) = synchronized(lock) {
         if (handle != 0L && !stopping) {
             Native.scroll(handle, lines)
@@ -184,7 +239,9 @@ internal class PtyShell private constructor(
     }
 
     private fun publish() {
-        val chars = ByteBuffer.wrap(Native.frame(handle) ?: return).order(ByteOrder.nativeOrder()).asCharBuffer()
+        val data = Native.frame(handle) ?: return
+        drawn += 1
+        val chars = ByteBuffer.wrap(data).order(ByteOrder.nativeOrder()).asCharBuffer()
         fun number() = chars.get().code
         fun color(): Int = 0xff000000.toInt() or (number() shl 8) or number()
         val columns = number()
@@ -222,5 +279,28 @@ internal class PtyShell private constructor(
         val cursor = if (x < columns && y < rows) x to y else null
         latest.value = Frame(cells, background, cursor, cursorStyle, cursorBlinking,
             selectionStart, selectionEnd, continuedRows, lastRowWraps)
+    }
+
+    /** A consume() drew: draw it, unless a resync is holding the frame for the finished screen. */
+    private fun drew(arrived: Boolean) {
+        val now = System.nanoTime()
+        val events = Native.events(handle)
+        val reveal = revealing
+        if (reveal == null) {
+            publish()
+            return
+        }
+        reveal.observed(now, arrived, events and Native.Prompt != 0)
+        settle(now)
+    }
+
+    /** End the reveal if it can end, and publish what it was holding — once. */
+    private fun settle(now: Long) {
+        val reveal = revealing ?: return
+        val verdict = reveal.decision(now) ?: return
+        revealing = null
+        revealed = verdict
+        publish()
+        synchronized(revealSignal) { revealSignal.notifyAll() }
     }
 }

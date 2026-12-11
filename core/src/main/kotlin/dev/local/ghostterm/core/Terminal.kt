@@ -66,8 +66,34 @@ enum class TerminalKey {
 
 data class KeyModifiers(val shift: Boolean = false, val ctrl: Boolean = false, val alt: Boolean = false)
 
+/** Where a resync found the escape parser: [Ground] means nothing was half-read. */
+enum class ParserState { Ground, Escape, Csi, Osc, String }
+
+/** What ended a reveal: a prompt mark, a quiet window, or the deadline. */
+enum class Readiness { Event, Idle, Timeout }
+
+/**
+ * What [TerminalSession.resync] found and did at a reconnect boundary.
+ *
+ * [state] is the parser state before the cancel and [cancelled] says a half-read sequence was
+ * thrown away; [softReset] and [jiggled] say the modes went back to their defaults and a repaint
+ * was forced. [ready] says which signal ended the reveal for the repainted screen and [waited]
+ * how long that took. [scanned] and [written] are the byte counters behind the terminal — equal,
+ * unless a byte went missing between the scanner and the parser.
+ */
+data class Resync(
+    val state: ParserState = ParserState.Ground, val cancelled: Boolean = false,
+    val softReset: Boolean = false, val jiggled: Boolean = false,
+    val ready: Readiness = Readiness.Timeout, val waited: Long = 0,
+    val scanned: Long = 0, val written: Long = 0,
+)
+
 interface TerminalSession {
     val frame: StateFlow<Frame>
+
+    /** Frames published so far: one per consume that drew, plus resizes and scrolls. */
+    val frames: Long
+
     fun send(bytes: ByteArray)
     fun key(key: TerminalKey, modifiers: KeyModifiers = KeyModifiers())
     fun paste(text: String)
@@ -78,6 +104,13 @@ interface TerminalSession {
     fun scroll(lines: Int)
     fun scrollAt(lines: Int, x: Float, y: Float)
     fun tap(x: Float, y: Float, modifiers: KeyModifiers): Boolean
+
+    /**
+     * The reconnect boundary: cancel a half-read escape sequence, soft reset, force a repaint and
+     * hold the frame until the repainted screen is finished. Called before the first byte of a
+     * reattached stream is parsed, by the supervisor or by the diagnostic harness.
+     */
+    fun resync(): Resync
 }
 
 interface Sessions {

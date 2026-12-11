@@ -54,6 +54,7 @@ class TerminalInputTest {
         val text = mutableListOf<String>()
         val modifiers = mutableListOf<KeyModifiers>()
         override val frame = MutableStateFlow(Frame(emptyList(), 0, null))
+        override val frames = 0L
         override fun send(bytes: ByteArray) { text += bytes.decodeToString() }
         override fun key(key: TerminalKey, modifiers: KeyModifiers) { this.modifiers += modifiers }
         override fun paste(text: String) = error("Unexpected paste")
@@ -64,5 +65,6 @@ class TerminalInputTest {
         override fun scroll(lines: Int) = error("Unexpected scroll")
         override fun scrollAt(lines: Int, x: Float, y: Float) = error("Unexpected scroll")
         override fun tap(x: Float, y: Float, modifiers: KeyModifiers): Boolean = error("Unexpected tap")
+        override fun resync(): Resync = error("Unexpected resync")
     }
 }
