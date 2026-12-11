@@ -6,6 +6,9 @@ import dev.local.ghostterm.core.Grid
 import dev.local.ghostterm.core.SessionCommand
 import dev.local.ghostterm.core.Shell
 import java.io.File
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
 import org.junit.After
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertTrue
@@ -28,28 +31,25 @@ class PtyShellPasteTest {
         shell = null
     }
 
-    private fun waitUntil(what: String, condition: () -> Boolean) {
-        val deadline = System.currentTimeMillis() + 10_000
-        while (System.currentTimeMillis() < deadline) {
-            if (condition()) return
-            Thread.sleep(20)
-        }
-        throw AssertionError("Timed out waiting for $what")
+    /** Waits for the child's marker on the terminal itself: the parser is the only thing that reads it. */
+    private fun await(session: Shell, marker: String) = runBlocking {
+        withTimeout(20_000) { session.frame.first { it.text().contains(marker) } }
     }
 
     /**
-     * Starts a raw-mode child that copies the next [count] input bytes to a fresh file. Raw mode is
-     * what makes the capture faithful: no echo, no line editing, no CR/NL translation. The READY
-     * line is drawn by this terminal's own parser, so seeing it means the bracketed paste mode (when
-     * enabled) has already been consumed before the paste is sent.
+     * Starts a raw-mode child that copies the next [count] input bytes to a fresh file and then
+     * prints DONE. Raw mode is what makes the capture faithful: no echo, no line editing, no CR/NL
+     * translation. READY is drawn by this terminal's own parser, so seeing it means the bracketed
+     * paste mode (when enabled) has already been consumed before the paste is sent.
      */
     private fun startCapture(count: Int, bracketed: Boolean): Pair<Shell, File> {
-        val output = File(context.cacheDir, "paste-${System.nanoTime()}.bin")
+        val output = File.createTempFile("paste", ".bin", context.cacheDir)
         val script = buildString {
             append("/system/bin/stty raw -echo; ")
             if (bracketed) append("printf '\\033[?2004h'; ")
             append("printf 'READY\\r\\n'; ")
-            append("/system/bin/head -c $count > '${output.path}'")
+            append("/system/bin/head -c $count > '${output.path}'; ")
+            append("printf 'DONE\\r\\n'")
         }
         val opened = PtyShell.open(
             SessionCommand(
@@ -60,14 +60,14 @@ class PtyShellPasteTest {
         )
         opened.start { }
         shell = opened
-        waitUntil("the child to be ready") { opened.frame.value.text().contains("READY") }
+        await(opened, "READY")
         return opened to output
     }
 
     private fun pasteAndRead(text: String, count: Int, bracketed: Boolean): ByteArray {
         val (session, output) = startCapture(count, bracketed)
         session.paste(text)
-        waitUntil("the child to receive $count bytes") { output.length() >= count }
+        await(session, "DONE")
         return output.readBytes()
     }
 
