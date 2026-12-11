@@ -2,6 +2,7 @@ package dev.local.ghostterm.runtime
 
 import android.content.Context
 import android.net.Uri
+import android.util.Log
 import dev.local.ghostterm.core.httpConnection
 import java.io.File
 import java.io.InputStream
@@ -26,6 +27,8 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import org.json.JSONException
 import org.json.JSONObject
+
+private const val TAG = "GhostWhistleModel"
 
 /** Pinned Whistle weights released by Cactus Compute with the pinned runtime revision. */
 private const val WHISTLE_WEIGHTS_BYTES = 16_919_407L
@@ -343,8 +346,11 @@ internal class WhistleModel(
                 WhistleEngine.preload(weights) { visible }
             } catch (cancelled: CancellationException) {
                 throw cancelled
-            } catch (_: Throwable) {
-                // The take's transcribe call retries and reports the failure in review.
+            } catch (failure: Exception) {
+                // The take's transcribe call retries and reports the failure in review. A failure to
+                // get the model into memory early is only an optimisation, so it is logged rather
+                // than surfaced; an Error is a real fault and is left to propagate.
+                Log.w(TAG, "Could not preload the Whistle model", failure)
             }
         }
     }
