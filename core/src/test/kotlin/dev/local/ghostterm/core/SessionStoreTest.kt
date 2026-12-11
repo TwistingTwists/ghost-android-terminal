@@ -283,6 +283,36 @@ class SessionStoreTest {
     }
 
     @Test
+    fun aSessionTheFarEndClosedTakesNoMoreInput() {
+        // The host closing a transport's session leaves it the way a one-shot leaves: the frame
+        // stays and there is nothing to type at. Losing a keystroke is the point.
+        val id = store.open(
+            Environment.Alpine,
+            Mission.LoginShell,
+            command = SessionCommand(
+                listOf("ssh", "example"),
+                mode = SessionMode.Supervised,
+                reportsEndedSession = true,
+            ),
+        )
+        val shell = shells.opened.single()
+        val session = store.attach(id)
+
+        session.send("uptime\r".toByteArray())
+        shell.exit(Supervisor.ENDED_STATUS)
+        session.send("rm -rf ~\r".toByteArray())
+        session.key(TerminalKey.Enter)
+        session.paste("y")
+
+        assertEquals(listOf("uptime\r"), shell.sent)
+        val ended = store.list.value.single()
+        assertEquals(Supervisor.ENDED_STATUS, ended.exitCode)
+        assertFalse(ended.disconnected)
+        assertFalse(ended.connected)
+        assertFalse(timers.fire())
+    }
+
+    @Test
     fun theUsersOwnCloseRemovesTheSessionAndClosesTheShell() {
         val id = store.open(Environment.Alpine, Mission.LoginShell)
         val shell = shells.opened.single()
