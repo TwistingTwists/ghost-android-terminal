@@ -15,6 +15,7 @@ android {
         targetSdk = 36
         versionCode = 34
         versionName = "0.20.5"
+        testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         ndk { abiFilters += "arm64-v8a" }
         externalNativeBuild.cmake {
             arguments += "-DGHOSTTY_HOME=${rootProject.file("native-deps/ghostty")}"
@@ -59,4 +60,6 @@ dependencies {
     implementation("org.apache.commons:commons-compress:1.28.0")
     testImplementation("junit:junit:4.13.2")
     testImplementation("org.json:json:20240303")
+    androidTestImplementation("androidx.test.ext:junit:1.2.1")
+    androidTestImplementation("androidx.test:runner:1.6.2")
 }

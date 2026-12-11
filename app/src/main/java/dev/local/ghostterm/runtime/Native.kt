@@ -15,6 +15,8 @@ internal object Native {
     external fun send(handle: Long, bytes: ByteArray)
     external fun key(handle: Long, key: Int, shift: Boolean, ctrl: Boolean, alt: Boolean)
     external fun bracketedPaste(handle: Long): Boolean
+    external fun pasteSafe(bytes: ByteArray): Boolean
+    external fun pasteEncode(bytes: ByteArray, bracketed: Boolean): ByteArray
     external fun resize(handle: Long, columns: Int, rows: Int, width: Int, height: Int)
     external fun selectCell(handle: Long, column: Int, row: Int, operation: Int): Boolean
     external fun selectRange(handle: Long, startColumn: Int, startRow: Int, endColumn: Int, endRow: Int): Boolean
