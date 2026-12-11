@@ -10,6 +10,9 @@ import dev.local.ghostterm.core.Control
 import dev.local.ghostterm.core.DistroState
 import dev.local.ghostterm.core.Environment
 import dev.local.ghostterm.core.Grid
+import dev.local.ghostterm.core.ParserState
+import dev.local.ghostterm.core.Readiness
+import dev.local.ghostterm.core.Resync
 import dev.local.ghostterm.core.SessionId
 import dev.local.ghostterm.core.Sessions
 import dev.local.ghostterm.core.TerminalKey
@@ -124,6 +127,8 @@ internal class ControlServer(
             "session.rename" -> true.also { sessions.rename(id, request.getString("title")) }
             "session.close" -> true.also { sessions.close(id) }
             "session.screen" -> JSONObject().put("text", session.frame.value.text())
+                .put("frames", session.frames)
+            "session.resync" -> session.resync().json()
             "session.send" -> true.also { session.send(request.getString("text").toByteArray()) }
             "session.paste" -> true.also { session.paste(request.getString("text")) }
             "session.resize" -> true.also { session.resize(request.grid()) }
@@ -183,6 +188,17 @@ internal class ControlServer(
         .put("valid", valid)
         .put("problems", problemsJson(problems))
         .put("active", active.json())
+
+    /** What a resync found and did, as the harness reads it back. */
+    private fun Resync.json(): JSONObject = JSONObject()
+        .put("state", state.name.lowercase())
+        .put("cancelled", cancelled)
+        .put("softReset", softReset)
+        .put("jiggled", jiggled)
+        .put("ready", ready.name.lowercase())
+        .put("ms", waited)
+        .put("scanned", scanned)
+        .put("written", written)
 
     private fun ConfigActivation.json(): JSONObject = when (this) {
         is ConfigActivation.Active -> JSONObject()

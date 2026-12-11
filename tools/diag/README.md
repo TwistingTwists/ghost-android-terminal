@@ -115,3 +115,15 @@ inserts verbatim. `libghostty-vt` ships the correct primitive for this in
 `native-deps/ghostty/include/ghostty/vt/paste.h` (`ghostty_paste_is_safe`,
 `ghostty_paste_encode`), which the app does not use — that is the fix site, not the
 parser or the chunk loop.
+
+## SSH-drop baseline (experiment 007)
+
+`tools/diag/ssh-drop/` is a separate harness for a different question: what the shipped build does
+when the transport under a live session dies (frame hold, reattach, input gate, parser state at the
+cut). It drives the app through its control API rather than the parser directly.
+
+    python3 tools/diag/ssh-drop/run_baseline.py --token <token> --run /tmp/gt-a2 --only open,m1
+
+See [ssh-drop/README.md](ssh-drop/README.md) for the phases and the environment notes, and
+[finding 01](../../docs/experiments/007-ssh-drop-resume/findings/01-2026-12-11-14-33-56-ssh-drop-baseline-no-reconnect-no-gate-no-reset.md)
+for the results.

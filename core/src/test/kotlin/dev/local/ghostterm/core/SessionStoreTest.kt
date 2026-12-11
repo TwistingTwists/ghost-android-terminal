@@ -18,6 +18,8 @@ class SessionStoreTest {
         var closed = false
         private var exit: ((Int) -> Unit)? = null
         override val frame = MutableStateFlow(Frame(emptyList(), 0, null))
+        override val frames = 0L
+        var resynced = 0
 
         override fun start(onExit: (Int) -> Unit) {
             exit = onExit
@@ -48,6 +50,8 @@ class SessionStoreTest {
         override fun scroll(lines: Int) = error("Unexpected scroll")
         override fun scrollAt(lines: Int, x: Float, y: Float) = error("Unexpected scroll")
         override fun tap(x: Float, y: Float, modifiers: KeyModifiers) = error("Unexpected tap")
+
+        override fun resync() = Resync(ready = Readiness.Idle).also { resynced += 1 }
     }
 
     private class FakeShells : Shells {
@@ -89,6 +93,20 @@ class SessionStoreTest {
         session.paste("y")
 
         assertEquals(listOf("uptime\r"), shell.sent)
+    }
+
+    @Test
+    fun resyncReachesTheShellEvenWhileTheGateIsShut() {
+        // A resync is not input: it is the boundary work for the screen, so a disconnected
+        // session can still be resynced before whatever comes back parses into its parser.
+        val id = store.open(Environment.Alpine, Mission.LoginShell)
+        val shell = shells.opened.single()
+        val session = store.attach(id)
+
+        shell.exit(255)
+        session.resync()
+
+        assertEquals(1, shell.resynced)
     }
 
     @Test
