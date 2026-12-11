@@ -1,0 +1,75 @@
+{
+  "version": 1,
+  "violations": [
+    {
+      "rule": "kotlin/function-size",
+      "bindings": {
+        "F": "app/src/main/java/dev/local/ghostterm/ui/DictationSettings.kt#DictationSettings",
+        "Kind": "function",
+        "N": 158
+      }
+    },
+    {
+      "rule": "kotlin/function-size",
+      "bindings": {
+        "F": "app/src/main/java/dev/local/ghostterm/ui/FocusTerminal.kt#FocusTerminal",
+        "Kind": "function",
+        "N": 300
+      }
+    },
+    {
+      "rule": "kotlin/function-size",
+      "bindings": {
+        "F": "app/src/main/java/dev/local/ghostterm/ui/TerminalConfigScreen.kt#TerminalConfigScreen",
+        "Kind": "function",
+        "N": 249
+      }
+    },
+    {
+      "rule": "kotlin/function-size",
+      "bindings": {
+        "F": "app/src/main/java/dev/local/ghostterm/ui/TerminalDictation.kt#terminalDictationAction",
+        "Kind": "function",
+        "N": 157
+      }
+    },
+    {
+      "rule": "kotlin/no-catch-generic",
+      "bindings": {},
+      "count": 2
+    },
+    {
+      "rule": "kotlin/no-hardcoded-dispatcher",
+      "bindings": {
+        "Disp": "Default"
+      },
+      "count": 4
+    },
+    {
+      "rule": "kotlin/no-hardcoded-dispatcher",
+      "bindings": {
+        "Disp": "IO"
+      },
+      "count": 12
+    },
+    {
+      "rule": "kotlin/no-not-null-assertion",
+      "bindings": {},
+      "count": 12
+    },
+    {
+      "rule": "structure/large-types",
+      "bindings": {
+        "N": 44,
+        "T": "core/src/test/kotlin/dev/local/ghostterm/core/config/ConfigParserTest.kt#ConfigParserTest"
+      }
+    },
+    {
+      "rule": "structure/large-types",
+      "bindings": {
+        "N": 74,
+        "T": "app/src/main/java/dev/local/ghostterm/ui/TerminalView.kt#TerminalView"
+      }
+    }
+  ]
+}
