@@ -1,5 +1,6 @@
 package dev.local.ghostterm.runtime
 
+import dev.local.ghostterm.core.RESYNC_TIMEOUT_MS
 import dev.local.ghostterm.core.Readiness
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
@@ -49,22 +50,22 @@ class RevealTest {
     }
 
     @Test
-    fun aProgramThatNeverStopsWritingCannotFreezeTheGrid() {
+    fun aProgramThatNeverStopsWritingEndsAtTheDeadline() {
         val reveal = Reveal(armed)
         var now = armed
-        while (now - armed < Reveal.Limit - 10.millis) {
+        while (now - armed < limit - 10.millis) {
             now += 10.millis
             reveal.observed(now, arrived = true, prompted = false)
             assertNull(reveal.decision(now))
         }
-        assertEquals(Readiness.Timeout, reveal.decision(armed + Reveal.Limit))
+        assertEquals(Readiness.Timeout, reveal.decision(armed + limit))
     }
 
     @Test
     fun aRemoteThatPaintsNothingEndsAtTheDeadline() {
         val reveal = Reveal(armed)
-        assertNull(reveal.decision(armed + Reveal.Limit - 1))
-        assertEquals(Readiness.Timeout, reveal.decision(armed + Reveal.Limit))
+        assertNull(reveal.decision(armed + limit - 1))
+        assertEquals(Readiness.Timeout, reveal.decision(armed + limit))
     }
 
     @Test
@@ -72,8 +73,11 @@ class RevealTest {
         // Thread.sleep(16) after a read and poll(33) for the next one: 49 ms is the floor a
         // half-painted screen can hide in, so the window has to be longer than that.
         assertTrue(Reveal.Idle > 49.millis)
-        assertTrue(Reveal.Limit > Reveal.Idle)
+        assertTrue(limit > Reveal.Idle)
     }
+
+    /** The deadline the shell gives a reveal, as the nanoseconds its clock is in. */
+    private val limit = RESYNC_TIMEOUT_MS * 1_000_000L
 
     private val Int.millis: Long get() = this * 1_000_000L
 }

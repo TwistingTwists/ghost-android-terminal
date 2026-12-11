@@ -1,6 +1,16 @@
 package dev.local.ghostterm.core
 
-/** How a session's child is meant to live. */
+/**
+ * How a session's child is meant to live.
+ *
+ * A mission's child runs once: it prints and exits on purpose, and `exit` in a login shell is the
+ * user asking for the session to end. Both are [OneShot] — the session keeps its last frame and
+ * records the exit code; nothing is started again.
+ *
+ * [Supervised] is for a child that is a *transport*: a connection going away is a drop to recover
+ * from, not a request, so the session holds its frame, shuts its gate and runs the command again.
+ * It is chosen by the command, never by the mission that opened the session.
+ */
 enum class SessionMode {
     /** Print, do the job, exit: the session ends with the child. */
     OneShot,

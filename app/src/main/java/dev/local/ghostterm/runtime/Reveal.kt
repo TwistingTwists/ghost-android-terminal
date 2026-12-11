@@ -1,5 +1,6 @@
 package dev.local.ghostterm.runtime
 
+import dev.local.ghostterm.core.RESYNC_TIMEOUT_MS
 import dev.local.ghostterm.core.Readiness
 
 /**
@@ -14,12 +15,16 @@ import dev.local.ghostterm.core.Readiness
  *
  *  - a prompt mark (OSC 133) means the program is about to wait for input — publish now;
  *  - a quiet window longer than the pump loop means the paint is over — publish now;
- *  - [Limit] publishes whatever is there, because a program that never stops writing must not be
- *    able to freeze the grid.
+ *  - [limit] passes without the screen settling — publish nothing: the caller retries, and until
+ *    it succeeds the last clean frame stays on screen.
  *
  * This is the pure half: bytes and events in, a verdict out. `PtyShell` owns the thread work.
  */
-internal class Reveal(private val armedAt: Long) {
+internal class Reveal(
+    private val armedAt: Long,
+    /** The deadline, in the nanoseconds [armedAt] and the rest of the clock are in. */
+    private val limit: Long = RESYNC_TIMEOUT_MS * 1_000_000L,
+) {
     private var arrived = 0L
     private var quietSince = armedAt
     private var prompted = false
@@ -34,10 +39,10 @@ internal class Reveal(private val armedAt: Long) {
 
     /** Null while the frame should stay held. */
     fun decision(now: Long): Readiness? = when {
-        arrived == 0L -> if (now - armedAt >= Limit) Readiness.Timeout else null
+        arrived == 0L -> if (now - armedAt >= limit) Readiness.Timeout else null
         prompted -> Readiness.Event
         now - quietSince >= Idle -> Readiness.Idle
-        now - armedAt >= Limit -> Readiness.Timeout
+        now - armedAt >= limit -> Readiness.Timeout
         else -> null
     }
 
@@ -47,11 +52,5 @@ internal class Reveal(private val armedAt: Long) {
          * a quiet window has to clear both: the floor a paint can hide in is ~49 ms.
          */
         const val Idle = 50_000_000L
-
-        /**
-         * The deadline: long enough for a respawn and a connect, short enough that a child which
-         * never goes quiet cannot freeze the grid. Only a stream with no gap at all reaches it.
-         */
-        const val Limit = 800_000_000L
     }
 }

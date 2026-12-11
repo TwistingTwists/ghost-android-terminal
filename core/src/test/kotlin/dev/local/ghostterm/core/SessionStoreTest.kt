@@ -60,6 +60,8 @@ class SessionStoreTest {
         override fun scrollAt(lines: Int, x: Float, y: Float) = error("Unexpected scroll")
         override fun tap(x: Float, y: Float, modifiers: KeyModifiers) = error("Unexpected tap")
 
+        override fun hold() = Unit
+
         override fun resync() = Resync(ready = Readiness.Idle).also { resynced += 1 }
     }
 
@@ -91,7 +93,7 @@ class SessionStoreTest {
         val commands = mutableListOf<SessionCommand>()
 
         override fun command(environment: Environment, mission: Mission): SessionCommand =
-            SessionCommand(listOf("/bin/sh", "-l"), mapOf("TERM" to "xterm-256color"), mission.mode).also {
+            SessionCommand(listOf("/bin/sh", "-l"), mapOf("TERM" to "xterm-256color")).also {
                 commands += it
             }
 
@@ -106,6 +108,13 @@ class SessionStoreTest {
     private val timers = FakeTimers()
     private val store = SessionStore(shells, timers, CoroutineScope(Dispatchers.Unconfined))
 
+    /** A session whose child is a transport: a child that leaves is a drop to recover from. */
+    private fun supervised(): SessionId = store.open(
+        Environment.Alpine,
+        Mission.LoginShell,
+        command = SessionCommand(listOf("nc", "10.0.2.2", "4757"), mode = SessionMode.Supervised),
+    )
+
     @Test
     fun aSessionKeepsTheCommandItWasOpenedWith() {
         val id = store.open(Environment.Alpine, Mission.LoginShell)
@@ -118,7 +127,7 @@ class SessionStoreTest {
 
     @Test
     fun aSupervisedCommandComesBackWhenItsChildLeaves() {
-        store.open(Environment.Alpine, Mission.LoginShell)
+        supervised()
         val shell = shells.opened.single()
 
         shell.exit(255)
@@ -142,7 +151,7 @@ class SessionStoreTest {
 
     @Test
     fun inputTypedWhileDisconnectedNeverReachesTheShell() {
-        val id = store.open(Environment.Alpine, Mission.LoginShell)
+        val id = supervised()
         val shell = shells.opened.single()
         val session = store.attach(id)
 
@@ -157,7 +166,7 @@ class SessionStoreTest {
 
     @Test
     fun aRespawnDoesNotReplayWhatWasTypedWhileItWasDown() {
-        val id = store.open(Environment.Alpine, Mission.LoginShell)
+        val id = supervised()
         val shell = shells.opened.single()
         val session = store.attach(id)
         shell.exit(255)
@@ -173,7 +182,7 @@ class SessionStoreTest {
     fun resyncReachesTheShellEvenWhileTheGateIsShut() {
         // A resync is not input: it is the boundary work for the screen, so a disconnected
         // session can still be resynced before whatever comes back parses into its parser.
-        val id = store.open(Environment.Alpine, Mission.LoginShell)
+        val id = supervised()
         val shell = shells.opened.single()
         val session = store.attach(id)
 
@@ -181,6 +190,22 @@ class SessionStoreTest {
         session.resync()
 
         assertEquals(1, shell.resynced)
+    }
+
+    @Test
+    fun theLoginShellEndsWhenItsChildLeaves() {
+        // `exit` in a phone shell is the user asking for the session to end. Respawning it would
+        // hand them a prompt they just closed, so the session ends and keeps its last frame.
+        store.open(Environment.Alpine, Mission.LoginShell)
+        val shell = shells.opened.single()
+
+        shell.exit(0)
+
+        val session = store.list.value.single()
+        assertEquals(0, session.exitCode)
+        assertFalse(session.disconnected)
+        assertFalse(timers.fire())
+        assertEquals(0, shell.restarts)
     }
 
     @Test
@@ -214,7 +239,7 @@ class SessionStoreTest {
 
     @Test
     fun closingASessionWhileItIsDownStartsNothingElse() {
-        val id = store.open(Environment.Alpine, Mission.LoginShell)
+        val id = supervised()
         val shell = shells.opened.single()
         shell.exit(255)
 

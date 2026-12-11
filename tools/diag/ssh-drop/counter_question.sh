@@ -6,7 +6,7 @@
 # writes to stdout, which the transport pipes back to the phone. Nothing here knows about
 # Ghost Terminal.
 #
-#   counter_question.sh [--frames N] [--delay MS] [--hold]
+#   counter_question.sh [--frames N] [--delay MS]
 #
 #   --frames N   how many counter frames to paint before asking (default 40)
 #   --delay MS   pause between frames, in milliseconds (default 120)
@@ -15,6 +15,13 @@
 #
 # Every frame is a *single* write() of ESC[H plus a full screenful, so a transport cut lands
 # inside one update rather than between two.
+#
+# One behaviour is not the baseline program's: an *empty* line on stdin means "a transport just
+# attached", which `transport.py --poke-on-attach newline` writes into the pty on every attach. A
+# real full-screen program repaints when the window size changes on a reattach; this one repaints
+# the state the session is actually in (counting, at the question, or answered). That is what makes
+# the return moment testable: the reattached phone must be shown where the run is now, not the frame
+# it was dropped on.
 set -u
 
 frames=40
@@ -47,6 +54,18 @@ render() {
     printf '%s' "$out"
 }
 
+# The whole current screen in one write, from a clear, so a repaint cannot leave a stale row behind
+# (a respawned transport's own error line, say) and the phone sees one finished paint.
+draw_question() {
+    printf '\033[H\033[2J%s\n%s\n\nanswer? ' \
+        "$(printf 'frame complete: %d/%d' "$frames" "$frames")" \
+        'the build is still running'
+}
+
+draw_answer() {
+    printf '\033[H\033[2Jreceived: [%s]\nanswer chars: %s\nready for input\n' "$1" "${#1}"
+}
+
 i=1
 while [ "$i" -le "$frames" ]; do
     render "$i" "$frames"
@@ -54,17 +73,24 @@ while [ "$i" -le "$frames" ]; do
     i=$((i + 1))
 done
 
-# The question, in one write: clear, say what finished, then the prompt.
-printf '\033[H\033[2J%s\n%s\n\nanswer? ' \
-    "$(printf 'frame complete: %d/%d' "$frames" "$frames")" \
-    'the build is still running'
-read -r answer
+draw_question
+
+# Wait for the answer. An empty line is a transport attaching, so the question is repainted instead
+# of answered: the phone that just reattached is shown where the run is. A read that fails is the
+# pty going away, which nobody can reattach to either.
+while :; do
+    read -r answer || exit 0
+    [ -n "$answer" ] && break
+    draw_question
+done
+
 # The gap between "the answer arrived" and "anything is printed about it" is where a transport
 # dies in the worst case: the remote has acted, and nobody is attached to see the reply.
 [ "$answer_delay_ms" -gt 0 ] && nap "$answer_delay_ms"
-printf '\nreceived: [%s]\n' "$answer"
-printf 'answer chars: %s\n' "${#answer}"
-printf 'ready for input\n'
+draw_answer "$answer"
 
-# Stay alive: the "build" keeps running whether or not anything is attached.
-while :; do nap 1000; done
+# Stay alive: the "build" keeps running whether or not anything is attached. A reattach still
+# repaints, so "what the remote got" is on the screen after a drop at any point.
+while read -r line; do
+    [ -z "$line" ] && draw_answer "$answer"
+done

@@ -1,12 +1,16 @@
 # SSH-drop harness
 
-Diagnosis-only tooling for experiment 007. Slice 1 used it to record what Ghost Terminal 0.20.5
-does when the transport under a live session dies (the finding below); the `rc` phase now also
-measures the two halves of the fix — the reconnect boundary and the single-update reveal. Nothing
-here is part of the app.
+Diagnosis-only tooling for experiment 007. Slice 1 used `run_baseline.py` to record what Ghost
+Terminal 0.20.5 does when the transport under a live session dies (finding 01); the `rc` phase
+measures the two halves of the fix — the reconnect boundary and the single-update reveal; and
+`run_resilience.py` measures the four moments against a build that owns the transport, where the
+session's *command is* the transport (finding 02). Nothing here is part of the app.
 
-The finding the first half of these tools produced:
-[`docs/experiments/007-ssh-drop-resume/findings/01`](../../../docs/experiments/007-ssh-drop-resume/findings/01-2026-12-11-14-33-56-ssh-drop-baseline-no-reconnect-no-gate-no-reset.md).
+The findings these tools produced:
+[`findings/01`](../../../docs/experiments/007-ssh-drop-resume/findings/01-2026-12-11-14-33-56-ssh-drop-baseline-no-reconnect-no-gate-no-reset.md)
+(the baseline) and
+[`findings/02`](../../../docs/experiments/007-ssh-drop-resume/findings/02-2026-12-11-15-35-59-four-moments-pass-under-a-supervised-transport.md)
+(all four moments passing).
 
 ## The pieces
 
@@ -16,7 +20,8 @@ The finding the first half of these tools produced:
 | `partial_csi.sh` | The remote program for the parser probe: paint a frame, write `ESC[38;5;` and stop dead inside the sequence. |
 | `repaint_probe.sh` | The remote program for the reveal probe: paints when a client attaches and repaints on every request it reads, in **two writes** ~35 ms apart, so a half-painted screen is possible at all. `--split MS` sets the gap. |
 | `transport.py` | The far end of the connection: runs a program on a pty that **survives disconnects**, drains and discards output while nobody is attached (what sshd does with an unclaimed pty), and logs every byte sent and received with monotonic timestamps. Each TCP connection is one transport — one `ssh` client. `--poke-on-attach newline` writes one empty line into the pty when a client attaches, which `repaint_probe.sh` treats as "redraw": the deterministic version of a full-screen program repainting on the window-size change of a reattach. |
-| `run_baseline.py` | Drives the app through its loopback control API (port 4739): opens a session, types `nc` as the transport, cuts the link or kills the transport, dumps the grid and screenshots at each moment, and reads the remote's log for what actually arrived. |
+| `run_baseline.py` | Drives the app through its loopback control API (port 4739): opens a session, types `nc` as the transport, cuts the link or kills the transport, dumps the grid and screenshots at each moment, and reads the remote's log for what actually arrived. Its `rc` phase measures `session.resync` itself. |
+| `run_resilience.py` | The same four moments against a build that owns the transport: the session is opened with `argv` + `mode: supervised`, so `nc` *is* the session's command and the app respawns it. Nothing here types `nc`, and a reattach is the app's, not the harness's. |
 | `vt_resync.cpp` | A device probe (arm64, `adb shell`, not part of the app) that links the same libghostty-vt and answers two questions with the grid rather than with reasoning: does CAN cancel a half-read CSI/OSC, and does the scanner change what the terminal draws. Build it against `native-deps`, as `tools/diag/escape_leak.cpp` does. |
 
 `rssh` does not exist in this repo, on the Mac, or in the emulator guest, and the guest has no ssh
@@ -34,7 +39,17 @@ python3 tools/diag/ssh-drop/run_baseline.py --token <token> --run /tmp/gt-a2 \
 
 python3 tools/diag/ssh-drop/run_baseline.py --token <token> --run /tmp/gt-rc \
     --only open,rc                  # the boundary and the reveal, before and after a resync
+
+run=tools/diag/ssh-drop/run_resilience.py   # the four moments, transport owned by the app
+python3 $run --token <token> --run /tmp/gt-r2 --frames 100 --delay 300 --cut-frame 40 --only open
+python3 $run --token <token> --run /tmp/gt-r2 --frames 100 --delay 300 --cut-frame 40 --only m1
+python3 $run --token <token> --run /tmp/gt-r2 --frames 100 --delay 300 --cut-frame 40 --only state,m2,m3
+python3 $run --token <token> --run /tmp/gt-r3 --only m4,m4b,cleanup
 ```
+
+The `--frames`/`--delay` pair only has to be long enough that the cut lands mid-paint while the
+screen is being brought to the front; 100 frames × 300 ms leaves 30 s for that. Run `open` and `m1`
+separately when you want to look at the screen in between.
 
 Phases, in the order they make sense:
 
@@ -65,6 +80,12 @@ screenshot per moment.
 in for the supervisor of plan 02 (decision 2): the transport dies and the loop reconnects without
 anything being typed, so the grid carries no echo of a command line into the measurement. The drop
 is Ctrl-D, which `nc` reads as end-of-file on stdin; the pty does not echo it.
+
+`run_resilience.py` needs no such loop: the session's command *is* `nc`, opened with
+`"argv": ["/system/bin/sh", "-c", "exec /system/bin/nc 10.0.2.2 <port>"]` and `"mode":
+"supervised"`, so the app's supervisor is the thing that reattaches. Its `m1` takes two dumps after
+the cut (2.5 s and 4.5 s) because the ladder has already fired three times by then, and a frame a
+failed respawn managed to draw would be in the first one.
 
 ## Environment notes
 

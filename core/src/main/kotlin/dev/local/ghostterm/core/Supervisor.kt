@@ -46,14 +46,14 @@ data class Supervision(
  * The first child is the opener's. From the moment it leaves, this owns the session: the engine
  * holds the last clean frame, the input gate shuts, and the command runs again on that same engine
  * with backoff — 0.5 s doubling to a 10 s cap, and back to 0.5 s once a connection has lasted
- * [healthy]. Each try is a fresh spawn, then a [Resync], then the readiness wait; only when the
+ * [healthy]. Each try is a fresh spawn, then a [Shell.resync], then the readiness wait; only when the
  * screen is ready does the gate reopen, in one step. Nothing typed while the gate was shut is
  * replayed, because answering a question the user never saw is worse than losing the keystroke.
  *
  * [Supervision.attempt] counts the tries made since the last healthy connection, so 0 means the
  * first retry is still pending and the overlay can name the try it is on. A readiness timeout keeps
  * the overlay up and repeats the reveal instead of the command: the child is fine, the screen is
- * not.
+ * not — and the frame it holds is still the last clean one.
  *
  * `report` runs under the supervisor's lock, so it must report and return — never call back in.
  */
@@ -63,7 +63,6 @@ internal class Supervisor(
     private val timers: Scheduler,
     private val scope: CoroutineScope,
     private val report: (Supervision) -> Unit,
-    private val readiness: Long = READINESS_TIMEOUT_MS,
     private val healthy: Long = HEALTHY_RUN_MS,
 ) {
     private enum class Phase {
@@ -137,6 +136,7 @@ internal class Supervisor(
         lastError = reason
         spawned = false
         phase = Phase.Waiting
+        shell.hold()
     }
 
     /** Arms the ladder for the next try. Called with the child already gone. */
@@ -191,13 +191,11 @@ internal class Supervisor(
             phase = Phase.Revealing
             epoch
         }
-        val resynced = runCatching(shell::resync).isSuccess
         scope.launch {
-            val ready = resynced && try {
-                shell.awaitReady(readiness)
-            } catch (_: Exception) {
-                false
-            }
+            // `resync` is the shell's own boundary work — cancel, soft reset, repaint, then wait for
+            // the repainted screen — so it blocks until the answer is known. It runs here, off the
+            // timer thread, so a slow reveal delays this session and no other.
+            val ready = runCatching(shell::resync).getOrNull()?.let { it.ready != Readiness.Timeout } ?: false
             val state = synchronized(lock) {
                 if (stopped || epoch != revealedIn) return@synchronized null
                 if (ready) {
@@ -234,9 +232,6 @@ internal class Supervisor(
     }
 
     companion object {
-        /** How long a repaint gets before the overlay says the screen did not come back. */
-        const val READINESS_TIMEOUT_MS = 2_000L
-
         /** A connection that lives this long resets the retry ladder. */
         const val HEALTHY_RUN_MS = 5_000L
     }

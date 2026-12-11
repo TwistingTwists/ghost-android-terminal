@@ -126,6 +126,7 @@ internal class ControlServer(
                 environment,
                 title = request.optString("title").takeIf { request.has("title") },
                 grid = request.grid(),
+                command = request.command(),
             ).value)
             "session.rename" -> true.also { sessions.rename(id, request.getString("title")) }
             "session.close" -> true.also { sessions.close(id) }
@@ -159,6 +160,22 @@ internal class ControlServer(
             ).describe()
             else -> throw IllegalArgumentException("Unknown method.")
         }
+    }
+
+    /**
+     * A session's own command, for the callers that need one the missions cannot express: a
+     * transport whose argv is a host and a port, run [SessionMode.Supervised] so a child leaving is
+     * a drop the supervisor recovers from.
+     */
+    private fun JSONObject.command(): SessionCommand? = optJSONArray("argv")?.let { argv ->
+        SessionCommand(
+            argv = List(argv.length()) { argv.getString(it) },
+            mode = when (optString("mode", "oneShot")) {
+                "supervised" -> SessionMode.Supervised
+                "oneShot" -> SessionMode.OneShot
+                else -> throw IllegalArgumentException("Choose a mode of oneShot or supervised.")
+            },
+        )
     }
 
     /** What a session runs, as the control API reports it: the argv it spawns, how, and in what. */

@@ -8,10 +8,8 @@ import dev.local.ghostterm.core.Grid
 import dev.local.ghostterm.core.GuestPorts
 import dev.local.ghostterm.core.Mission
 import dev.local.ghostterm.core.SessionCommand
-import dev.local.ghostterm.core.SessionMode
 import dev.local.ghostterm.core.Shell
 import dev.local.ghostterm.core.Shells
-import dev.local.ghostterm.core.mode
 import java.io.File
 import java.net.Inet4Address
 import java.nio.file.Files
@@ -60,9 +58,10 @@ internal class LocalShells(
         ),
     )
 
+    /** A mission's command: one child that prints and exits, so every child is the last one. */
     override fun command(environment: Environment, mission: Mission): SessionCommand {
         val launch = launchers.getValue(environment).launch(mission)
-        return SessionCommand(launch.argv, launch.variables, launch.mode)
+        return SessionCommand(launch.argv, launch.variables)
     }
 
     override fun open(command: SessionCommand, grid: Grid): Shell = PtyShell.open(command, grid)
@@ -100,7 +99,6 @@ private interface EnvironmentLauncher {
 private class Launch(
     prefix: List<String>,
     val variables: Map<String, String>,
-    val mode: SessionMode,
     mounts: List<Mount> = emptyList(),
     command: List<String> = emptyList(),
 ) {
@@ -124,7 +122,6 @@ private class AndroidLauncher(private val home: File, private val temp: File) : 
                 "TMPDIR" to temp.path,
                 "PATH" to "/system/bin:/system/xbin",
             ),
-            mission.mode,
         )
     }
 }
@@ -167,7 +164,7 @@ private class GuestLauncher(
             Mission.ManageServices -> GuestCommands.manageServices()
             Mission.SetupTools -> GuestCommands.setup()
         }
-        return proot.launch(environment, root(), command, mission.mode) {
+        return proot.launch(environment, root(), command) {
             val mounted = if (mission == Mission.SetupTools) setup else tools
             mounted + listOfNotNull(extraMounts(mission))
         }
@@ -203,7 +200,6 @@ private class PRootCommand(
         environment: Environment,
         root: File,
         command: List<String>,
-        mode: SessionMode,
         extraMounts: () -> List<Mount> = { emptyList() },
     ): Launch {
         check(root.isDirectory) { "Install ${environment.label} first." }
@@ -232,7 +228,6 @@ private class PRootCommand(
             mounts = listOf(
                 Mount("/dev"), Mount("/proc"), Mount("/sys"), Mount(pastedImages.path, PastedImages.GUEST_PATH),
             ) + guestTools + extraMounts(),
-            mode = mode,
             command = listOf("-w", "/root") + command,
         )
     }

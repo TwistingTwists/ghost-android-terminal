@@ -10,11 +10,14 @@ import org.junit.Test
  */
 class SessionCommandTest {
     @Test
-    fun theLoginShellComesBackAndTheMissionsDoNot() {
-        assertEquals(SessionMode.Supervised, Mission.LoginShell.mode)
-        assertEquals(SessionMode.OneShot, Mission.ServeSsh.mode)
-        assertEquals(SessionMode.OneShot, Mission.ManageServices.mode)
-        assertEquals(SessionMode.OneShot, Mission.SetupTools.mode)
+    fun onlyACommandThatAsksToBeSupervisedComesBack() {
+        // `exit` is a request, not a drop: a mission's child leaving ends its session, whatever
+        // the mission was. A transport opts in with the mode on its own command.
+        assertEquals(SessionMode.OneShot, SessionCommand(listOf("/bin/sh", "-l")).mode)
+        assertEquals(
+            SessionMode.Supervised,
+            SessionCommand(listOf("nc", "10.0.2.2", "4757"), mode = SessionMode.Supervised).mode,
+        )
     }
 
     @Test

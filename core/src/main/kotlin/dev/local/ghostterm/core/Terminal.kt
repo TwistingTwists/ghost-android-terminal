@@ -73,6 +73,15 @@ enum class ParserState { Ground, Escape, Csi, Osc, String }
 enum class Readiness { Event, Idle, Timeout }
 
 /**
+ * How long a [TerminalSession.resync] waits for the repainted screen before it gives up on it.
+ *
+ * Long enough for a respawn and a connect, short enough that a program which never goes quiet
+ * cannot hold the frame for long. A resync that reaches it reports [Readiness.Timeout] and keeps
+ * the last clean frame: the caller retries instead of revealing a half-painted screen.
+ */
+const val RESYNC_TIMEOUT_MS = 2_000L
+
+/**
  * What [TerminalSession.resync] found and did at a reconnect boundary.
  *
  * [state] is the parser state before the cancel and [cancelled] says a half-read sequence was
@@ -107,19 +116,30 @@ interface TerminalSession {
 
     /**
      * The reconnect boundary: cancel a half-read escape sequence, soft reset, force a repaint and
-     * hold the frame until the repainted screen is finished. Called before the first byte of a
-     * reattached stream is parsed, by the supervisor or by the diagnostic harness.
+     * hold the frame until the repainted screen is finished — at most [RESYNC_TIMEOUT_MS].
+     *
+     * Called by a supervisor after it restarts a dropped command, and by the diagnostic harness. A
+     * [Readiness.Timeout] means the frame is still the last clean one: the repaint never finished.
      */
     fun resync(): Resync
 }
 
 interface Sessions {
     val list: StateFlow<List<SessionInfo>>
+
+    /**
+     * Opens a session on [environment] and starts it.
+     *
+     * [command] replaces the mission's command, which is how a transport — the thing a drop has to
+     * survive — becomes a session of its own: its argv, its environment, and a [SessionMode] that
+     * says a child leaving is a drop, not the end.
+     */
     fun open(
         environment: Environment,
         mission: Mission = Mission.LoginShell,
         title: String? = null,
         grid: Grid = mission.grid,
+        command: SessionCommand? = null,
     ): SessionId
     fun attach(id: SessionId): TerminalSession
     fun rename(id: SessionId, title: String)

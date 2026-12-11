@@ -19,9 +19,10 @@ class SupervisorTest {
         var ready = true
         var restartFailure: Exception? = null
         var exitOnRestart: Int? = null
-        val readinessWaits = mutableListOf<Long>()
+        val holds = mutableListOf<Int>()
         private var exit: ((Int) -> Unit)? = null
         override val frame = MutableStateFlow(Frame(emptyList(), 0, null))
+        override val frames = 0L
 
         override fun start(onExit: (Int) -> Unit) {
             starts++
@@ -35,13 +36,14 @@ class SupervisorTest {
             exitOnRestart?.let(onExit)
         }
 
-        override fun resync() {
+        /** The boundary work, as the pty reports it: what the reveal ended on. */
+        override fun resync(): Resync {
             resyncs++
+            return Resync(ready = if (ready) Readiness.Idle else Readiness.Timeout)
         }
 
-        override suspend fun awaitReady(timeoutMs: Long): Boolean {
-            readinessWaits += timeoutMs
-            return ready
+        override fun hold() {
+            holds += 1
         }
 
         override fun close() = Unit
@@ -107,16 +109,20 @@ class SupervisorTest {
         assertEquals(1, shell.starts)
         assertTrue(gate.isOpen)
         assertTrue(reports.isEmpty())
+        assertTrue(shell.holds.isEmpty())
 
         shell.exit(255)
 
         assertEquals(listOf(Supervision(disconnected = true, attempt = 0, lastError = "exited (255)")), reports)
         assertEquals(false, gate.isOpen)
+        // The frame is frozen from the drop, so a respawn's own failure output cannot be drawn
+        // onto the last clean screen the user is still reading.
+        assertEquals(1, shell.holds.size)
         assertEquals(500L, timers.waiting)
     }
 
     @Test
-    fun aTrySpawnsResyncsWaitsForReadyAndOnlyThenOpensTheGate() {
+    fun aTrySpawnsResyncsWaitsForAReadyScreenAndOnlyThenOpensTheGate() {
         started()
         shell.exit(255)
 
@@ -124,7 +130,6 @@ class SupervisorTest {
 
         assertEquals(1, shell.restarts)
         assertEquals(1, shell.resyncs)
-        assertEquals(listOf(Supervisor.READINESS_TIMEOUT_MS), shell.readinessWaits)
         assertTrue(gate.isOpen)
         assertEquals(
             listOf(

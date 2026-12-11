@@ -6,6 +6,10 @@ internal object Native {
     external fun spawn(command: Array<String>, environment: Array<String>, columns: Int, rows: Int): IntArray
     external fun create(fd: Int, columns: Int, rows: Int): Long
     external fun destroy(handle: Long)
+
+    /** Points the engine at the pty of a child just spawned on it: the session, not the pty, is
+     * what lives. */
+    external fun attach(handle: Long, fd: Int)
     external fun pump(handle: Long): Int
     external fun consume(handle: Long): Int
     external fun send(handle: Long, bytes: ByteArray)

@@ -176,6 +176,19 @@ extern "C" JNIEXPORT void JNICALL JNI(destroy)(JNIEnv*, jobject, jlong handle) {
     delete reinterpret_cast<Engine*>(handle);
 }
 
+/**
+ * Points the engine at the pty of a child that was just spawned on it.
+ *
+ * A session outlives its children: `restart` keeps the same engine — the parser, the scrollback
+ * and the frame the user is reading — and only the pty is new, so the engine has to be told about
+ * it before its pump polls. The channel is one int, which is why the engine holds a pointer to
+ * `master` rather than the value: everything that writes (key, paste, the terminal's own replies)
+ * follows the same int.
+ */
+extern "C" JNIEXPORT void JNICALL JNI(attach)(JNIEnv*, jobject, jlong handle, jint fd) {
+    reinterpret_cast<Engine*>(handle)->master = fd;
+}
+
 extern "C" JNIEXPORT jint JNICALL JNI(pump)(JNIEnv*, jobject, jlong handle) {
     auto& engine = *reinterpret_cast<Engine*>(handle);
     struct pollfd input{engine.master, POLLIN, 0};
@@ -288,6 +301,42 @@ enum ResyncAction : jint {
 };
 
 /**
+ * One column narrower and back, so the child — and, behind a transport, the remote program — sees
+ * a window-size change. The only way to ask a full-screen program to repaint from this side.
+ */
+static bool jiggle(Engine& engine) {
+    // Read before the first resize: apply_size() writes the new geometry back into the engine.
+    const int columns = engine.gridColumns;
+    const int rows = engine.gridRows;
+    if (columns >= 3) {
+        apply_size(engine, columns - 1, rows, engine.gridWidth, engine.gridHeight);
+    } else if (rows >= 3) {
+        apply_size(engine, columns, rows - 1, engine.gridWidth, engine.gridHeight);
+    } else {
+        return false;
+    }
+    apply_size(engine, columns, rows, engine.gridWidth, engine.gridHeight);
+    return true;
+}
+
+/**
+ * Cancels a sequence the parser is half-way through, and only when there is one: in the ground
+ * state CAN is a control byte the terminal draws, so nothing is written there.
+ *
+ * Returns the parser state it found, shifted, plus [RESYNC_CANCELLED] when it fed the cancel.
+ */
+static jint cancel_pending(Engine& engine) {
+    jint report = static_cast<jint>(engine.scanner.at()) << RESYNC_STATE_SHIFT;
+    if (!engine.scanner.pending()) return report;
+    constexpr uint8_t cancel[] = {0x18};
+    engine.scanner.scan(cancel, sizeof(cancel));
+    ghostty_terminal_vt_write(engine.terminal, cancel, sizeof(cancel));
+    // The cancel is ours, not the stream's: what it lit up is not news for the JVM.
+    engine.scanner.take();
+    return report | RESYNC_CANCELLED;
+}
+
+/**
  * The reconnect boundary, in one call: cancel a half-read escape sequence, put the modes back to
  * their defaults, then make the grid one column narrower and back so the child (and, behind a
  * real transport, the remote program) sees a window-size change and repaints.
@@ -300,30 +349,14 @@ enum ResyncAction : jint {
  */
 extern "C" JNIEXPORT jint JNICALL JNI(resync)(JNIEnv*, jobject, jlong handle) {
     auto& engine = *reinterpret_cast<Engine*>(handle);
-    jint report = static_cast<jint>(engine.scanner.at()) << RESYNC_STATE_SHIFT;
-    if (engine.scanner.pending()) {
-        // CAN, and only while something is pending: inside a sequence it is consumed by that
-        // sequence, in the ground state this terminal draws it as a control picture.
-        constexpr uint8_t cancel[] = {0x18};
-        engine.scanner.scan(cancel, sizeof(cancel));
-        ghostty_terminal_vt_write(engine.terminal, cancel, sizeof(cancel));
-        report |= RESYNC_CANCELLED;
-    }
+    jint report = cancel_pending(engine);
     constexpr uint8_t soft_reset[] = {0x1b, '[', '!', 'p'};  // DECSTR
     engine.scanner.scan(soft_reset, sizeof(soft_reset));
     ghostty_terminal_vt_write(engine.terminal, soft_reset, sizeof(soft_reset));
     report |= RESYNC_SOFT_RESET;
     // The bytes above are ours, not the stream's: what they lit up is not news for the JVM.
     engine.scanner.take();
-    if (engine.gridColumns >= 3) {
-        apply_size(engine, engine.gridColumns - 1, engine.gridRows, engine.gridWidth, engine.gridHeight);
-        apply_size(engine, engine.gridColumns, engine.gridRows, engine.gridWidth, engine.gridHeight);
-        report |= RESYNC_JIGGLED;
-    } else if (engine.gridRows >= 3) {
-        apply_size(engine, engine.gridColumns, engine.gridRows - 1, engine.gridWidth, engine.gridHeight);
-        apply_size(engine, engine.gridColumns, engine.gridRows, engine.gridWidth, engine.gridHeight);
-        report |= RESYNC_JIGGLED;
-    }
+    if (jiggle(engine)) report |= RESYNC_JIGGLED;
     return report;
 }
 

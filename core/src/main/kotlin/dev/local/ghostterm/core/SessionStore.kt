@@ -38,20 +38,21 @@ class SessionStore(
         mission: Mission,
         title: String?,
         grid: Grid,
+        command: SessionCommand?,
     ): SessionId {
         check(synchronized(lock) { sessions.size } < 24) { "Close a session before opening another." }
         val name = title?.let(::sessionTitle) ?: when (mission) {
             Mission.ServeSsh -> "Connect via SSH"
             else -> environment.label
         }
-        val command = launcher.command(environment, mission)
+        val chosen = command ?: launcher.command(environment, mission)
         val gate = InputGate()
-        val shell = launcher.open(command, grid)
+        val shell = launcher.open(chosen, grid)
         val id = SessionId(UUID.randomUUID().toString())
-        val session = Open(shell, command, gate)
-        session.supervisor = supervised(command.mode, shell, gate, id)
+        val session = Open(shell, chosen, gate)
+        session.supervisor = supervised(chosen.mode, shell, gate, id)
         synchronized(lock) { sessions[id] = session }
-        items.update { it + SessionInfo(id, environment, name, command = command) }
+        items.update { it + SessionInfo(id, environment, name, command = chosen) }
         try {
             session.supervisor?.start() ?: shell.start { code -> exited(id, code) }
         } catch (failure: Exception) {
