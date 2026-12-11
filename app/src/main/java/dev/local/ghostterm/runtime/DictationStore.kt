@@ -23,6 +23,16 @@ import kotlinx.coroutines.withContext
 import org.json.JSONObject
 
 /**
+ * The audio behind a recording: the file and the rate it was captured at, both or neither.
+ *
+ * Writing a WAV needs a file and a rate together, and the two used to be kept in step by a derived
+ * `wav` boolean whose call sites then asserted `pcm!!` and `rate!!` to get back what the compiler
+ * had just been told to forget. Pairing them makes the compiler hold that invariant instead.
+ */
+internal fun recordedAudio(pcm: File?, rate: Int?): Pair<File, Int>? =
+    pcm?.let { file -> rate?.let { file to it } }
+
+/**
  * The personal dictation corpus: every take, what it heard, what it inserted, and its audio.
  * Rows are capped at [FEEDBACK_LIMIT] and audio ages out after [AUDIO_RETENTION_DAYS]; text is
  * never rewritten, so an export can always be reproduced from the database.
@@ -215,7 +225,8 @@ internal class DictationStore(
                             val recording = rows.getString(0)
                             val pcm = rows.getString(6)?.let { File(audioDirectory, it) }?.takeIf { it.isFile }
                             val rate = if (rows.isNull(7)) null else rows.getInt(7)
-                            val wav = pcm != null && rate != null
+                            // One value, so a listed WAV and the bytes behind it cannot disagree.
+                            val audio = recordedAudio(pcm, rate)
                             writer.write(
                                 JSONObject()
                                     .put("schema_version", SCHEMA_VERSION)
@@ -225,13 +236,13 @@ internal class DictationStore(
                                     .put("heard", rows.getString(3))
                                     .put("draft", rows.getString(4))
                                     .put("inserted", rows.getString(5) ?: JSONObject.NULL)
-                                    .put("audio_file", if (wav) "$recording.wav" else JSONObject.NULL)
+                                    .put("audio_file", if (audio != null) "$recording.wav" else JSONObject.NULL)
                                     .put("audio_sample_rate", rate ?: JSONObject.NULL)
                                     .put("audio_ms", if (rows.isNull(8)) JSONObject.NULL else rows.getLong(8))
                                     .toString(),
                             )
                             writer.newLine()
-                            if (wav) zip.putWav("$recording.wav", pcm!!, rate!!)
+                            if (audio != null) zip.putWav("$recording.wav", audio.first, audio.second)
                             exported++
                         }
                     }
