@@ -2,10 +2,9 @@ package dev.local.ghostterm.runtime
 
 import android.content.Context
 import android.net.Uri
+import dev.local.ghostterm.core.httpConnection
 import java.io.File
 import java.io.InputStream
-import java.net.HttpURLConnection
-import java.net.URI
 import java.security.MessageDigest
 import kotlin.math.PI
 import kotlin.math.cos
@@ -288,7 +287,7 @@ internal class WhistleModel(
     }
 
     private suspend fun download(target: File, onProgress: (Long) -> Unit) {
-        val connection = URI(WHISTLE_WEIGHTS_URL).toURL().openConnection() as HttpURLConnection
+        val connection = httpConnection(WHISTLE_WEIGHTS_URL)
         connection.connectTimeout = 15_000
         connection.readTimeout = 15_000
         try {

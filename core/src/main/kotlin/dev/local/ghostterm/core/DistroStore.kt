@@ -156,7 +156,7 @@ class DistroStore(
     }
 
     private suspend fun download(image: Image, archive: File, progress: (Long, Long?) -> Unit) {
-        val connection = URI(image.url).toURL().openConnection() as HttpURLConnection
+        val connection = httpConnection(image.url)
         connection.connectTimeout = 15_000
         connection.readTimeout = 15_000
         val hash = MessageDigest.getInstance("SHA-256")
@@ -263,6 +263,17 @@ class DistroStore(
         }
     }
 }
+
+/**
+ * The HTTP connection behind [url], or a failure that says what went wrong.
+ *
+ * Every download in this project pins an `https` URL, so a connection that is not an
+ * [HttpURLConnection] means the URL is not the one this code was written for. A plain cast reports
+ * that as a `ClassCastException` naming two types nobody can act on; this names the URL instead.
+ */
+fun httpConnection(url: String): HttpURLConnection =
+    URI(url).toURL().openConnection() as? HttpURLConnection
+        ?: error("Download did not open an HTTP connection for $url.")
 
 fun distroRoot(directory: File, environment: Environment): File =
     File(directory, environment.name.lowercase())

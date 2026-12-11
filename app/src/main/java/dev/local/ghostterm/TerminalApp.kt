@@ -35,7 +35,8 @@ private interface TerminalGraphOwner {
 }
 
 internal val Context.terminalGraph: TerminalGraph
-    get() = (applicationContext as TerminalGraphOwner).graph
+    get() = (applicationContext as? TerminalGraphOwner)?.graph
+        ?: error("The application class does not provide a terminal graph.")
 
 internal class TerminalGraph(context: Context) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
