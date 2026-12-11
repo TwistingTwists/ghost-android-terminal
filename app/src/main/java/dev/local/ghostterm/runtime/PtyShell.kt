@@ -6,8 +6,9 @@ import dev.local.ghostterm.core.CursorStyle
 import dev.local.ghostterm.core.Frame
 import dev.local.ghostterm.core.Grid
 import dev.local.ghostterm.core.KeyModifiers
-import dev.local.ghostterm.core.Shell
 import dev.local.ghostterm.core.SelectionEdit
+import dev.local.ghostterm.core.SessionCommand
+import dev.local.ghostterm.core.Shell
 import dev.local.ghostterm.core.TerminalKey
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
@@ -16,8 +17,9 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 
 internal class PtyShell private constructor(
-    private val fd: Int,
-    private val pid: Int,
+    private val command: SessionCommand,
+    private var fd: Int,
+    private var pid: Int,
     private var handle: Long,
     private var grid: Grid,
 ) : Shell {
@@ -29,15 +31,20 @@ internal class PtyShell private constructor(
     override val frame = latest.asStateFlow()
 
     companion object {
-        fun open(argv: List<String>, variables: Map<String, String>, grid: Grid): Shell {
-            val env = variables.map { "${it.key}=${it.value}" }.toTypedArray()
-            val (fd, pid) = Native.spawn(argv.toTypedArray(), env, grid.columns, grid.rows)
+        fun open(command: SessionCommand, grid: Grid): Shell {
+            val (fd, pid) = spawn(command, grid)
             return try {
-                PtyShell(fd, pid, Native.create(fd, grid.columns, grid.rows), grid)
+                PtyShell(command, fd, pid, Native.create(fd, grid.columns, grid.rows), grid)
             } catch (failure: Exception) {
                 Native.reap(fd, pid, true)
                 throw failure
             }
+        }
+
+        private fun spawn(command: SessionCommand, grid: Grid): Pair<Int, Int> {
+            val environment = command.variables.map { "${it.key}=${it.value}" }.toTypedArray()
+            val (fd, pid) = Native.spawn(command.argv.toTypedArray(), environment, grid.columns, grid.rows)
+            return fd to pid
         }
     }
 
@@ -78,6 +85,27 @@ internal class PtyShell private constructor(
                 if (!started) Native.reap(fd, pid, true)
             }
         }
+    }
+
+    /**
+     * Runs the session's command again on the engine the last child left, so the frame the user was
+     * reading stays on screen until the new child paints over it. Only the pty and the pump thread
+     * are new; the parser, its scrollback and the frame it holds are the same ones.
+     */
+    override fun restart(onExit: (Int) -> Unit) {
+        synchronized(lock) { check(started && exited && !stopping) { "This session has ended." } }
+        val (newFd, newPid) = spawn(command, grid)
+        synchronized(lock) {
+            if (stopping) {
+                Native.reap(newFd, newPid, true)
+                throw IllegalStateException("This session has ended.")
+            }
+            fd = newFd
+            pid = newPid
+            exited = false
+            started = false
+        }
+        start(onExit)
     }
 
     private fun destroyEngine() {

@@ -10,7 +10,9 @@ import dev.local.ghostterm.core.Control
 import dev.local.ghostterm.core.DistroState
 import dev.local.ghostterm.core.Environment
 import dev.local.ghostterm.core.Grid
+import dev.local.ghostterm.core.SessionCommand
 import dev.local.ghostterm.core.SessionId
+import dev.local.ghostterm.core.SessionMode
 import dev.local.ghostterm.core.Sessions
 import dev.local.ghostterm.core.TerminalKey
 import dev.local.ghostterm.core.config.BarKey
@@ -113,7 +115,8 @@ internal class ControlServer(
                     put(JSONObject().put("id", it.id.value).put("title", it.title)
                         .put("environment", it.environment.name.lowercase()).put("exitCode", it.exitCode ?: JSONObject.NULL)
                         .put("disconnected", it.disconnected).put("attempt", it.attempt)
-                        .put("lastError", it.lastError ?: JSONObject.NULL))
+                        .put("lastError", it.lastError ?: JSONObject.NULL)
+                        .put("command", it.command?.describe() ?: JSONObject.NULL))
                 }
             }
             "session.open" -> JSONObject().put("id", sessions.open(
@@ -152,6 +155,12 @@ internal class ControlServer(
             else -> throw IllegalArgumentException("Unknown method.")
         }
     }
+
+    /** What a session runs, as the control API reports it: the argv it spawns, how, and in what. */
+    private fun SessionCommand.describe(): JSONObject = JSONObject()
+        .put("argv", JSONArray(argv))
+        .put("environment", JSONObject(variables.toMap()))
+        .put("mode", if (mode == SessionMode.Supervised) "supervised" else "oneShot")
 
     private fun DistroState.archiveStatus(): JSONObject = when (this) {
         DistroState.Absent -> JSONObject().put("status", "absent")

@@ -1,5 +1,7 @@
 package dev.local.ghostterm.core
 
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -9,17 +11,24 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 /**
- * A child leaving is not a session ending. A login shell keeps its session, its engine and its
- * last frame, and takes no input until a reconnect; only the user's own close tears it down.
+ * A child leaving is not a session ending. A supervised command keeps its session, its engine and
+ * its last frame, and takes no input until its supervisor has it running again; only the user's own
+ * close tears it down.
  */
 class SessionStoreTest {
     private class FakeShell : Shell {
         val sent = mutableListOf<String>()
         var closed = false
+        var restarts = 0
         private var exit: ((Int) -> Unit)? = null
         override val frame = MutableStateFlow(Frame(emptyList(), 0, null))
 
         override fun start(onExit: (Int) -> Unit) {
+            exit = onExit
+        }
+
+        override fun restart(onExit: (Int) -> Unit) {
+            restarts++
             exit = onExit
         }
 
@@ -50,29 +59,80 @@ class SessionStoreTest {
         override fun tap(x: Float, y: Float, modifiers: KeyModifiers) = error("Unexpected tap")
     }
 
+    private class FakeTimers : Scheduler {
+        private inner class Job(val action: () -> Unit) : Timer {
+            var cancelled = false
+            override fun cancel() {
+                cancelled = true
+            }
+        }
+
+        private val pending = mutableListOf<Job>()
+
+        override fun after(delayMs: Long, action: () -> Unit): Timer = Job(action).also { pending += it }
+
+        fun fire(): Boolean {
+            while (true) {
+                val job = pending.removeFirstOrNull() ?: return false
+                if (job.cancelled) continue
+                job.action()
+                return true
+            }
+        }
+    }
+
     private class FakeShells : Shells {
         val opened = mutableListOf<FakeShell>()
-        override fun open(environment: Environment, mission: Mission, grid: Grid): Shell =
-            FakeShell().also { opened += it }
+        val openedWith = mutableListOf<SessionCommand>()
+        val commands = mutableListOf<SessionCommand>()
+
+        override fun command(environment: Environment, mission: Mission): SessionCommand =
+            SessionCommand(listOf("/bin/sh", "-l"), mapOf("TERM" to "xterm-256color"), mission.mode).also {
+                commands += it
+            }
+
+        override fun open(command: SessionCommand, grid: Grid): Shell =
+            FakeShell().also {
+                opened += it
+                openedWith += command
+            }
     }
 
     private val shells = FakeShells()
-    private val store = SessionStore(shells)
+    private val timers = FakeTimers()
+    private val store = SessionStore(shells, timers, CoroutineScope(Dispatchers.Unconfined))
 
     @Test
-    fun aLoginShellSurvivesItsChildAsDisconnected() {
+    fun aSessionKeepsTheCommandItWasOpenedWith() {
         val id = store.open(Environment.Alpine, Mission.LoginShell)
+
+        val command = shells.commands.single()
+        assertEquals(command, shells.openedWith.single())
+        assertEquals(command, store.list.value.single().command)
+        assertEquals(id, store.list.value.single().id)
+    }
+
+    @Test
+    fun aSupervisedCommandComesBackWhenItsChildLeaves() {
+        store.open(Environment.Alpine, Mission.LoginShell)
         val shell = shells.opened.single()
 
         shell.exit(255)
 
-        val session = store.list.value.single()
-        assertEquals(id, session.id)
-        assertTrue(session.disconnected)
-        assertFalse(session.connected)
-        assertNull(session.exitCode)
-        assertEquals(0, session.attempt)
-        assertNull(session.lastError)
+        val down = store.list.value.single()
+        assertTrue(down.disconnected)
+        assertFalse(down.connected)
+        assertNull(down.exitCode)
+        assertEquals(0, down.attempt)
+        assertEquals("exited (255)", down.lastError)
+
+        timers.fire()
+
+        val back = store.list.value.single()
+        assertTrue(back.connected)
+        assertEquals(0, back.attempt)
+        assertNull(back.lastError)
+        assertEquals(1, shell.restarts)
         assertFalse(shell.closed)
     }
 
@@ -92,17 +152,34 @@ class SessionStoreTest {
     }
 
     @Test
+    fun aRespawnDoesNotReplayWhatWasTypedWhileItWasDown() {
+        val id = store.open(Environment.Alpine, Mission.LoginShell)
+        val shell = shells.opened.single()
+        val session = store.attach(id)
+        shell.exit(255)
+
+        session.send("rm -rf ~\r".toByteArray())
+        timers.fire()
+        session.send("uptime\r".toByteArray())
+
+        assertEquals(listOf("uptime\r"), shell.sent)
+    }
+
+    @Test
     fun theOneShotMissionsEndRatherThanDisconnect() {
         // The mission shells print and exit by design, so their child leaving is the end of the
         // session and its exit code stays part of the record.
         store.open(Environment.Alpine, Mission.ServeSsh)
+        val shell = shells.opened.single()
 
-        shells.opened.single().exit(0)
+        shell.exit(0)
 
         val session = store.list.value.single()
         assertEquals(0, session.exitCode)
         assertFalse(session.disconnected)
         assertFalse(session.connected)
+        assertFalse(timers.fire())
+        assertEquals(0, shell.restarts)
     }
 
     @Test
@@ -115,6 +192,20 @@ class SessionStoreTest {
         assertTrue(store.list.value.isEmpty())
         assertTrue(shell.closed)
         assertThrows(NoSuchElementException::class.java) { store.attach(id) }
+    }
+
+    @Test
+    fun closingASessionWhileItIsDownStartsNothingElse() {
+        val id = store.open(Environment.Alpine, Mission.LoginShell)
+        val shell = shells.opened.single()
+        shell.exit(255)
+
+        store.close(id)
+        shell.exit(255)
+
+        assertFalse(timers.fire())
+        assertEquals(0, shell.restarts)
+        assertTrue(store.list.value.isEmpty())
     }
 
     @Test
