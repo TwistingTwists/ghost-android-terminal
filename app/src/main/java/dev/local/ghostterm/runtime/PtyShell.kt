@@ -71,7 +71,7 @@ internal class PtyShell private constructor(
         internal fun pastePayload(
             text: String,
             bracketed: Boolean,
-            encode: (ByteArray, Boolean) -> ByteArray = Native::pasteEncode,
+            encode: (ByteArray, Boolean) -> ByteArray = PasteNative::pasteEncode,
         ): ByteArray = encode(text.encodeToByteArray(), bracketed)
     }
 
@@ -187,7 +187,7 @@ internal class PtyShell private constructor(
     override fun paste(text: String) = input {
         // send() carries the 64 KiB limit; building the payload here keeps the bracketed paste
         // query off a handle the gate just said is gone.
-        send(pastePayload(text, Native.bracketedPaste(handle)))
+        send(pastePayload(text, PasteNative.bracketedPaste(handle)))
     }
 
     override fun resize(grid: Grid) = synchronized(lock) {

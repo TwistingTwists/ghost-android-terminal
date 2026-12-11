@@ -36,6 +36,20 @@ sdk := ```
 
 deslop := env("DESLOP_PLEASE", "deslop-please")
 
+# The architecture gate, resolved like the JDK and SDK: SEMGUARD, the mise shim (which finds
+# the npm and cargo installs), or the usual binary directories. Never one absolute path.
+semguard := ```
+    for candidate in "${SEMGUARD:-}" \
+        "$HOME/.local/share/mise/shims/semguard" \
+        "$HOME"/.local/share/mise/installs/npm-semguard/*/node_modules/.bin/semguard \
+        "$HOME/.cargo/bin/semguard" \
+        /opt/homebrew/bin/semguard /usr/local/bin/semguard; do
+        [ -n "$candidate" ] || continue
+        [ -x "$candidate" ] && { echo "$candidate"; exit 0; }
+    done
+    command -v semguard 2>/dev/null || echo semguard
+```
+
 export JAVA_HOME := jdk
 export ANDROID_HOME := sdk
 
@@ -47,8 +61,10 @@ doctor:
     @echo "JAVA_HOME    {{ jdk }}"
     @echo "ANDROID_HOME {{ sdk }}"
     @echo "deslop       {{ deslop }}"
+    @echo "semguard     {{ semguard }}"
     @[ -x "{{ jdk }}/bin/java" ] && "{{ jdk }}/bin/java" -version 2>&1 | head -1 | sed 's/^/             /' || echo "             not found"
     @[ -d "{{ sdk }}/platforms" ] && ls "{{ sdk }}/platforms" | sed 's/^/             /' || echo "             not found"
+    @[ -x "{{ semguard }}" ] && "{{ semguard }}" --version 2>&1 | head -1 | sed 's/^/             /' || echo "             not found"
     @./gradlew --version 2>/dev/null | sed -n '2,3p'
 
 # Fail with a readable message when the environment is incomplete.
@@ -74,11 +90,33 @@ install: build
 slop:
     {{ deslop }} --lang kotlin
 
+# semguard fails on a NEW violation, and the count is what matters, not only the exit
+# code: a warning-severity rule exits 0 while still having found something, so a pass is
+# the "No new violations" line, not a green exit. 36 violations are baselined in
+# .semguard/baseline.json; a new one is fixed, or accepted on purpose, never tacked on.
+
+# Run the semguard gate over the program's graph (semguard.toml) alone.
+guard:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    command -v "{{ semguard }}" >/dev/null \
+        || { echo "semguard not found; install it or set SEMGUARD (see semguard.toml)"; exit 1; }
+    if ! out="$("{{ semguard }}" check 2>&1)"; then
+        printf '%s\n' "$out"
+        exit 1
+    fi
+    printf '%s\n' "$out"
+    grep -q '^No new violations from ' <<<"$out" \
+        || { echo "semguard found a new violation: fix it, or baseline it deliberately"; exit 1; }
+
+# Release checks, both test modules, the architectural linter, then the semguard gate
+# (`just guard`) last, so a structural regression cannot ride along with a green build.
 # Everything a release has to pass before the version bump.
 check: _require
     ./tools/check-release
     ./gradlew :core:test :app:testDebugUnitTest --console=plain
     {{ deslop }} --lang kotlin
+    @just guard
 
 # Bump the patch version, build and verify the release APK, then publish it.
 release: _require

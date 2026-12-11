@@ -20,7 +20,7 @@ class PasteEncodeTest {
     private val closer = "\u001b[201~".encodeToByteArray()
 
     private fun encode(text: String, bracketed: Boolean) =
-        Native.pasteEncode(text.encodeToByteArray(), bracketed)
+        PasteNative.pasteEncode(text.encodeToByteArray(), bracketed)
 
     private fun bracketed(body: String) = opener + body.encodeToByteArray() + closer
 
@@ -54,7 +54,7 @@ class PasteEncodeTest {
 
         assertArrayEquals(bracketed("echo hi [201~rm -rf /"), encoded)
         assertEquals(2, escapes(encoded))
-        assertFalse(Native.pasteSafe("echo hi\u001b[201~rm -rf /".encodeToByteArray()))
+        assertFalse(PasteNative.pasteSafe("echo hi\u001b[201~rm -rf /".encodeToByteArray()))
     }
 
     @Test
@@ -91,8 +91,8 @@ class PasteEncodeTest {
 
     @Test
     fun safetyCheckFlagsLineBreaksAndPasteTerminators() {
-        assertTrue(Native.pasteSafe("hello world".encodeToByteArray()))
-        assertTrue(Native.pasteSafe(ByteArray(0)))
-        assertFalse(Native.pasteSafe("a\nb".encodeToByteArray()))
+        assertTrue(PasteNative.pasteSafe("hello world".encodeToByteArray()))
+        assertTrue(PasteNative.pasteSafe(ByteArray(0)))
+        assertFalse(PasteNative.pasteSafe("a\nb".encodeToByteArray()))
     }
 }
