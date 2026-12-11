@@ -65,9 +65,19 @@ internal class PtyShell private constructor(
         }
     }
 
+    /**
+     * Starts the pump for the child this shell holds now.
+     *
+     * [restart] spawns, re-points the engine and then calls this, so a user closing the session in
+     * between is the one case where this runs against a child that is already gone: [close] reaped
+     * it and destroyed the engine. Starting a thread there would pump a destroyed handle and reap
+     * the same child a second time, which closes an fd and signals a pid somebody else may own by
+     * then. A closed session has nothing left to start, so this says so instead.
+     */
     override fun start(onExit: (Int) -> Unit) {
         synchronized(lock) {
             check(!started)
+            check(!stopping) { "This session has ended." }
             if (!holding) publish()
             thread(name = "terminal-$pid", isDaemon = true) {
                 try {
