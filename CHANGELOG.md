@@ -6,6 +6,7 @@ IDs, and notes. This file is only the index; write the entry before you release 
 <!-- changelog:index:start -->
 | Version | Released | Code | Notes |
 | --- | --- | --- | --- |
+| [0.20.6](changelog/0.20.6.md) | 2026-12-12 | 35 | Keep the last screen and drop input while a session reconnects. |
 | [0.20.5](changelog/0.20.5.md) | 2026-12-10 | 34 | Choose Whistle for offline dictation in Settings. |
 | [0.20.4](changelog/0.20.4.md) | 2026-12-10 | 33 | Ubuntu now gets the same one-tap setup as Alpine, with its own SSH on 2223. |
 | [0.20.3](changelog/0.20.3.md) | 2026-12-10 | 32 | Close the sessions drawer with one tap on the terminal, without opening the key… |
