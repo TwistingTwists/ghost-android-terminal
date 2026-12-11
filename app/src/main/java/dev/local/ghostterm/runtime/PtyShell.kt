@@ -63,6 +63,16 @@ internal class PtyShell private constructor(
             val (fd, pid) = Native.spawn(command.argv.toTypedArray(), environment, grid.columns, grid.rows)
             return fd to pid
         }
+
+        // The paste rules belong to the terminal library: unsafe control bytes (NUL, ESC, DEL) become
+        // spaces and, when the remote enabled mode 2004, the text is wrapped in bracketed paste
+        // markers. Nothing may be stripped here first — deleting ESC alone leaves the rest of a
+        // sequence behind as shell input. The encoder is a parameter so the assembly is unit-testable.
+        internal fun pastePayload(
+            text: String,
+            bracketed: Boolean,
+            encode: (ByteArray, Boolean) -> ByteArray = Native::pasteEncode,
+        ): ByteArray = encode(text.encodeToByteArray(), bracketed)
     }
 
     override fun start(onExit: (Int) -> Unit) {
@@ -165,9 +175,9 @@ internal class PtyShell private constructor(
     }
 
     override fun paste(text: String) = input {
-        val safeText = text.replace("\u001b", "").replace("\u0000", "")
-        val payload = if (Native.bracketedPaste(handle)) "\u001b[200~${safeText}\u001b[201~" else safeText
-        Native.send(handle, payload.toByteArray())
+        // send() carries the 64 KiB limit; building the payload here keeps the bracketed paste
+        // query off a handle the gate just said is gone.
+        send(pastePayload(text, Native.bracketedPaste(handle)))
     }
 
     override fun resize(grid: Grid) = synchronized(lock) {

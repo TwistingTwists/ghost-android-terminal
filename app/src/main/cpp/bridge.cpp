@@ -267,6 +267,49 @@ extern "C" JNIEXPORT jboolean JNICALL JNI(bracketedPaste)(JNIEnv*, jobject, jlon
     return enabled;
 }
 
+static std::string bytes(JNIEnv* env, jbyteArray array) {
+    std::string output(env->GetArrayLength(array), '\0');
+    env->GetByteArrayRegion(array, 0, static_cast<jsize>(output.size()), reinterpret_cast<jbyte*>(output.data()));
+    return output;
+}
+
+// What Ghostty asks before it sends a paste: a newline or a bracketed paste terminator in the text
+// would let the paste end early and run whatever follows, so the caller can warn instead.
+extern "C" JNIEXPORT jboolean JNICALL JNI(pasteSafe)(JNIEnv* env, jobject, jbyteArray text) {
+    const auto data = bytes(env, text);
+    return ghostty_paste_is_safe(data.data(), data.size()) ? JNI_TRUE : JNI_FALSE;
+}
+
+// Encode paste text the way the terminal does: unsafe control bytes (NUL, ESC, DEL) become spaces,
+// and when the remote enabled mode 2004 the text is wrapped in bracketed paste markers. The library
+// rewrites its input buffer, so it is handed a private copy, and it adds at most the two 6-byte
+// markers to the result.
+extern "C" JNIEXPORT jbyteArray JNICALL JNI(pasteEncode)(
+    JNIEnv* env, jobject, jbyteArray text, jboolean bracketed
+) {
+    const auto payload = bytes(env, text);
+    std::string data = payload;
+    std::vector<char> encoded(payload.size() + 12);
+    size_t written = 0;
+    GhosttyResult result = ghostty_paste_encode(
+        data.data(), data.size(), bracketed, encoded.data(), encoded.size(), &written);
+    if (result == GHOSTTY_OUT_OF_SPACE) {
+        data = payload;
+        encoded.assign(written, '\0');
+        result = ghostty_paste_encode(
+            data.data(), data.size(), bracketed, encoded.data(), encoded.size(), &written);
+    }
+    if (result != GHOSTTY_SUCCESS) {
+        fail(env, "Could not encode the paste.");
+        return nullptr;
+    }
+    auto output = env->NewByteArray(static_cast<jsize>(written));
+    if (output == nullptr) return nullptr;
+    env->SetByteArrayRegion(
+        output, 0, static_cast<jsize>(written), reinterpret_cast<const jbyte*>(encoded.data()));
+    return output;
+}
+
 static void apply_size(Engine& engine, int columns, int rows, int width, int height) {
     ghostty_terminal_resize(engine.terminal, columns, rows, width, height);
     engine.gridColumns = columns;
