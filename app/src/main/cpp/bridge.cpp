@@ -19,6 +19,8 @@
 #include <vector>
 
 #define JNI(name) Java_dev_local_ghostterm_runtime_Native_##name
+// Paste lives in its own Kotlin object, so its symbols carry that class: same library, one load.
+#define PASTE_JNI(name) Java_dev_local_ghostterm_runtime_PasteNative_##name
 
 static void fail(JNIEnv* env, const char* message) {
     env->ThrowNew(env->FindClass("java/io/IOException"), message);
@@ -260,7 +262,7 @@ extern "C" JNIEXPORT void JNICALL JNI(key)(JNIEnv*, jobject, jlong handle, jint 
     }
 }
 
-extern "C" JNIEXPORT jboolean JNICALL JNI(bracketedPaste)(JNIEnv*, jobject, jlong handle) {
+extern "C" JNIEXPORT jboolean JNICALL PASTE_JNI(bracketedPaste)(JNIEnv*, jobject, jlong handle) {
     auto& engine = *reinterpret_cast<Engine*>(handle);
     bool enabled = false;
     ghostty_terminal_mode_get(engine.terminal, GHOSTTY_MODE_BRACKETED_PASTE, &enabled);
@@ -275,7 +277,7 @@ static std::string bytes(JNIEnv* env, jbyteArray array) {
 
 // What Ghostty asks before it sends a paste: a newline or a bracketed paste terminator in the text
 // would let the paste end early and run whatever follows, so the caller can warn instead.
-extern "C" JNIEXPORT jboolean JNICALL JNI(pasteSafe)(JNIEnv* env, jobject, jbyteArray text) {
+extern "C" JNIEXPORT jboolean JNICALL PASTE_JNI(pasteSafe)(JNIEnv* env, jobject, jbyteArray text) {
     const auto data = bytes(env, text);
     return ghostty_paste_is_safe(data.data(), data.size()) ? JNI_TRUE : JNI_FALSE;
 }
@@ -284,7 +286,7 @@ extern "C" JNIEXPORT jboolean JNICALL JNI(pasteSafe)(JNIEnv* env, jobject, jbyte
 // and when the remote enabled mode 2004 the text is wrapped in bracketed paste markers. The library
 // rewrites its input buffer, so it is handed a private copy, and it adds at most the two 6-byte
 // markers to the result.
-extern "C" JNIEXPORT jbyteArray JNICALL JNI(pasteEncode)(
+extern "C" JNIEXPORT jbyteArray JNICALL PASTE_JNI(pasteEncode)(
     JNIEnv* env, jobject, jbyteArray text, jboolean bracketed
 ) {
     const auto payload = bytes(env, text);
