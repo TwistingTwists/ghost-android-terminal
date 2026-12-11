@@ -40,9 +40,21 @@ data class Frame(
     }.trimEnd()
 }
 
+/**
+ * One session as the drawer and the control API see it.
+ *
+ * A session outlives the process behind it. While [disconnected] the child is gone but the engine
+ * still holds the last frame, so the session stays open and takes no input: [attempt] counts the
+ * reconnect tries and [lastError] says why the link went down, when that is known. A session whose
+ * child left and will not be started again records its [exitCode] instead.
+ */
 data class SessionInfo(
     val id: SessionId, val environment: Environment, val title: String, val exitCode: Int? = null,
-)
+    val disconnected: Boolean = false, val attempt: Int = 0, val lastError: String? = null,
+) {
+    /** True while there is a child to take input: neither ended nor disconnected. */
+    val connected: Boolean get() = exitCode == null && !disconnected
+}
 
 enum class TerminalKey {
     Escape, Tab, Enter, Backspace, Up, Down, Left, Right, Home, End, PageUp, PageDown, Delete,

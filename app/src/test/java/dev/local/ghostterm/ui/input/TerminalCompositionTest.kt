@@ -123,4 +123,14 @@ class TerminalCompositionTest {
         assertEquals(CompositionEdit(), composition.deleted(before = -1, after = -1))
         assertEquals(CompositionEdit(text = "c"), composition.composing("abc"))
     }
+
+    @Test
+    fun aStagedWordDroppedByAResetIsNeverCommittedLater() {
+        // A session that goes down drops the half-typed word instead of holding it for the next
+        // shell: after the reset the keyboard starts over, so committing "word" sends all of it.
+        composition.composing("wor")
+        composition.reset()
+
+        assertEquals(CompositionEdit(text = "word"), composition.committed("word"))
+    }
 }

@@ -41,8 +41,12 @@ internal fun TerminalSessionHeader(
 ) {
     var menuOpen by remember { mutableStateOf(false) }
     HeaderRow {
-        val detail = session.exitCode?.let { "Exited ($it)" }
-            ?: if (session.title == session.environment.label) "Running" else session.environment.label
+        val detail = when {
+            session.exitCode != null -> "Exited (${session.exitCode})"
+            session.disconnected -> "Reconnecting"
+            session.title == session.environment.label -> "Running"
+            else -> session.environment.label
+        }
         Surface(
             onClick = onOpenDrawer,
             color = Color(0xff222725),
@@ -76,7 +80,7 @@ internal fun TerminalSessionHeader(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(5.dp),
                     ) {
-                        val statusColor = if (session.exitCode == null) MaterialTheme.colorScheme.primary
+                        val statusColor = if (session.connected) MaterialTheme.colorScheme.primary
                             else MaterialTheme.colorScheme.outline
                         Box(Modifier.size(5.dp).background(statusColor, CircleShape))
                         Text(

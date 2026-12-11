@@ -6,6 +6,7 @@ import dev.local.ghostterm.core.SessionInfo
 import dev.local.ghostterm.ui.RowStatus
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class DrawerModelTest {
@@ -37,6 +38,20 @@ class DrawerModelTest {
 
         assertEquals(listOf("live", "live2"), sessions.drawerRunning(null).map { it.name })
         assertEquals(listOf("dead"), sessions.drawerExited(null).map { it.name })
+    }
+
+    @Test
+    fun keepsAReconnectingSessionRunningRatherThanExited() {
+        // The child has gone but the session has not: the engine still holds the frame, so the
+        // row says it is on its way back instead of joining the exited shells.
+        val down = SessionInfo(SessionId("down"), Environment.Alpine, "build", disconnected = true, attempt = 2)
+
+        val row = down.drawerRow(null)
+
+        assertEquals(RowStatus.Reconnecting, row.status)
+        assertNull(row.statusText)
+        assertEquals(listOf("build"), listOf(down).drawerRunning(null).map { it.name })
+        assertTrue(listOf(down).drawerExited(null).isEmpty())
     }
 
     @Test

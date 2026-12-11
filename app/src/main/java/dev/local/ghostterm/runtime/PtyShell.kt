@@ -24,7 +24,7 @@ internal class PtyShell private constructor(
     private val lock = Any()
     @Volatile private var stopping = false
     private var started = false
-    private var ended = false
+    private var exited = false
     private val latest = MutableStateFlow(Frame(emptyList(), 0xff101214.toInt(), null))
     override val frame = latest.asStateFlow()
 
@@ -60,7 +60,7 @@ internal class PtyShell private constructor(
                     }
                 } finally {
                     synchronized(lock) {
-                        ended = true
+                        exited = true
                         if (stopping) destroyEngine()
                     }
                     onExit(Native.reap(fd, pid, stopping))
@@ -73,7 +73,7 @@ internal class PtyShell private constructor(
     override fun close() {
         stopping = true
         synchronized(lock) {
-            if ((!started || ended) && handle != 0L) {
+            if ((!started || exited) && handle != 0L) {
                 destroyEngine()
                 if (!started) Native.reap(fd, pid, true)
             }
@@ -85,23 +85,23 @@ internal class PtyShell private constructor(
         handle = 0
     }
 
-    override fun send(bytes: ByteArray) = active {
+    override fun send(bytes: ByteArray) {
         require(bytes.size <= 65_536) { "Send up to 64 KiB at a time." }
-        Native.send(handle, bytes)
+        input { Native.send(handle, bytes) }
     }
 
-    override fun key(key: TerminalKey, modifiers: KeyModifiers) = active {
+    override fun key(key: TerminalKey, modifiers: KeyModifiers) = input {
         Native.key(handle, key.ordinal, modifiers.shift, modifiers.ctrl, modifiers.alt)
     }
 
-    override fun paste(text: String) = active {
+    override fun paste(text: String) = input {
         val safeText = text.replace("\u001b", "").replace("\u0000", "")
         val payload = if (Native.bracketedPaste(handle)) "\u001b[200~${safeText}\u001b[201~" else safeText
-        send(payload.toByteArray())
+        Native.send(handle, payload.toByteArray())
     }
 
     override fun resize(grid: Grid) = synchronized(lock) {
-        if (this.grid != grid && handle != 0L && !stopping && !ended) {
+        if (this.grid != grid && handle != 0L && !stopping && !exited) {
             this.grid = grid
             Native.resize(handle, grid.columns, grid.rows, grid.cellWidth, grid.cellHeight)
             publish()
@@ -117,12 +117,12 @@ internal class PtyShell private constructor(
 
     override fun scrollAt(lines: Int, x: Float, y: Float) = synchronized(lock) {
         if (lines == 0 || handle == 0L || stopping) return@synchronized
-        if (!ended && Native.scrollInput(handle, lines, x, y)) return@synchronized
+        if (!exited && Native.scrollInput(handle, lines, x, y)) return@synchronized
         scroll(lines)
     }
 
     override fun tap(x: Float, y: Float, modifiers: KeyModifiers): Boolean = synchronized(lock) {
-        handle != 0L && !stopping && !ended &&
+        handle != 0L && !stopping && !exited &&
             Native.tapInput(handle, x, y, modifiers.shift, modifiers.ctrl, modifiers.alt)
     }
 
@@ -145,9 +145,14 @@ internal class PtyShell private constructor(
         selected
     }
 
-    private fun active(action: () -> Unit) = synchronized(lock) {
-        check(handle != 0L && !stopping && !ended) { "This session has ended." }
-        action()
+    /**
+     * Input reaches the pty only while the child is there. Once it has exited the engine keeps the
+     * frame but nothing is written: what the user types is dropped, never queued for a shell that
+     * is not the one they were typing at.
+     */
+    private fun input(action: () -> Unit) = synchronized(lock) {
+        check(handle != 0L && !stopping) { "This session has ended." }
+        if (!exited) action()
     }
 
     private fun publish() {

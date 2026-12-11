@@ -276,6 +276,17 @@ internal class TerminalView(context: Context) : View(context) {
     }
 
     private val composition = TerminalComposition()
+
+    /**
+     * True while the session has no shell to type at. The keyboard may still hold a half-typed
+     * word; it is dropped here, so it cannot be committed to whatever shell comes next.
+     */
+    var inputSuspended: Boolean = false
+        set(value) {
+            if (field == value) return
+            field = value
+            if (value) composition.reset()
+        }
     private var keyboardRequested = false
     private val showRequestedKeyboard = Runnable {
         if (keyboardRequested && isAttachedToWindow && hasWindowFocus()) {

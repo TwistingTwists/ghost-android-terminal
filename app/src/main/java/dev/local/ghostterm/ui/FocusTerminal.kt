@@ -39,6 +39,8 @@ import dev.local.ghostterm.ui.input.TerminalPaste
 import dev.local.ghostterm.ui.shortcuts.TerminalShortcut
 import dev.local.ghostterm.ui.shortcuts.TerminalShortcutBar
 import dev.local.ghostterm.ui.shortcuts.barModel
+import dev.local.ghostterm.ui.workspace.SessionOverlayBanner
+import dev.local.ghostterm.ui.workspace.sessionOverlay
 import java.text.DateFormat
 import java.util.Date
 import kotlinx.coroutines.flow.first
@@ -69,6 +71,7 @@ internal fun FocusTerminal(
     config: ConfigStore,
 ) {
     val frame by session.frame.collectAsStateWithLifecycle()
+    val notice = sessionOverlay(info)
     val keyboardHeight = WindowInsets.ime.getBottom(LocalDensity.current)
     val keyboardVisible = keyboardHeight > 0
     val liveKeyboardHeight by rememberUpdatedState(keyboardHeight)
@@ -274,6 +277,7 @@ internal fun FocusTerminal(
                             }
                         }
                         terminalView.isCtrlLatched = input::isCtrlLatched
+                        terminalView.inputSuspended = notice != null
                         terminalView.revealOnTap = configState.config.bar.revealOnTap
                         terminalView.onPaste = ::pasteClipboard
                         terminalView.onImage = { content, flags -> snapshot == null && paste.keyboard(content, flags) }
@@ -281,6 +285,9 @@ internal fun FocusTerminal(
                     },
                 )
                 if (snapshot == null) {
+                    notice?.let {
+                        SessionOverlayBanner(it, Modifier.align(Alignment.TopCenter).padding(top = 8.dp))
+                    }
                     DictationSubtitle(dictationState, Modifier.align(Alignment.BottomCenter).padding(12.dp))
                 }
             }

@@ -111,7 +111,9 @@ internal class ControlServer(
             "session.list" -> JSONArray().apply {
                 sessions.list.value.forEach {
                     put(JSONObject().put("id", it.id.value).put("title", it.title)
-                        .put("environment", it.environment.name.lowercase()).put("exitCode", it.exitCode ?: JSONObject.NULL))
+                        .put("environment", it.environment.name.lowercase()).put("exitCode", it.exitCode ?: JSONObject.NULL)
+                        .put("disconnected", it.disconnected).put("attempt", it.attempt)
+                        .put("lastError", it.lastError ?: JSONObject.NULL))
                 }
             }
             "session.open" -> JSONObject().put("id", sessions.open(
