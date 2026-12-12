@@ -1,29 +1,14 @@
 package dev.local.ghostterm.ui.workspace
 
-import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.ExperimentalLayoutApi
-import androidx.compose.foundation.layout.FlowRow
-import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.fillMaxHeight
-import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.heightIn
-import androidx.compose.foundation.layout.navigationBarsPadding
-import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.statusBarsPadding
-import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.HorizontalDivider
-import androidx.compose.material3.IconButton
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.Surface
-import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
-import androidx.compose.runtime.Composable
+import androidx.compose.animation.animateContentSize
+import androidx.compose.foundation.*
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.semantics.contentDescription
@@ -32,7 +17,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import dev.local.ghostterm.core.SessionId
 import dev.local.ghostterm.ui.RowStatus
-import dev.local.ghostterm.ui.SessionRow
+import dev.local.ghostterm.ui.label
 import dev.local.ghostterm.ui.StatusDot
 
 /** One session row the drawer renders. Status is decided by the caller, never here. */
@@ -50,25 +35,14 @@ internal data class DrawerAction(val label: String, val onClick: () -> Unit)
 /** Shown when Alpine cannot start a shell yet, with the single action that helps. */
 internal data class DrawerNotice(val text: String, val actionLabel: String, val onAction: () -> Unit)
 
-private val DrawerWidth = 280.dp
 private const val MIN_TARGET_DP = 48
 
-/**
- * The drawer's content: the one place sessions are listed, shells are opened, and Distros and
- * Control are reached.
- *
- * It is content, not a sheet, so the same column serves as a modal sheet on a phone, a permanent
- * sidebar on a tablet, and the surface that carries `Exit fullscreen`. A group with no sessions is
- * dropped with its heading: an empty "Exited" heading over nothing reads as a list that failed to
- * load rather than as an absent one.
- */
-@OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun SessionDrawer(
     running: List<DrawerSession>,
     exited: List<DrawerSession>,
-    current: SessionId?,
-    environments: List<DrawerAction>,
+    actions: Workspace,
+    state: WorkspaceState,
     modes: List<DrawerAction>,
     exit: DrawerAction?,
     notice: DrawerNotice?,
@@ -79,25 +53,24 @@ internal fun SessionDrawer(
 ) {
     Column(
         modifier
-            .fillMaxHeight()
-            .width(DrawerWidth)
-            .statusBarsPadding()
-            .navigationBarsPadding()
+            .fillMaxWidth()
+            .then(if (dismissible) Modifier else Modifier.systemBarsPadding())
             .verticalScroll(rememberScrollState())
             .padding(start = 12.dp, end = 12.dp, top = 10.dp, bottom = 16.dp),
         verticalArrangement = Arrangement.spacedBy(4.dp),
     ) {
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
             Text(
-                "Ghost Terminal",
+                "Sessions · ${running.size + exited.size}",
                 style = MaterialTheme.typography.titleMedium,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.weight(1f),
             )
+            TextButton(onClick = { onDismiss(); actions.sessionActions().choose(true) }) { Text("+ New") }
             if (dismissible) {
                 IconButton(onClick = onDismiss, modifier = Modifier.size(MIN_TARGET_DP.dp).semantics {
-                    contentDescription = "Close sessions"
+                    contentDescription = "Dismiss switcher"
                 }) {
                     Text("✕", style = MaterialTheme.typography.titleMedium)
                 }
@@ -106,24 +79,22 @@ internal fun SessionDrawer(
 
         notice?.let { Notice(it) }
 
-        Group("Running", running, current, onSelect)
-        Group("Exited", exited, current, onSelect)
-
-        if (environments.isNotEmpty()) {
-            DrawerHeading("New shell", Modifier.padding(top = 10.dp))
-            FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                environments.forEach { action ->
-                    OutlinedButton(
-                        onClick = action.onClick,
-                        modifier = Modifier.heightIn(min = MIN_TARGET_DP.dp),
-                        contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 12.dp),
-                    ) {
-                        Text(action.label, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        val groups = listOf(running, exited)
+        groups.forEachIndexed { index, rows ->
+            if (rows.isNotEmpty()) {
+                if (index == 1) DrawerHeading("Exited")
+                rows.sortedBy { it.id !in state.pinned }.forEach { row ->
+                    key(row.id) {
+                        SessionItem(row, state, actions, onSelect, onDismiss)
                     }
                 }
             }
         }
-
+        if (exited.any { it.id !in state.pinned }) {
+            TextButton(onClick = actions.sessionActions()::closeExited) {
+                Text(if (exited.any { it.id in state.pinned }) "Close unpinned exited sessions" else "Close exited sessions")
+            }
+        }
         HorizontalDivider(Modifier.padding(vertical = 10.dp), color = MaterialTheme.colorScheme.surfaceVariant)
         ActionRow(modes)
         exit?.let { ActionRow(listOf(it)) }
@@ -131,23 +102,64 @@ internal fun SessionDrawer(
 }
 
 @Composable
-private fun Group(
-    heading: String,
-    sessions: List<DrawerSession>,
-    current: SessionId?,
+private fun SessionItem(
+    row: DrawerSession,
+    state: WorkspaceState,
+    actions: Workspace,
     onSelect: (SessionId) -> Unit,
+    onDismiss: () -> Unit,
 ) {
-    if (sessions.isEmpty()) return
-    DrawerHeading(heading, Modifier.padding(top = 10.dp, bottom = 2.dp))
-    sessions.forEach { session ->
-        SessionRow(
-            name = session.name,
-            detail = session.detail,
-            status = session.status,
-            selected = session.id == current,
-            onClick = { onSelect(session.id) },
-            statusText = session.statusText,
-        )
+    val info = state.session(row.id) ?: return
+    val pinned = row.id in state.pinned
+    val selected = state.current?.id == row.id
+    var menu by remember { mutableStateOf(false) }
+    var reveal by remember { mutableStateOf(false) }
+    val context by produceState<dev.local.ghostterm.core.Foreground?>(null, info.connected) {
+        value = null
+        if (info.connected) value = actions.sessionActions().foreground(row.id)
+    }
+    val detail = listOfNotNull(row.statusText ?: row.status.label(), context?.program, context?.directory,
+        info.environment.label.takeIf { !row.name.startsWith(it) }).joinToString(" · ")
+    Box {
+        Row(Modifier.fillMaxWidth().animateContentSize().heightIn(min = 64.dp)
+            .background(if (selected) Color(0xff20332e) else Color.Transparent, RoundedCornerShape(14.dp))
+            .pointerInput(row.id) {
+                var distance = 0f
+                detectHorizontalDragGestures(
+                    onDragStart = { distance = 0f },
+                    onDragEnd = { if (kotlin.math.abs(distance) > 32.dp.toPx()) reveal = distance < 0 },
+                ) { change, dx -> change.consume(); distance += dx }
+            }, verticalAlignment = Alignment.CenterVertically) {
+            Row(Modifier.weight(1f).combinedClickable(
+                onClick = { if (reveal) reveal = false else onSelect(row.id) },
+                onLongClickLabel = "Session options", onLongClick = { menu = true },
+            ).padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
+                StatusDot(row.status)
+                Column(Modifier.padding(start = 12.dp)) {
+                    Text(if (pinned) "★ " + row.name else row.name, style = MaterialTheme.typography.titleMedium,
+                        maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Text(detail, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1, overflow = TextOverflow.Ellipsis)
+                }
+            }
+            TextButton(onClick = { actions.sessionActions().requestClose(row.id) },
+                modifier = Modifier.sizeIn(minWidth = 48.dp, minHeight = 48.dp)
+                    .semantics { contentDescription = "Close " + row.name }) {
+                Text(if (reveal) "Close" else "×", color = if (reveal) MaterialTheme.colorScheme.error
+                    else MaterialTheme.colorScheme.onSurfaceVariant,
+                    style = if (reveal) MaterialTheme.typography.labelLarge else MaterialTheme.typography.headlineSmall)
+            }
+        }
+        DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
+            DropdownMenuItem(text = { Text("Rename") }, onClick = { menu = false; actions.rename(info) })
+            DropdownMenuItem(text = { Text("Duplicate") }, onClick = {
+                menu = false
+                onDismiss()
+                actions.reopen(info, duplicate = true)
+            })
+            DropdownMenuItem(text = { Text(if (pinned) "Unpin" else "Pin") }, onClick = { menu = false; actions.sessionActions().pin(row.id) })
+            DropdownMenuItem(text = { Text("Close") }, onClick = { menu = false; actions.sessionActions().requestClose(row.id) })
+        }
     }
 }
 

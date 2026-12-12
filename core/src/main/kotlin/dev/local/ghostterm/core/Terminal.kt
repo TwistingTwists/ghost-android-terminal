@@ -97,7 +97,10 @@ data class Resync(
     val scanned: Long = 0, val written: Long = 0,
 )
 
+data class Foreground(val program: String, val directory: String?)
+
 interface TerminalSession {
+    fun foreground(): Foreground? = null
     val frame: StateFlow<Frame>
 
     /** Frames published so far: one per consume that drew, plus resizes and scrolls. */

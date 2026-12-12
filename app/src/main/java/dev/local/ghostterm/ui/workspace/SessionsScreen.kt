@@ -34,6 +34,8 @@ internal fun SessionsScreen(state: WorkspaceState, actions: Workspace) {
         if (alpine.hasUnconfiguredShell) {
             TextButton(onClick = { actions.open(Environment.Alpine) }) { Text("Open existing Alpine shell") }
         }
+        TextButton(onClick = { actions.show(WorkspaceTab.Distros) }) { Text("Distros") }
+        TextButton(onClick = { actions.show(WorkspaceTab.Control) }) { Text("Control") }
         TextButton(onClick = { actions.open(Environment.Android) }) { Text("Open Android shell") }
     }
 }

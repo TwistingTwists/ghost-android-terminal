@@ -1,7 +1,5 @@
 package dev.local.ghostterm.ui
 
-import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
@@ -25,13 +23,8 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.Path
-import androidx.compose.ui.graphics.StrokeCap
-import androidx.compose.ui.graphics.StrokeJoin
-import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
-import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import java.util.Locale
@@ -90,7 +83,6 @@ private fun gigabyteLabel(bytes: Long): String =
 private val WarmDot = Color(0xffe0b062)
 
 private val DotSize = 8.dp
-private val SessionShape = RoundedCornerShape(14.dp)
 private val DistroShape = RoundedCornerShape(16.dp)
 private const val MIN_TARGET_DP = 48
 
@@ -110,75 +102,6 @@ internal fun StatusDot(status: RowStatus, modifier: Modifier = Modifier) {
         Box(modifier.size(DotSize).background(tint, CircleShape))
     } else {
         Box(modifier.size(DotSize).border(1.5.dp, tint, CircleShape))
-    }
-}
-
-/**
- * One connection: a 56 dp tappable row followed by a 6 dp gap, so a list of them needs no spacing
- * of its own. [detail] is the context after the state, for example "Alpine · This phone".
- *
- * [statusText] replaces the leading word for a state the row must spell out: pass `"Exited (0)"`
- * on a stopped shell so the line reads `Exited (0) · Ubuntu LTS` instead of naming the state
- * twice. Leave it null to print [RowStatus.label] as usual.
- */
-@Composable
-internal fun SessionRow(
-    name: String,
-    detail: String,
-    status: RowStatus,
-    selected: Boolean,
-    onClick: () -> Unit,
-    statusText: String? = null,
-    modifier: Modifier = Modifier,
-) {
-    Surface(
-        onClick = onClick,
-        modifier = modifier.fillMaxWidth().padding(bottom = 6.dp).heightIn(min = 56.dp),
-        shape = SessionShape,
-        color = if (selected) MaterialTheme.colorScheme.primaryContainer
-        else MaterialTheme.colorScheme.surfaceContainerHigh,
-        border = if (selected) BorderStroke(1.dp, MaterialTheme.colorScheme.primary) else null,
-    ) {
-        Row(
-            Modifier.padding(start = 10.dp, end = 12.dp, top = 8.dp, bottom = 8.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(10.dp),
-        ) {
-            Box(
-                Modifier.size(28.dp).background(MaterialTheme.colorScheme.primary.copy(alpha = 0.14f), RoundedCornerShape(9.dp)),
-                contentAlignment = Alignment.Center,
-            ) {
-                RowGlyphIcon(RowGlyph.Terminal, MaterialTheme.colorScheme.primary, 16.dp)
-            }
-            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                Text(
-                    name,
-                    style = MaterialTheme.typography.titleMedium.copy(
-                        fontSize = 16.sp, lineHeight = 20.sp, fontWeight = FontWeight.SemiBold,
-                    ),
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(5.dp),
-                ) {
-                    StatusDot(status)
-                    Text(
-                        statusLine(status, statusText, detail),
-                        style = MaterialTheme.typography.labelMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                }
-            }
-            if (selected) {
-                RowGlyphIcon(RowGlyph.Check, MaterialTheme.colorScheme.primary, 18.dp)
-            } else {
-                RowGlyphIcon(RowGlyph.Chevron, MaterialTheme.colorScheme.onSurfaceVariant, 18.dp)
-            }
-        }
     }
 }
 
@@ -334,33 +257,4 @@ internal fun progressFooter(progress: Float?, footerLabel: String?): String? {
     if (footerLabel != null) return footerLabel
     val fraction = progress?.coerceIn(0f, 1f) ?: return null
     return "${(fraction * 100).toInt()}%"
-}
-
-private enum class RowGlyph { Terminal, Chevron, Check }
-
-@Composable
-private fun RowGlyphIcon(glyph: RowGlyph, tint: Color, glyphSize: Dp) {
-    Canvas(Modifier.size(glyphSize)) {
-        val unit = this.size.width / 20f
-        val stroke = Stroke(width = 1.6.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round)
-        when (glyph) {
-            RowGlyph.Terminal -> drawPath(Path().apply {
-                moveTo(unit * 3, unit * 6)
-                lineTo(unit * 7, unit * 10)
-                lineTo(unit * 3, unit * 14)
-                moveTo(unit * 10, unit * 14)
-                lineTo(unit * 16, unit * 14)
-            }, tint, style = stroke)
-            RowGlyph.Chevron -> drawPath(Path().apply {
-                moveTo(unit * 7, unit * 5)
-                lineTo(unit * 12, unit * 10)
-                lineTo(unit * 7, unit * 15)
-            }, tint, style = stroke)
-            RowGlyph.Check -> drawPath(Path().apply {
-                moveTo(unit * 4, unit * 10)
-                lineTo(unit * 8, unit * 14)
-                lineTo(unit * 16, unit * 6)
-            }, tint, style = stroke)
-        }
-    }
 }

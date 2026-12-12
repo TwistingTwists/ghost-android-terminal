@@ -6,6 +6,7 @@ IDs, and notes. This file is only the index; write the entry before you release 
 <!-- changelog:index:start -->
 | Version | Released | Code | Notes |
 | --- | --- | --- | --- |
+| [0.20.8](changelog/0.20.8.md) | 2026-12-12 | 37 | Tap the session count to switch shells or close several in a row. |
 | [0.20.7](changelog/0.20.7.md) | 2026-12-12 | 36 | The launcher icon now fits a round mask instead of being cropped. |
 | [0.20.6](changelog/0.20.6.md) | 2026-12-12 | 35 | Keep the last screen and drop input while a session reconnects. |
 | [0.20.5](changelog/0.20.5.md) | 2026-12-10 | 34 | Choose Whistle for offline dictation in Settings. |

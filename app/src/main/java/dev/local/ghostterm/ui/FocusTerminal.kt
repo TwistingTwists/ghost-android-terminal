@@ -57,7 +57,7 @@ internal fun FocusTerminal(
     fullscreen: Boolean,
     drawerOpen: Boolean,
     onFullscreen: (Boolean) -> Unit,
-    onOpenDrawer: () -> Unit,
+    navigation: SessionNavigation,
     onRename: () -> Unit,
     onClose: () -> Unit,
     onNewSession: () -> Unit,
@@ -215,7 +215,7 @@ internal fun FocusTerminal(
                 } else {
                     TerminalSessionHeader(
                         session = info,
-                        onOpenDrawer = onOpenDrawer,
+                        navigation = navigation,
                         onFullscreen = { onFullscreen(true) },
                         onOpenMenu = { menuKeyboardHeight = keyboardHeight },
                         actions = listOf(

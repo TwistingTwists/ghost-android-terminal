@@ -72,12 +72,12 @@ class MainActivity : ComponentActivity() {
         )
         setContent {
             MaterialTheme(colorScheme = darkColorScheme(
-                primary = Color(0xff9fe4ca), onPrimary = Color(0xff143b31),
+                primary = Color(0xff85e8bd), onPrimary = Color(0xff143b31),
                 primaryContainer = Color(0xff29423b), onPrimaryContainer = Color(0xffc8ede1),
-                background = Color(0xff101214), surface = Color(0xff181b1d),
-                surfaceVariant = Color(0xff263034), onSurfaceVariant = Color(0xffbbc9c9),
+                background = Color(0xff101214), surface = Color(0xff181b1f),
+                surfaceVariant = Color(0xff263034), onSurfaceVariant = Color(0xffa7b1bc),
                 surfaceContainerLow = Color(0xff171c20), surfaceContainerHigh = Color(0xff232b30),
-                onBackground = Color(0xffeaf0ee), onSurface = Color(0xffeaf0ee),
+                onBackground = Color(0xffe6e9ed), onSurface = Color(0xffe6e9ed),
             )) {
                 Surface(Modifier.fillMaxSize()) {
                     WorkspaceScreen(workspace, platform, graph.feedback) { state, session, openDrawer ->

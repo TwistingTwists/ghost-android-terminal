@@ -3,6 +3,8 @@ package dev.local.ghostterm.runtime
 import dev.local.ghostterm.core.Cell
 import dev.local.ghostterm.core.CellRange
 import dev.local.ghostterm.core.CursorStyle
+import java.io.File
+import dev.local.ghostterm.core.Foreground
 import dev.local.ghostterm.core.Frame
 import dev.local.ghostterm.core.Grid
 import dev.local.ghostterm.core.KeyModifiers
@@ -42,10 +44,10 @@ internal class PtyShell private constructor(
     /** The supervisor's verdict that the session is down: nothing is drawn while it holds. */
     @Volatile private var holding = false
     /** Bumped by every publish, so a caller can count the updates a repaint caused. */
-    @Volatile private var drawn = 0L
+    @Volatile override var frames = 0L
+        private set
     private val latest = MutableStateFlow(Frame(emptyList(), 0xff101214.toInt(), null))
     override val frame = latest.asStateFlow()
-    override val frames: Long get() = drawn
 
     companion object {
         fun open(command: SessionCommand, grid: Grid): Shell {
@@ -124,6 +126,20 @@ internal class PtyShell private constructor(
             }
             started = true
         }
+    }
+
+    // Linux stat field 8 is the foreground process group. A guest may hide procfs.
+    override fun foreground(): Foreground? {
+        val child = synchronized(lock) { if (stopping || exited) return null else pid }
+        return try {
+            val fields = File("/proc/$child/stat").readText().substringAfterLast(") ").split(' ')
+            val group = fields.getOrNull(5)?.toIntOrNull()?.takeIf { it > 0 } ?: return null
+            val program = File("/proc/$group/comm").readText().trim().filterNot(Char::isISOControl)
+            val folder = try {
+                File("/proc/$group/cwd").canonicalFile.name.takeUnless { it == "cwd" || it.isBlank() }
+            } catch (_: java.io.IOException) { null }
+            if (program.isBlank()) null else Foreground(program, folder?.filterNot(Char::isISOControl))
+        } catch (_: java.io.IOException) { null }
     }
 
     override fun close() {
@@ -299,7 +315,7 @@ internal class PtyShell private constructor(
 
     private fun publish() {
         val data = Native.frame(handle) ?: return
-        drawn += 1
+        frames += 1
         val chars = ByteBuffer.wrap(data).order(ByteOrder.nativeOrder()).asCharBuffer()
         fun number() = chars.get().code
         fun color(): Int = 0xff000000.toInt() or (number() shl 8) or number()

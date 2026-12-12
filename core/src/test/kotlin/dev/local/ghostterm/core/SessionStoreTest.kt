@@ -16,6 +16,19 @@ import org.junit.Test
  * close tears it down.
  */
 class SessionStoreTest {
+    @Test
+    fun defaultNamesSkipRenamedSessionsAndReuseFreeNumbers() {
+        val first = store.open(Environment.Alpine, Mission.LoginShell)
+        val second = store.open(Environment.Alpine, Mission.LoginShell)
+        store.rename(first, "Alpine 3")
+        store.open(Environment.Alpine, Mission.LoginShell)
+        store.open(Environment.Alpine, Mission.LoginShell)
+        assertEquals(listOf("Alpine 3", "Alpine 2", "Alpine", "Alpine 4"), store.list.value.map { it.title })
+        store.close(second)
+        store.open(Environment.Alpine, Mission.LoginShell)
+        assertEquals("Alpine 2", store.list.value.last().title)
+    }
+
     private class FakeShell : Shell {
         val sent = mutableListOf<String>()
         var closed = false

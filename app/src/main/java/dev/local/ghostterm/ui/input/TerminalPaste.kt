@@ -11,7 +11,6 @@ import dev.local.ghostterm.core.TerminalSession
 import dev.local.ghostterm.runtime.PastedImages
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
-import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
@@ -69,7 +68,7 @@ internal class TerminalPaste(
         scope.launch(start = CoroutineStart.UNDISPATCHED) {
             try {
                 feedback.perform("Image paste failed.") {
-                    val path = withContext(Dispatchers.IO) { PastedImages.import(context, uri, environment, mime) }
+                    val path = withContext(terminalIo) { PastedImages.import(context, uri, environment, mime) }
                     session.paste(path)
                 }
             } finally {

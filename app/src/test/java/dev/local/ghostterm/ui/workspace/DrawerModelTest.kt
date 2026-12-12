@@ -10,6 +10,16 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class DrawerModelTest {
+    @Test
+    fun closeProtectsBusyUnknownAndReconnectingSessions() {
+        val live = session("build")
+        assertTrue(live.canCloseDirectly("zsh"))
+        assertTrue(live.copy(exitCode = 0).canCloseDirectly(null))
+        assertTrue(!live.canCloseDirectly("codex"))
+        assertTrue(!live.canCloseDirectly(null))
+        assertTrue(!live.copy(disconnected = true).canCloseDirectly("sh"))
+    }
+
     private fun session(name: String, exitCode: Int? = null) =
         SessionInfo(SessionId(name), Environment.Alpine, name, exitCode)
 

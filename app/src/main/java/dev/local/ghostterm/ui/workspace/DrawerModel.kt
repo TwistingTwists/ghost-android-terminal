@@ -38,3 +38,7 @@ internal fun List<SessionInfo>.drawerRunning(current: SessionId?): List<DrawerSe
 /** Shells that have exited keep a row so their output can be read back, but never lead the list. */
 internal fun List<SessionInfo>.drawerExited(current: SessionId?): List<DrawerSession> =
     filter { it.exitCode != null }.map { it.drawerRow(current) }
+
+internal fun SessionInfo.canCloseDirectly(program: String?): Boolean =
+    exitCode != null || (connected && command?.mode != dev.local.ghostterm.core.SessionMode.Supervised &&
+        program in setOf("sh", "bash", "zsh", "ash", "mksh", "fish"))

@@ -2,16 +2,14 @@ package dev.local.ghostterm.ui.workspace
 
 import android.content.ClipData
 import android.net.Uri
-import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.layout.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.rememberCoroutineScope
-import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.input.pointer.pointerInput
@@ -23,11 +21,9 @@ import dev.local.ghostterm.bridge.CatalogBridgeService.Target
 import dev.local.ghostterm.core.DistroState
 import dev.local.ghostterm.core.Environment
 import dev.local.ghostterm.core.Feedback
-import dev.local.ghostterm.core.SessionId
 import dev.local.ghostterm.core.SessionInfo
 import dev.local.ghostterm.runtime.PhoneStorage
 import dev.local.ghostterm.ui.FeedbackBanner
-import kotlinx.coroutines.launch
 
 /** From this width up the drawer is permanent and the terminal takes what is left. */
 internal val PermanentDrawerWidth = 600.dp
@@ -57,6 +53,7 @@ internal class WorkspaceWindow(
  * — because it carries `Exit fullscreen` — the only control fullscreen needs besides the rail's
  * Exit key. Distros and Control stay full-width pages with a back row, since they are not sessions.
  */
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 internal fun WorkspaceScreen(
     actions: Workspace,
@@ -93,35 +90,22 @@ internal fun WorkspaceScreen(
         if (maxWidth >= PermanentDrawerWidth && !state.fullscreen) {
             Row(Modifier.fillMaxSize()) {
                 Box(Modifier.width(DrawerColumnWidth).fillMaxHeight().background(MaterialTheme.colorScheme.surfaceContainerLow)) {
-                    DrawerPane(state, actions, session.id, dismissible = false, onDismiss = {})
+                    DrawerPane(state, actions, dismissible = false, onDismiss = {})
                 }
                 VerticalDivider(color = MaterialTheme.colorScheme.surfaceVariant)
-                Box(Modifier.weight(1f).fillMaxHeight()) { terminal(state, session, {}) }
+                Box(Modifier.weight(1f).fillMaxHeight()) { terminal(state, session) { actions.sessionActions().choose(true) } }
             }
             return@BoxWithConstraints
         }
 
-        val maxSheetWidth = (maxWidth - 48.dp).coerceAtLeast(0.dp)
-        val drawerState = rememberDrawerState(DrawerValue.Closed)
-        val scope = rememberCoroutineScope()
-        val close = { scope.launch { drawerState.close() }; Unit }
-        BackHandler(enabled = drawerState.isOpen) { close() }
-        LaunchedEffect(drawerState) {
-            snapshotFlow { drawerState.currentValue }.collect { actions.setDrawerOpen(it == DrawerValue.Open) }
-        }
-        ModalNavigationDrawer(
-            drawerState = drawerState,
-            // EdgeSwipe opens the closed drawer. Material handles outside taps while it is open.
-            gesturesEnabled = drawerState.isOpen,
-            drawerContent = {
-                ModalDrawerSheet(drawerState = drawerState, modifier = Modifier.widthIn(max = maxSheetWidth)) {
-                    DrawerPane(state, actions, session.id, dismissible = true, onDismiss = close)
-                }
-            },
-        ) {
-            Box(Modifier.fillMaxSize()) {
-                terminal(state, session, { scope.launch { drawerState.open() }; Unit })
-                if (drawerState.isClosed) EdgeSwipe(onOpen = { scope.launch { drawerState.open() }; Unit })
+        val open = { actions.setDrawerOpen(true) }
+        terminal(state, session, open)
+        if (!state.drawerOpen) EdgeSwipe(onOpen = open)
+        else {
+            val close = { actions.setDrawerOpen(false) }
+            ModalBottomSheet(onDismissRequest = close, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+                containerColor = MaterialTheme.colorScheme.surface) {
+                DrawerPane(state, actions, dismissible = true, onDismiss = close)
             }
         }
     }
@@ -132,24 +116,23 @@ internal fun WorkspaceScreen(
 private fun DrawerPane(
     state: WorkspaceState,
     actions: Workspace,
-    current: SessionId,
     dismissible: Boolean,
     onDismiss: () -> Unit,
 ) {
     SessionDrawer(
-        running = state.sessions.drawerRunning(current),
-        exited = state.sessions.drawerExited(current),
-        current = current,
-        environments = drawerEnvironments(state, actions::open, actions::openSsh),
+        running = state.running,
+        exited = state.exited,
+        actions = actions,
+        state = state,
         modes = listOf(
-            DrawerAction("Distros") { actions.show(WorkspaceTab.Distros) },
-            DrawerAction("Control") { actions.show(WorkspaceTab.Control) },
+            DrawerAction("Distros") { onDismiss(); actions.show(WorkspaceTab.Distros) },
+            DrawerAction("Control") { onDismiss(); actions.show(WorkspaceTab.Control) },
         ),
-        exit = if (state.fullscreen) DrawerAction("Exit fullscreen") { actions.setFullscreen(false) } else null,
-        notice = state.drawerNotice(actions),
+        exit = if (state.fullscreen) DrawerAction("Exit fullscreen") { onDismiss(); actions.setFullscreen(false) } else null,
+        notice = state.drawerNotice(actions)?.takeIf { state.distro(Environment.Alpine) != DistroState.Ready },
         dismissible = dismissible,
         onDismiss = onDismiss,
-        onSelect = actions::select,
+        onSelect = { actions.select(it); onDismiss() },
     )
 }
 
@@ -172,8 +155,36 @@ private fun BoxScope.EdgeSwipe(onOpen: () -> Unit) {
 
 @Composable
 private fun dialogs(state: WorkspaceState, actions: Workspace) {
+    state.pendingClose?.let { session ->
+        AlertDialog(
+            onDismissRequest = actions.sessionActions()::cancelClose,
+            title = { Text("Close ${session.title}?") },
+            text = { Text("This ends the session and may stop running commands. You’ll lose its scrollback.") },
+            confirmButton = {
+                TextButton(onClick = { actions.sessionActions().close(session.id) }) { Text("Close", color = MaterialTheme.colorScheme.error) }
+            },
+            dismissButton = { TextButton(onClick = actions.sessionActions()::cancelClose) { Text("Cancel") } },
+        )
+    }
+    if (state.choosing) {
+        AlertDialog(
+            onDismissRequest = { actions.sessionActions().choose(false) },
+            title = { Text("New session") },
+            text = {
+                Column(Modifier.verticalScroll(androidx.compose.foundation.rememberScrollState())) {
+                    drawerEnvironments(state, actions::open, actions::openSsh).forEach { option ->
+                        TextButton(modifier = Modifier.fillMaxWidth(), onClick = {
+                            actions.sessionActions().choose(false)
+                            option.onClick()
+                        }) { Text(if (option.label == "SSH") "Alpine SSH" else option.label) }
+                    }
+                }
+            },
+            confirmButton = { TextButton(onClick = { actions.sessionActions().choose(false) }) { Text("Cancel") } },
+        )
+    }
     if (state.askForPhoneStorage) PhoneStoragePrompt(actions)
-    state.rename?.let { RenameDialog(it, actions) }
+    state.pendingRename?.let { RenameDialog(it, actions) }
 }
 
 /** What the drawer says about a guest that is not ready to open a shell yet. */

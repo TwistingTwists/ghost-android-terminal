@@ -2,6 +2,12 @@ package dev.local.ghostterm.ui.workspace
 
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.key
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.produceState
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.repeatOnLifecycle
+import kotlinx.coroutines.delay
 import androidx.compose.runtime.remember
 import dev.local.ghostterm.config.ConfigStore
 import dev.local.ghostterm.core.Feedback
@@ -10,6 +16,7 @@ import dev.local.ghostterm.core.dictation.Recorder
 import dev.local.ghostterm.runtime.dictation.DictationEngines
 import dev.local.ghostterm.runtime.DictationStore
 import dev.local.ghostterm.ui.FocusTerminal
+import dev.local.ghostterm.ui.SessionNavigation
 
 @Composable
 internal fun TerminalScreen(
@@ -26,6 +33,18 @@ internal fun TerminalScreen(
 ) = key(current.id) {
     val session = remember(current.id) { actions.attach(current.id) }
     if (session != null) {
+        val owner = LocalLifecycleOwner.current
+        val context by produceState<String?>(null, owner, current.connected) {
+            value = null
+            if (current.connected) owner.lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
+                while (true) {
+                    value = actions.sessionActions().foreground(current.id)?.let {
+                        listOfNotNull(it.program, it.directory).joinToString(" · ")
+                    }
+                    delay(2500)
+                }
+            }
+        }
         FocusTerminal(
             info = current,
             session = session,
@@ -36,9 +55,17 @@ internal fun TerminalScreen(
             fullscreen = state.fullscreen,
             drawerOpen = state.drawerOpen,
             onFullscreen = actions::setFullscreen,
-            onOpenDrawer = openDrawer,
+            navigation = SessionNavigation(
+                count = state.count,
+                add = { actions.open(current.environment) },
+                choose = { actions.sessionActions().choose(true) },
+                step = { delta -> state.neighbor(delta)?.let(actions::select) },
+                rename = { actions.rename(current) },
+                open = openDrawer,
+                context = context,
+            ),
             onRename = { actions.rename(current) },
-            onClose = { actions.close(current.id) },
+            onClose = { actions.sessionActions().requestClose(current.id) },
             onNewSession = { actions.reopen(current) },
             onCopy = { window.copy("Terminal", it, false) },
             onPaste = window.clip,

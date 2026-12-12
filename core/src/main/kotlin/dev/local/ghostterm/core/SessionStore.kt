@@ -53,7 +53,10 @@ class SessionStore(
         val session = Open(shell, chosen, gate)
         session.supervisor = supervised(chosen, shell, gate, id)
         synchronized(lock) { sessions[id] = session }
-        items.update { it + SessionInfo(id, environment, name, command = chosen) }
+        items.update { list ->
+            val label = if (title != null) name else uniqueTitle(name, list)
+            list + SessionInfo(id, environment, label, command = chosen)
+        }
         try {
             session.supervisor?.start() ?: shell.start { code -> exited(id, code) }
         } catch (failure: Exception) {
@@ -130,4 +133,12 @@ private class GatedSession(private val shell: Shell, private val gate: InputGate
     override fun key(key: TerminalKey, modifiers: KeyModifiers) = gate.write { shell.key(key, modifiers) }
 
     override fun paste(text: String) = gate.write { shell.paste(text) }
+}
+
+internal fun uniqueTitle(base: String, list: List<SessionInfo>): String {
+    val used = list.map { it.title }.toSet()
+    if (base !in used) return base
+    var number = 2
+    while ("$base $number" in used) number++
+    return "$base $number"
 }

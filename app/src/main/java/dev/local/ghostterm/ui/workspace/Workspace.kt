@@ -44,9 +44,25 @@ internal data class WorkspaceState(
     val openAfterStorageRequest: Boolean,
     val openAfterSetup: Set<Environment>,
     val openedOnLaunch: Boolean,
+    val pinned: Set<SessionId> = emptySet(),
+    val confirmClose: SessionId? = null,
+    val choosing: Boolean = false,
     val rename: RenameSession? = null,
     val revealToken: Boolean = false,
 ) {
+    fun session(id: SessionId?) = sessions.find { it.id == id }
+
+    val pendingRename get() = rename?.takeIf { session(it.id) != null }
+    val pendingClose get() = session(confirmClose)
+    val running get() = sessions.drawerRunning(current?.id)
+    val exited get() = sessions.drawerExited(current?.id)
+    val count get() = sessions.size
+
+    fun neighbor(delta: Int): SessionId? {
+        val ordered = sessions.sortedWith(compareBy({ it.exitCode != null }, { it.id !in pinned }))
+        return ordered.getOrNull(ordered.indexOfFirst { it.id == current?.id } + delta)?.id
+    }
+
     val current: SessionInfo? get() = sessions.firstOrNull { it.id == selected }
         ?: sessions.firstOrNull { it.exitCode == null }
         ?: sessions.firstOrNull()
@@ -103,7 +119,7 @@ internal class Workspace(
                 Triple(active, installed, token)
             }.collect { (active, installed, token) ->
                 mutableState.update {
-                    it.copy(sessions = active, distros = installed, token = token, revealToken = it.revealToken && token != null)
+                    it.copy(sessions = active, drawerOpen = it.drawerOpen && active.isNotEmpty(), distros = installed, token = token, revealToken = it.revealToken && token != null)
                 }
             }
         }
@@ -177,13 +193,15 @@ internal class Workspace(
      * A session that ended is replaced, not revived: the same command starts as a new session, the
      * way opening a shell does, so the ended session keeps the frame it stopped on.
      */
-    fun reopen(info: SessionInfo) = feedback.perform("Operation failed.") {
+    fun reopen(info: SessionInfo, duplicate: Boolean = false) = feedback.perform("Operation failed.") {
         keepRunning()
-        val id = sessions.open(info.environment, title = info.title, command = info.command)
+        val title = if (duplicate) null else info.title
+        val id = sessions.open(info.environment, title = title, command = info.command)
         val showKeyboard = info.environment == Environment.Alpine
         mutableState.update {
             it.copy(
                 tab = WorkspaceTab.Sessions,
+                drawerOpen = false,
                 selected = id,
                 keyboardSession = id.takeIf { showKeyboard },
             )
@@ -200,6 +218,7 @@ internal class Workspace(
         mutableState.update {
             it.copy(
                 tab = WorkspaceTab.Sessions,
+                drawerOpen = false,
                 selected = id,
                 keyboardSession = id.takeIf { showKeyboard },
             )
@@ -255,12 +274,9 @@ internal class Workspace(
         null
     }
 
-    fun close(id: SessionId) {
-        sessions.close(id)
-        if (state.value.selected == id || state.value.current?.id == id) {
-            mutableState.update { it.copy(fullscreen = false) }
-        }
-    }
+    fun sessionActions() = switcher
+
+    private val switcher = SessionActions(sessions, mutableState, scope, ::attach)
 
     fun keyboardRequested() {
         mutableState.update { it.copy(keyboardSession = null) }
