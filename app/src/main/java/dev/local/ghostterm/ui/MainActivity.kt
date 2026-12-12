@@ -80,7 +80,7 @@ class MainActivity : ComponentActivity() {
                 onBackground = Color(0xffe6e9ed), onSurface = Color(0xffe6e9ed),
             )) {
                 Surface(Modifier.fillMaxSize()) {
-                    dev.local.ghostterm.link.GhostLibrary(platform) {
+                    dev.local.ghostterm.link.GhostLibrary(platform, workspace) {
                         WorkspaceScreen(workspace, platform, graph.feedback) { state, session, openDrawer ->
                             TerminalScreen(
                                 state, session, workspace, platform, graph.feedback,

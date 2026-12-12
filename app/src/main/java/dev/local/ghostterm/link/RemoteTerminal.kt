@@ -124,6 +124,9 @@ internal class RemoteTerminal : TerminalSession, AutoCloseable {
         latest.value = decodeTerminalFrame(Native.frame(handle) ?: return)
     }
 
+    @Synchronized fun detachCopy(): ReadingPage? =
+        if (live() && history.observe().value == null) capture() else null
+
     @Synchronized private fun capture(): ReadingPage? {
         if (handle == 0L) return null
         fun outside(before: Boolean) = HistoryNative.history(handle, before).decodeToString()

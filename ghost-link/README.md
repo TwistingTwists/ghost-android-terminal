@@ -21,9 +21,13 @@ Choose **New shell** on the phone. **Detach** leaves the process running, **Atta
 
 The host stores its private identity, authorized device IDs and control socket in `~/.ghost-link`. To isolate a test set `GHOST_LINK_HOME` to a dedicated private directory in both terminals. The desktop CLI can also run `./ghostctl new ID` or `./ghostctl attach ID`. Press Ctrl+] to detach. Only one writer can attach at a time. The phone can access its own sessions by saved ID. The local host user can manage all sessions. Up to 24 shells can run until they exit or ghostd stops.
 
+## Attached shells
+
+Tap the session count to switch saved shells or swipe the header to move between shells on the same host. Tap the title to rename the shortcut, **+** to create a shell on this host or the fullscreen icon to hide the header. Use **Terminal options → Detach** to leave the shell running. The app shares shortcut settings, text paste and dictation with local terminals. Remote image transfer is unavailable.
+
 ## Reading offline
 
-**History** freezes text and lets you scroll, select and copy locally. Loss of the connection also opens the reader. **Refresh from server** waits for a complete screen before returning to the live shell. Check the prompt after a disconnect before repeating a command. Input is never replayed on a new connection. Refresh can replace scrollback. The host sends the current visible screen, including an idle TUI, with best-effort terminal modes. A detached session does not retain a full output log.
+**Terminal options → Local history** freezes text and lets you scroll, select and copy locally. Loss of the connection also opens the reader. **Refresh from server** waits for a complete screen before returning to the live shell. Check the prompt after a disconnect before repeating a command. Input is never replayed on a new connection. Refresh can replace scrollback. The host sends the current visible screen, including an idle TUI, with best-effort terminal modes. A detached session does not retain a full output log.
 
 Reading copies are encrypted on the phone. They can include secrets visible in terminal output. Choose private history before using a sensitive shell. Use **Clear all** in saved history to delete copies. Pairing and shell shortcuts live in the app, separate from Alpine and Ubuntu. A phone backup excludes the identity and saved pages. Losing that identity requires new approval.
 

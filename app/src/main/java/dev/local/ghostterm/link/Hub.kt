@@ -17,6 +17,7 @@ import com.google.zxing.client.android.Intents
 import com.journeyapps.barcodescanner.ScanContract
 import com.journeyapps.barcodescanner.ScanOptions
 import dev.local.ghostterm.ui.input.terminalIo
+import dev.local.ghostterm.ui.workspace.Workspace
 import dev.local.ghostterm.ui.workspace.WorkspaceWindow
 import java.util.UUID
 import java.text.DateFormat
@@ -25,16 +26,16 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 @Composable
-internal fun GhostLibrary(window: WorkspaceWindow, content: @Composable () -> Unit) {
+internal fun GhostLibrary(window: WorkspaceWindow, workspace: Workspace, content: @Composable () -> Unit) {
     var show by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(false) }
-    if (show) Hub(window) { show = false }
+    if (show) Hub(window, workspace) { show = false }
     else CompositionLocalProvider(OpenLibrary provides { show = true }, content = content)
 }
 
-private data class Attach(val host: Host, val remote: Remote, val create: Boolean, val cached: SavedPage?)
+internal data class Attach(val host: Host, val remote: Remote, val create: Boolean, val cached: SavedPage?)
 
 @Composable
-private fun Hub(window: WorkspaceWindow, dismiss: () -> Unit) {
+private fun Hub(window: WorkspaceWindow, workspace: Workspace, dismiss: () -> Unit) {
     val vault = Library.vault(LocalContext.current)
     val online = dev.local.ghostterm.ui.workspace.rememberNetworkAvailable()
     var pairing by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(false) }
@@ -63,7 +64,12 @@ private fun Hub(window: WorkspaceWindow, dismiss: () -> Unit) {
     }
     BackHandler(onBack = dismiss)
     attach?.let { a ->
-        LinkedScreen(a.host, a.remote, a.create, a.cached, window) { attach = null; epoch++ }
+        key(a.remote.id) {
+            LinkedScreen(a, window, workspace, hosts, remotes) { next ->
+                attach = next
+                epoch++
+            }
+        }
         return
     }
     reading?.let { page ->
@@ -103,7 +109,7 @@ private fun Hub(window: WorkspaceWindow, dismiss: () -> Unit) {
                 connect = { remote, create ->
                     if (create) scope.launch {
                         runCatching { withContext(terminalIo) { vault.remember(remote) } }
-                            .onSuccess { attach = Attach(host, remote, true, null) }
+                            .onSuccess { attach = Attach(host, remote, true, null); epoch++ }
                             .onFailure { error = "Couldn’t save the shell shortcut." }
                     } else attach = Attach(host, remote, false, pages.find { it.id == remote.id })
                 },
@@ -138,22 +144,11 @@ private fun Hub(window: WorkspaceWindow, dismiss: () -> Unit) {
 @Composable
 private fun HostCard(host: Host, online: Boolean, sessions: List<Remote>, connect: (Remote, Boolean) -> Unit,
     forget: () -> Unit, end: (Remote) -> Unit, remove: (Remote) -> Unit) {
-    var privateHistory by remember(host.id) { mutableStateOf(false) }
-    var name by remember(host.id) { mutableStateOf<String?>(null) }
-    if (name != null) AlertDialog(onDismissRequest = { name = null },
-        title = { Text("New remote shell") },
-        text = { Column { OutlinedTextField(value = name.orEmpty(), onValueChange = { name = it.take(48) },
-            singleLine = true, label = { Text("Session name") })
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Checkbox(privateHistory, onCheckedChange = { privateHistory = it })
-                Text("Private · don’t save history")
-            }
-        } },
-        confirmButton = { TextButton(enabled = !name.isNullOrBlank(), onClick = {
-            connect(Remote(UUID.randomUUID().toString(), name.orEmpty().trim(), host.id, privateHistory), true)
-            name = null
-        }) { Text("Start shell") } },
-        dismissButton = { TextButton(onClick = { name = null }) { Text("Cancel") } })
+    var creating by remember(host.id) { mutableStateOf(false) }
+    if (creating) NewShellDialog(host, sessions.size, { creating = false }) { remote ->
+        creating = false
+        connect(remote, true)
+    }
     Card(Modifier.fillMaxWidth()) {
         Column(Modifier.padding(14.dp)) {
             Text(host.label, style = MaterialTheme.typography.titleLarge)
@@ -173,12 +168,34 @@ private fun HostCard(host: Host, online: Boolean, sessions: List<Remote>, connec
                 }
             }
             Row {
-                TextButton(enabled = online, onClick = { name = "Shell ${sessions.size + 1}" }) { Text("+ New shell") }
+                TextButton(enabled = online, onClick = { creating = true }) { Text("+ New shell") }
                 Spacer(Modifier.weight(1f))
                 TextButton(onClick = forget) { Text("Forget host") }
             }
         }
     }
+}
+
+@Composable
+internal fun NewShellDialog(host: Host, count: Int, dismiss: () -> Unit, start: (Remote) -> Unit) {
+    var name by remember(host.id) { mutableStateOf("Shell ${count + 1}") }
+    var privateHistory by remember(host.id) { mutableStateOf(false) }
+    AlertDialog(onDismissRequest = dismiss,
+        title = { Text("New remote shell") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(host.label, style = MaterialTheme.typography.titleSmall)
+                OutlinedTextField(name, { name = it.take(48) }, singleLine = true, label = { Text("Session name") })
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Checkbox(privateHistory, onCheckedChange = { privateHistory = it })
+                    Text("Private · don’t save history")
+                }
+            }
+        },
+        confirmButton = { TextButton(enabled = name.isNotBlank(), onClick = {
+            start(Remote(UUID.randomUUID().toString(), name.trim(), host.id, privateHistory))
+        }) { Text("Start shell") } },
+        dismissButton = { TextButton(onClick = dismiss) { Text("Cancel") } })
 }
 
 // Terminal themes can invert the foreground and background of the QR modules.

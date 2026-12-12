@@ -3,6 +3,8 @@
 Ghost Terminal reads `terminal.toml` for terminal margins, shortcut bar visibility, key order, labels, and custom
 actions. Open **Terminal options → Terminal config** to see the active settings and file path.
 
+The same settings apply to local and attached Ghost Link shells. Tap the fullscreen icon in the header to enter fullscreen. Keep `"keyboard"` in `bar.keys` for the keyboard toggle. With `reveal_on_tap = true`, tapping a remote terminal also opens the keyboard when a full-screen program handles the click.
+
 ## Where the file lives
 
 | Context | Path |

@@ -19,7 +19,7 @@ import android.view.View
 import android.view.inputmethod.BaseInputConnection
 import android.view.inputmethod.InputContentInfo
 import android.view.inputmethod.EditorInfo
-import android.view.inputmethod.InputMethodManager
+import androidx.core.view.SoftwareKeyboardControllerCompat
 import dev.local.ghostterm.core.Frame
 import dev.local.ghostterm.core.CellRange
 import dev.local.ghostterm.core.SelectionEdit
@@ -29,11 +29,9 @@ import dev.local.ghostterm.core.TerminalKey
 import dev.local.ghostterm.ui.input.CompositionEdit
 import dev.local.ghostterm.ui.input.TerminalComposition
 
-/**
- * `reveal_on_tap`: a plain, eligible terminal tap raises the keyboard. A tap a program in mouse
- * mode consumed is not a plain terminal tap, so it keeps its shipped behaviour either way.
- */
-internal fun tapShowsKeyboard(revealOnTap: Boolean, consumed: Boolean): Boolean = !consumed && revealOnTap
+/** A remote TUI can receive a mouse click and still need the on-screen keyboard. */
+internal fun tapShowsKeyboard(revealOnTap: Boolean, consumed: Boolean, remote: Boolean = false): Boolean =
+    revealOnTap && (!consumed || remote)
 
 /**
  * The cell a selection handle sits on, read from the frame the caller already has.
@@ -136,7 +134,7 @@ internal class TerminalView(context: Context) : View(context) {
     var isCtrlLatched: () -> Boolean = { false }
 
     /** `reveal_on_tap`: a plain terminal tap raises the keyboard, and keyboard-only bars with it. */
-    var revealOnTap: Boolean = true
+    var keyboardOnTap: (consumed: Boolean) -> Boolean = { !it }
     private var handleGesture = false
     private var dragging = false
     private var dragColumn = 0
@@ -233,9 +231,8 @@ internal class TerminalView(context: Context) : View(context) {
             val modifiers = KeyModifiers(meta and KeyEvent.META_SHIFT_ON != 0, ctrl, meta and KeyEvent.META_ALT_ON != 0)
             if (link != null) onOpenLink(link)
             else if (!hadSelection) {
-                // A program in mouse mode consumes its own tap; that is not a plain terminal tap.
                 val consumed = onTap(event.x, event.y, modifiers)
-                if (tapShowsKeyboard(revealOnTap, consumed)) {
+                if (keyboardOnTap(consumed)) {
                     performClick()
                 } else if (!consumed) {
                     // reveal_on_tap = false keeps the soft keyboard down, not the hardware one.
@@ -460,12 +457,13 @@ internal class TerminalView(context: Context) : View(context) {
 
     private fun showKeyboard() {
         if (requestFocus()) {
-            context.getSystemService(InputMethodManager::class.java).showSoftInput(this, InputMethodManager.SHOW_IMPLICIT)
+            SoftwareKeyboardControllerCompat(this).show()
         }
     }
 
     fun hideKeyboard() {
-        context.getSystemService(InputMethodManager::class.java).hideSoftInputFromWindow(windowToken, 0)
+        keyboardRequested = false
+        SoftwareKeyboardControllerCompat(this).hide()
     }
 
     override fun onCheckIsTextEditor() = true

@@ -92,6 +92,12 @@ internal class Vault(context: Context) {
         if (remote.privateHistory) privateIds.add(remote.id)
     }
 
+    @Synchronized fun rename(remote: Remote) {
+        val item = book().getJSONObject(remote.id)
+        require(item.getString("host") == remote.host)
+        update(remote.id, item.put("label", remote.label))
+    }
+
     @Synchronized fun forget(id: String) {
         val entries = book()
         entries.keys().asSequence().toList().filter { it == id || entries.getJSONObject(it).optString("host") == id }

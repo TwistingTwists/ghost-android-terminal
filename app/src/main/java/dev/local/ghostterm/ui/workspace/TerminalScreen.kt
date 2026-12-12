@@ -19,6 +19,7 @@ import dev.local.ghostterm.core.dictation.Recorder
 import dev.local.ghostterm.runtime.dictation.DictationEngines
 import dev.local.ghostterm.runtime.DictationStore
 import dev.local.ghostterm.ui.FocusTerminal
+import dev.local.ghostterm.ui.TerminalPane
 import dev.local.ghostterm.ui.SessionNavigation
 
 @Composable
@@ -52,7 +53,7 @@ internal fun TerminalScreen(
                 }
             }
             FocusTerminal(
-                info = current,
+                info = TerminalPane(current),
                 session = session,
                 showKeyboardOnOpen = state.keyboardSession == current.id,
                 onKeyboardRequested = actions::keyboardRequested,
@@ -76,7 +77,6 @@ internal fun TerminalScreen(
                         }
                     },
                 ),
-                onRename = { actions.rename(current) },
                 onClose = { actions.sessionActions().requestClose(current.id) },
                 onNewSession = { actions.reopen(current) },
                 onCopy = { window.copy("Terminal", it, false) },

@@ -26,7 +26,6 @@ import dev.local.ghostterm.config.ConfigStore
 import dev.local.ghostterm.core.Feedback
 import dev.local.ghostterm.core.SelectionEdit
 import dev.local.ghostterm.core.KeyModifiers
-import dev.local.ghostterm.core.SessionInfo
 import dev.local.ghostterm.core.TerminalInput
 import dev.local.ghostterm.core.TerminalKey
 import dev.local.ghostterm.core.TerminalSession
@@ -48,7 +47,7 @@ import kotlinx.coroutines.withTimeoutOrNull
 
 @Composable
 internal fun FocusTerminal(
-    info: SessionInfo,
+    info: TerminalPane,
     session: TerminalSession,
     showKeyboardOnOpen: Boolean,
     onKeyboardRequested: () -> Unit,
@@ -58,7 +57,6 @@ internal fun FocusTerminal(
     drawerOpen: Boolean,
     onFullscreen: (Boolean) -> Unit,
     navigation: SessionNavigation,
-    onRename: () -> Unit,
     onClose: () -> Unit,
     onNewSession: () -> Unit,
     onCopy: (String) -> Unit,
@@ -72,7 +70,7 @@ internal fun FocusTerminal(
     config: ConfigStore,
 ) {
     val frame by session.frame.collectAsStateWithLifecycle()
-    val notice = sessionOverlay(info)
+    val notice = info.local?.let(::sessionOverlay)
     val keyboardHeight = WindowInsets.ime.getBottom(LocalDensity.current)
     val keyboardVisible = keyboardHeight > 0
     val liveKeyboardHeight by rememberUpdatedState(keyboardHeight)
@@ -83,8 +81,8 @@ internal fun FocusTerminal(
     val configState by config.observe().collectAsStateWithLifecycle()
     val input = remember(session) { TerminalInput(session) }
     val ctrl by input.ctrlLatched.collectAsStateWithLifecycle()
-    val paste = remember(session, info.environment, feedback) {
-        TerminalPaste(context, scope, session, info.environment, feedback)
+    val paste = remember(session, info.local?.environment, feedback) {
+        TerminalPaste(context, scope, session, info.local?.environment, feedback)
     }
     var view by remember { mutableStateOf<TerminalView?>(null) }
     LaunchedEffect(view, showKeyboardOnOpen) {
@@ -218,7 +216,8 @@ internal fun FocusTerminal(
                         navigation = navigation,
                         onFullscreen = { onFullscreen(true) },
                         onOpenMenu = { menuKeyboardHeight = keyboardHeight },
-                        actions = listOf(
+                        onDetach = onClose,
+                        actions = listOfNotNull(
                             TerminalMenuAction("Reader", ::openReader),
                             TerminalMenuAction("Live output") { session.scroll(0) },
                             TerminalMenuAction("Smaller text") { onFontSizeChange((fontSize - 1).coerceAtLeast(7f)) },
@@ -231,8 +230,8 @@ internal fun FocusTerminal(
                                 view?.hideKeyboard()
                                 configScreen = true
                             },
-                            TerminalMenuAction("Rename session", onRename),
-                            TerminalMenuAction("Close session", onClose),
+                            TerminalMenuAction("Rename session", navigation.rename),
+                            if (info.local != null) TerminalMenuAction("Close session", onClose) else null,
                         ),
                     )
                 }
@@ -279,7 +278,7 @@ internal fun FocusTerminal(
                         }
                         terminalView.isCtrlLatched = input::isCtrlLatched
                         terminalView.inputSuspended = notice != null
-                        terminalView.revealOnTap = configState.config.bar.revealOnTap
+                        terminalView.keyboardOnTap = { tapShowsKeyboard(configState.config.bar.revealOnTap, it, info.local == null) }
                         terminalView.onPaste = ::pasteClipboard
                         terminalView.onImage = { content, flags -> snapshot == null && paste.keyboard(content, flags) }
                         terminalView.reportGrid()

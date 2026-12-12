@@ -24,9 +24,15 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import dev.local.ghostterm.core.SessionId
 import dev.local.ghostterm.core.SessionInfo
 
 private val HeaderBackground = Color(0xff121518)
+
+/** Attached shells have a display identity but no local environment or child process. */
+internal data class TerminalPane(val id: SessionId, val title: String, val local: SessionInfo? = null) {
+    constructor(session: SessionInfo) : this(session.id, session.title, session)
+}
 
 internal data class SessionNavigation(
     val count: Int,
@@ -43,10 +49,11 @@ internal data class TerminalMenuAction(val label: String, val run: () -> Unit)
 
 @Composable
 internal fun TerminalSessionHeader(
-    session: SessionInfo,
+    session: TerminalPane,
     navigation: SessionNavigation,
     onFullscreen: () -> Unit,
     onOpenMenu: () -> Unit,
+    onDetach: () -> Unit,
     actions: List<TerminalMenuAction>,
 ) {
     var menuOpen by remember { mutableStateOf(false) }
@@ -72,13 +79,14 @@ internal fun TerminalSessionHeader(
             .heightIn(min = 48.dp).padding(horizontal = 8.dp), verticalArrangement = Arrangement.Center) {
             Text(session.title, style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
             val status = when {
-                session.exitCode != null -> "Exited (${session.exitCode})"
-                session.disconnected -> "Reconnecting"
+                session.local?.exitCode != null -> "Exited (${session.local.exitCode})"
+                session.local?.disconnected == true -> "Reconnecting"
                 else -> navigation.context
             }
             if (status != null) Text(status, style = MaterialTheme.typography.labelSmall, maxLines = 1,
                 overflow = TextOverflow.Ellipsis, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
+        HeaderButton("Fullscreen", HeaderIcon.Fullscreen, onFullscreen)
         Box(Modifier.size(48.dp).combinedClickable(onClick = onAdd, onLongClick = {
             haptic.performHapticFeedback(HapticFeedbackType.LongPress)
             onChoose()
@@ -93,7 +101,9 @@ internal fun TerminalSessionHeader(
                 menuOpen = true
             }
             DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
-                DropdownMenuItem(text = { Text("Fullscreen") }, onClick = { menuOpen = false; onFullscreen() })
+                if (session.local == null) {
+                    DropdownMenuItem(text = { Text("Detach") }, onClick = { menuOpen = false; onDetach() })
+                }
                 DropdownMenuItem(text = { Text("New session in…") }, onClick = { menuOpen = false; onChoose() })
                 DropdownMenuItem(text = { Text("Local history") }, onClick = {
                     menuOpen = false
@@ -142,7 +152,7 @@ private fun HeaderButton(label: String, icon: HeaderIcon, onClick: () -> Unit) {
     }
 }
 
-private enum class HeaderIcon { Add, More }
+private enum class HeaderIcon { Fullscreen, Add, More }
 
 @Composable
 private fun HeaderGlyph(icon: HeaderIcon, tint: Color) {
@@ -150,6 +160,13 @@ private fun HeaderGlyph(icon: HeaderIcon, tint: Color) {
         val unit = size.width / 20f
         val stroke = Stroke(width = 1.6.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round)
         when (icon) {
+            HeaderIcon.Fullscreen -> drawPath(Path().apply {
+                for (x in listOf(3, 17)) for (y in listOf(3, 17)) {
+                    moveTo(unit * (if (x == 3) 8 else 12), unit * y)
+                    lineTo(unit * x, unit * y)
+                    lineTo(unit * x, unit * (if (y == 3) 8 else 12))
+                }
+            }, tint, style = stroke)
             HeaderIcon.Add -> drawPath(Path().apply {
                 moveTo(unit * 3, unit * 10)
                 lineTo(unit * 17, unit * 10)

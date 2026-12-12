@@ -138,7 +138,7 @@ private fun DrawerPane(
 
 /** A left-edge drag opens the drawer; a tap is left to the terminal underneath. */
 @Composable
-private fun BoxScope.EdgeSwipe(onOpen: () -> Unit) {
+internal fun BoxScope.EdgeSwipe(onOpen: () -> Unit) {
     val threshold = with(LocalDensity.current) { EdgeSwipeThreshold.toPx() }
     Box(
         Modifier.align(Alignment.CenterStart).fillMaxHeight().width(EdgeSwipeWidth)

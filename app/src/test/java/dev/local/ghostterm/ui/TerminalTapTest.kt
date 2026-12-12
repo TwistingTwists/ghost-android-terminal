@@ -21,7 +21,13 @@ class TerminalTapTest {
     }
 
     @Test
-    fun aConsumedTapKeepsItsShippedBehaviourEitherWay() {
+    fun aRemoteMouseClickCanAlsoRevealTheKeyboard() {
+        assertTrue(tapShowsKeyboard(revealOnTap = true, consumed = true, remote = true))
+        assertFalse(tapShowsKeyboard(revealOnTap = false, consumed = true, remote = true))
+    }
+
+    @Test
+    fun aConsumedLocalTapKeepsItsShippedBehaviourEitherWay() {
         assertFalse(tapShowsKeyboard(revealOnTap = true, consumed = true))
         assertFalse(tapShowsKeyboard(revealOnTap = false, consumed = true))
     }

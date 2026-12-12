@@ -24,7 +24,7 @@ internal class TerminalPaste(
     private val context: Context,
     private val scope: CoroutineScope,
     private val session: TerminalSession,
-    private val environment: Environment,
+    private val environment: Environment?,
     private val feedback: Feedback,
 ) {
     fun clipboard(read: () -> ClipData?) = feedback.perform {
@@ -44,6 +44,10 @@ internal class TerminalPaste(
         content.description.hasMimeType("image/*") && paste(PasteSource.KeyboardImage(content, flags))
 
     private fun paste(source: PasteSource): Boolean {
+        if (source !is PasteSource.ClipboardText && environment == null) {
+            feedback.report("Ghost Link supports text paste only.")
+            return false
+        }
         when (source) {
             is PasteSource.ClipboardText -> session.paste(source.text)
             is PasteSource.ClipboardImage -> importImage(source.uri, source.mime)
@@ -68,7 +72,7 @@ internal class TerminalPaste(
         scope.launch(start = CoroutineStart.UNDISPATCHED) {
             try {
                 feedback.perform("Image paste failed.") {
-                    val path = withContext(terminalIo) { PastedImages.import(context, uri, environment, mime) }
+                    val path = withContext(terminalIo) { PastedImages.import(context, uri, requireNotNull(environment), mime) }
                     session.paste(path)
                 }
             } finally {
