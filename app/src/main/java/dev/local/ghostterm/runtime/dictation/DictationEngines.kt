@@ -6,6 +6,8 @@ import dev.local.ghostterm.core.dictation.Transcriber
 import dev.local.ghostterm.runtime.DictationModel
 import dev.local.ghostterm.runtime.ModelInstallation
 import dev.local.ghostterm.runtime.PhononModel
+import dev.local.ghostterm.runtime.Native
+import dev.local.ghostterm.runtime.ReduxModel
 import dev.local.ghostterm.runtime.WhistleModel
 import kotlinx.coroutines.CoroutineScope
 import java.util.concurrent.atomic.AtomicBoolean
@@ -40,12 +42,21 @@ internal data class DictationEngine(
 )
 
 /**
- * The shipped engines. Phonon is the default everywhere; Whistle is optional and can only be
- * selected once its own archive has finished installing and verified.
+ * The shipped engines. Phonon is the default everywhere; optional engines require verified weights.
  */
 internal object DictationEngineCatalog {
     const val PhononId = "phonon"
     const val WhistleId = "whistle"
+    const val ReduxId = "cohere-nano-redux"
+
+    val redux = DictationEngineInfo(
+        id = ReduxId,
+        label = "Cohere Nano Redux",
+        shortLabel = "Redux",
+        summary = "Experimental. Detects 14 languages and runs offline on the CPU.",
+        optional = true,
+        downloadSize = "175 MB",
+    )
 
     val phonon = DictationEngineInfo(
         id = PhononId,
@@ -115,7 +126,6 @@ internal class DictationEngines(
     }
 
     val phonon: DictationEngine = engines.first { it.info.id == DictationEngineCatalog.PhononId }
-    val whistle: DictationEngine = engines.first { it.info.id == DictationEngineCatalog.WhistleId }
 
     private val knownIds: Set<String> = engines.mapTo(mutableSetOf()) { it.info.id }
     private val visible = MutableStateFlow(false)
@@ -134,7 +144,7 @@ internal class DictationEngines(
             if (readPreference() !in knownIds) writePreference(activeState.value.info.id)
         }
         scope.launch {
-            combine(phonon.model.installation, whistle.model.installation) { _, _ -> Unit }.collect {
+            combine(engines.map { it.model.installation }) { Unit }.collect {
                 synchronized(lock) { reconcileLocked() }
             }
         }
@@ -252,17 +262,20 @@ private class HeldTranscriber(
     }
 }
 
-/** The production graph: both shipped models and their saved choice in app preferences. */
+/** The production graph: available models and their saved choice in app preferences. */
 internal fun newDictationEngines(context: Context, scope: CoroutineScope): DictationEngines {
     val preferences = context.getSharedPreferences(
         DictationEngines.PREFERENCES,
         Context.MODE_PRIVATE,
     )
     return DictationEngines(
-        engines = listOf(
-            DictationEngine(DictationEngineCatalog.phonon, PhononModel(context, scope)),
-            DictationEngine(DictationEngineCatalog.whistle, WhistleModel(context, scope)),
-        ),
+        engines = buildList {
+            add(DictationEngine(DictationEngineCatalog.phonon, PhononModel(context, scope)))
+            add(DictationEngine(DictationEngineCatalog.whistle, WhistleModel(context, scope)))
+            if (Native.supportsPhononDotprod()) {
+                add(DictationEngine(DictationEngineCatalog.redux, ReduxModel(context, scope)))
+            }
+        },
         scope = scope,
         readPreference = { preferences.getString(DictationEngines.PREFERENCE_ENGINE, null) },
         writePreference = { preferences.edit().putString(DictationEngines.PREFERENCE_ENGINE, it).apply() },

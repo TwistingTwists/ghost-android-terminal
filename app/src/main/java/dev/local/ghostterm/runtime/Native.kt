@@ -67,7 +67,7 @@ internal object Native {
         if (usePhononDotprod) closePhononDotprod(engine) else closePhononBaseline(engine)
     }
 
-    private external fun supportsPhononDotprod(): Boolean
+    external fun supportsPhononDotprod(): Boolean
     private external fun openPhononBaseline(directory: String): Long
     private external fun openPhononDotprod(directory: String): Long
     private external fun transcribePcmBaseline(engine: Long, pcm: ShortArray, sampleRate: Int): ByteArray?

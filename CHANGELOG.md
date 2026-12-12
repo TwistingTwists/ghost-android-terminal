@@ -6,6 +6,7 @@ IDs, and notes. This file is only the index; write the entry before you release 
 <!-- changelog:index:start -->
 | Version | Released | Code | Notes |
 | --- | --- | --- | --- |
+| [0.23.2](changelog/0.23.2.md) | 2026-12-12 | 39 | Try Cohere Nano Redux for offline dictation on supported ARM64 phones. |
 | [0.23.1](changelog/0.23.1.md) | 2026-12-12 | 38 | Read local scrollback and keep your place while a connection recovers. |
 | [0.20.8](changelog/0.20.8.md) | 2026-12-12 | 37 | Tap the session count to switch shells or close several in a row. |
 | [0.20.7](changelog/0.20.7.md) | 2026-12-12 | 36 | The launcher icon now fits a round mask instead of being cropped. |

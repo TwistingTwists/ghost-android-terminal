@@ -1,34 +1,19 @@
 package dev.local.ghostterm.runtime
 
 import android.content.Context
-import android.net.Uri
-import android.util.Log
-import dev.local.ghostterm.core.httpConnection
 import java.io.File
-import java.io.InputStream
-import java.security.MessageDigest
 import kotlin.math.PI
 import kotlin.math.cos
 import kotlin.math.min
 import kotlin.math.sin
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.Job
-import kotlinx.coroutines.currentCoroutineContext
-import kotlinx.coroutines.ensureActive
-import kotlinx.coroutines.flow.MutableStateFlow
-import kotlinx.coroutines.flow.StateFlow
-import kotlinx.coroutines.flow.asStateFlow
-import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import org.json.JSONException
 import org.json.JSONObject
-
-private const val TAG = "GhostWhistleModel"
 
 /** Pinned Whistle weights released by Cactus Compute with the pinned runtime revision. */
 private const val WHISTLE_WEIGHTS_BYTES = 16_919_407L
@@ -201,163 +186,17 @@ internal fun whistleTranscript(json: String): String {
  * runtime compiled into `libghostterm.so`. The weights are the only download; the runtime is
  * verified at build time by `tools/prepare-native.py`.
  */
-internal class WhistleModel(
-    private val context: Context,
-    private val scope: CoroutineScope,
-) : DictationModel {
-    private val weights = File(File(context.noBackupFilesDir, "whistle-v1"), "whistle.cact")
-    private val state = MutableStateFlow<ModelInstallation>(
-        if (isInstalled()) ModelInstallation.Installed else ModelInstallation.Absent,
-    )
-    override val installation: StateFlow<ModelInstallation> = state.asStateFlow()
-    private var installJob: Job? = null
-    @Volatile private var visible = false
+internal class WhistleModel(context: Context, scope: CoroutineScope) : SingleFileModel(
+    context, scope, "whistle", "Whistle", "whistle.cact",
+    WHISTLE_WEIGHTS_BYTES, WHISTLE_WEIGHTS_SHA256, WHISTLE_WEIGHTS_URL,
+) {
+    override suspend fun validate(staged: File) = WhistleEngine.validate(staged)
+    override suspend fun activate(weights: File) = WhistleEngine.activate(weights)
 
-    private fun isInstalled(): Boolean = weights.isFile && weights.length() == WHISTLE_WEIGHTS_BYTES
-
-    @Synchronized
-    override fun install(source: Uri?) {
-        if (installJob != null || state.value == ModelInstallation.Installed) return
-        val stage = if (source == null) "Downloading Whistle" else "Reading Whistle"
-        state.value = ModelInstallation.Installing(stage, total = WHISTLE_WEIGHTS_BYTES)
-        var result: ModelInstallation = ModelInstallation.Absent
-        val job = scope.launch(Dispatchers.IO, start = CoroutineStart.LAZY) {
-            try {
-                installWeights(source, stage)
-            } catch (cancelled: CancellationException) {
-                throw cancelled
-            } catch (failure: Exception) {
-                currentCoroutineContext().ensureActive()
-                result = ModelInstallation.Failed(failure.message ?: "Could not install Whistle.")
-            }
-        }
-        installJob = job
-        job.invokeOnCompletion {
-            synchronized(this) {
-                installJob = null
-                state.value = if (isInstalled()) ModelInstallation.Installed else result
-            }
-        }
-        job.start()
+    override suspend fun preloadWeights() {
+        WhistleEngine.preload(weights) { visible }
     }
 
-    @Synchronized
-    override fun cancelInstall() {
-        installJob?.cancel()
-    }
-
-    @Synchronized
-    override fun dismissFailure() {
-        if (state.value is ModelInstallation.Failed) state.value = ModelInstallation.Absent
-    }
-
-    private suspend fun installWeights(source: Uri?, stage: String) {
-        val staging = File(context.noBackupFilesDir, "whistle-download")
-        if (staging.exists()) check(staging.deleteRecursively()) {
-            "Could not clear an interrupted Whistle download."
-        }
-        check(staging.mkdirs()) { "Could not prepare the Whistle download." }
-        try {
-            val downloaded = File(staging, "whistle.cact")
-            val onProgress: (Long) -> Unit = {
-                state.value = ModelInstallation.Installing(stage, it, WHISTLE_WEIGHTS_BYTES)
-            }
-            if (source == null) {
-                download(downloaded, onProgress)
-            } else {
-                val input = checkNotNull(context.contentResolver.openInputStream(source)) {
-                    "Could not open the Whistle model."
-                }
-                input.use { copyVerified(it, downloaded, onProgress) }
-            }
-            currentCoroutineContext().ensureActive()
-            state.value = ModelInstallation.Installing("Installing Whistle")
-            WhistleEngine.validate(downloaded)
-            currentCoroutineContext().ensureActive()
-            val directory = weights.parentFile ?: error("Whistle has no model directory.")
-            if (directory.exists()) check(directory.deleteRecursively()) {
-                "Could not replace the old Whistle model."
-            }
-            check(directory.mkdirs()) { "Could not create the Whistle model directory." }
-            if (!downloaded.renameTo(weights)) {
-                directory.delete()
-                error("Could not activate the Whistle model.")
-            }
-            WhistleEngine.activate(weights)
-        } finally {
-            staging.deleteRecursively()
-        }
-    }
-
-    private suspend fun download(target: File, onProgress: (Long) -> Unit) {
-        val connection = httpConnection(WHISTLE_WEIGHTS_URL)
-        connection.connectTimeout = 15_000
-        connection.readTimeout = 15_000
-        try {
-            check(connection.responseCode == 200) {
-                "Whistle download returned HTTP ${connection.responseCode}."
-            }
-            check(connection.url.protocol == "https") { "Whistle download requires HTTPS." }
-            connection.inputStream.use { copyVerified(it, target, onProgress) }
-        } finally {
-            connection.disconnect()
-        }
-    }
-
-    private suspend fun copyVerified(input: InputStream, target: File, onProgress: (Long) -> Unit) {
-        val hash = MessageDigest.getInstance("SHA-256")
-        var bytes = 0L
-        var lastUpdate = 0L
-        try {
-            target.outputStream().use { output ->
-                val buffer = ByteArray(65_536)
-                while (true) {
-                    currentCoroutineContext().ensureActive()
-                    val count = input.read(buffer)
-                    if (count < 0) break
-                    bytes += count
-                    check(bytes <= WHISTLE_WEIGHTS_BYTES) { "The Whistle model has the wrong size." }
-                    hash.update(buffer, 0, count)
-                    output.write(buffer, 0, count)
-                    if (bytes - lastUpdate >= 1024 * 1024) {
-                        onProgress(bytes)
-                        lastUpdate = bytes
-                    }
-                }
-            }
-            val digest = hash.digest().joinToString("") { "%02x".format(it.toInt() and 255) }
-            check(bytes == WHISTLE_WEIGHTS_BYTES && digest == WHISTLE_WEIGHTS_SHA256) {
-                "The Whistle model failed verification."
-            }
-        } catch (failure: Throwable) {
-            target.delete()
-            throw failure
-        }
-    }
-
-    override fun setVisible(visible: Boolean) {
-        this.visible = visible
-    }
-
-    override fun preload() {
-        if (!visible) return
-        scope.launch(Dispatchers.IO) {
-            try {
-                WhistleEngine.preload(weights) { visible }
-            } catch (cancelled: CancellationException) {
-                throw cancelled
-            } catch (failure: Exception) {
-                // The take's transcribe call retries and reports the failure in review. A failure to
-                // get the model into memory early is only an optimisation, so it is logged rather
-                // than surfaced; an Error is a real fault and is left to propagate.
-                Log.w(TAG, "Could not preload the Whistle model", failure)
-            }
-        }
-    }
-
-    override suspend fun transcribe(pcm: ShortArray, sampleRate: Int): String =
-        withContext(Dispatchers.Default) {
-            val samples = WhistleAudio.toFloat16k(pcm, sampleRate)
-            WhistleEngine.transcribe(weights, samples) { visible }
-        }
+    override suspend fun transcribe16k(samples: FloatArray): String =
+        WhistleEngine.transcribe(weights, samples) { visible }
 }

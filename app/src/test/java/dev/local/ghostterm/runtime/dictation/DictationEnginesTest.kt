@@ -132,6 +132,39 @@ class DictationEnginesTest {
         assertTrue(DictationEngineCatalog.whistle.optional)
     }
 
+    @Test
+    fun reduxNeedsAnExplicitChoiceAndFallsBackIfRemoved() {
+        val redux = DictationEngineCatalog.redux
+        val model = FakeModel(redux.id, installed = false)
+        val job = Job()
+        var saved: String? = null
+        fun engines() = DictationEngines(
+            listOf(
+                DictationEngine(DictationEngineCatalog.phonon, FakeModel(phonon, true)),
+                DictationEngine(DictationEngineCatalog.whistle, FakeModel(whistle, false)),
+                DictationEngine(redux, model),
+            ),
+            CoroutineScope(job + Dispatchers.Unconfined),
+            readPreference = { saved },
+            writePreference = { saved = it },
+        )
+        try {
+            val original = engines()
+            assertEquals("Download 175 MB", redux.downloadAction)
+            assertFalse(original.select(redux.id))
+            original.install(redux.id)
+            assertEquals(phonon, original.active.value.info.id)
+            assertTrue(original.select(redux.id))
+            val restarted = engines()
+            assertEquals(redux, restarted.active.value.info)
+            model.remove()
+            assertEquals(phonon, restarted.active.value.info.id)
+            assertEquals(phonon, saved)
+        } finally {
+            job.cancel()
+        }
+    }
+
     /** A model that refuses to infer when it was hidden, like PhononModel's visibility check. */
     private class FakeModel(private val name: String, installed: Boolean) : DictationModel {
         private val state = MutableStateFlow<ModelInstallation>(
@@ -143,6 +176,10 @@ class DictationEnginesTest {
 
         override fun install(source: Uri?) {
             state.value = ModelInstallation.Installed
+        }
+
+        fun remove() {
+            state.value = ModelInstallation.Absent
         }
 
         override fun cancelInstall() = Unit

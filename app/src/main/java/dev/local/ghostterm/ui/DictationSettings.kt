@@ -59,12 +59,7 @@ internal fun DictationSettings(store: DictationStore, engines: DictationEngines,
     var busy by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
 
-    val active by engines.active.collectAsStateWithLifecycle()
-    val phononInstallation by engines.phonon.model.installation.collectAsStateWithLifecycle()
-    val whistleInstallation by engines.whistle.model.installation.collectAsStateWithLifecycle()
     var importing by rememberSaveable { mutableStateOf<String?>(null) }
-    val installing = phononInstallation is ModelInstallation.Installing ||
-        whistleInstallation is ModelInstallation.Installing
     val pickArchive = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { archive ->
         val target = importing
         importing = null
@@ -148,34 +143,9 @@ internal fun DictationSettings(store: DictationStore, engines: DictationEngines,
             title = { Text("Dictation settings") },
             text = {
                 Column(Modifier.heightIn(max = 480.dp).verticalScroll(rememberScrollState())) {
-                    Text("Speech engine", style = MaterialTheme.typography.titleSmall)
-                    Text(
-                        "Phonon 2.5 is the default.",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                    Spacer(Modifier.height(4.dp))
-                    val installations = mapOf(
-                        engines.phonon.info.id to phononInstallation,
-                        engines.whistle.info.id to whistleInstallation,
-                    )
-                    Column(Modifier.selectableGroup()) {
-                        for (engine in engines.engines) {
-                            EngineOption(
-                                engine = engine,
-                                selected = active.info.id == engine.info.id,
-                                installation = installations.getValue(engine.info.id),
-                                busy = busy || installing,
-                                onSelect = { engines.select(engine.info.id) },
-                                onInstall = { engines.install(engine.info.id) },
-                                onCancel = { engines.cancelInstall(engine.info.id) },
-                                onImport = {
-                                    importing = engine.info.id
-                                    pickArchive.launch(arrayOf("*/*"))
-                                },
-                                onDismissFailure = { engines.dismissFailure(engine.info.id) },
-                            )
-                        }
+                    EngineOptions(engines, busy) { id ->
+                        importing = id
+                        pickArchive.launch(arrayOf("*/*"))
                     }
                     HorizontalDivider(Modifier.padding(vertical = 8.dp))
                     Text("Personal aliases", style = MaterialTheme.typography.titleSmall)
@@ -208,10 +178,41 @@ internal fun DictationSettings(store: DictationStore, engines: DictationEngines,
     }
 }
 
+@Composable
+private fun EngineOptions(engines: DictationEngines, busy: Boolean, onImport: (String) -> Unit) {
+    val active by engines.active.collectAsStateWithLifecycle()
+    val installations = engines.engines.associate { engine ->
+        engine.info.id to engine.model.installation.collectAsStateWithLifecycle().value
+    }
+    val installing = installations.values.any { it is ModelInstallation.Installing }
+    Text("Speech engine", style = MaterialTheme.typography.titleSmall)
+    Text(
+        "Phonon 2.5 is the default.",
+        style = MaterialTheme.typography.bodySmall,
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+    )
+    Spacer(Modifier.height(4.dp))
+    Column(Modifier.selectableGroup()) {
+        for (engine in engines.engines) {
+            EngineOption(
+                engine = engine,
+                selected = active.info.id == engine.info.id,
+                installation = installations.getValue(engine.info.id),
+                busy = busy || installing,
+                onSelect = { engines.select(engine.info.id) },
+                onInstall = { engines.install(engine.info.id) },
+                onCancel = { engines.cancelInstall(engine.info.id) },
+                onImport = { onImport(engine.info.id) },
+                onDismissFailure = { engines.dismissFailure(engine.info.id) },
+            )
+        }
+    }
+}
+
 /**
  * One engine row: its name, what it is for, and the only place that can install or select it.
  * Selecting an optional engine is disabled until its installation is verified, so a failed or
- * unfinished Whistle download cannot take dictation away from the working Phonon engine.
+ * unfinished download cannot take dictation away from the working Phonon engine.
  */
 @Composable
 private fun EngineOption(
