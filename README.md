@@ -2,11 +2,14 @@
 
 Native Kotlin Android terminal manager with Ghostty VT, interactive PTYs, Alpine and Ubuntu LTS, and a device-local control API. See [the PRD](PRD.md) for the release criteria and roadmap.
 
+For persistent remote shells and saved history see the [Ghost Link setup guide](ghost-link/README.md).
+
 ## Build
 
-Use JDK 17, Python 3, and the Android SDK with platform 36, NDK 28.2.13676358, and CMake 3.22.1.
+Use stable Rust, JDK 17, Python 3, and the Android SDK with platform 36, NDK 28.2.13676358, and CMake 3.22.1.
 
 ```sh
+rustup target add aarch64-linux-android
 ./tools/prepare-native.py
 ./gradlew :app:assembleDebug
 adb install -r app/build/outputs/apk/debug/app-debug.apk

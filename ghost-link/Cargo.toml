@@ -1,0 +1,10 @@
+[workspace]
+members = ["crates/ghost-link", "apps/ghostd", "apps/ghostctl", "bindings/ghost-android", "experiments/iroh-smoke", "experiments/iroh-smoke/android"]
+resolver = "3"
+
+[workspace.dependencies]
+iroh = { version = "=1.7.0", default-features = false, features = ["tls-ring"] }
+tokio = { version = "1", features = ["rt-multi-thread", "time", "macros", "io-util", "net", "sync", "io-std", "signal"] }
+
+[profile.dev]
+debug = 0

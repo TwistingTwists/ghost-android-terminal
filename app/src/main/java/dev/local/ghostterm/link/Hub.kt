@@ -1,0 +1,235 @@
+package dev.local.ghostterm.link
+
+import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import com.journeyapps.barcodescanner.ScanContract
+import com.journeyapps.barcodescanner.ScanOptions
+import dev.local.ghostterm.ui.input.terminalIo
+import dev.local.ghostterm.ui.workspace.WorkspaceWindow
+import java.util.UUID
+import java.text.DateFormat
+import java.util.Date
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+
+@Composable
+internal fun GhostLibrary(window: WorkspaceWindow, content: @Composable () -> Unit) {
+    var show by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(false) }
+    if (show) Hub(window) { show = false }
+    else CompositionLocalProvider(OpenLibrary provides { show = true }, content = content)
+}
+
+private data class Attach(val host: Host, val remote: Remote, val create: Boolean, val cached: SavedPage?)
+
+@Composable
+private fun Hub(window: WorkspaceWindow, dismiss: () -> Unit) {
+    val vault = Library.vault(LocalContext.current)
+    val online = dev.local.ghostterm.ui.workspace.rememberNetworkAvailable()
+    var pairing by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(false) }
+    var reading by remember { mutableStateOf<SavedPage?>(null) }
+    var attach by remember { mutableStateOf<Attach?>(null) }
+    var epoch by remember { mutableIntStateOf(0) }
+    var hosts by remember { mutableStateOf(emptyList<Host>()) }
+    var remotes by remember { mutableStateOf(emptyList<Remote>()) }
+    var pages by remember { mutableStateOf(emptyList<SavedPage>()) }
+    var error by remember { mutableStateOf("") }
+    var confirm by remember { mutableStateOf<Pair<String, () -> Unit>?>(null) }
+    val scope = rememberCoroutineScope()
+    fun change(block: () -> Unit) {
+        scope.launch {
+            runCatching { withContext(terminalIo) { block() } }
+                .onFailure { error = it.message ?: "Could not save changes" }
+            epoch++
+        }
+    }
+    LaunchedEffect(epoch) {
+        withContext(terminalIo) {
+            pages = vault.pages()
+            runCatching { hosts = vault.hosts(); remotes = vault.remotes() }
+                .onFailure { error = "Can’t unlock saved hosts on this device." }
+        }
+    }
+    BackHandler(onBack = dismiss)
+    attach?.let { a ->
+        LinkedScreen(a.host, a.remote, a.create, a.cached, window) { attach = null; epoch++ }
+        return
+    }
+    reading?.let { page ->
+        val remote = remotes.find { it.id == page.id }
+        val host = hosts.find { it.id == remote?.host }
+        val available = online
+        Reading(page, 13f, if (available) "Saved copy" else "Offline", { reading = null; epoch++ },
+            if (!available || remote == null || host == null) null else ({
+                reading = null
+                attach = Attach(host, remote, false, page)
+            }))
+        return
+    }
+    if (pairing) {
+        PairHost(vault) { pairing = false; epoch++ }
+        return
+    }
+    confirm?.let { (question, act) ->
+        AlertDialog(onDismissRequest = { confirm = null }, title = { Text(question) },
+            confirmButton = { TextButton(onClick = { confirm = null; act() }) { Text("Confirm", color = MaterialTheme.colorScheme.error) } },
+            dismissButton = { TextButton(onClick = { confirm = null }) { Text("Cancel") } })
+    }
+    Column(Modifier.fillMaxSize().safeDrawingPadding().verticalScroll(rememberScrollState()).padding(16.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            TextButton(onClick = dismiss) { Text("‹ Terminal") }
+            Spacer(Modifier.weight(1f))
+            Button(enabled = online, onClick = { pairing = true }) { Text("Pair host") }
+        }
+        Text("Ghost Link", style = MaterialTheme.typography.headlineMedium)
+        if (!online) Text("Offline · saved history is available below")
+        if (error.isNotEmpty()) Text(error, color = MaterialTheme.colorScheme.error)
+        if (hosts.isEmpty()) Text("Pair your Mac or Linux machine to keep a shell running there while you’re away.",
+            color = MaterialTheme.colorScheme.onSurfaceVariant)
+        hosts.forEach { host ->
+            HostCard(host, online, remotes.filter { it.host == host.id },
+                connect = { remote, create ->
+                    if (create) scope.launch {
+                        runCatching { withContext(terminalIo) { vault.remember(remote) } }
+                            .onSuccess { attach = Attach(host, remote, true, null) }
+                            .onFailure { error = "Couldn’t save the shell shortcut." }
+                    } else attach = Attach(host, remote, false, pages.find { it.id == remote.id })
+                },
+                forget = { confirm = "Forget this host and its saved copies? Remote shells keep running." to {
+                    change { vault.forget(host.id) }
+                } },
+                end = { remote -> confirm = "Terminate ${remote.label} on ${host.label}?" to {
+                    change {
+                        LinkNative.call(vault.secret(), host.ticket, "terminate", remote.id, -1, -1)
+                        vault.forget(remote.id)
+                    }
+                } }, remove = { remote -> confirm = "Remove this shortcut and its saved copy?" to { change { vault.forget(remote.id) } } })
+        }
+        HorizontalDivider()
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text("Saved history", style = MaterialTheme.typography.titleLarge, modifier = Modifier.weight(1f))
+            if (pages.isNotEmpty()) TextButton(onClick = {
+                confirm = "Clear all saved terminal history?" to { change { vault.clear() } }
+            }) { Text("Clear all") }
+        }
+        Text("Encrypted here · removed after 7 days without use · 32 MB total", style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant)
+        if (pages.isEmpty()) Text("Open Local history in a terminal to save a reading copy.")
+        pages.forEach { page ->
+            ListItem(headlineContent = { Text(page.title, maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                supportingContent = { Text(DateFormat.getDateTimeInstance(DateFormat.SHORT, DateFormat.SHORT).format(Date(page.time))) },
+                trailingContent = { TextButton(onClick = { reading = page }) { Text("Read") } })
+        }
+    }
+}
+
+@Composable
+private fun HostCard(host: Host, online: Boolean, sessions: List<Remote>, connect: (Remote, Boolean) -> Unit,
+    forget: () -> Unit, end: (Remote) -> Unit, remove: (Remote) -> Unit) {
+    var privateHistory by remember(host.id) { mutableStateOf(false) }
+    var name by remember(host.id) { mutableStateOf<String?>(null) }
+    if (name != null) AlertDialog(onDismissRequest = { name = null },
+        title = { Text("New remote shell") },
+        text = { Column { OutlinedTextField(value = name.orEmpty(), onValueChange = { name = it.take(48) },
+            singleLine = true, label = { Text("Session name") })
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Checkbox(privateHistory, onCheckedChange = { privateHistory = it })
+                Text("Private · don’t save history")
+            }
+        } },
+        confirmButton = { TextButton(enabled = !name.isNullOrBlank(), onClick = {
+            connect(Remote(UUID.randomUUID().toString(), name.orEmpty().trim(), host.id, privateHistory), true)
+            name = null
+        }) { Text("Start shell") } },
+        dismissButton = { TextButton(onClick = { name = null }) { Text("Cancel") } })
+    Card(Modifier.fillMaxWidth()) {
+        Column(Modifier.padding(14.dp)) {
+            Text(host.label, style = MaterialTheme.typography.titleLarge)
+            Text(host.id.take(16), style = MaterialTheme.typography.bodySmall)
+            sessions.forEach { remote ->
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(remote.label, Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    TextButton(enabled = online, onClick = { connect(remote, false) }) { Text("Attach") }
+                    var menu by remember(remote.id) { mutableStateOf(false) }
+                    Box {
+                        TextButton(onClick = { menu = true }) { Text("More") }
+                        DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
+                            DropdownMenuItem(text = { Text("Remove shortcut") }, onClick = { menu = false; remove(remote) })
+                            DropdownMenuItem(enabled = online, text = { Text("Terminate shell") }, onClick = { menu = false; end(remote) })
+                        }
+                    }
+                }
+            }
+            Row {
+                TextButton(enabled = online, onClick = { name = "Shell ${sessions.size + 1}" }) { Text("+ New shell") }
+                Spacer(Modifier.weight(1f))
+                TextButton(onClick = forget) { Text("Forget host") }
+            }
+        }
+    }
+}
+
+@Composable
+private fun PairHost(vault: Vault, done: () -> Unit) {
+    var code by remember { mutableStateOf("") }
+    var name by remember { mutableStateOf("") }
+    var error by remember { mutableStateOf("") }
+    var waiting by remember { mutableStateOf(false) }
+    val scope = rememberCoroutineScope()
+    val scan = rememberLauncherForActivityResult(ScanContract()) { result -> result.contents?.let { code = it } }
+    val parts = code.trim().split('.')
+    val ticket = parts.getOrNull(1).orEmpty()
+    val host = remember(code) {
+        if (parts.size == 3 && parts[0] == "ghost1") runCatching {
+            LinkNative.call(ByteArray(32), ticket, "host", "", -1, -1)
+        }.getOrNull() else null
+    }
+    val device by produceState("", vault) {
+        value = withContext(terminalIo) { runCatching { LinkNative.call(vault.secret(), "", "device", "", -1, -1) }.getOrDefault("") }
+    }
+    BackHandler { if (!waiting) done() }
+    Column(Modifier.fillMaxSize().safeDrawingPadding().imePadding().verticalScroll(rememberScrollState()).padding(20.dp),
+        verticalArrangement = Arrangement.spacedBy(14.dp)) {
+        TextButton(onClick = done, enabled = !waiting) { Text("‹ Ghost Link") }
+        Text("Pair a host", style = MaterialTheme.typography.headlineMedium)
+        Text("Start ghostd on your computer and run ghostctl invite. Only pair with a host you trust.")
+        if (!waiting) {
+            Button(onClick = { scan.launch(ScanOptions().setDesiredBarcodeFormats(ScanOptions.QR_CODE).setBeepEnabled(false)) }) {
+                Text("Scan QR code")
+            }
+            OutlinedTextField(code, { code = it.take(4500) }, label = { Text("Or paste invitation") }, maxLines = 2)
+            OutlinedTextField(name, { name = it.take(48) }, label = { Text("Host name") }, singleLine = true)
+        }
+        if (host != null) {
+            Text("Check the host ID against ghostd")
+            Text(host, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.primary)
+            Text("This phone")
+            Text(device, style = MaterialTheme.typography.bodySmall)
+            if (waiting) Text("Compare this phone ID on your computer and approve there within 90 seconds.")
+            else Button(enabled = device.isNotBlank(), onClick = {
+                waiting = true
+                error = ""
+                scope.launch {
+                    runCatching {
+                        withContext(terminalIo) {
+                            LinkNative.call(vault.secret(), ticket, "pair", parts[2], -1, -1)
+                            vault.remember(Host(host, name.trim().ifEmpty { host.take(12) }, ticket))
+                        }
+                    }.onSuccess { done() }.onFailure { error = it.message ?: "Could not pair" }
+                    waiting = false
+                }
+            }) { Text("Request pairing") }
+        } else if (code.isNotBlank()) Text("Invalid invitation", color = MaterialTheme.colorScheme.error)
+        if (error.isNotEmpty()) Text(error, color = MaterialTheme.colorScheme.error)
+    }
+}

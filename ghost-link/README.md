@@ -1,0 +1,73 @@
+# Ghost Link
+
+A remote shell for Ghost Terminal 0.23.4. The Android app talks to a Rust host over authenticated Iroh QUIC streams. SSH, tmux and an HTTP server are optional. Existing SSH commands keep their own configuration.
+
+## Start on a Mac or Linux machine
+
+From this directory, use a recent stable Rust toolchain and a C compiler. Prebuilt macOS ARM64 bundles can skip the build and use the two executables directly.
+
+```sh
+export CARGO_TARGET_DIR="$PWD/target"
+cargo build --locked --release -p ghostd -p ghostctl
+cd target/release
+./ghostd
+```
+
+Keep this process running as your regular user. In a second terminal in the same binary directory run `./ghostctl invite`. Use `./ghostctl invite --text` for just the invitation. On the phone open **Sessions → Ghost Link & saved history → Pair host**. Scan or paste the invitation and compare the full host ID with the one printed by ghostd. Tap **Request pairing**.
+
+Run `./ghostctl list` on the host. Compare the pending ID with **This phone**. Only when the complete IDs match, run `./ghostctl approve PHONE_ID`. An approved phone gets a shell with your user's privileges. Keep invitations private. Each invitation expires after two minutes or one use. Approval has a separate 90-second window. A new invitation replaces any pending one.
+
+Choose **New shell** on the phone. **Detach** leaves the process running, **Attach** reconnects, and **More → Terminate shell** ends it. **Remove shortcut** and **Forget host** only remove local records. To withdraw access use `./ghostctl revoke PHONE_ID` on the host. Revocation disconnects the device. Review any shells it left running using `./ghostctl list` and `./ghostctl terminate ID`.
+
+The host stores its private identity, authorized device IDs and control socket in `~/.ghost-link`. To isolate a test set `GHOST_LINK_HOME` to a dedicated private directory in both terminals. The desktop CLI can also run `./ghostctl new ID` or `./ghostctl attach ID`. Press Ctrl+] to detach. Only one writer can attach at a time. The phone can access its own sessions by saved ID. The local host user can manage all sessions. Up to 24 shells can run until they exit or ghostd stops.
+
+## Reading offline
+
+**History** freezes text and lets you scroll, select and copy locally. Loss of the connection also opens the reader. **Refresh from server** waits for a complete screen before returning to the live shell. Check the prompt after a disconnect before repeating a command. Input is never replayed on a new connection. Refresh can replace scrollback. The host sends the current visible screen, including an idle TUI, with best-effort terminal modes. A detached session does not retain a full output log.
+
+Reading copies are encrypted on the phone. They can include secrets visible in terminal output. Choose private history before using a sensitive shell. Use **Clear all** in saved history to delete copies. Pairing and shell shortcuts live in the app, separate from Alpine and Ubuntu. A phone backup excludes the identity and saved pages. Losing that identity requires new approval.
+
+Iroh can use direct paths or public relays. Network changes can require a manual refresh. The same authorized phone can reclaim a stale connection immediately. A desktop client must detach before a phone can take over. A host restart ends PTYs. If the host address changes and becomes unreachable, issue a new invitation for the same identity.
+
+## Development
+
+The library in `crates/ghost-link` owns the versioned wire format and optional Iroh adapter. The host in `apps/ghostd` owns PTYs, authorization and terminal state. The Android adapter in `bindings/ghost-android` translates between JNI sockets and QUIC. All packages are private. To run the isolated checks use `cargo test --locked --workspace`, `cargo clippy --locked --workspace --all-targets -- -D warnings` and `cargo fmt --all --check`. Android builds use `rustup target add aarch64-linux-android` and the Android NDK.
+
+For the Android integration test start an isolated `ghostd --emulator` on the Mac. Run `just check-device` from the app repo to install the debug and test APKs. Pass an invitation from that host to the test runner. Compare the LinkTest device ID in logcat to the pending ID and approve it in the isolated test home.
+
+```sh
+adb shell am instrument -w -e class dev.local.ghostterm.link.LinkTest \
+    -e invite "$(ghostctl invite --text)" \
+    dev.local.ghostterm.test/androidx.test.runner.AndroidJUnitRunner
+```
+
+## Direct Iroh round trip
+
+Run the desktop tests from this directory with `cargo test --workspace --locked`. They exercise a real loopback Iroh connection with tiny in-memory buffers and a reader that closes early.
+
+From the Android project root, run the complete experiment with a booted ARM64 emulator. Use the existing Android build setup, Rust with the `aarch64-linux-android` target, and the Android NDK version in `app/build.gradle.kts`.
+
+```sh
+ANDROID_SERIAL=emulator-5556 just probe-iroh
+```
+
+The recipe builds a separate minified app with the suffix `.probe` and an instrumentation APK. Only the opt-in build loads the separate probe library. The test host listens on a random UDP port on IPv4 loopback, accepts one connection and exits. ADB passes its fresh endpoint ID and port to the test. The emulator reaches that socket via 10.0.2.2. No shell is started and no relay, saved identity or pairing service is required.
+
+1. The host sends ANSI truecolor text, a fresh marker from its endpoint ID and UTF-8 characters.
+2. Android Rust reads a bounded frame and writes small chunks to a Unix socket pair. The Ghostty engine reads the nonblocking peer through its existing pump. Ghost's frame decoder and renderer draw to an offscreen Android bitmap.
+3. The test checks the marker, Unicode, foreground color and rendered pixels. It returns the **decoded** marker through the engine's input path.
+4. A socket cannot deliver a PTY window-size change. The test reads back the resized grid and sends its dimensions via a separate local control socket. Rust forwards them over the same Iroh stream. The host must verify the marker and 96×32 dimensions before acknowledging.
+
+A passing run prints the Android test verdict, the pixel count, and a matching desktop marker and resize receipt. The test has no WAN, network handover, persistent shell, full-screen synchronization or latency coverage.
+
+## Evidence from 2026-12-12
+
+Three consecutive runs passed on the API 35 ARM64 emulator against a macOS ARM64 host using Iroh 1.7.0. Each desktop verified its own marker and received the grid change from 80×24 to 96×32.
+
+| Marker | Android pixels differing from the background | Desktop receipt |
+| --- | ---: | --- |
+| `c5eb4d5a5b45` | 5,317 | 96×32 |
+| `39f7d3cd19ae` | 5,266 | 96×32 |
+| `14a0f11dfedb` | 5,229 | 96×32 |
+
+The closed-reader test initially timed out. Explicitly closing the QUIC connection on local I/O failure made the host finish promptly. Keep this failure path when introducing real sessions.

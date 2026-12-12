@@ -2,22 +2,10 @@ package dev.local.ghostterm.ui.workspace
 
 import android.net.ConnectivityManager
 import android.net.Network
-import androidx.activity.compose.BackHandler
-import androidx.compose.foundation.background
-import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.rememberLazyListState
-import androidx.compose.foundation.text.selection.SelectionContainer
-import androidx.compose.material3.*
 import androidx.compose.runtime.*
-import androidx.compose.ui.Alignment
-import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.platform.LocalSoftwareKeyboardController
-import androidx.compose.ui.text.font.FontFamily
-import androidx.compose.ui.text.style.TextOverflow
-import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
+import dev.local.ghostterm.link.Reading
+import dev.local.ghostterm.link.SavedPage
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import dev.local.ghostterm.core.LocalHistory
 import dev.local.ghostterm.core.ReadingPage
@@ -82,15 +70,8 @@ private fun HistoryPage(
     fontSize: Float,
     onSessions: () -> Unit,
 ) {
-    val keyboard = LocalSoftwareKeyboardController.current
-    LaunchedEffect(page) { keyboard?.hide() }
-    BackHandler { history.dismiss() }
-    val list = rememberLazyListState(page.row, page.offset)
-    DisposableEffect(page, list) {
-        onDispose { page.anchor(list.firstVisibleItemIndex, list.firstVisibleItemScrollOffset) }
-    }
+    val saved = remember(page) { SavedPage(info.id.value, info.title, System.currentTimeMillis(), page) }
     var failed by remember(page) { mutableStateOf(false) }
-    val online = info.connected && available
     val status = when {
         info.exitCode != null -> "Session ended"
         !available -> "Offline"
@@ -98,31 +79,6 @@ private fun HistoryPage(
         failed -> "Waiting for terminal"
         else -> "Local history"
     }
-    Column(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.surface).safeDrawingPadding()) {
-        Row(Modifier.fillMaxWidth().padding(horizontal = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-            TextButton(onClick = history::dismiss) { Text("‹ Terminal") }
-            Column(Modifier.weight(1f).padding(horizontal = 8.dp)) {
-                Text(info.title, maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.titleSmall)
-                Text(status, color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.labelSmall)
-            }
-            TextButton(onClick = onSessions) { Text("Sessions") }
-        }
-        HorizontalDivider()
-        SelectionContainer(Modifier.weight(1f).fillMaxWidth()) {
-            LazyColumn(state = list, modifier = Modifier.fillMaxSize().padding(horizontal = 12.dp)) {
-                items(page.lines.size) { index ->
-                    Text(page.lines[index].ifEmpty { " " }, fontFamily = FontFamily.Monospace,
-                        fontSize = fontSize.sp, lineHeight = (fontSize * 1.35f).sp,
-                        color = MaterialTheme.colorScheme.onSurface)
-                }
-            }
-        }
-        HorizontalDivider()
-        Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp), verticalAlignment = Alignment.CenterVertically) {
-            Text("Local copy", modifier = Modifier.weight(1f), color = MaterialTheme.colorScheme.onSurfaceVariant,
-                style = MaterialTheme.typography.labelMedium)
-            if (online) TextButton(onClick = { failed = !history.refresh() }) { Text("Refresh from server") }
-            else TextButton(onClick = history::dismiss) { Text("Back to terminal") }
-        }
-    }
+    Reading(saved, fontSize, status, history::dismiss,
+        if (info.connected && available) ({ failed = !history.refresh() }) else null, onSessions)
 }

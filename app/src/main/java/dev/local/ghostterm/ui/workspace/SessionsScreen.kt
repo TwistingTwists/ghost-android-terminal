@@ -17,6 +17,7 @@ internal fun SessionsScreen(state: WorkspaceState, actions: Workspace) {
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
         Text("Ghost Terminal", style = MaterialTheme.typography.headlineMedium)
+        TextButton(onClick = dev.local.ghostterm.link.OpenLibrary.current) { Text("Ghost Link & saved history") }
         val alpine = state.distro(Environment.Alpine)
         when {
             alpine.isReady -> {

@@ -30,6 +30,7 @@
 -keep class dev.local.ghostterm.runtime.HistoryNative {
     native <methods>;
 }
+-keep class dev.local.ghostterm.link.LinkNative { native <methods>; }
 -keep class dev.local.ghostterm.runtime.ReduxNative {
     native <methods>;
 }

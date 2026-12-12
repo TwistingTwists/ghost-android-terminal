@@ -737,3 +737,17 @@ extern "C" JNIEXPORT jbyteArray JNICALL JNI(frame)(JNIEnv* env, jobject, jlong h
     if (result) env->SetByteArrayRegion(result, 0, output.size() * sizeof(jchar), reinterpret_cast<const jbyte*>(output.data()));
     return result;
 }
+
+// Network frames arrive with explicit boundaries. Feed a complete frame under
+// the owning Kotlin lock, leaving the descriptor for outgoing terminal input.
+extern "C" JNIEXPORT void JNICALL Java_dev_local_ghostterm_runtime_HistoryNative_feed(
+    JNIEnv* env, jobject, jlong handle, jbyteArray payload
+) {
+    auto& engine = *reinterpret_cast<Engine*>(handle);
+    const auto size = env->GetArrayLength(payload);
+    if (size == 0) return;
+    auto bytes = env->GetByteArrayElements(payload, nullptr);
+    if (!bytes) return;
+    ghostty_terminal_vt_write(engine.terminal, reinterpret_cast<const uint8_t*>(bytes), size);
+    env->ReleaseByteArrayElements(payload, bytes, JNI_ABORT);
+}

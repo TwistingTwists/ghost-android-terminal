@@ -55,7 +55,7 @@ def verify(apk, version, code, tools):
     if "native-code: 'arm64-v8a'" not in badging:
         raise ValueError("Expected an ARM64 APK.")
     with zipfile.ZipFile(apk) as archive:
-        for library in ("libghostterm.so", *PROOT_LIBRARIES):
+        for library in ("libghostterm.so", "libghost_android.so", *PROOT_LIBRARIES):
             if f"lib/arm64-v8a/{library}" not in archive.namelist():
                 raise ValueError(f"The APK is missing {library}.")
         if "assets/oxmgr-bin" not in archive.namelist():

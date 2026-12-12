@@ -183,3 +183,7 @@ native:
 
 clean:
     ./gradlew clean
+
+# Build and exercise a separate minified APK on an ARM64 emulator.
+probe-iroh: _require
+    bash ghost-link/experiments/iroh-smoke/run.sh

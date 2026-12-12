@@ -4,6 +4,16 @@ plugins {
     id("org.jetbrains.kotlin.plugin.compose")
 }
 
+val ghostAndroid by tasks.registering(Exec::class) {
+    workingDir(rootProject.file("ghost-link"))
+    commandLine("bash", "build-android.sh")
+    inputs.files(fileTree(rootProject.file("ghost-link")) {
+        include("Cargo.*", "build-android.sh", "bindings/**", "crates/**")
+    })
+    outputs.file(rootProject.file("ghost-link/target/android-libs/arm64-v8a/libghost_android.so"))
+}
+tasks.named("preBuild") { dependsOn(ghostAndroid) }
+
 android {
     namespace = "dev.local.ghostterm"
     compileSdk = 36
@@ -14,7 +24,7 @@ android {
         minSdk = 26
         targetSdk = 36
         versionCode = 39
-        versionName = "0.23.2"
+        versionName = "0.23.4"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         ndk { abiFilters += "arm64-v8a" }
         externalNativeBuild.cmake {
@@ -39,8 +49,24 @@ android {
             signingConfig = signingConfigs.getByName("debug")
         }
     }
+    // Opt-in, separately installed experiment. The release and debug APKs never see its JNI library.
+    if (providers.gradleProperty("ghostLinkProbe").isPresent) {
+        val probe = rootProject.file("ghost-link/experiments/iroh-smoke/android")
+        buildTypes.create("probe") {
+            initWith(buildTypes.getByName("release"))
+            applicationIdSuffix = ".probe"
+            matchingFallbacks += "release"
+            proguardFiles(probe.resolve("probe.pro"))
+            testProguardFile(probe.resolve("test.pro"))
+        }
+        sourceSets["probe"].java.srcDir(probe.resolve("kotlin"))
+        sourceSets["probe"].jniLibs.srcDir(rootProject.file("ghost-link/target/probe-libs"))
+        testBuildType = "probe"
+        sourceSets["androidTest"].java.setSrcDirs(listOf(probe.resolve("test")))
+    }
     externalNativeBuild.cmake { path = file("src/main/cpp/CMakeLists.txt"); version = "3.22.1" }
     sourceSets["main"].jniLibs.srcDir(rootProject.file("native-deps/jniLibs"))
+    sourceSets["main"].jniLibs.srcDir(rootProject.file("ghost-link/target/android-libs"))
     sourceSets["main"].assets.srcDir(rootProject.file("native-deps/distro-assets"))
     packaging.jniLibs {
         useLegacyPackaging = true
@@ -52,6 +78,8 @@ kotlin { compilerOptions { jvmTarget = org.jetbrains.kotlin.gradle.dsl.JvmTarget
 
 dependencies {
     implementation(project(":core"))
+    implementation("com.google.zxing:core:3.5.3")
+    implementation("com.journeyapps:zxing-android-embedded:4.3.0")
     implementation(platform("androidx.compose:compose-bom:2025.10.01"))
     implementation("androidx.activity:activity-compose:1.11.0")
     implementation("androidx.compose.material3:material3")

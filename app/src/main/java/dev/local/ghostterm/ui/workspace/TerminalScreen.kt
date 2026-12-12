@@ -37,6 +37,7 @@ internal fun TerminalScreen(
     val session = remember(current.id) { actions.attach(current.id) }
     if (session != null) {
         val scope = rememberCoroutineScope()
+        val app = androidx.compose.ui.platform.LocalContext.current.applicationContext
         HistoryOrTerminal(session, current, state.fontSize, openDrawer) {
             val owner = LocalLifecycleOwner.current
             val context by produceState<String?>(null, owner, current.connected) {
@@ -68,7 +69,12 @@ internal fun TerminalScreen(
                     rename = { actions.rename(current) },
                     open = openDrawer,
                     context = context,
-                    readHistory = { scope.launch(terminalIo) { session.history?.freeze() } },
+                    readHistory = { privateMode ->
+                        scope.launch(terminalIo) {
+                            if (privateMode) dev.local.ghostterm.link.Library.vault(app).privateMode(current.id.value, true)
+                            session.history?.freeze()
+                        }
+                    },
                 ),
                 onRename = { actions.rename(current) },
                 onClose = { actions.sessionActions().requestClose(current.id) },
