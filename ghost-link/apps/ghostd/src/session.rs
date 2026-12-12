@@ -37,17 +37,12 @@ pub struct Session {
     pub pid: u32,
     pub generation: String,
     pub ended: Arc<AtomicBool>,
-    leased: AtomicBool,
+    writer_lock: tokio::sync::Mutex<()>,
+    active_phone: Mutex<Option<tokio::sync::oneshot::Sender<()>>>,
     master: Mutex<Box<dyn MasterPty + Send>>,
     writer: mpsc::Sender<Vec<u8>>,
     killer: Mutex<Box<dyn ChildKiller + Send + Sync>>,
     screen: Arc<Mutex<Screen>>,
-}
-struct Lease<'a>(&'a AtomicBool);
-impl Drop for Lease<'_> {
-    fn drop(&mut self) {
-        self.0.store(false, Ordering::Release)
-    }
 }
 impl Session {
     pub fn open(owner: String) -> Result<Self> {
@@ -103,7 +98,8 @@ impl Session {
             pid,
             generation: nonce()?,
             ended,
-            leased: AtomicBool::new(false),
+            writer_lock: tokio::sync::Mutex::new(()),
+            active_phone: Mutex::new(None),
             master: Mutex::new(pair.master),
             writer,
             killer,
@@ -138,11 +134,32 @@ impl Session {
         state.size = size;
         Ok(())
     }
-    pub async fn attach(&self, input: &mut Reader, out: &mut Writer) -> Result<()> {
-        if self.ended.load(Ordering::Acquire) || self.leased.swap(true, Ordering::AcqRel) {
-            return write(out, ERROR, b"Session ended or already attached").await;
+    pub async fn attach(&self, peer: &str, input: &mut Reader, out: &mut Writer) -> Result<()> {
+        if peer == "local" {
+            let Ok(_writer) = self.writer_lock.try_lock() else {
+                return write(out, ERROR, b"Session already attached").await;
+            };
+            return self.interact(input, out).await;
         }
-        let _lease = Lease(&self.leased);
+        ensure!(peer == self.owner, "Session unavailable");
+        // Only the same authorized phone may supersede its previous connection.
+        // Dropping its sender cancels the old task even during a blocked write.
+        let (cancel, superseded) = tokio::sync::oneshot::channel();
+        *self.active_phone.lock().unwrap() = Some(cancel);
+        tokio::select! {
+            biased;
+            _ = superseded => Ok(()),
+            result = async {
+                let Ok(_writer) = tokio::time::timeout(Duration::from_secs(2), self.writer_lock.lock()).await else {
+                    return write(out, ERROR, b"Session already attached").await;
+                };
+                self.interact(input, out).await
+            } => result,
+        }
+    }
+
+    async fn interact(&self, input: &mut Reader, out: &mut Writer) -> Result<()> {
+        ensure!(!self.ended.load(Ordering::Acquire), "Session ended");
         let (snapshot, mut changes) = self.screen.lock().unwrap().snapshot();
         write(out, OK, self.generation.as_bytes()).await?;
         write(out, SNAPSHOT, &snapshot).await?;

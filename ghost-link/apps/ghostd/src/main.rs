@@ -151,9 +151,9 @@ async fn handle(
     };
     if let Some(session) = session {
         if let Some(watch) = revoke.as_mut() {
-            tokio::select! { _=watch.changed()=>Err(anyhow::anyhow!("Device access revoked")),r=session.attach(input,out)=>r }
+            tokio::select! { _=watch.changed()=>Err(anyhow::anyhow!("Device access revoked")),r=session.attach(peer,input,out)=>r }
         } else {
-            session.attach(input, out).await
+            session.attach(peer, input, out).await
         }
     } else {
         write(out, OK, b"terminated").await
@@ -335,7 +335,7 @@ mod tests {
         let task = tokio::spawn(async move {
             let mut input: Reader = Box::new(r);
             let mut output: Writer = Box::new(w);
-            shell.attach(&mut input, &mut output).await
+            shell.attach("phone", &mut input, &mut output).await
         });
         assert_eq!(read(&mut client).await?.0, OK);
         assert_eq!(read(&mut client).await?.0, SNAPSHOT);
@@ -343,10 +343,17 @@ mod tests {
         let (mut receiver, w) = tokio::io::duplex(512);
         let mut stream: Writer = Box::new(w);
         let mut empty: Reader = Box::new(tokio::io::empty());
-        second.attach(&mut empty, &mut stream).await?;
+        second.attach("local", &mut empty, &mut stream).await?;
         assert_eq!(read(&mut receiver).await?.0, ERROR);
-        write(&mut client, DETACH, &[]).await?;
-        task.await??;
+        let (mut detach, r) = tokio::io::duplex(512);
+        write(&mut detach, DETACH, &[]).await?;
+        let mut next: Reader = Box::new(r);
+        let (mut reader, w) = tokio::io::duplex(8192);
+        let mut writer: Writer = Box::new(w);
+        second.attach("phone", &mut next, &mut writer).await?;
+        assert_eq!(read(&mut reader).await?.0, OK);
+        assert_eq!(read(&mut reader).await?.0, SNAPSHOT);
+        timeout(Duration::from_secs(1), task).await???;
         reserve(
             &mut state.lock().unwrap(),
             "phone",

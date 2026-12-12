@@ -27,7 +27,7 @@ The host stores its private identity, authorized device IDs and control socket i
 
 Reading copies are encrypted on the phone. They can include secrets visible in terminal output. Choose private history before using a sensitive shell. Use **Clear all** in saved history to delete copies. Pairing and shell shortcuts live in the app, separate from Alpine and Ubuntu. A phone backup excludes the identity and saved pages. Losing that identity requires new approval.
 
-Iroh can use direct paths or public relays. Network changes can require a manual refresh. If the previous connection still holds the writer, allow the heartbeat timeout to expire before trying again. A host restart ends PTYs. If the host address changes and becomes unreachable, issue a new invitation for the same identity.
+Iroh can use direct paths or public relays. Network changes can require a manual refresh. The same authorized phone can reclaim a stale connection immediately. A desktop client must detach before a phone can take over. A host restart ends PTYs. If the host address changes and becomes unreachable, issue a new invitation for the same identity.
 
 ## Development
 
