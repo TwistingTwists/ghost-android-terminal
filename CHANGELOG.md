@@ -6,6 +6,7 @@ IDs, and notes. This file is only the index; write the entry before you release 
 <!-- changelog:index:start -->
 | Version | Released | Code | Notes |
 | --- | --- | --- | --- |
+| [0.23.6](changelog/0.23.6.md) | 2026-12-12 | 41 | Ghost Link and optional Cohere Nano Redux dictation are together on main. |
 | [0.23.5](changelog/0.23.5.md) | 2026-12-12 | 40 | Try Cohere Nano Redux for offline dictation on supported ARM64 phones. |
 | [0.23.4](changelog/0.23.4.md) | 2026-12-12 | 39 | Pair your phone with a Mac or Linux host and return to a running shell. |
 | [0.23.1](changelog/0.23.1.md) | 2026-12-12 | 38 | Read local scrollback and keep your place while a connection recovers. |
