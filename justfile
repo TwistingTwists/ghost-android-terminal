@@ -165,7 +165,7 @@ check-device: _require
     grep -q '^OK (' <<<"$out" \
         || { echo "instrumentation did not report OK: tests failed or the runner crashed"; exit 1; }
 
-# Bump the patch version, build and verify the release APK, then publish it.
+# Bump the patch version (or set GHOST_RELEASE_VERSION for a jump), build, verify and publish.
 release: _require
     ./tools/release
 

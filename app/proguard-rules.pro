@@ -27,3 +27,6 @@
 -keep class dev.local.ghostterm.runtime.WhistleNative {
     native <methods>;
 }
+-keep class dev.local.ghostterm.runtime.HistoryNative {
+    native <methods>;
+}

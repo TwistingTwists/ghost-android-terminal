@@ -75,3 +75,10 @@ internal object Native {
     private external fun closePhononBaseline(engine: Long)
     private external fun closePhononDotprod(engine: Long)
 }
+
+internal object HistoryNative {
+    init { System.loadLibrary("ghostterm") }
+
+    external fun history(handle: Long, before: Boolean): ByteArray
+    external fun redraw(handle: Long)
+}

@@ -2,6 +2,7 @@
 """Validate the Ghost Terminal changelog, version codes, index and release tags."""
 import argparse
 import datetime
+import os
 import re
 import subprocess
 import sys
@@ -201,8 +202,10 @@ def check_build(entries, build, problems):
             problems.append(f"app/build.gradle.kts has version code {build[1]} for "
                             f"{build[0]}, but changelog/{newest['version']}.md says {newest['code']}")
         return
-    # An entry one patch ahead of the build describes the release about to be built.
-    if newest["version"] == next_patch(build[0]) and newest["code"] == build[1] + 1:
+    # Explicit jumps still require a forward version and the next Android version code.
+    target = os.environ.get("GHOST_RELEASE_VERSION") or next_patch(build[0])
+    if (newest["version"] == target and sort_key(target) > sort_key(build[0])
+            and newest["code"] == build[1] + 1):
         return
     problems.append(f"app/build.gradle.kts has {build[0]} (code {build[1]}), but the newest "
                     f"changelog entry is {newest['version']} (code {newest['code']})")

@@ -136,7 +136,11 @@ def release(args):
         check_release()
     else:
         major, minor, patch = version.split(".")
-        version, code = f"{major}.{minor}.{int(patch) + 1}", code + 1
+        target = os.environ.get("GHOST_RELEASE_VERSION") or f"{major}.{minor}.{int(patch) + 1}"
+        if (not re.fullmatch(r"(?:0|[1-9][0-9]*)(?:\.(?:0|[1-9][0-9]*)){2}", target)
+                or tuple(map(int, target.split("."))) <= tuple(map(int, version.split(".")))):
+            raise ValueError("GHOST_RELEASE_VERSION must be a newer major.minor.patch version.")
+        version, code = target, code + 1
         check_release(version)
     apk = APK_DIR / f"Ghost-Terminal-{version}-arm64-release.apk"
     tools = android_tools()

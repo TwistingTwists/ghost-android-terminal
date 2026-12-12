@@ -118,6 +118,23 @@ std::string format(GhosttyTerminal term, const GhosttySelection& range) {
 }
 } // namespace
 
+// Format only rows outside the viewport. The Kotlin side already owns the last
+// published frame, which can differ from a partially repainted live grid.
+std::string outside_viewport(GhosttyTerminal term, bool before) {
+    GhosttyTerminalScrollbar bar{};
+    uint16_t columns = 0;
+    if (ghostty_terminal_get(term, GHOSTTY_TERMINAL_DATA_SCROLLBAR, &bar) != GHOSTTY_SUCCESS ||
+        ghostty_terminal_get(term, GHOSTTY_TERMINAL_DATA_COLS, &columns) != GHOSTTY_SUCCESS ||
+        !columns) return {};
+    const auto first = before ? 0 : bar.offset + bar.len;
+    const auto end = before ? bar.offset : bar.total;
+    if (end <= first) return {};
+    GhosttySelection range{};
+    range.size = sizeof(range);
+    if (!at(term, 0, first, range.start) || !at(term, columns - 1, end - 1, range.end)) return {};
+    return format(term, range);
+}
+
 bool begin(GhosttyTerminal term, const GhosttyGridRef& touched, GhosttySelection& selection) {
     selection.start = selection.end = touched;
     auto line = lineAt(term, touched);

@@ -541,6 +541,23 @@ extern "C" JNIEXPORT jboolean JNICALL JNI(selectCell)(
     return ghostty_terminal_set(term, GHOSTTY_TERMINAL_OPT_SELECTION, &selection) == GHOSTTY_SUCCESS;
 }
 
+extern "C" JNIEXPORT jbyteArray JNICALL Java_dev_local_ghostterm_runtime_HistoryNative_history(JNIEnv* env, jobject, jlong handle, jboolean before) {
+    auto& engine = *reinterpret_cast<Engine*>(handle);
+    const auto text = terminal_selection::outside_viewport(engine.terminal, before);
+    auto result = env->NewByteArray(text.size());
+    if (result && !text.empty()) env->SetByteArrayRegion(result, 0, text.size(), reinterpret_cast<const jbyte*>(text.data()));
+    return result;
+}
+
+// Ask a connected TUI to repaint without resetting the parser or sending input.
+extern "C" JNIEXPORT void JNICALL Java_dev_local_ghostterm_runtime_HistoryNative_redraw(JNIEnv*, jobject, jlong handle) {
+    auto& engine = *reinterpret_cast<Engine*>(handle);
+    jiggle(engine);
+    GhosttyTerminalScrollViewport bottom{};
+    bottom.tag = GHOSTTY_SCROLL_VIEWPORT_BOTTOM;
+    ghostty_terminal_scroll_viewport(engine.terminal, bottom);
+}
+
 extern "C" JNIEXPORT jbyteArray JNICALL JNI(selectionText)(JNIEnv* env, jobject, jlong handle) {
     auto& engine = *reinterpret_cast<Engine*>(handle);
     auto text = terminal_selection::text(engine.terminal, engine.automaticCommand);

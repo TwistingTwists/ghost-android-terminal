@@ -5,6 +5,8 @@ import dev.local.ghostterm.core.CellRange
 import dev.local.ghostterm.core.CursorStyle
 import java.io.File
 import dev.local.ghostterm.core.Foreground
+import dev.local.ghostterm.core.LocalHistory
+import dev.local.ghostterm.core.ReadingPage
 import dev.local.ghostterm.core.Frame
 import dev.local.ghostterm.core.Grid
 import dev.local.ghostterm.core.KeyModifiers
@@ -22,6 +24,8 @@ import kotlin.concurrent.thread
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 
+private data class RepaintBoundary(val time: Long, val flags: Int)
+
 internal class PtyShell private constructor(
     private val command: SessionCommand,
     private var fd: Int,
@@ -37,8 +41,7 @@ internal class PtyShell private constructor(
     @Volatile private var revealed: Readiness? = null
     private val revealSignal = Object()
     /** When the armed reveal started waiting, and what the native boundary reported for it. */
-    private var armedAt = 0L
-    private var boundary = 0
+    private var repaint = RepaintBoundary(0L, 0)
     /** A restart armed this child's boundary, so a later [resync] waits instead of doing it again. */
     private var restartArmed = false
     /** The supervisor's verdict that the session is down: nothing is drawn while it holds. */
@@ -48,6 +51,27 @@ internal class PtyShell private constructor(
         private set
     private val latest = MutableStateFlow(Frame(emptyList(), 0xff101214.toInt(), null))
     override val frame = latest.asStateFlow()
+
+    override val history = LocalHistory(
+        capture = {
+            synchronized(lock) {
+                if (handle == 0L || stopping) return@synchronized null
+                fun outside(before: Boolean) = HistoryNative.history(handle, before).decodeToString()
+                    .takeIf { it.isNotEmpty() }?.lines().orEmpty()
+                val above = outside(true)
+                val visible = latest.value.text().lines()
+                ReadingPage(above + visible + outside(false), above.size)
+            }
+        },
+        redraw = {
+            synchronized(lock) {
+                if (handle == 0L || stopping || exited || holding) return@synchronized false
+                HistoryNative.redraw(handle)
+                publish()
+                true
+            }
+        },
+    )
 
     companion object {
         fun open(command: SessionCommand, grid: Grid): Shell {
@@ -219,17 +243,20 @@ internal class PtyShell private constructor(
      * parsed, and none of them are drawn. A dropped transport's child writes its own failure into
      * that pty, and that text must not land on the screen the user is still reading.
      */
-    override fun hold() = synchronized(lock) { holding = true }
+    override fun hold() = synchronized(lock) {
+        if (!holding) history.freeze()
+        holding = true
+    }
 
     override fun resync(): Resync {
-        val armed = synchronized(lock) {
+        val (armed, boundary) = synchronized(lock) {
             check(handle != 0L && !stopping) { "This session has ended." }
             // A restart armed the boundary before its child's first byte and started a reveal for
             // it: that reveal is this call's answer. Every other call — a live session asking for
             // a repaint, or a retry after one timed out — arms its own.
             if (!restartArmed && revealing == null) armBoundary()
             restartArmed = false
-            armedAt
+            repaint
         }
         val counters = await(armed)
         return Resync(
@@ -247,10 +274,9 @@ internal class PtyShell private constructor(
     /** Called with the lock held: the reconnect boundary, and the reveal that holds the frame for it. */
     private fun armBoundary() {
         val now = System.nanoTime()
-        armedAt = now
         revealing = Reveal(now)
         revealed = null
-        boundary = if (handle != 0L) Native.resync(handle) else 0
+        repaint = RepaintBoundary(now, if (handle != 0L) Native.resync(handle) else 0)
     }
 
     /** Wait for the reveal [resync] armed to publish the repainted screen, then read the counters. */
@@ -275,12 +301,12 @@ internal class PtyShell private constructor(
 
     override fun scrollAt(lines: Int, x: Float, y: Float) = synchronized(lock) {
         if (lines == 0 || handle == 0L || stopping) return@synchronized
-        if (!exited && Native.scrollInput(handle, lines, x, y)) return@synchronized
+        if (!exited && !holding && Native.scrollInput(handle, lines, x, y)) return@synchronized
         scroll(lines)
     }
 
     override fun tap(x: Float, y: Float, modifiers: KeyModifiers): Boolean = synchronized(lock) {
-        handle != 0L && !stopping && !exited &&
+        handle != 0L && !stopping && !exited && !holding &&
             Native.tapInput(handle, x, y, modifiers.shift, modifiers.ctrl, modifiers.alt)
     }
 

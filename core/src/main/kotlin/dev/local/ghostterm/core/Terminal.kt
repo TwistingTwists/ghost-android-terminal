@@ -1,6 +1,8 @@
 package dev.local.ghostterm.core
 
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.asStateFlow
 
 enum class Environment(val label: String) { Android("Android"), Alpine("Alpine"), Ubuntu("Ubuntu LTS") }
 
@@ -100,6 +102,7 @@ data class Resync(
 data class Foreground(val program: String, val directory: String?)
 
 interface TerminalSession {
+    val history: LocalHistory? get() = null
     fun foreground(): Foreground? = null
     val frame: StateFlow<Frame>
 
@@ -147,4 +150,41 @@ interface Sessions {
     fun attach(id: SessionId): TerminalSession
     fun rename(id: SessionId, title: String)
     fun close(id: SessionId)
+}
+
+/** A session owns its reading position. Switching tabs must not recapture a newer screen. */
+class ReadingPage(val lines: List<String>, firstVisible: Int) {
+    var row = firstVisible.coerceIn(0, lines.lastIndex.coerceAtLeast(0))
+        private set
+    var offset = 0
+        private set
+
+    fun anchor(index: Int, pixels: Int) {
+        row = index.coerceIn(0, lines.lastIndex.coerceAtLeast(0))
+        offset = pixels.coerceAtLeast(0)
+    }
+}
+
+/** The capture and redraw callbacks run under the owning terminal's lock. */
+class LocalHistory(
+    private val capture: () -> ReadingPage?,
+    private val redraw: () -> Boolean,
+) {
+    private val current = MutableStateFlow<ReadingPage?>(null)
+    private val pages = current.asStateFlow()
+    fun observe() = pages
+
+    fun freeze() {
+        if (current.value == null) current.compareAndSet(null, capture())
+    }
+
+    fun dismiss() {
+        current.value = null
+    }
+
+    fun refresh(): Boolean {
+        val previous = current.value ?: return false
+        if (!redraw()) return false
+        return current.compareAndSet(previous, null)
+    }
 }
