@@ -12,6 +12,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.google.zxing.DecodeHintType
+import com.google.zxing.client.android.Intents
 import com.journeyapps.barcodescanner.ScanContract
 import com.journeyapps.barcodescanner.ScanOptions
 import dev.local.ghostterm.ui.input.terminalIo
@@ -179,14 +181,28 @@ private fun HostCard(host: Host, online: Boolean, sessions: List<Remote>, connec
     }
 }
 
+// Terminal themes can invert the foreground and background of the QR modules.
+internal fun invitationScanOptions() = ScanOptions()
+    .setDesiredBarcodeFormats(ScanOptions.QR_CODE)
+    .addExtra(Intents.Scan.SCAN_TYPE, Intents.Scan.MIXED_SCAN)
+    .addExtra(DecodeHintType.TRY_HARDER.name, true)
+    .setOrientationLocked(false)
+    .setPrompt("Fit the whole QR code and its border inside the frame.")
+    .setBeepEnabled(false)
+
 @Composable
 private fun PairHost(vault: Vault, done: () -> Unit) {
     var code by remember { mutableStateOf("") }
-    var name by remember { mutableStateOf("") }
+    var name by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf("") }
     var error by remember { mutableStateOf("") }
     var waiting by remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
-    val scan = rememberLauncherForActivityResult(ScanContract()) { result -> result.contents?.let { code = it } }
+    val scan = rememberLauncherForActivityResult(ScanContract()) { result ->
+        result.contents?.let {
+            error = ""
+            code = it
+        }
+    }
     val parts = code.trim().split('.')
     val ticket = parts.getOrNull(1).orEmpty()
     val host = remember(code) {
@@ -204,7 +220,7 @@ private fun PairHost(vault: Vault, done: () -> Unit) {
         Text("Pair a host", style = MaterialTheme.typography.headlineMedium)
         Text("Start ghostd on your computer and run ghostctl invite. Only pair with a host you trust.")
         if (!waiting) {
-            Button(onClick = { scan.launch(ScanOptions().setDesiredBarcodeFormats(ScanOptions.QR_CODE).setBeepEnabled(false)) }) {
+            Button(onClick = { scan.launch(invitationScanOptions()) }) {
                 Text("Scan QR code")
             }
             OutlinedTextField(code, { code = it.take(4500) }, label = { Text("Or paste invitation") }, maxLines = 2)

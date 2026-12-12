@@ -1,6 +1,6 @@
 use anyhow::{Context, Result, ensure};
 use ghost_link::*;
-use std::time::Duration;
+use std::{io::IsTerminal, time::Duration};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 struct Raw(bool);
 impl Drop for Raw {
@@ -43,12 +43,29 @@ async fn run() -> Result<()> {
     request(&mut out, &req).await?;
     let msg = response(&mut input).await?;
     if matches!(req, Request::Invite) && !args.iter().any(|s| s == "--text") {
-        eprintln!(
-            "{}",
-            qrcode::QrCode::new(msg.as_bytes())?
-                .render::<qrcode::render::unicode::Dense1x2>()
-                .build()
-        );
+        let qr = qrcode::QrCode::new(msg.as_bytes())?
+            .render::<qrcode::render::unicode::Dense1x2>()
+            .build();
+        // Leave the QR last so the long paste alternative cannot push it off screen.
+        println!("{msg}");
+        if std::io::stderr().is_terminal() && std::env::var("TERM").as_deref() != Ok("dumb") {
+            let width = qr.lines().next().map_or(0, |line| line.chars().count());
+            let height = qr.lines().count() + 2;
+            if let Ok((cols, rows)) = crossterm::terminal::size()
+                && (usize::from(cols) < width || usize::from(rows) < height)
+            {
+                eprintln!(
+                    "Zoom out to at least {width} columns and {height} rows to fit the QR code."
+                );
+            }
+            for line in qr.lines() {
+                // Explicit black ink and white quiet zone on both terminal themes.
+                eprintln!("\x1b[30;107m{line}\x1b[0m");
+            }
+        } else {
+            eprintln!("{qr}");
+        }
+        return Ok(());
     }
     if !matches!(req, Request::Create(_) | Request::Attach(_)) {
         println!("{msg}");
