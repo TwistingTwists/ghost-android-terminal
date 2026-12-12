@@ -17,7 +17,7 @@ Use the `GT-` ID when referring to a feature in a plan, changelog entry, or comm
 | GT-11 | Control API events and streaming output | Planned |
 | GT-12 | Scheduled jobs and cron | Planned |
 | GT-13 | Inline terminal graphics | Planned |
-| GT-14 | Saved remote hosts and persistent connections | Planned |
+| GT-14 | [Saved hosts and persistent remote shells](../ghost-link/README.md) | Available via Ghost Link |
 | GT-15 | [First-run guest setup](#gt-15-first-run-guest-setup) | Available |
 | GT-16 | [Private device discovery and remote shells](../PRD.md#gt-16-private-device-discovery-and-remote-shells) | Deferred |
 | GT-17 | [Configurable terminal shortcut bar](config.md) | Available |

@@ -342,44 +342,7 @@ internal class PtyShell private constructor(
     private fun publish() {
         val data = Native.frame(handle) ?: return
         frames += 1
-        val chars = ByteBuffer.wrap(data).order(ByteOrder.nativeOrder()).asCharBuffer()
-        fun number() = chars.get().code
-        fun color(): Int = 0xff000000.toInt() or (number() shl 8) or number()
-        val columns = number()
-        val rows = number()
-        val x = number()
-        val y = number()
-        val cursorStyle = CursorStyle.entries.getOrElse(number()) { CursorStyle.Bar }
-        val cursorBlinking = number() != 0
-        val background = color()
-        fun endpoint(): Pair<Int, Int>? {
-            val column = number()
-            val row = number()
-            return if (column < columns && row < rows) column to row else null
-        }
-        val selectionStart = endpoint()
-        val selectionEnd = endpoint()
-        val links = List(number()) { ByteArray(number()) { number().toByte() }.decodeToString() }
-        val continuedRows = mutableSetOf<Int>()
-        var lastRowWraps = false
-        val cells = List(rows) { row ->
-            val wrap = number()
-            if (wrap and 2 != 0) continuedRows.add(row)
-            if (row == rows - 1) lastRowWraps = wrap and 1 != 0
-            List(columns) {
-                val fg = color()
-                val bg = color()
-                val style = number()
-                val span = number()
-                val link = links.getOrNull(number() - 1)
-                val length = number()
-                val text = if (length == 0) "" else CharArray(length).also { chars.get(it) }.concatToString()
-                Cell(text, fg, bg, style, span, link)
-            }
-        }
-        val cursor = if (x < columns && y < rows) x to y else null
-        latest.value = Frame(cells, background, cursor, cursorStyle, cursorBlinking,
-            selectionStart, selectionEnd, continuedRows, lastRowWraps)
+        latest.value = decodeTerminalFrame(data)
     }
 
     /** A consume() drew: draw it, unless the frame is held for a finished screen. */
@@ -410,4 +373,45 @@ internal class PtyShell private constructor(
         }
         synchronized(revealSignal) { revealSignal.notifyAll() }
     }
+}
+
+internal fun decodeTerminalFrame(data: ByteArray): Frame {
+    val chars = ByteBuffer.wrap(data).order(ByteOrder.nativeOrder()).asCharBuffer()
+    fun number() = chars.get().code
+    fun color(): Int = 0xff000000.toInt() or (number() shl 8) or number()
+    val columns = number()
+    val rows = number()
+    val x = number()
+    val y = number()
+    val cursorStyle = CursorStyle.entries.getOrElse(number()) { CursorStyle.Bar }
+    val cursorBlinking = number() != 0
+    val background = color()
+    fun endpoint(): Pair<Int, Int>? {
+        val column = number()
+        val row = number()
+        return if (column < columns && row < rows) column to row else null
+    }
+    val selectionStart = endpoint()
+    val selectionEnd = endpoint()
+    val links = List(number()) { ByteArray(number()) { number().toByte() }.decodeToString() }
+    val continuedRows = mutableSetOf<Int>()
+    var lastRowWraps = false
+    val cells = List(rows) { row ->
+        val wrap = number()
+        if (wrap and 2 != 0) continuedRows.add(row)
+        if (row == rows - 1) lastRowWraps = wrap and 1 != 0
+        List(columns) {
+            val fg = color()
+            val bg = color()
+            val style = number()
+            val span = number()
+            val link = links.getOrNull(number() - 1)
+            val length = number()
+            val text = if (length == 0) "" else CharArray(length).also { chars.get(it) }.concatToString()
+            Cell(text, fg, bg, style, span, link)
+        }
+    }
+    val cursor = if (x < columns && y < rows) x to y else null
+    return Frame(cells, background, cursor, cursorStyle, cursorBlinking,
+        selectionStart, selectionEnd, continuedRows, lastRowWraps)
 }

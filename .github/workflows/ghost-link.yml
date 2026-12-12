@@ -1,0 +1,25 @@
+name: Ghost Link
+on:
+  push:
+    paths: ['ghost-link/**', '.github/workflows/ghost-link.yml']
+  pull_request:
+    paths: ['ghost-link/**', '.github/workflows/ghost-link.yml']
+permissions:
+  contents: read
+jobs:
+  rust:
+    strategy:
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        working-directory: ghost-link
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup update stable && rustup default stable && rustup component add clippy rustfmt
+      - run: cargo fmt --all --check
+      - run: cargo clippy --locked --workspace --all-targets -- -D warnings
+      - run: cargo test --locked --workspace
+      - run: cargo run --locked -p ghost-link --example frame
+      - run: cargo package --locked --list -p ghost-link

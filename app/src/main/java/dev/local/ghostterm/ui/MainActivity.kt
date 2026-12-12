@@ -80,11 +80,13 @@ class MainActivity : ComponentActivity() {
                 onBackground = Color(0xffe6e9ed), onSurface = Color(0xffe6e9ed),
             )) {
                 Surface(Modifier.fillMaxSize()) {
-                    WorkspaceScreen(workspace, platform, graph.feedback) { state, session, openDrawer ->
-                        TerminalScreen(
-                            state, session, workspace, platform, graph.feedback,
-                            graph.dictationEngines, graph.dictationStore, graph.recorder, graph.config, openDrawer,
-                        )
+                    dev.local.ghostterm.link.GhostLibrary(platform) {
+                        WorkspaceScreen(workspace, platform, graph.feedback) { state, session, openDrawer ->
+                            TerminalScreen(
+                                state, session, workspace, platform, graph.feedback,
+                                graph.dictationEngines, graph.dictationStore, graph.recorder, graph.config, openDrawer,
+                            )
+                        }
                     }
                 }
             }

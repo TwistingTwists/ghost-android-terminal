@@ -20,6 +20,7 @@ class SessionStore(
     private val launcher: Shells,
     private val timers: Scheduler = ThreadTimers(),
     private val scope: CoroutineScope = CoroutineScope(Dispatchers.Default),
+    private val onRemove: (SessionId) -> Unit = {},
 ) : Sessions {
     /** One open session: the command it runs, the shell behind it, and the gate in front of it. */
     private class Open(
@@ -114,6 +115,7 @@ class SessionStore(
         session.supervisor?.stop()
         session.gate.close()
         session.shell.close()
+        onRemove(id)
     }
 
     private fun sessionTitle(title: String): String = title.trim().also {

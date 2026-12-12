@@ -36,7 +36,7 @@ internal data class SessionNavigation(
     val rename: () -> Unit,
     val open: () -> Unit,
     val context: String?,
-    val readHistory: () -> Unit,
+    val readHistory: (Boolean) -> Unit,
 )
 
 internal data class TerminalMenuAction(val label: String, val run: () -> Unit)
@@ -97,7 +97,11 @@ internal fun TerminalSessionHeader(
                 DropdownMenuItem(text = { Text("New session in…") }, onClick = { menuOpen = false; onChoose() })
                 DropdownMenuItem(text = { Text("Local history") }, onClick = {
                     menuOpen = false
-                    navigation.readHistory()
+                    navigation.readHistory(false)
+                })
+                DropdownMenuItem(text = { Text("Private history") }, onClick = {
+                    menuOpen = false
+                    navigation.readHistory(true)
                 })
                 actions.forEach { action ->
                     DropdownMenuItem(text = { Text(action.label) }, onClick = {

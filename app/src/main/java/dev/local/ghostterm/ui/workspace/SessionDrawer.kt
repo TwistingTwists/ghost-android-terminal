@@ -96,6 +96,8 @@ internal fun SessionDrawer(
             }
         }
         HorizontalDivider(Modifier.padding(vertical = 10.dp), color = MaterialTheme.colorScheme.surfaceVariant)
+        val open = dev.local.ghostterm.link.OpenLibrary.current
+        TextButton(onClick = { onDismiss(); open() }, modifier = Modifier.fillMaxWidth()) { Text("Ghost Link & saved history") }
         ActionRow(modes)
         exit?.let { ActionRow(listOf(it)) }
     }
