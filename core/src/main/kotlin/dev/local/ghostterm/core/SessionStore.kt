@@ -137,6 +137,7 @@ private class GatedSession(private val shell: Shell, private val gate: InputGate
     override fun key(key: TerminalKey, modifiers: KeyModifiers) = gate.write { shell.key(key, modifiers) }
 
     override fun capturePaste() = gate.capturePaste(shell::paste)
+    override fun captureEdit(write: () -> Unit) = gate.captureEdit(write)
     override fun paste(text: String) = capturePaste()?.submit(text) == true
 }
 

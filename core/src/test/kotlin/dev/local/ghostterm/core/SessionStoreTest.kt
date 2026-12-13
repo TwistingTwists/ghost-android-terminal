@@ -228,10 +228,14 @@ class SessionStoreTest {
         val session = store.attach(supervised())
         val shell = shells.opened.single()
         val before = checkNotNull(session.capturePaste())
+        val typing = session.captureEdit { session.send("after".toByteArray()) }
         shell.exit(255)
         assertTrue(session.capturePaste() == null)
+        val disconnected = session.captureEdit { session.key(TerminalKey.Delete) }
         timers.fire()
         assertFalse(before.submit("old"))
+        assertFalse(typing())
+        assertFalse(disconnected())
         assertTrue(session.paste("new"))
         assertEquals(listOf("new"), shell.sent)
     }

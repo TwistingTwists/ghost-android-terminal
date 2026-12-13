@@ -1,5 +1,6 @@
 package dev.local.ghostterm.ui.input
 
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
@@ -17,25 +18,32 @@ import kotlinx.coroutines.delay
 /** A floating label leaves the terminal grid, cursor and scrollback untouched. */
 @Composable
 internal fun PasteIndicator(controller: PasteController, modifier: Modifier) {
-    val state by controller.observe().collectAsStateWithLifecycle()
-    val status = state
-    if (status == PasteState.Idle) return
-    var tick by remember(controller) { mutableIntStateOf(0) }
-    if (status is PasteState.Active) {
-        LaunchedEffect(controller) {
-            while (true) {
-                delay(120)
-                tick = (tick + 1) % 4
+    val status by controller.observe().collectAsStateWithLifecycle()
+    Column(modifier) {
+        status.active?.let { step ->
+            var tick by remember(controller) { mutableIntStateOf(0) }
+            LaunchedEffect(controller) {
+                while (true) {
+                    delay(120)
+                    tick = (tick + 1) % 4
+                }
             }
+            PasteLine(step, tick)
         }
-    } else if (status is PasteState.Finished) {
-        LaunchedEffect(controller, status) {
-            delay(if (status == PasteState.PathSent) 1400L else 6000L)
-            controller.dismiss(status)
+        status.notice?.let { notice ->
+            LaunchedEffect(controller, notice) {
+                delay(if (notice.result == PasteState.PathSent) 1400L else 6000L)
+                controller.dismiss(notice)
+            }
+            PasteLine(notice.result, 0)
         }
     }
-    val warning = status is PasteState.Failed || status == PasteState.SavedOnly || status == PasteState.PathUnconfirmed
-    Surface(modifier, shape = RoundedCornerShape(6.dp), color = Color(0xff20272b)) {
+}
+
+@Composable
+private fun PasteLine(status: PasteState, tick: Int) {
+    val warning = status is PasteState.Finished && status != PasteState.PathSent
+    Surface(shape = RoundedCornerShape(6.dp), color = Color(0xff20272b)) {
         Text(
             pasteLabel(status, tick), Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
             color = if (warning) Color(0xffffcb83) else Color(0xffa8efcd),
@@ -47,7 +55,7 @@ internal fun PasteIndicator(controller: PasteController, modifier: Modifier) {
 internal fun pasteLabel(state: PasteState, tick: Int): String {
     val spinner = "|/-\\"[tick % 4]
     return when (state) {
-        PasteState.Idle -> ""
+        PasteState.EnterBlocked -> "! Enter skipped. Review before sending."
         PasteState.Preparing -> "$spinner Preparing image"
         is PasteState.Copying -> "$spinner Copying ${byteCount(state.bytes)}"
         PasteState.Submitting -> "$spinner Sending path"

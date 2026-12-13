@@ -9,6 +9,7 @@ import java.nio.file.Files
 import java.nio.file.StandardCopyOption.ATOMIC_MOVE
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.runInterruptible
 
 internal class LocalImageStore(files: File, private val environment: Environment) : ImageStore {
     companion object {
@@ -31,7 +32,8 @@ internal class LocalImageStore(files: File, private val environment: Environment
                 var total = 0L
                 while (true) {
                     currentCoroutineContext().ensureActive()
-                    val count = image.stream.read(buffer)
+                    val count = runInterruptible { image.stream.read(buffer) }
+                    currentCoroutineContext().ensureActive()
                     if (count < 0) break
                     total += count
                     require(total <= LIMIT) { "Paste an image up to 64 MiB." }

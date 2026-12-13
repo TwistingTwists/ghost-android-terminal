@@ -1,7 +1,5 @@
 package dev.local.ghostterm.core.input
 
-import java.io.InputStream
-
 /** Declared by the session, independent of which store implements placement. */
 enum class PasteCapabilities(val images: Boolean) {
     TextOnly(false), TextAndImages(true)
@@ -13,9 +11,6 @@ sealed interface PasteContent {
     /** Acquire the grant during the keyboard callback. Open the stream later on the IO worker. */
     class Image(val acquire: () -> ImageSource) : PasteContent
 }
-
-class ImageSource(val open: () -> OpenImage, val release: () -> Unit = {})
-class OpenImage(val stream: InputStream, val extension: String)
 
 /** The path will be typed literally, without quoting, escaping or a trailing newline. */
 @JvmInline
