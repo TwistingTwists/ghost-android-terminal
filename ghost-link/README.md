@@ -1,20 +1,20 @@
 # Ghost Link
 
-A remote shell for Ghost Terminal 0.23.12. Hosts from 0.23.9 onward support incremental sync and shell discovery. The Android app talks to a Rust host over authenticated Iroh QUIC streams. SSH, tmux and an HTTP server are optional. Existing SSH commands keep their own configuration. See the [host changelog](CHANGELOG.md).
+A remote shell for Ghost Terminal 0.23.15. Hosts from 0.23.9 onward support incremental sync and shell discovery. The Android app talks to a Rust host over authenticated Iroh QUIC streams. SSH, tmux and an HTTP server are optional. Existing SSH commands keep their own configuration. See the [host changelog](CHANGELOG.md).
 
 ## Install on Linux
 
 On x86_64 or ARM64 Linux with a systemd user manager, run this as the account that will own the shells. Use an authenticated GitHub CLI with access to this private repository.
 
 ```sh
-installer=$(gh release download ghost-link-v0.23.11 -R TwistingTwists/ghost-terminal -p install.sh -O -) && sh -c "$installer"
+installer=$(gh release download ghost-link-v0.23.15 -R TwistingTwists/ghost-terminal -p install.sh -O -) && sh -c "$installer"
 ```
 
 The installer checks the archive against its embedded SHA-256 digest, installs both programs in `~/.local/bin` and enables `ghostd.service` for your user. Repeating the same install leaves the daemon and `~/.ghost-link` intact. If different files are already installed, review them before moving them aside. Stopping or restarting the daemon ends its shells.
 
 To pair, run `~/.local/bin/ghostctl pair` in a terminal or `ssh -t HOST '~/.local/bin/ghostctl pair'` from another machine. Add `--text` for a paste-only invitation. In **Sessions → Ghost Link & saved history → Pair host**, scan or paste, check the host ID and tap **Request pairing**. Compare the full phone ID in the terminal with **This phone** before typing `yes`. This grants shell access as your Linux user. Select **New shell** on Android.
 
-For an offline install, download `install.sh` and the matching archive from the [Linux release](https://github.com/TwistingTwists/ghost-terminal/releases/tag/ghost-link-v0.23.11) on a trusted machine. Copy both to one directory on the host and run `sh install.sh --from .` there. Use `--no-service` on systems without systemd, then run `~/.local/bin/ghostd` under your own supervisor.
+For an offline install, download `install.sh` and the matching archive from the [Linux release](https://github.com/TwistingTwists/ghost-terminal/releases/tag/ghost-link-v0.23.15) on a trusted machine. Copy both to one directory on the host and run `sh install.sh --from .` there. Use `--no-service` on systems without systemd, then run `~/.local/bin/ghostd` under your own supervisor.
 
 Check `systemctl --user status ghostd` and `journalctl --user -u ghostd`. For service across logouts and reboots, check `loginctl show-user "$USER" -p Linger`. If needed, enable it with `loginctl enable-linger "$USER"` where permitted. To stop automatic startup and end all sessions, use `systemctl --user disable --now ghostd`.
 

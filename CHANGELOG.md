@@ -6,6 +6,7 @@ IDs, and notes. This file is only the index; write the entry before you release 
 <!-- changelog:index:start -->
 | Version | Released | Code | Notes |
 | --- | --- | --- | --- |
+| [0.23.15](changelog/0.23.15.md) | 2026-12-13 | 49 | Paste a screenshot into a Ghost Link shell from the clipboard or a compatible k… |
 | [0.23.14](changelog/0.23.14.md) | 2026-12-13 | 48 | Ghost Link adds an optional connection recorder for diagnosing interruptions. |
 | [0.23.13](changelog/0.23.13.md) | 2026-12-13 | 47 | Ghost Link keeps your shell open through slow replies and network changes. |
 | [0.23.12](changelog/0.23.12.md) | 2026-12-13 | 46 | Home has a direct Terminal config shortcut and a sidebar for sessions, Ghost Li… |

@@ -1,5 +1,11 @@
 # Ghost Link host releases
 
+## 0.23.15 · 2026-12-13
+
+- Ghost Terminal 0.23.15 can paste images into a paired shell. The host checks the device, shell owner and generation, verifies the transferred bytes and returns the saved path.
+- Files stay under ~/.ghost-link/pasted-images by default. Each image can be up to 64 MiB. Remove old files when the folder reaches 256 MiB or 256 files.
+- Existing pairings and text paste remain compatible. Restarting ghostd ends its running shells. Finish your work before upgrading.
+
 ## 0.23.11 · 2026-12-13
 
 - Linux x86_64 and ARM64 archives include static `ghostd` and `ghostctl` binaries. Both report their version with `--version`.
