@@ -21,7 +21,7 @@
         </intent>
     </queries>
     <application
-        android:name=".TerminalApp"
+        android:name=".launcher.TerminalApp"
         android:allowBackup="false"
         android:icon="@mipmap/ic_launcher"
         android:label="Ghost Terminal"
@@ -31,12 +31,14 @@
         android:usesCleartextTraffic="false">
         <activity android:name="com.journeyapps.barcodescanner.CaptureActivity"
             android:screenOrientation="behind" tools:replace="android:screenOrientation" />
-        <activity android:name=".ui.MainActivity" android:exported="true" android:windowSoftInputMode="adjustResize">
+        <activity android:name=".launcher.MainActivity" android:exported="false" android:windowSoftInputMode="adjustResize" />
+        <!-- Keep the installed launcher component and existing home-screen shortcuts stable. -->
+        <activity-alias android:name=".ui.MainActivity" android:targetActivity=".launcher.MainActivity" android:exported="true">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
-        </activity>
+        </activity-alias>
         <activity android:name=".bridge.CatalogActivity" android:exported="false"
             android:windowSoftInputMode="adjustResize" />
         <receiver android:name=".bridge.CatalogBridgeService$StopReceiver" android:exported="false" />
@@ -55,7 +57,7 @@
             </intent-filter>
             <meta-data android:name="android.accessibilityservice" android:resource="@xml/catalog_accessibility" />
         </service>
-        <service android:name=".TerminalService" android:exported="false" android:foregroundServiceType="specialUse">
+        <service android:name=".launcher.TerminalService" android:exported="false" android:foregroundServiceType="specialUse">
             <property android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
                 android:value="User-started interactive terminal sessions and local automation while the UI is away" />
         </service>

@@ -11,7 +11,7 @@ import dev.local.ghostterm.core.*
 import dev.local.ghostterm.core.input.*
 import dev.local.ghostterm.runtime.LocalImageStore
 import dev.local.ghostterm.runtime.PtyShell
-import dev.local.ghostterm.ui.TerminalView
+import dev.local.ghostterm.ui.terminal.TerminalView
 import java.io.File
 import java.io.IOException
 import java.io.InputStream

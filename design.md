@@ -26,7 +26,7 @@ Share these color roles across Compose and the native Demo catalog screen. Use t
 ## Sessions drawer
 
 - One navigation surface: the drawer lists running and exited sessions, the new-shell actions, SSH, Distros and Control. It replaces the connections sheet and the home session list.
-- 280 dp as a sheet over the terminal below 600 dp; a permanent column beside the terminal from 600 dp; hidden in fullscreen, where an edge swipe brings it back with `Exit fullscreen` at its foot.
+- 280 dp as a sheet over the terminal below 600 dp; a permanent column beside the terminal from 600 dp; hidden in fullscreen, where Open sidebar or a swipe from the middle 192 dp of the left edge brings it back with `Exit fullscreen` at its foot.
 - Keep the closing `✕` only when the drawer can be dismissed: a permanent column has nothing to close.
 - Group a list by state and drop an empty group's heading rather than showing a heading over nothing.
 

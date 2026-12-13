@@ -7,10 +7,10 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
-import androidx.compose.ui.input.pointer.pointerInput
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
@@ -18,9 +18,9 @@ import androidx.compose.ui.unit.dp
 import dev.local.ghostterm.core.DistroState
 import dev.local.ghostterm.core.Environment
 import dev.local.ghostterm.core.SessionId
-import dev.local.ghostterm.ui.RowStatus
-import dev.local.ghostterm.ui.label
-import dev.local.ghostterm.ui.StatusDot
+import dev.local.ghostterm.ui.components.RowStatus
+import dev.local.ghostterm.ui.components.StatusDot
+import dev.local.ghostterm.ui.components.label
 
 /** One session row the drawer renders. Status is decided by the caller, never here. */
 internal data class DrawerSession(
@@ -36,12 +36,14 @@ internal data class DrawerAction(val label: String, val onClick: () -> Unit)
 /** Shown when Alpine cannot start a shell yet, with the single action that helps. */
 internal data class DrawerNotice(val text: String, val actionLabel: String, val onAction: () -> Unit)
 
+internal val OpenLibrary = staticCompositionLocalOf<() -> Unit> { {} }
+
 private const val MIN_TARGET_DP = 48
 
 @Composable
 internal fun LocalSessionRows(state: WorkspaceState, actions: Workspace, onDismiss: () -> Unit) {
     val running = state.running
-    val library = dev.local.ghostterm.link.OpenLibrary.current
+    val library = OpenLibrary.current
     if (running.isNotEmpty() && state.distro(Environment.Alpine) != DistroState.Ready) {
         state.drawerNotice(actions)?.let { Notice(it) }
     }
@@ -60,7 +62,7 @@ internal fun LocalSessionRows(state: WorkspaceState, actions: Workspace, onDismi
 @Composable
 internal fun SessionDrawer(
     title: String,
-    create: () -> Unit,
+    create: (() -> Unit)?,
     rows: @Composable (dismiss: () -> Unit) -> Unit,
     exitFullscreen: (() -> Unit)?,
     show: (WorkspaceTab) -> Unit,
@@ -82,7 +84,7 @@ internal fun SessionDrawer(
                 overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.weight(1f),
             )
-            TextButton(onClick = { onDismiss(); create() }) { Text("+ New") }
+            TextButton(enabled = create != null, onClick = { onDismiss(); create?.invoke() }) { Text("+ New") }
             if (dismissible) {
                 IconButton(onClick = onDismiss, modifier = Modifier.size(MIN_TARGET_DP.dp).semantics {
                     contentDescription = "Dismiss switcher"

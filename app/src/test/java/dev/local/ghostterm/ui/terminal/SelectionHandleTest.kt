@@ -1,4 +1,4 @@
-package dev.local.ghostterm.ui
+package dev.local.ghostterm.ui.terminal
 
 import dev.local.ghostterm.core.Frame
 import dev.local.ghostterm.core.SelectionEdit

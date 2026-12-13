@@ -1,4 +1,4 @@
-package dev.local.ghostterm
+package dev.local.ghostterm.launcher
 
 import android.app.Notification
 import android.app.NotificationChannel
@@ -7,6 +7,7 @@ import android.app.PendingIntent
 import android.app.Service
 import android.content.Intent
 import android.os.IBinder
+import dev.local.ghostterm.R
 import dev.local.ghostterm.core.PresenceSummary
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers

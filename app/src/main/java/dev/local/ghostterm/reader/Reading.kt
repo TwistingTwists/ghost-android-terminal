@@ -1,54 +1,63 @@
-package dev.local.ghostterm.link
+package dev.local.ghostterm.reader
 
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
-import androidx.compose.ui.input.pointer.pointerInput
-import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.semantics.SemanticsPropertyKey
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.lifecycle.compose.LifecycleEventEffect
 import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LifecycleEventEffect
+import dev.local.ghostterm.core.ReadingPage
 import dev.local.ghostterm.ui.input.terminalIo
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.*
 
-internal val OpenLibrary = staticCompositionLocalOf<() -> Unit> { {} }
+internal class ReaderState(val page: ReadingPage, val list: LazyListState) {
+    fun updateAnchor() = page.anchor(list.firstVisibleItemIndex, list.firstVisibleItemScrollOffset)
+}
+
+internal val ReaderStateKey = SemanticsPropertyKey<ReaderState>("ReaderState")
+
 internal val writes = CoroutineScope(SupervisorJob() + terminalIo.limitedParallelism(1))
 
 @Composable
 internal fun Reading(
     saved: SavedPage, font: Float, status: String,
     back: () -> Unit, refresh: (() -> Unit)?, sessions: (() -> Unit)? = null, onRead: () -> Unit = {}, newOutput: Boolean = false,
-    vault: Vault = Library.vault(LocalContext.current),
+    store: HistoryStore = LocalHistoryStore.current,
 ) {
     val page = saved.page
     val keyboard = LocalSoftwareKeyboardController.current
     val touched by rememberUpdatedState(onRead)
     val list = rememberLazyListState(page.row, page.offset)
-    var privateMode by remember(saved.id) { mutableStateOf(vault.isPrivate(saved.id)) }
+    val reader = remember(page, list) { ReaderState(page, list) }
+    var privateMode by remember(saved.id) { mutableStateOf(store.isPrivate(saved.id)) }
     var failed by remember(saved.id) { mutableStateOf(false) }
     fun checkpoint() {
         if (privateMode) return
-        page.anchor(list.firstVisibleItemIndex, list.firstVisibleItemScrollOffset)
+        reader.updateAnchor()
         writes.launch {
-            failed = runCatching { vault.save(saved.id, saved.title, page, saved.time) }.isFailure
+            failed = runCatching { store.save(saved.id, saved.title, page, saved.time) }.isFailure
         }
     }
     LaunchedEffect(page) {
         keyboard?.hide()
-        vault.begin(saved.id)
+        store.begin(saved.id)
         snapshotFlow { list.isScrollInProgress }.filter { !it }.collect { checkpoint() }
     }
     LifecycleEventEffect(Lifecycle.Event.ON_STOP) { checkpoint() }
@@ -69,7 +78,10 @@ internal fun Reading(
                 while (true) if (awaitPointerEvent(PointerEventPass.Initial).changes.any { it.pressed }) touched()
             }
         }) {
-            LazyColumn(state = list, modifier = Modifier.fillMaxSize().padding(horizontal = 12.dp)) {
+            LazyColumn(
+                state = reader.list,
+                modifier = Modifier.fillMaxSize().padding(horizontal = 12.dp).semantics { this[ReaderStateKey] = reader },
+            ) {
                 items(page.lines.size) { index ->
                     Text(page.lines[index].ifEmpty { " " }, fontFamily = FontFamily.Monospace,
                         fontSize = font.sp, lineHeight = (font * 1.35f).sp,
@@ -81,7 +93,7 @@ internal fun Reading(
         if (failed) Text("Couldn’t save this copy", color = MaterialTheme.colorScheme.error)
         Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp), verticalAlignment = Alignment.CenterVertically) {
             TextButton(onClick = {
-                runCatching { vault.privateMode(saved.id, !privateMode) }
+                runCatching { store.privateMode(saved.id, !privateMode) }
                     .onSuccess {
                         privateMode = !privateMode
                         failed = false

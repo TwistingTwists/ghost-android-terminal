@@ -1,4 +1,4 @@
-package dev.local.ghostterm.ui
+package dev.local.ghostterm.ui.workspace
 
 import android.content.ActivityNotFoundException
 import android.content.ClipData
@@ -19,15 +19,15 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import dev.local.ghostterm.config.TERMINAL_CONFIG_FILE
-import dev.local.ghostterm.runtime.GuestTools
 import dev.local.ghostterm.config.ConfigActivation
 import dev.local.ghostterm.config.ConfigState
 import dev.local.ghostterm.config.ConfigStore
 import dev.local.ghostterm.config.ConfigVersion
+import dev.local.ghostterm.config.TERMINAL_CONFIG_FILE
 import dev.local.ghostterm.core.config.ConfigProblem
 import dev.local.ghostterm.core.config.ConfigSeverity
 import dev.local.ghostterm.core.config.configName
+import dev.local.ghostterm.runtime.GuestTools
 import dev.local.ghostterm.ui.workspace.SectionLabel
 import java.text.DateFormat
 import java.util.Date

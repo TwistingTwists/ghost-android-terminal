@@ -1,18 +1,15 @@
-package dev.local.ghostterm.ui
+package dev.local.ghostterm.ui.terminal
 
 import androidx.compose.foundation.Canvas
-import androidx.compose.foundation.combinedClickable
-import androidx.compose.foundation.gestures.detectHorizontalDragGestures
-import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
-import androidx.compose.ui.platform.LocalHapticFeedback
-import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
@@ -20,6 +17,9 @@ import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
@@ -36,7 +36,7 @@ internal data class TerminalPane(val id: SessionId, val title: String, val local
 
 internal data class SessionNavigation(
     val count: Int,
-    val add: () -> Unit,
+    val add: (() -> Unit)?,
     val choose: () -> Unit,
     val step: (Int) -> Unit,
     val rename: () -> Unit,
@@ -92,13 +92,13 @@ internal fun TerminalSessionHeader(
                 overflow = TextOverflow.Ellipsis, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
         HeaderButton("Fullscreen", HeaderIcon.Fullscreen, onFullscreen)
-        Box(Modifier.size(48.dp).combinedClickable(onClick = onAdd, onLongClick = {
+        Box(Modifier.size(48.dp).combinedClickable(enabled = onAdd != null, onClick = { onAdd?.invoke() }, onLongClick = {
             haptic.performHapticFeedback(HapticFeedbackType.LongPress)
             onChoose()
         },
             onLongClickLabel = "Choose environment").semantics { contentDescription = "New session" },
             contentAlignment = Alignment.Center) {
-            HeaderGlyph(HeaderIcon.Add, MaterialTheme.colorScheme.primary)
+            HeaderGlyph(HeaderIcon.Add, if (onAdd != null) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.38f))
         }
         Box {
             HeaderButton("Terminal options", HeaderIcon.More) {
@@ -109,7 +109,7 @@ internal fun TerminalSessionHeader(
                 if (session.local == null) {
                     DropdownMenuItem(text = { Text("Detach") }, onClick = { menuOpen = false; onDetach() })
                 }
-                DropdownMenuItem(text = { Text("New session in…") }, onClick = { menuOpen = false; onChoose() })
+                DropdownMenuItem(enabled = onAdd != null, text = { Text("New session in…") }, onClick = { menuOpen = false; onChoose() })
                 DropdownMenuItem(text = { Text("Local history") }, onClick = {
                     menuOpen = false
                     navigation.readHistory(false)

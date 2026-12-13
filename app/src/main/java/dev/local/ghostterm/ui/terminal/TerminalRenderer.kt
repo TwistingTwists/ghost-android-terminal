@@ -1,6 +1,6 @@
 // Adapted from Chuchu's TerminalCanvas.kt at d224458331894c7741b6e1d8fb3c75d7b6729e94.
 // Copyright (c) 2026 jossephus. MIT license in assets/licenses/chuchu.txt.
-package dev.local.ghostterm.ui
+package dev.local.ghostterm.ui.terminal
 
 import android.content.Context
 import android.graphics.Canvas

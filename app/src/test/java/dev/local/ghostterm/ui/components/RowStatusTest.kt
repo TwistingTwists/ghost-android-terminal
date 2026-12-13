@@ -1,4 +1,4 @@
-package dev.local.ghostterm.ui
+package dev.local.ghostterm.ui.components
 
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse

@@ -2,8 +2,8 @@ package dev.local.ghostterm.ui.workspace
 
 import android.content.ClipData
 import android.net.Uri
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
@@ -16,7 +16,7 @@ import dev.local.ghostterm.core.Environment
 import dev.local.ghostterm.core.Feedback
 import dev.local.ghostterm.core.SessionInfo
 import dev.local.ghostterm.runtime.PhoneStorage
-import dev.local.ghostterm.ui.FeedbackBanner
+import dev.local.ghostterm.ui.components.FeedbackBanner
 
 internal class WorkspaceWindow(
     val copy: (label: String, text: String, sensitive: Boolean) -> Unit,

@@ -1,4 +1,4 @@
-package dev.local.ghostterm
+package dev.local.ghostterm.launcher
 
 import android.app.Activity
 import android.app.Application
@@ -8,22 +8,24 @@ import android.os.Bundle
 import android.system.Os
 import dev.local.ghostterm.config.ConfigStore
 import dev.local.ghostterm.control.ControlServer
-import dev.local.ghostterm.core.Distros
 import dev.local.ghostterm.core.DistroStore
-import dev.local.ghostterm.core.distroRoot
+import dev.local.ghostterm.core.Distros
 import dev.local.ghostterm.core.Feedback
 import dev.local.ghostterm.core.ForegroundPresence
 import dev.local.ghostterm.core.PresenceSummary
 import dev.local.ghostterm.core.SessionStore
 import dev.local.ghostterm.core.Sessions
+import dev.local.ghostterm.core.distroRoot
+import dev.local.ghostterm.link.Library
 import dev.local.ghostterm.runtime.BackgroundServices
 import dev.local.ghostterm.runtime.DictationAudio
 import dev.local.ghostterm.runtime.DictationRecorder
 import dev.local.ghostterm.runtime.DictationStore
-import dev.local.ghostterm.runtime.dictation.newDictationEngines
 import dev.local.ghostterm.runtime.LocalShells
 import dev.local.ghostterm.runtime.PhoneStorage
+import dev.local.ghostterm.runtime.dictation.newDictationEngines
 import dev.local.ghostterm.runtime.guestBootstrap
+import dev.local.ghostterm.ui.terminal.TerminalServices
 import java.io.File
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -38,19 +40,19 @@ internal val Context.terminalGraph: TerminalGraph
     get() = (applicationContext as? TerminalGraphOwner)?.graph
         ?: error("The application class does not provide a terminal graph.")
 
-internal class TerminalGraph(context: Context) {
+internal class TerminalGraph(context: Context) : TerminalServices {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
     private val distroDirectory = File(context.filesDir, "distros")
     val phoneStorage = PhoneStorage(context)
 
     // Created before any session can start: the canonical file must exist for the guest bind and
     // the bar, and the config watcher owns every edit from here on.
-    val config = ConfigStore(context, scope)
+    override val config = ConfigStore(context, scope)
     private val shells = LocalShells(context, { distroRoot(distroDirectory, it) }, phoneStorage)
     private val localDistros = DistroStore(distroDirectory, scope, guestBootstrap(shells), Os::chmod)
     val distros: Distros = localDistros
     val sessions: Sessions = SessionStore(shells, onExplicitClose = { id ->
-        dev.local.ghostterm.link.Library.vault(context).deletePage(id.value)
+        Library.vault(context).deletePage(id.value)
     })
     val control = ControlServer(sessions, distros, config, localDistros::installArchive)
     val backgroundServices = shells.backgroundServices().values
@@ -65,11 +67,11 @@ internal class TerminalGraph(context: Context) {
         },
         start = { context.startForegroundService(Intent(context, TerminalService::class.java)) },
     )
-    val feedback = Feedback()
+    override val feedback = Feedback()
     private val dictationAudio = File(context.noBackupFilesDir, "dictation-audio")
-    val dictationStore by lazy { DictationStore(context, dictationAudio) }
-    val dictationEngines by lazy { newDictationEngines(context, scope) }
-    val recorder = DictationRecorder(DictationAudio(dictationAudio))
+    override val dictationStore by lazy { DictationStore(context, dictationAudio) }
+    override val dictationEngines by lazy { newDictationEngines(context, scope) }
+    override val recorder = DictationRecorder(DictationAudio(dictationAudio))
 }
 
 internal class TerminalApp : Application(), TerminalGraphOwner {

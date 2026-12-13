@@ -5,7 +5,9 @@
 An attached terminal keeps the same navigation as a local one. The session badge,
 session name and left-edge swipe open the same sidebar. The sidebar holds session
 actions, Terminal config, Dictation settings, Distros and Control. The overflow
-menu opens the same settings destinations. Fullscreen keeps an exit in the drawer.
+menu opens the same settings destinations. Fullscreen pins an **Open sidebar** button to the start of
+the shortcut bar. When the bar is hidden, the button floats at the top left.
+The drawer includes **Exit fullscreen**.
 
 Opening or closing settings must preserve the attachment, terminal contents and
 reader position. Connection health can pause terminal input. It must never gate
@@ -20,9 +22,19 @@ or change local services. Back from either status page keeps the link open.
 
 ## Ownership
 
+The launcher assembles the application graph and provides the settings, feedback
+and dictation services used by both terminal surfaces. The manifest keeps
+`.ui.MainActivity` as the launcher alias for existing shortcuts. The workspace
+owns the screen and navigation state. Terminal controls and input adapters have
+no dependency on the workspace or Ghost Link.
+
+Ghost Link supplies the action that opens the library and implements the shared
+reader’s `HistoryStore`. Local history can save a page or change its privacy
+without access to pairing keys, the host list or remote shell management.
+
 | Owner | Decisions and boundaries |
 | --- | --- |
-| WorkspaceScaffold | One layout for a sliding sidebar on phones and in fullscreen, and a permanent 300 dp column at widths of 600 dp or more outside fullscreen. The left edge belongs to navigation. Interior drags stay with the terminal. |
+| WorkspaceScaffold | One layout for a sliding sidebar on phones and in fullscreen, and a permanent 300 dp column at widths of 600 dp or more outside fullscreen. A 14 dp wide, 192 dp high strip centered on the left edge opens the drawer. The rest of the edge stays available to Android Back. Interior drags stay with the terminal. |
 | WorkspaceNavigation | One destination at a time. The drawer owns its animation. Its actual visibility and the active destination determine keyboard suppression. |
 | SessionDrawer | Shared appearance, settings and management actions. Each session provider supplies its rows and creation actions. |
 | WorkspaceScreen and TerminalScreen | Local session list, pin, close, duplicate, guest readiness and launcher behavior. |
@@ -35,13 +47,22 @@ input reaching the shell. Changing a destination or drawer width must never call
 start, close, retry or detach. Active input, history and scrollback have different
 lifetimes from navigation. No Iroh protocol change is needed.
 
+Ghost Link disables new shells for all hosts while offline. Confirmation checks
+the current route before saving or switching. If the route disappears before
+dispatch, the next attempt still creates the shell. After dispatch, retries
+attach to the same ID because the host may already have created it.
+
+LinkedScreen checks saved shortcuts every 30 seconds while online and started
+with the session list open. Settings and reading pause permanent sidebar checks.
+Opening the drawer over a reader explicitly requests the list again.
+
 ## Acceptance cases
 
 Keep the app-level cases together in WorkspaceNavigationBehaviorTest.kt.
 Verify the critical path with an isolated paired Iroh shell as well as UI tests.
 
 1. The session badge and title open the same drawer locally and while linked.
-2. A left-edge swipe opens it. Interior swipes stay in the terminal.
+2. A swipe from the center of the left edge opens it. Interior swipes stay in the terminal.
 3. Terminal config is reachable from drawer and overflow.
 4. Dictation settings are reachable from both entry points.
 5. Back returns to the same session and dismisses the drawer before detaching.
@@ -52,11 +73,22 @@ Verify the critical path with an isolated paired Iroh shell as well as UI tests.
 10. Opening settings hides terminal input. Closing restores the previous keyboard state.
 11. Widths immediately below and at 600 dp select the correct layout without a second drawer.
 12. A restored linked session works even when there are no local shells.
+13. Going offline with a new shell dialog open preserves the current attachment
+    and shortcuts. After reconnecting, confirming creates one live shell.
 
 ## Device checks
 
 Run `just check-device` for the standard suite. The offline case checks all four
 settings destinations against the connection recorder without a host.
+
+On a portrait phone emulator, run the suite once with gesture navigation and
+once with three-button navigation. The two `systemEdgeSwipes` tests inject
+Android shell swipes from x=5 at the vertical center and 64 dp above and below
+it, in a local fullscreen shell and on the offline linked screen. The band fits
+within Android’s 200 dp exclusion limit. The local test checks that a swipe
+144 dp above center leaves the drawer closed. With gesture navigation, also swipe
+above the band with the keyboard down and check that Back exits fullscreen.
+With three buttons, the same swipe should leave fullscreen active.
 
 For live coverage, start a disposable host on the Mac from the app root. Use a
 booted ARM64 emulator and the release builds of ghostd and ghostctl.

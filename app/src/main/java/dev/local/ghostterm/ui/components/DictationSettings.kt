@@ -1,4 +1,4 @@
-package dev.local.ghostterm.ui
+package dev.local.ghostterm.ui.components
 
 import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult

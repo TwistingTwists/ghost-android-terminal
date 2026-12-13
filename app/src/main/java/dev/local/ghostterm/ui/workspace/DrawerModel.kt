@@ -2,7 +2,7 @@ package dev.local.ghostterm.ui.workspace
 
 import dev.local.ghostterm.core.SessionId
 import dev.local.ghostterm.core.SessionInfo
-import dev.local.ghostterm.ui.RowStatus
+import dev.local.ghostterm.ui.components.RowStatus
 
 internal fun SessionInfo.drawerRow(current: SessionId?): DrawerSession {
     val status = when {

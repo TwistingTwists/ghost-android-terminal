@@ -6,16 +6,15 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.style.TextOverflow
-import androidx.compose.runtime.saveable.rememberSaveable
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import dev.local.ghostterm.core.Environment
-import dev.local.ghostterm.terminalGraph
-import dev.local.ghostterm.ui.SessionNavigation
 import dev.local.ghostterm.ui.input.terminalIo
+import dev.local.ghostterm.ui.terminal.LocalTerminalServices
+import dev.local.ghostterm.ui.terminal.SessionNavigation
 import dev.local.ghostterm.ui.workspace.*
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -24,12 +23,12 @@ import kotlinx.coroutines.withContext
 @Composable
 internal fun LinkedWorkspace(
     attachment: Attach, vault: Vault, state: WorkspaceState,
-    fullscreen: MutableState<Boolean>, hosts: List<Host>, remotes: List<Remote>, onPruned: () -> Unit,
+    fullscreen: MutableState<Boolean>, hosts: List<Host>, remotes: List<Remote>, online: Boolean,
     detach: () -> Unit, local: (WorkspaceTab) -> Unit, readHistory: (Boolean) -> Unit, show: (Attach) -> Unit,
     content: @Composable (WorkspaceNavigation, SessionNavigation) -> Unit,
 ) {
     val (host, remote) = attachment
-    val graph = LocalContext.current.terminalGraph
+    val services = LocalTerminalServices.current
     val scope = rememberCoroutineScope()
     var tab by rememberSaveable { mutableStateOf(WorkspaceTab.Sessions) }
     var editing by remember { mutableStateOf(false) }
@@ -37,7 +36,7 @@ internal fun LinkedWorkspace(
     val shells = remotes.filter { it.host == host.id }.ifEmpty { listOf(remote) }
     fun change(block: () -> Attach) {
         scope.launch {
-            graph.feedback.perform("Couldn’t update remote session.") {
+            services.feedback.perform("Couldn’t update remote session.") {
                 show(withContext(terminalIo) { block() })
             }
         }
@@ -47,7 +46,7 @@ internal fun LinkedWorkspace(
             Attach(target, shell, false, vault.pages().find { it.id == shell.id })
         }
     }
-    val add = { creating = host }
+    val add: (() -> Unit)? = if (online) ({ creating = host }) else null
     WorkspaceScaffold(
         title = "Ghost Link", create = add,
         management = { destination ->
@@ -56,8 +55,7 @@ internal fun LinkedWorkspace(
         fullscreen = fullscreen.value, setFullscreen = { fullscreen.value = it },
         tab = tab, show = { tab = it },
         rows = { dismiss ->
-            CheckShortcuts(hosts, remotes.filterNot { it.id == remote.id }, vault, onPruned)
-            RemoteRows(hosts, remotes, remote,
+            RemoteRows(hosts, remotes, remote, online,
                 select = { target, shell -> dismiss(); switch(target, shell) },
                 create = { dismiss(); creating = it })
             TextButton(onClick = detach) { Text("Detach") }
@@ -86,7 +84,7 @@ internal fun LinkedWorkspace(
         }
     }
     creating?.let { target ->
-        NewShellDialog(target, remotes.count { it.host == target.id }, { creating = null }) { shell ->
+        NewShellDialog(target, remotes.count { it.host == target.id }, online, { creating = null }) { shell ->
             creating = null
             change {
                 vault.remember(shell)
@@ -116,7 +114,7 @@ private fun PhoneStatus(state: WorkspaceState, destination: WorkspaceTab, manage
 
 @Composable
 private fun RemoteRows(
-    hosts: List<Host>, remotes: List<Remote>, current: Remote,
+    hosts: List<Host>, remotes: List<Remote>, current: Remote, online: Boolean,
     select: (Host, Remote) -> Unit, create: (Host) -> Unit,
 ) {
     hosts.sortedBy { it.id != current.host }.forEach { host ->
@@ -124,7 +122,7 @@ private fun RemoteRows(
         Row(verticalAlignment = Alignment.CenterVertically) {
             Text(host.label, Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis,
                 style = MaterialTheme.typography.titleMedium)
-            if (host.id != current.host) TextButton(onClick = { create(host) }) { Text("+ New") }
+            if (host.id != current.host) TextButton(enabled = online, onClick = { create(host) }) { Text("+ New") }
         }
         remotes.filter { it.host == host.id }.forEach { shell ->
             ListItem(
