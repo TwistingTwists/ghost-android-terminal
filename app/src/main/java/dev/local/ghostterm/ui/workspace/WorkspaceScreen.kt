@@ -52,7 +52,7 @@ internal fun WorkspaceScreen(
         if (session != null) terminal(state, session, navigation)
         else Column(Modifier.fillMaxSize().safeDrawingPadding().imePadding()) {
             FeedbackBanner(feedback)
-            SessionsScreen(state, actions, navigation.openDrawer.takeUnless { navigation.permanent })
+            SessionsScreen(state, actions, navigation.drawerButton)
         }
     }
     dialogs(state, actions)

@@ -42,7 +42,7 @@ internal fun TerminalScreen(
     if (session != null) {
         val scope = rememberCoroutineScope()
         val app = androidx.compose.ui.platform.LocalContext.current.applicationContext
-        HistoryOrTerminal(session, current, state.fontSize, navigation.openDrawer) {
+        HistoryOrTerminal(session, current, state.fontSize, navigation.drawerButton) {
             val owner = LocalLifecycleOwner.current
             val context by produceState<String?>(null, owner, current.connected) {
                 value = null

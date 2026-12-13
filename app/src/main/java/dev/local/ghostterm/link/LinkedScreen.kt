@@ -158,12 +158,12 @@ private fun LinkedAttachment(
                         live -> returnLive()
                         else -> { retry(manual = true); pinned = false }
                     }
-                }), sessions = navigation.openDrawer, vault = vault, newOutput = live && unread, onRead = { if (!live) pinned = true })
+                }), sessions = navigation.drawerButton, vault = vault, newOutput = live && unread, onRead = { if (!live) pinned = true })
         } else if (!live && !stayOnScreen) {
             Column(Modifier.safeDrawingPadding().padding(20.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 Row {
                     TextButton(onClick = detach) { Text("‹ Ghost Link") }
-                    if (!navigation.permanent) TextButton(onClick = navigation.openDrawer) { Text("Sessions") }
+                    navigation.drawerButton?.let { open -> TextButton(onClick = open) { Text("Sessions") } }
                 }
                 Text(title, style = MaterialTheme.typography.titleLarge)
                 Text(message)

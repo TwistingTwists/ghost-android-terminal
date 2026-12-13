@@ -27,11 +27,13 @@ internal val PermanentDrawerWidth = 600.dp
 internal class WorkspaceNavigation(
     val fullscreen: Boolean,
     val setFullscreen: (Boolean) -> Unit,
-    val permanent: Boolean,
+    private val permanent: Boolean,
     val covered: Boolean,
     val openDrawer: () -> Unit,
     val show: (WorkspaceTab) -> Unit,
-)
+) {
+    val drawerButton get() = openDrawer.takeUnless { permanent }
+}
 
 @Composable
 internal fun WorkspaceScaffold(

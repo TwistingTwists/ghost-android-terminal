@@ -41,7 +41,7 @@ internal fun HistoryOrTerminal(
     session: TerminalSession,
     info: SessionInfo,
     fontSize: Float,
-    onSessions: () -> Unit,
+    onSessions: (() -> Unit)?,
     live: @Composable () -> Unit,
 ) {
     val history = session.history
@@ -68,7 +68,7 @@ private fun HistoryPage(
     info: SessionInfo,
     available: Boolean,
     fontSize: Float,
-    onSessions: () -> Unit,
+    onSessions: (() -> Unit)?,
 ) {
     val saved = remember(page) { SavedPage(info.id.value, info.title, System.currentTimeMillis(), page) }
     var failed by remember(page) { mutableStateOf(false) }
