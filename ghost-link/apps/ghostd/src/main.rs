@@ -206,6 +206,10 @@ async fn run(state: State, peer: String, ticket: String, mut input: Reader, mut 
 }
 #[tokio::main]
 async fn main() -> Result<()> {
+    if matches!(std::env::args().nth(1).as_deref(), Some("--version" | "-V")) {
+        println!("{} {}", env!("CARGO_PKG_NAME"), env!("CARGO_PKG_VERSION"));
+        return Ok(());
+    }
     let path = local_socket()?;
     let dir = path.parent().context("Invalid home")?;
     fs::create_dir_all(dir)?;
