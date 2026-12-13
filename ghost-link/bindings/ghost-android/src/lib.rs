@@ -85,11 +85,11 @@ async fn run(
         "terminate" => Request::Terminate(id.into()),
         _ => anyhow::bail!("Invalid operation"),
     };
-    let node = Node::client(key, addr).await?;
-    let link = timeout(Duration::from_secs(15), node.dial(addr))
-        .await
-        .context("Host unreachable")??;
-    let result = async {
+    let connecting = async {
+        let node = Node::client(key, addr).await?;
+        let link = timeout(Duration::from_secs(15), node.dial(addr))
+            .await
+            .context("Host unreachable")??;
         let (mut r, mut w) = link.outgoing().await?;
         request(&mut w, &req).await?;
         let wait = if op == "pair" { 95 } else { 15 };
@@ -97,6 +97,21 @@ async fn run(
             .await
             .context("Host did not respond")?
             .context("Host response")?;
+        Ok::<_, anyhow::Error>((node, link, r, w, reply))
+    };
+    // Kotlin sends no controls until the first snapshot. A closed UI during a
+    // dial must cancel it before a stale attach can supersede a newer one.
+    let (node, link, r, w, reply) = if ctrl >= 0 {
+        let mut control = socket(ctrl)?;
+        tokio::select! {
+            biased;
+            _ = control.read_u8() => anyhow::bail!("Attachment cancelled"),
+            result = connecting => result?,
+        }
+    } else {
+        connecting.await?
+    };
+    let result = async {
         if matches!(req, Request::Create(_) | Request::Attach(_)) {
             bridge(r, w, data, ctrl).await?
         }

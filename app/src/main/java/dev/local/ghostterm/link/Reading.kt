@@ -8,6 +8,8 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
@@ -28,11 +30,12 @@ internal val writes = CoroutineScope(SupervisorJob() + terminalIo.limitedParalle
 @Composable
 internal fun Reading(
     saved: SavedPage, font: Float, status: String,
-    back: () -> Unit, refresh: (() -> Unit)?, sessions: (() -> Unit)? = null,
+    back: () -> Unit, refresh: (() -> Unit)?, sessions: (() -> Unit)? = null, onRead: () -> Unit = {},
 ) {
     val vault = Library.vault(LocalContext.current)
     val page = saved.page
     val keyboard = LocalSoftwareKeyboardController.current
+    val touched by rememberUpdatedState(onRead)
     val list = rememberLazyListState(page.row, page.offset)
     var privateMode by remember(saved.id) { mutableStateOf(vault.isPrivate(saved.id)) }
     var failed by remember(saved.id) { mutableStateOf(false) }
@@ -61,7 +64,11 @@ internal fun Reading(
             if (sessions != null) TextButton(onClick = sessions) { Text("Sessions") }
         }
         HorizontalDivider()
-        SelectionContainer(Modifier.weight(1f).fillMaxWidth()) {
+        SelectionContainer(Modifier.weight(1f).fillMaxWidth().pointerInput(page) {
+            awaitPointerEventScope {
+                while (true) if (awaitPointerEvent(PointerEventPass.Initial).changes.any { it.pressed }) touched()
+            }
+        }) {
             LazyColumn(state = list, modifier = Modifier.fillMaxSize().padding(horizontal = 12.dp)) {
                 items(page.lines.size) { index ->
                     Text(page.lines[index].ifEmpty { " " }, fontFamily = FontFamily.Monospace,

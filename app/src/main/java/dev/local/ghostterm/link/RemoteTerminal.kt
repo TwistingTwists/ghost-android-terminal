@@ -29,7 +29,7 @@ internal class RemoteTerminal : TerminalSession, AutoCloseable {
     private var started = false
     private var closed = false
     private var refreshing = false
-    private val status = MutableStateFlow("Connecting…")
+    private val status = MutableStateFlow(LinkStatus.Connecting)
     override val frame = latest.asStateFlow()
     override var frames = 0L
         private set
@@ -37,7 +37,7 @@ internal class RemoteTerminal : TerminalSession, AutoCloseable {
     private val connection = status.asStateFlow()
     fun observe() = connection
 
-    fun start(vault: Vault, host: Host, remote: Remote, create: Boolean) {
+    fun start(access: LinkAccess, host: Host, remote: Remote, create: Boolean) {
         started = true
         val flags = Os.fcntlInt(data[0].fileDescriptor, OsConstants.F_GETFL, 0)
         Os.fcntlInt(data[0].fileDescriptor, OsConstants.F_SETFL, flags or OsConstants.O_NONBLOCK)
@@ -45,20 +45,13 @@ internal class RemoteTerminal : TerminalSession, AutoCloseable {
             try {
                 data[1].use { keys ->
                     control[1].use { stream ->
-                        LinkNative.call(vault.secret(), host.ticket, if (create) "create" else "attach",
+                        access.call(host.ticket, if (create) "create" else "attach",
                             remote.id, keys.fd, stream.fd)
                     }
                 }
-                dropped("Detached")
+                dropped(LinkStatus.Ended)
             } catch (failure: Exception) {
-                val detail = failure.message.orEmpty()
-                dropped(when {
-                    "not authorized" in detail || "access revoked" in detail -> "Access revoked · pair this phone again"
-                    "already attached" in detail -> "Shell ended or already attached"
-                    "unavailable" in detail -> "Shell unavailable"
-                    "unreachable" in detail -> "Host unreachable"
-                    else -> "Connection lost"
-                })
+                dropped(LinkStatus.failure(failure.message.orEmpty()))
             }
         }
         thread(name = "ghost-screen", isDaemon = true) {
@@ -78,20 +71,28 @@ internal class RemoteTerminal : TerminalSession, AutoCloseable {
             } catch (_: java.io.EOFException) {
                 // The network worker reports the cause when it closes its end of the socket.
             } catch (_: Exception) {
-                dropped("Invalid or interrupted screen")
+                dropped(LinkStatus.Interrupted)
                 close()
             }
         }
     }
 
-    @Synchronized private fun dropped(reason: String) {
-        if (closed || (status.value.isNotEmpty() && status.value != "Connecting…")) return
-        if (handle != 0L) history.freeze()
+    // A drop while scrolled up or in the reader must never move the visible line.
+    @Volatile var keepReading = false
+        private set
+
+    @Synchronized private fun dropped(reason: LinkStatus) {
+        if (closed || (status.value != LinkStatus.Live && status.value != LinkStatus.Connecting)) return
+        if (handle != 0L) {
+            val alreadyReading = history.observe().value != null
+            history.freeze()
+            keepReading = alreadyReading || scrolled || latest.value.selectionStart != null
+        }
         status.value = reason
     }
 
     @Synchronized private fun snapshot(bytes: ByteArray) {
-        if (closed || (status.value.isNotEmpty() && status.value != "Connecting…")) return
+        if (closed || (status.value != LinkStatus.Live && status.value != LinkStatus.Connecting)) return
         val header = ByteBuffer.wrap(bytes)
         val initial = Grid(header.short.toInt(), header.short.toInt())
         require(initial.columns in 2..300 && initial.rows in 2..150)
@@ -105,7 +106,7 @@ internal class RemoteTerminal : TerminalSession, AutoCloseable {
             handle = next
             latest.value = first
             frames++
-            status.value = ""
+            status.value = LinkStatus.Live
             if (refreshing) history.dismiss()
             refreshing = false
         } finally {
@@ -127,12 +128,15 @@ internal class RemoteTerminal : TerminalSession, AutoCloseable {
     @Synchronized fun detachCopy(): ReadingPage? =
         if (live() && history.observe().value == null) capture() else null
 
+    private var scrolled = false
     @Synchronized private fun capture(): ReadingPage? {
         if (handle == 0L) return null
         fun outside(before: Boolean) = HistoryNative.history(handle, before).decodeToString()
             .takeIf { it.isNotEmpty() }?.lines().orEmpty()
         val above = outside(true)
-        return ReadingPage(above + latest.value.text().lines() + outside(false), above.size)
+        val below = outside(false)
+        scrolled = below.isNotEmpty()
+        return ReadingPage(above + latest.value.text().lines() + below, above.size)
     }
 
     @Synchronized private fun refresh(): Boolean {
@@ -148,12 +152,12 @@ internal class RemoteTerminal : TerminalSession, AutoCloseable {
         try {
             action()
         } catch (_: Exception) {
-            dropped("Input interrupted. Check the remote screen before retrying.")
+            dropped(LinkStatus.Interrupted)
             close()
         }
     }
 
-    private fun live() = !closed && handle != 0L && status.value.isEmpty()
+    private fun live() = !closed && handle != 0L && status.value == LinkStatus.Live
     @Synchronized override fun resize(grid: Grid) {
         if (!live() || grid == this.grid) return
         if (grid.columns !in 2..300 || grid.rows !in 2..150) return
@@ -199,7 +203,7 @@ internal class RemoteTerminal : TerminalSession, AutoCloseable {
     override fun resync() = Resync()
 
     @Synchronized fun offline() {
-        dropped("Disconnected")
+        dropped(LinkStatus.Offline)
         close()
     }
 

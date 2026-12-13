@@ -25,8 +25,9 @@ internal object LinkNative {
 }
 
 /** Only rendered text is eligible for history. The identity and address book use separate keys. */
-internal class Vault(context: Context) {
-    private val dir = File(context.noBackupFilesDir, "ghost-link").apply { mkdirs() }
+internal class Vault(private val dir: File) {
+    constructor(context: Context) : this(File(context.noBackupFilesDir, "ghost-link"))
+    init { dir.mkdirs() }
     private val privateIds = mutableSetOf<String>()
     private val deleted = mutableSetOf<String>()
     private fun key(name: String): SecretKey {
@@ -72,9 +73,45 @@ internal class Vault(context: Context) {
         return cipher.doFinal(bytes, 12, bytes.size - 12)
     }
 
-    @Synchronized fun secret(): ByteArray = read("device") ?: ByteArray(32).also {
+    // The original 32-byte seed and its biometric envelope share one atomic file.
+    // A locked device must never silently fall back to a new identity.
+    @Synchronized fun protected() = read("device")?.size?.let { it != 32 } ?: false
+    @Synchronized fun secret(): ByteArray = read("device")?.also { check(it.size == 32) } ?: ByteArray(32).also {
         SecureRandom().nextBytes(it)
         write("device", it)
+    }
+
+    @Synchronized fun envelope() = checkNotNull(read("device")).also { check(it.size == 60) }
+
+    @Synchronized fun replaceDevice(expected: ByteArray, replacement: ByteArray) {
+        check(expected.contentEquals(read("device")))
+        require(replacement.size == 32 || replacement.size == 60)
+        write("device", replacement)
+    }
+
+    @Synchronized fun resetInvalidIdentity() {
+        check(protected())
+        clear()
+        resume(null)
+        file("book").delete()
+        check(!file("book").baseFile.exists() && prune().isEmpty())
+        file("device").delete()
+        check(!file("device").baseFile.exists())
+        privateIds.clear()
+    }
+
+    fun hasResume() = file("resume").baseFile.exists()
+    @Synchronized fun resume(id: String?, reading: Boolean = false) {
+        if (id == null) file("resume").delete()
+        else write("resume", JSONObject().put("id", id).put("reading", reading).toString().encodeToByteArray())
+    }
+
+    @Synchronized fun restore(hosts: List<Host>, remotes: List<Remote>, pages: List<SavedPage>): Attach? {
+        val saved = read("resume")?.let { JSONObject(it.decodeToString()) } ?: return null
+        val remote = remotes.find { it.id == saved.getString("id") } ?: return null
+        val host = hosts.find { it.id == remote.host } ?: return null
+        val cached = pages.find { it.id == remote.id && !remote.privateHistory }
+        return Attach(host, remote, false, cached, saved.optBoolean("reading") && cached != null)
     }
 
     private fun book() = read("book")?.let { JSONObject(it.decodeToString()) } ?: JSONObject()

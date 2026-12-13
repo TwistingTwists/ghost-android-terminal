@@ -33,6 +33,56 @@ class LinkTest {
         } finally { vault.deletePage(id) }
     }
 
+    @Test fun restoreOnlySavedShellAndNeverReplayCreate() {
+        val dir = File(context.cacheDir, UUID.randomUUID().toString())
+        val host = Host("host", "Mac", "ticket")
+        val shell = Remote("shell-id", "shell", host.id)
+        val page = SavedPage(shell.id, "title", 1L, ReadingPage(listOf("line"), 0))
+        try {
+            val vault = Vault(dir)
+            vault.resume(shell.id, true)
+            assertFalse(File(dir, "resume").readBytes().decodeToString().contains(shell.id))
+            val reopened = Vault(dir)
+            fun restore(remote: Remote) = reopened.restore(listOf(host), listOf(remote), listOf(page))
+            assertEquals(Attach(host, shell, false, page, true), restore(shell))
+            assertNull(restore(shell.copy(id = "different")))
+            assertNull(reopened.restore(emptyList(), listOf(shell), listOf(page)))
+            val privateShell = shell.copy(privateHistory = true)
+            assertEquals(Attach(host, privateShell, false, null, false), restore(privateShell))
+            reopened.resume(null)
+            assertFalse(reopened.hasResume())
+            assertNull(restore(shell))
+        } finally { dir.deleteRecursively() }
+    }
+
+    @Test fun wrappedIdentityCannotFallBackToAnUnprotectedKey() {
+        val dir = File(context.cacheDir, UUID.randomUUID().toString())
+        try {
+            val vault = Vault(dir)
+            val original = vault.secret()
+            val wrapped = ByteArray(60) { 44 }
+            vault.replaceDevice(original, wrapped)
+            val reopened = Vault(dir)
+            assertTrue(reopened.protected())
+            assertArrayEquals(wrapped, reopened.envelope())
+            assertTrue(runCatching { reopened.secret() }.isFailure)
+            assertTrue(runCatching { reopened.replaceDevice(original, original) }.isFailure)
+            reopened.replaceDevice(wrapped, original)
+            assertFalse(reopened.protected())
+            assertArrayEquals(original, reopened.secret())
+            assertTrue(runCatching { reopened.resetInvalidIdentity() }.isFailure)
+            reopened.replaceDevice(original, wrapped)
+            reopened.resume("shell")
+            reopened.remember(Host("host", "Mac", "ticket"))
+            reopened.save("shell", "title", ReadingPage(listOf("line"), 0), 1L)
+            reopened.resetInvalidIdentity()
+            assertTrue(reopened.hosts().isEmpty())
+            assertTrue(reopened.pages().isEmpty())
+            assertFalse(reopened.hasResume())
+            assertFalse(reopened.secret().contentEquals(original))
+        } finally { dir.deleteRecursively() }
+    }
+
     @Test fun pairedShell() = runBlocking {
         val args = InstrumentationRegistry.getArguments()
         val invite = args.getString("invite")
@@ -46,14 +96,14 @@ class LinkTest {
         check(LinkNative.call(key, host.ticket, "pair", parts[2], -1, -1) == "paired")
         val remote = Remote(UUID.randomUUID().toString(), "check", host.id)
         suspend fun connected(terminal: RemoteTerminal) {
-            val state = withTimeout(25_000) { terminal.observe().first { it != "Connecting…" } }
-            assertEquals("", state)
+            val state = withTimeout(25_000) { terminal.observe().first { it != LinkStatus.Connecting } }
+            assertEquals(LinkStatus.Live, state)
         }
         suspend fun waitFor(terminal: RemoteTerminal, marker: String): String =
             withTimeout(8_000) { terminal.frame.first { marker in it.text() } }.text()
         try {
             val pid = RemoteTerminal().use { terminal ->
-                terminal.start(vault, host, remote, true)
+                terminal.start(LinkAccess(key.copyOf()), host, remote, true)
                 connected(terminal)
                 terminal.resize(Grid(96, 32, 8, 16))
                 terminal.send("printf 'SHELL-%s\\n' \"\$\$\"; stty size\r".encodeToByteArray())
@@ -66,7 +116,7 @@ class LinkTest {
             }
             delay(750)
             RemoteTerminal().use { terminal ->
-                terminal.start(vault, host, remote, false)
+                terminal.start(LinkAccess(key.copyOf()), host, remote, false)
                 connected(terminal)
                 waitFor(terminal, "SHELL-$pid")
                 terminal.send("echo SAME-\$\$\r".encodeToByteArray())

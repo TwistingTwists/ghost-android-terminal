@@ -1,7 +1,6 @@
 package dev.local.ghostterm.link
 
 import androidx.activity.compose.BackHandler
-import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
@@ -14,7 +13,6 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.google.zxing.DecodeHintType
 import com.google.zxing.client.android.Intents
-import com.journeyapps.barcodescanner.ScanContract
 import com.journeyapps.barcodescanner.ScanOptions
 import dev.local.ghostterm.ui.input.terminalIo
 import dev.local.ghostterm.ui.workspace.Workspace
@@ -25,17 +23,15 @@ import java.util.Date
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
-@Composable
-internal fun GhostLibrary(window: WorkspaceWindow, workspace: Workspace, content: @Composable () -> Unit) {
-    var show by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(false) }
-    if (show) Hub(window, workspace) { show = false }
-    else CompositionLocalProvider(OpenLibrary provides { show = true }, content = content)
-}
-
-internal data class Attach(val host: Host, val remote: Remote, val create: Boolean, val cached: SavedPage?)
+internal data class Attach(val host: Host, val remote: Remote, val create: Boolean, val cached: SavedPage?, val reading: Boolean = false)
 
 @Composable
-private fun Hub(window: WorkspaceWindow, workspace: Workspace, dismiss: () -> Unit) {
+internal fun Hub(
+    window: WorkspaceWindow, workspace: Workspace, dismiss: () -> Unit,
+    invitation: String?, consumed: () -> Unit, scan: () -> Unit, lock: @Composable () -> Unit,
+) {
+    val access = CurrentAccess.current
+    var restoring by remember { mutableStateOf(false) }
     val vault = Library.vault(LocalContext.current)
     val online = dev.local.ghostterm.ui.workspace.rememberNetworkAvailable()
     var pairing by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(false) }
@@ -55,17 +51,29 @@ private fun Hub(window: WorkspaceWindow, workspace: Workspace, dismiss: () -> Un
             epoch++
         }
     }
+    LaunchedEffect(invitation) { if (invitation != null) pairing = true }
     LaunchedEffect(epoch) {
+        restoring = epoch == 0 && vault.hasResume()
         withContext(terminalIo) {
             pages = vault.pages()
-            runCatching { hosts = vault.hosts(); remotes = vault.remotes() }
+            runCatching {
+                hosts = vault.hosts()
+                remotes = vault.remotes()
+                if (restoring) {
+                    attach = vault.restore(hosts, remotes, pages)
+                    if (attach == null) vault.resume(null)
+                }
+            }
                 .onFailure { error = "Can’t unlock saved hosts on this device." }
         }
+        restoring = false
     }
     BackHandler(onBack = dismiss)
+    if (restoring) return
     attach?.let { a ->
         key(a.remote.id) {
             LinkedScreen(a, window, workspace, hosts, remotes) { next ->
+                if (next == null) vault.resume(null)
                 attach = next
                 epoch++
             }
@@ -84,7 +92,7 @@ private fun Hub(window: WorkspaceWindow, workspace: Workspace, dismiss: () -> Un
         return
     }
     if (pairing) {
-        PairHost(vault) { pairing = false; epoch++ }
+        PairHost(vault, invitation, consumed, scan) { pairing = false; epoch++ }
         return
     }
     confirm?.let { (question, act) ->
@@ -118,11 +126,13 @@ private fun Hub(window: WorkspaceWindow, workspace: Workspace, dismiss: () -> Un
                 } },
                 end = { remote -> confirm = "Terminate ${remote.label} on ${host.label}?" to {
                     change {
-                        LinkNative.call(vault.secret(), host.ticket, "terminate", remote.id, -1, -1)
+                        access.call(host.ticket, "terminate", remote.id, -1, -1)
                         vault.forget(remote.id)
                     }
                 } }, remove = { remote -> confirm = "Remove this shortcut and its saved copy?" to { change { vault.forget(remote.id) } } })
         }
+        HorizontalDivider()
+        lock()
         HorizontalDivider()
         Row(verticalAlignment = Alignment.CenterVertically) {
             Text("Saved history", style = MaterialTheme.typography.titleLarge, modifier = Modifier.weight(1f))
@@ -208,16 +218,18 @@ internal fun invitationScanOptions() = ScanOptions()
     .setBeepEnabled(false)
 
 @Composable
-private fun PairHost(vault: Vault, done: () -> Unit) {
+private fun PairHost(vault: Vault, invitation: String?, consumed: () -> Unit, scan: () -> Unit, done: () -> Unit) {
+    val access = CurrentAccess.current
     var code by remember { mutableStateOf("") }
     var name by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf("") }
     var error by remember { mutableStateOf("") }
     var waiting by remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
-    val scan = rememberLauncherForActivityResult(ScanContract()) { result ->
-        result.contents?.let {
+    LaunchedEffect(invitation) {
+        if (invitation != null) {
             error = ""
-            code = it
+            code = invitation
+            consumed()
         }
     }
     val parts = code.trim().split('.')
@@ -228,7 +240,7 @@ private fun PairHost(vault: Vault, done: () -> Unit) {
         }.getOrNull() else null
     }
     val device by produceState("", vault) {
-        value = withContext(terminalIo) { runCatching { LinkNative.call(vault.secret(), "", "device", "", -1, -1) }.getOrDefault("") }
+        value = withContext(terminalIo) { runCatching { access.call("", "device", "", -1, -1) }.getOrDefault("") }
     }
     BackHandler { if (!waiting) done() }
     Column(Modifier.fillMaxSize().safeDrawingPadding().imePadding().verticalScroll(rememberScrollState()).padding(20.dp),
@@ -237,7 +249,7 @@ private fun PairHost(vault: Vault, done: () -> Unit) {
         Text("Pair a host", style = MaterialTheme.typography.headlineMedium)
         Text("Start ghostd on your computer and run ghostctl invite. Only pair with a host you trust.")
         if (!waiting) {
-            Button(onClick = { scan.launch(invitationScanOptions()) }) {
+            Button(onClick = { scan() }) {
                 Text("Scan QR code")
             }
             OutlinedTextField(code, { code = it.take(4500) }, label = { Text("Or paste invitation") }, maxLines = 2)
@@ -255,7 +267,7 @@ private fun PairHost(vault: Vault, done: () -> Unit) {
                 scope.launch {
                     runCatching {
                         withContext(terminalIo) {
-                            LinkNative.call(vault.secret(), ticket, "pair", parts[2], -1, -1)
+                            access.call(ticket, "pair", parts[2], -1, -1)
                             vault.remember(Host(host, name.trim().ifEmpty { host.take(12) }, ticket))
                         }
                     }.onSuccess { done() }.onFailure { error = it.message ?: "Could not pair" }

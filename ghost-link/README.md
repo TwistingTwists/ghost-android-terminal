@@ -1,6 +1,6 @@
 # Ghost Link
 
-A remote shell for Ghost Terminal 0.23.4. The Android app talks to a Rust host over authenticated Iroh QUIC streams. SSH, tmux and an HTTP server are optional. Existing SSH commands keep their own configuration.
+A remote shell for Ghost Terminal 0.23.8. The existing 0.23.4 host is compatible. The Android app talks to a Rust host over authenticated Iroh QUIC streams. SSH, tmux and an HTTP server are optional. Existing SSH commands keep their own configuration.
 
 ## Start on a Mac or Linux machine
 
@@ -25,13 +25,27 @@ The host stores its private identity, authorized device IDs and control socket i
 
 Tap the session count to switch saved shells or swipe the header to move between shells on the same host. Tap the title to rename the shortcut, **+** to create a shell on this host or the fullscreen icon to hide the header. Use **Terminal options → Detach** to leave the shell running. The app shares shortcut settings, text paste and dictation with local terminals. Remote image transfer is unavailable.
 
+## Reconnection and restoration
+
+When Android gets a network back, Ghost Link tries to attach to the same shell ID. For a stalled connection the client waits up to 27 seconds for a reply. Temporary failures retry in the foreground with delays of 1, 2, 4, 8, 16 and then 30 seconds. A new attachment starts with a complete screen from the host. Input is disabled while disconnected. Retries only attach and never repeat shell creation, keystrokes or pasted commands. Revocation, a busy shell or an ended shell stops automatic retries.
+
+Ghost Terminal remembers the last attached shell on this phone. Opening the app after process death reattaches if the shell is still running. **Detach** clears the automatic return. The host must stay running. A private shell can reconnect by ID but has no saved reading copy after a restart.
+
+## Biometric lock
+
+On Android 11 and newer, enroll a strong biometric in Android settings and enable **Sessions → Ghost Link & saved history → Biometric lock**. This is optional and keeps the same paired phone ID. The Android Keystore requires biometric approval to unlock the phone’s pairing key locally. The host still authenticates the same Iroh identity. No biometric data goes to the host.
+
+Unlock when entering Ghost Link or returning after the app stops. Protected attachments close when the app stops, leaving the host process alive. Network retries within that visit reuse the unlocked identity. Turning off the lock requires another biometric approval. Local terminals still open normally.
+
+Before changing your enrolled biometrics, turn off the lock and enable it again afterwards. If Android invalidates the key, **Reset Ghost Link** on the locked screen offers to erase the identity, host shortcuts and all saved reading copies on this phone. Revoke the old phone ID on each host and pair again.
+
 ## Reading offline
 
-**Terminal options → Local history** freezes text and lets you scroll, select and copy locally. Loss of the connection also opens the reader. **Refresh from server** waits for a complete screen before returning to the live shell. Check the prompt after a disconnect before repeating a command. Input is never replayed on a new connection. Refresh can replace scrollback. The host sends the current visible screen, including an idle TUI, with best-effort terminal modes. A detached session does not retain a full output log.
+**Terminal options → Local history** freezes text and lets you scroll, select and copy locally. Loss of the connection also opens the reader. Scroll or select text there to keep your place when the network returns. Otherwise Ghost Link returns to live output automatically. **Refresh from server** waits for a complete screen before returning to the live shell. Check the prompt after a disconnect before repeating a command. Input is never replayed on a new connection. Refresh can replace scrollback. The host sends the current visible screen, including an idle TUI, with best-effort terminal modes. A detached session does not retain a full output log.
 
 Reading copies are encrypted on the phone. They can include secrets visible in terminal output. Choose private history before using a sensitive shell. Use **Clear all** in saved history to delete copies. Pairing and shell shortcuts live in the app, separate from Alpine and Ubuntu. A phone backup excludes the identity and saved pages. Losing that identity requires new approval.
 
-Iroh can use direct paths or public relays. Network changes can require a manual refresh. The same authorized phone can reclaim a stale connection immediately. A desktop client must detach before a phone can take over. A host restart ends PTYs. If the host address changes and becomes unreachable, issue a new invitation for the same identity.
+Iroh can use direct paths or public relays. The same authorized phone can reclaim a stale connection immediately. A desktop client must detach before a phone can take over. A host restart ends PTYs. If the host address changes and becomes unreachable, issue a new invitation for the same identity.
 
 ## Development
 

@@ -6,7 +6,11 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LifecycleEventEffect
+import androidx.lifecycle.compose.LifecycleStartEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import dev.local.ghostterm.core.SessionId
 import dev.local.ghostterm.core.TerminalSession
@@ -19,6 +23,7 @@ import dev.local.ghostterm.ui.workspace.EdgeSwipe
 import dev.local.ghostterm.ui.workspace.Workspace
 import dev.local.ghostterm.ui.workspace.WorkspaceWindow
 import dev.local.ghostterm.ui.workspace.rememberNetworkAvailable
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
@@ -29,55 +34,108 @@ internal fun LinkedScreen(
 ) {
     val (host, remote, create, cached) = attachment
     val vault = Library.vault(LocalContext.current)
+    val access = CurrentAccess.current
     val available = rememberNetworkAvailable()
+    var foreground by remember { mutableStateOf(false) }
     var attempt by remember { mutableIntStateOf(0) }
+    var failures by remember { mutableIntStateOf(0) }
     var previous by remember { mutableStateOf(cached) }
+    var pinned by remember { mutableStateOf(attachment.reading) }
     val state by workspace.observe().collectAsStateWithLifecycle()
     val session = remember(attempt) { RemoteTerminal() }
-    val status by session.observe().collectAsStateWithLifecycle()
-    val page by session.history.observe().collectAsStateWithLifecycle()
+    val status by key(session) { session.observe().collectAsStateWithLifecycle() }
+    val page by key(session) { session.history.observe().collectAsStateWithLifecycle() }
     val title by rememberUpdatedState("${remote.label} · ${host.label}")
     var keyboard by remember { mutableStateOf(true) }
-    val live = status.isEmpty()
-    val busy = status == "Connecting…"
+    val live = status == LinkStatus.Live
+    val busy = status == LinkStatus.Connecting
+    val frozen = remember(page) { page?.let { SavedPage(remote.id, title, System.currentTimeMillis(), it) } }
+    val reading = previous?.takeIf { pinned } ?: frozen ?: previous.takeUnless { live }
+    LifecycleStartEffect(Unit) {
+        foreground = true
+        onStopOrDispose { foreground = false }
+    }
+    LifecycleEventEffect(Lifecycle.Event.ON_STOP) {
+        if (reading == null) saveBeforeDetach(session, vault, remote.id, title)
+        if (access.biometric) session.close()
+    }
     DisposableEffect(session) {
         vault.begin(remote.id)
-        if (available) session.start(vault, host, remote, create && attempt == 0)
+        if (available) session.start(access, host, remote, create && attempt == 0)
         else session.offline()
-        onDispose {
-            try {
-                saveBeforeDetach(session, vault, remote.id, title)
-            } finally {
-                session.close()
+        onDispose { session.close() }
+    }
+    val currentCopy by rememberUpdatedState(reading)
+    val detach = {
+        if (reading == null) saveBeforeDetach(session, vault, remote.id, title)
+        show(null)
+    }
+    fun retry() {
+        previous = currentCopy
+        pinned = pinned || session.keepReading
+        attempt++
+    }
+    LaunchedEffect(available, session) { if (!available) session.offline() }
+    LaunchedEffect(status, available, foreground, session) {
+        if (live) {
+            failures = 0
+            if (!pinned) previous = null
+        } else if (status.retry && available && foreground) {
+            if (status != LinkStatus.Offline) {
+                delay(retryMillis(failures))
+                failures++
             }
+            retry()
         }
     }
-    LaunchedEffect(available) { if (!available) session.offline() }
-    LaunchedEffect(live) { if (live) previous = null }
-    val detach = { show(null) }
+    val holding = pinned || session.keepReading || (live && page != null)
+    val feedback = LocalContext.current.terminalGraph.feedback
+    LaunchedEffect(status, holding) {
+        when {
+            live || status.retry -> feedback.perform("Couldn’t save this shell for next time.") {
+                withContext(terminalIo) { vault.resume(remote.id, holding) }
+            }
+            !busy -> vault.resume(null)
+        }
+    }
     BackHandler(onBack = detach)
-    val reading = remember(page) { page?.let { SavedPage(remote.id, title, System.currentTimeMillis(), it) } }
-        ?: previous.takeUnless { live }
     val message = when {
-        !available -> "Offline"
+        !available -> "Offline · waiting for network"
+        live && pinned -> "Reconnected · reading saved copy"
         live -> "Local history"
-        else -> status
+        busy && attempt > 0 -> "Reconnecting…"
+        status.retry -> "Retrying in ${retryMillis(failures) / 1000}s"
+        else -> status.message
     }
     if (reading != null) {
-        Reading(reading, state.fontSize, message, { if (live) session.history.dismiss() else detach() },
+        fun returnLive() {
+            pinned = false
+            previous = null
+            session.history.dismiss()
+            keyboard = true
+        }
+        Reading(reading, state.fontSize, message, { if (live) returnLive() else detach() },
             if (!available || busy) null else ({
-                if (live) session.history.refresh()
-                else { previous = reading; attempt++ }
-            }), sessions = detach)
+                when {
+                    live && page != null -> session.history.refresh()
+                    live -> returnLive()
+                    else -> { retry(); pinned = false }
+                }
+            }), sessions = detach, onRead = { if (!live) pinned = true })
     } else if (!live) {
         Column(Modifier.safeDrawingPadding().padding(20.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
             TextButton(onClick = detach) { Text("‹ Ghost Link") }
             Text(title, style = MaterialTheme.typography.titleLarge)
             Text(message)
-            if (!busy && available) Button(onClick = { attempt++ }) { Text("Attach") }
+            if (!busy && available && status != LinkStatus.Ended) Button(onClick = ::retry) { Text("Retry now") }
         }
     } else {
-        LiveScreen(session, attachment, window, workspace, hosts, remotes, show, keyboard) { keyboard = false }
+        val keyboardVisible by rememberUpdatedState(WindowInsets.ime.getBottom(LocalDensity.current) > 0)
+        DisposableEffect(session) { onDispose { keyboard = keyboardVisible } }
+        LiveScreen(session, attachment, window, workspace, hosts, remotes, { next ->
+            if (next?.remote?.id != remote.id) saveBeforeDetach(session, vault, remote.id, title)
+            show(next)
+        }, keyboard) { keyboard = false }
     }
 }
 
