@@ -13,6 +13,11 @@ navigation. Back dismisses the topmost settings surface or drawer before acting 
 the terminal. An explicit switch or detach can change the attachment. Background
 biometric locking and ended-session cleanup keep their existing behavior.
 
+Distros and Control describe this phone. While linked, both show status only.
+Choosing "Detach and manage on phone" opens the same destination in the local
+workspace. Only that workspace can start a local shell, request phone storage
+or change local services. Back from either status page keeps the link open.
+
 ## Ownership
 
 | Owner | Decisions and boundaries |

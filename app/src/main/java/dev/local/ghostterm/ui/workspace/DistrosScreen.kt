@@ -71,16 +71,17 @@ private fun DistroSection(environment: Environment, state: DistroState, actions:
 }
 
 @Composable
-private fun DistroCard(environment: Environment, state: DistroState, actions: Workspace) {
+internal fun DistroCard(environment: Environment, state: DistroState, actions: Workspace? = null) {
     val name = environment.label
     val alpine = environment == Environment.Alpine
+    val setup = actions?.let { { it.setup(environment) } }
     when {
         state.isReady -> DistroRow(
             name = name,
             status = RowStatus.Ready,
             detail = "",
             actionLabel = if (alpine) "New shell" else "Open shell",
-            onAction = { actions.open(environment) },
+            onAction = actions?.let { { it.open(environment) } },
         )
         state is DistroState.Installing -> DistroProgress(
             environment, state.stage, state.bytes, state.total, actions,
@@ -93,27 +94,27 @@ private fun DistroCard(environment: Environment, state: DistroState, actions: Wo
             status = RowStatus.Failed,
             detail = state.message,
             actionLabel = if (state.installed) "Retry setup" else "Retry",
-            onAction = { actions.setup(environment) },
+            onAction = setup,
         )
         state == DistroState.NeedsSetup -> DistroRow(
             name = name,
             status = RowStatus.Off,
             detail = "Shell tools are not set up",
             actionLabel = "Set up $name",
-            onAction = { actions.setup(environment) },
+            onAction = setup,
         )
         else -> DistroRow(
             name = name,
             status = RowStatus.Off,
             detail = if (alpine) "Set up to use Alpine" else "",
             actionLabel = if (alpine) "Set up Alpine" else "Install",
-            onAction = { actions.setup(environment) },
+            onAction = setup,
         )
     }
 }
 
 @Composable
-private fun DistroProgress(environment: Environment, stage: String, bytes: Long, total: Long?, actions: Workspace) {
+private fun DistroProgress(environment: Environment, stage: String, bytes: Long, total: Long?, actions: Workspace?) {
     val bar = downloadBar(bytes, total)
     DistroRow(
         name = environment.label,
@@ -122,7 +123,7 @@ private fun DistroProgress(environment: Environment, stage: String, bytes: Long,
         progress = bar.progress,
         indeterminate = bar.indeterminate,
         footerLabel = bar.footerLabel,
-        onCancel = { actions.cancelSetup(environment) },
+        onCancel = actions?.let { { it.cancelSetup(environment) } },
     )
 }
 

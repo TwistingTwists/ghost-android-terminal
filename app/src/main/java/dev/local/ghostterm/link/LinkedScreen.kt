@@ -130,8 +130,8 @@ private fun LinkedAttachment(
     val scope = rememberCoroutineScope()
     val graph = LocalContext.current.terminalGraph
     LinkedWorkspace(
-        attachment, vault, state, workspace, window, fullscreen, hosts, remotes, onPruned,
-        detach = detach, local = { leave(local) },
+        attachment, vault, state, fullscreen, hosts, remotes, onPruned,
+        detach = detach, local = { destination -> leave { workspace.show(destination); local() } },
         readHistory = { privateMode ->
             scope.launch(terminalIo) {
                 graph.feedback.perform {

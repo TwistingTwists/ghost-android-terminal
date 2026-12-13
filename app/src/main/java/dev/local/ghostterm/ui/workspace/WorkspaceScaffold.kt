@@ -35,16 +35,14 @@ internal class WorkspaceNavigation(
 
 @Composable
 internal fun WorkspaceScaffold(
-    state: WorkspaceState,
-    actions: Workspace,
-    window: WorkspaceWindow,
     title: String,
     create: () -> Unit,
     rows: @Composable (dismiss: () -> Unit) -> Unit,
-    fullscreen: Boolean = state.fullscreen,
-    setFullscreen: (Boolean) -> Unit = actions::setFullscreen,
-    tab: WorkspaceTab = state.tab,
-    show: (WorkspaceTab) -> Unit = actions::show,
+    management: @Composable (WorkspaceTab) -> Unit,
+    fullscreen: Boolean,
+    setFullscreen: (Boolean) -> Unit,
+    tab: WorkspaceTab,
+    show: (WorkspaceTab) -> Unit,
     content: @Composable (WorkspaceNavigation) -> Unit,
 ) {
     BoxWithConstraints(Modifier.fillMaxSize()) {
@@ -89,14 +87,13 @@ internal fun WorkspaceScaffold(
             }
         }
     }
-    WorkspaceSettings(tab, state, actions, window) { show(WorkspaceTab.Sessions) }
-    if (state.askForPhoneStorage) PhoneStoragePrompt(actions)
+    WorkspaceSettings(tab, management) { show(WorkspaceTab.Sessions) }
 }
 
 /** A separate window takes keyboard and Back focus without disposing the terminal. */
 @Composable
 private fun WorkspaceSettings(
-    tab: WorkspaceTab, state: WorkspaceState, actions: Workspace, window: WorkspaceWindow, back: () -> Unit,
+    tab: WorkspaceTab, management: @Composable (WorkspaceTab) -> Unit, back: () -> Unit,
 ) {
     if (tab == WorkspaceTab.Sessions) return
     val graph = LocalContext.current.terminalGraph
@@ -115,8 +112,7 @@ private fun WorkspaceSettings(
                     Text(tab.name, style = MaterialTheme.typography.titleLarge, modifier = Modifier.padding(start = 8.dp))
                 }
                 FeedbackBanner(graph.feedback)
-                if (tab == WorkspaceTab.Distros) DistrosScreen(state, actions)
-                else ControlScreen(state, actions, window)
+                management(tab)
             }
         }
     }

@@ -2,6 +2,8 @@ package dev.local.ghostterm.link
 
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -9,6 +11,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.unit.dp
+import dev.local.ghostterm.core.Environment
 import dev.local.ghostterm.terminalGraph
 import dev.local.ghostterm.ui.SessionNavigation
 import dev.local.ghostterm.ui.input.terminalIo
@@ -19,9 +23,9 @@ import kotlinx.coroutines.withContext
 /** Session choices belong to the attachment, even while its stream is reconnecting. */
 @Composable
 internal fun LinkedWorkspace(
-    attachment: Attach, vault: Vault, state: WorkspaceState, actions: Workspace, window: WorkspaceWindow,
+    attachment: Attach, vault: Vault, state: WorkspaceState,
     fullscreen: MutableState<Boolean>, hosts: List<Host>, remotes: List<Remote>, onPruned: () -> Unit,
-    detach: () -> Unit, local: () -> Unit, readHistory: (Boolean) -> Unit, show: (Attach) -> Unit,
+    detach: () -> Unit, local: (WorkspaceTab) -> Unit, readHistory: (Boolean) -> Unit, show: (Attach) -> Unit,
     content: @Composable (WorkspaceNavigation, SessionNavigation) -> Unit,
 ) {
     val (host, remote) = attachment
@@ -45,7 +49,10 @@ internal fun LinkedWorkspace(
     }
     val add = { creating = host }
     WorkspaceScaffold(
-        state, actions, window, title = "Ghost Link", create = add,
+        title = "Ghost Link", create = add,
+        management = { destination ->
+            PhoneStatus(state, destination) { local(destination) }
+        },
         fullscreen = fullscreen.value, setFullscreen = { fullscreen.value = it },
         tab = tab, show = { tab = it },
         rows = { dismiss ->
@@ -54,7 +61,7 @@ internal fun LinkedWorkspace(
                 select = { target, shell -> dismiss(); switch(target, shell) },
                 create = { dismiss(); creating = it })
             TextButton(onClick = detach) { Text("Detach") }
-            WorkspaceAction(WorkspaceIcon.Shell, "Local sessions", "Detach and return to this phone", onClick = local)
+            WorkspaceAction(WorkspaceIcon.Shell, "Local sessions", "Detach and return to this phone", onClick = { local(WorkspaceTab.Sessions) })
         },
     ) { navigation ->
         content(navigation, SessionNavigation(
@@ -86,6 +93,24 @@ internal fun LinkedWorkspace(
                 Attach(target, shell, true, null)
             }
         }
+    }
+}
+
+/** Browsing phone settings never launches a shell or ends an attachment. */
+@Composable
+private fun PhoneStatus(state: WorkspaceState, destination: WorkspaceTab, manage: () -> Unit) {
+    Column(
+        Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        SectionLabel("On this phone")
+        if (destination == WorkspaceTab.Distros) {
+            Environment.entries.filter { it != Environment.Android }.forEach { DistroCard(it, state.distro(it)) }
+        } else {
+            ControlStateCard(enabled = state.token != null)
+        }
+        Text("Switch to this phone to make changes. The remote shell will keep running.")
+        Button(onClick = manage) { Text("Detach and manage on phone") }
     }
 }
 

@@ -38,7 +38,12 @@ internal fun WorkspaceScreen(
     val state by actions.observe().collectAsStateWithLifecycle()
     LaunchedEffect(actions) { actions.enter() }
     WorkspaceScaffold(
-        state, actions, window,
+        fullscreen = state.fullscreen, setFullscreen = actions::setFullscreen,
+        tab = state.tab, show = actions::show,
+        management = { tab ->
+            if (tab == WorkspaceTab.Distros) DistrosScreen(state, actions)
+            else ControlScreen(state, actions, window)
+        },
         title = if (state.running.isEmpty()) "Workspace" else "Sessions · ${state.running.size}",
         create = { actions.sessionActions().choose(true) },
         rows = { dismiss -> LocalSessionRows(state, actions, dismiss) },
@@ -55,6 +60,7 @@ internal fun WorkspaceScreen(
 
 @Composable
 private fun dialogs(state: WorkspaceState, actions: Workspace) {
+    if (state.askForPhoneStorage) PhoneStoragePrompt(actions)
     state.pendingClose?.let { session ->
         AlertDialog(
             onDismissRequest = actions.sessionActions()::cancelClose,
@@ -135,7 +141,7 @@ internal fun sshLabel(environment: Environment): String = when (environment) {
 }
 
 @Composable
-internal fun PhoneStoragePrompt(actions: Workspace) {
+private fun PhoneStoragePrompt(actions: Workspace) {
     AlertDialog(
         onDismissRequest = actions::continueWithoutStorage,
         title = { Text("Mount phone storage in Alpine?") },

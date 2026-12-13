@@ -124,7 +124,7 @@ private fun ControlCard(content: @Composable () -> Unit) {
  * Same dot as every other row, so "on" reads the same here as a healthy session does elsewhere.
  */
 @Composable
-private fun ControlStateCard(enabled: Boolean) {
+internal fun ControlStateCard(enabled: Boolean) {
     ControlCard {
         Row(
             Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 12.dp),
