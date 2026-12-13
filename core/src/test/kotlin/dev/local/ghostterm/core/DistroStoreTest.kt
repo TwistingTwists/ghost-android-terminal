@@ -1,9 +1,11 @@
 package dev.local.ghostterm.core
 
 import java.io.File
+import java.util.concurrent.Executors
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.asCoroutineDispatcher
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.flow.first
@@ -133,6 +135,24 @@ class DistroStoreTest {
         assertEquals(DistroState.Ready, distros.ready(Environment.Ubuntu))
         assertEquals(2, runs)
         assertTrue(File(root, ".ghost-terminal-setup-v1").isFile)
+    }
+
+    @Test(timeout = 5000)
+    fun setupRunsOnTheInjectedDispatcher() = runBlocking {
+        directory.newFolder("alpine")
+        val workers = Executors.newSingleThreadExecutor { Thread(it, "distro-io") }
+        try {
+            var ranOn = ""
+            val setup = SetupStep { _, _ -> ranOn = Thread.currentThread().name }
+            val distros: Distros = DistroStore(directory.root, this, setup, ::unexpectedChmod,
+                workers.asCoroutineDispatcher())
+
+            assertEquals(DistroState.Ready, distros.ready(Environment.Alpine))
+
+            assertTrue("setup ran on $ranOn", ranOn.startsWith("distro-io"))
+        } finally {
+            workers.shutdownNow()
+        }
     }
 
     private fun unexpectedChmod(path: String, mode: Int): Unit = error("Unexpected file mode for $path: $mode")
