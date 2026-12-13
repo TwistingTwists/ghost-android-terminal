@@ -21,13 +21,20 @@ class InputGate {
     /** Runs [write], or drops it while the gate is shut. */
     fun write(action: () -> Unit) = synchronized(lock) { if (open) action() }
 
-    /** Storage can finish after a respawn. Test and submit under the same gate lock. */
-    fun capturePaste(write: PasteTarget): PasteTarget? = synchronized(lock) {
+    /** Bind both queued edits and paths to one child. Test and write under the same lock. */
+    private fun <T> capture(write: (T) -> Boolean): ((T) -> Boolean)? = synchronized(lock) {
         if (!open) return null
         val child = generation
-        PasteTarget { text ->
-            synchronized(lock) { open && generation == child && write.submit(text) }
+        return { value ->
+            synchronized(lock) { open && generation == child && write(value) }
         }
+    }
+
+    fun capturePaste(write: PasteTarget): PasteTarget? = capture(write::submit)?.let(::PasteTarget)
+
+    fun captureEdit(write: () -> Unit): () -> Boolean {
+        val edit = capture<Unit> { write(); true } ?: return { false }
+        return { edit(Unit) }
     }
 
     /** The child left: from here every keystroke is dropped. */

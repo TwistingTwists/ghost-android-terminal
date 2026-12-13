@@ -14,6 +14,9 @@ import dev.local.ghostterm.runtime.PtyShell
 import dev.local.ghostterm.ui.TerminalView
 import java.io.File
 import java.io.IOException
+import java.io.InputStream
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.first
 import org.junit.Assert.*
@@ -55,7 +58,8 @@ class PasteBehaviorTest {
 
         fun pasteClip() { assertTrue(ime.performContextMenuAction(android.R.id.paste)) }
         fun keyboard() = ime.commitContent(InputContentInfo(uri, image.description, null), 0, null)
-        suspend fun outcome(): PasteState = controller.observe().first { it is PasteState.Finished }
+        suspend fun notice() = checkNotNull(controller.observe().first { it.notice != null }.notice)
+        suspend fun outcome() = notice().result
         fun files() = File(root, LocalImageStore.DIRECTORY).listFiles().orEmpty()
 
         override fun close() {
@@ -144,14 +148,15 @@ class PasteBehaviorTest {
             local.store(data) { count -> progress(count) }.also { proceed.await() }
         }
         assertTrue(keyboard())
-        val copying = controller.observe().first { it == PasteState.Copying(bytes.size.toLong()) }
+        val copying = checkNotNull(controller.observe().first { it.active == PasteState.Copying(bytes.size.toLong()) }.active)
         assertEquals("| Copying 32 KiB", pasteLabel(copying, 0))
         assertEquals("/ Copying 32 KiB", pasteLabel(copying, 1))
         clip = ClipData.newPlainText("text", " after")
         pasteClip()
         assertTrue(writes.isEmpty())
         proceed.complete(Unit)
-        controller.observe().first { it == PasteState.Idle }
+        assertEquals(PasteState.PathSent, outcome())
+        while (writes.size < 2) yield()
         assertEquals(listOf(files().single().absolutePath, " after"), writes)
     }
 
@@ -178,11 +183,117 @@ class PasteBehaviorTest {
     @Test fun leavingTheScreenCancelsActiveAndWaitingPastes() = scenario {
         storage = ImageStore { _, progress -> progress(1); awaitCancellation() }
         pasteClip()
-        controller.observe().first { it is PasteState.Copying }
+        controller.observe().first { it.active is PasteState.Copying }
         assertTrue(keyboard())
         controller.close()
         assertEquals(PasteState.Cancelled, outcome())
         assertTrue(writes.isEmpty())
         assertFalse(keyboard())
+    }
+
+    @Test fun typingFollowsThePathAndEnterRequiresAFreshPress() = scenario {
+        val shell = PtyShell.open(
+            SessionCommand(listOf("/system/bin/sh", "-c", "stty -echo; printf READY; cat"),
+                mapOf("PATH" to "/system/bin")), Grid(160, 24),
+        )
+        val actual = mutableListOf<String>()
+        val recording = object : TerminalSession by shell {
+            override fun send(bytes: ByteArray) {
+                actual.add(bytes.decodeToString())
+                shell.send(bytes)
+            }
+            override fun key(key: TerminalKey, modifiers: KeyModifiers) {
+                actual.add(key.name)
+                shell.key(key, modifiers)
+            }
+        }
+        val keys = TerminalInput(OrderedTerminal(recording, controller))
+        view.onInput = keys::type
+        view.onKey = keys::key
+        val local = storage
+        val proceed = CompletableDeferred<Unit>()
+        storage = ImageStore { data, progress -> proceed.await(); local.store(data, progress) }
+        try {
+            shell.start {}
+            shell.frame.first { "READY" in it.text() }
+            input = PasteTarget { actual.add("path"); shell.paste(it) }
+            pasteClip()
+            ime.commitText(" after", 1)
+            ime.performEditorAction(EditorInfo.IME_ACTION_DONE)
+            ime.commitText("\n", 1)
+            assertTrue(actual.isEmpty())
+            assertEquals(PasteState.EnterBlocked, outcome())
+            proceed.complete(Unit)
+            while (actual.size < 2) yield()
+            assertEquals(listOf("path", " after"), actual)
+            ime.performEditorAction(EditorInfo.IME_ACTION_DONE)
+            assertEquals(listOf("path", " after", "Enter"), actual)
+            val line = files().single().absolutePath + " after"
+            shell.frame.first { line in it.text().replace("\n", "") }
+        } finally {
+            shell.close()
+        }
+    }
+
+    @Test fun failedImageSurvivesAFollowingSuccessfulTextPaste() = scenario {
+        val proceed = CompletableDeferred<Unit>()
+        storage = ImageStore { _, _ -> proceed.await(); throw IOException("disk full") }
+        pasteClip()
+        clip = ClipData.newPlainText("text", " next")
+        pasteClip()
+        proceed.complete(Unit)
+        while (writes.isEmpty()) yield()
+        assertEquals(listOf(" next"), writes)
+        assertEquals(PasteState.Failed("disk full"), controller.observe().value.notice?.result)
+    }
+
+    @Test fun identicalFailuresHaveIndependentDismissals() = scenario {
+        clip = null
+        repeat(2) { pasteClip() }
+        val first = notice()
+        controller.dismiss(first)
+        val second = notice()
+        assertNotSame(first, second)
+        assertEquals(first.result, second.result)
+        controller.dismiss(first)
+        assertSame(second, controller.observe().value.notice)
+        controller.dismiss(second)
+        assertNull(controller.observe().value.notice)
+    }
+
+    @Test fun cancellationClosesBlockedReadAndReleasesGrantOnce() = scenario {
+        val reading = CompletableDeferred<Unit>()
+        val released = CompletableDeferred<Unit>()
+        val closed = CountDownLatch(1)
+        var grantsReleased = 0
+        val stream = object : InputStream() {
+            override fun read(): Int {
+                reading.complete(Unit)
+                // Model a provider that ignores thread interruption and wakes only on close.
+                while (true) {
+                    try {
+                        check(closed.await(5, TimeUnit.SECONDS))
+                        return -1
+                    } catch (_: InterruptedException) {
+                        continue
+                    }
+                }
+            }
+            override fun close() = closed.countDown()
+        }
+        controller.paste {
+            PasteContent.Image {
+                ImageSource({ OpenImage(stream, "png") }, { grantsReleased++; released.complete(Unit) })
+            }
+        }
+        reading.await()
+        assertTrue(files().single().name.endsWith(".part"))
+        controller.close()
+        withTimeout(2000) { released.await() }
+        assertEquals(0L, closed.count)
+        assertEquals(1, grantsReleased)
+        assertEquals(PasteState.Cancelled, outcome())
+        assertTrue(files().isEmpty())
+        assertTrue(writes.isEmpty())
     }
 }

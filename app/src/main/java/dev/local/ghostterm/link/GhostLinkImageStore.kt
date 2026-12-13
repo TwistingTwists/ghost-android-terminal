@@ -58,7 +58,7 @@ internal class GhostLinkImageStore(
         var total = 0L
         while (true) {
             currentCoroutineContext().ensureActive()
-            val n = image.stream.read(buffer)
+            val n = runInterruptible { image.stream.read(buffer) }
             if (n < 0) break
             if (n == 0) continue
             total += n

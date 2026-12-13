@@ -72,15 +72,23 @@ class RemoteImageTest {
             }
             PasteController(this, Dispatchers.IO, PasteCapabilities.TextAndImages, slow, session::capturePaste).use { controller ->
                 assertTrue(TerminalPaste(context.contentResolver, controller).clipboard { clip })
-                controller.observe().first { it is PasteState.Uploading }
+                controller.observe().first { it.active is PasteState.Uploading }
                 // Type through the PTY while the independent transfer is paused.
-                session.send("stty -echo; printf 'WAIT%s\\n' ING; read -r p; shasum -a 256 < \"\$p\"; stty echo\r".encodeToByteArray())
+                session.send("stty -echo; printf 'WAIT%s\\n' ING; read -r p extra; test \"\$extra\" = next && shasum -a 256 < \"\$p\"; stty echo\r".encodeToByteArray())
                 session.frame.first { "WAITING" in it.text() }
+                val ordered = OrderedTerminal(session, controller)
+                ordered.send(" next".encodeToByteArray())
+                ordered.send(byteArrayOf(13))
+                val skipped = checkNotNull(controller.observe().value.notice)
+                assertEquals(PasteState.EnterBlocked, skipped.result)
                 resume.complete(Unit)
-                assertEquals(PasteState.PathSent, controller.observe().first { it is PasteState.Finished })
+                controller.observe().first { it.active == null }
+                assertSame(skipped, controller.observe().value.notice)
+                controller.dismiss(skipped)
+                assertEquals(PasteState.PathSent, controller.observe().value.notice?.result)
                 delay(200)
                 assertFalse(hash in session.frame.value.text())
-                session.send(byteArrayOf(13))
+                ordered.send(byteArrayOf(13))
                 session.frame.first { hash in it.text() }
             }
         } finally {

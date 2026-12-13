@@ -173,6 +173,15 @@ internal class RemoteTerminal(private val resume: ResumeScreen? = null, previous
         if (recorder?.recording == true) recorder?.input()
         Native.key(handle, key.ordinal, modifiers.shift, modifiers.ctrl, modifiers.alt)
     }
+    override fun captureEdit(write: () -> Unit): () -> Boolean = {
+        synchronized(this) {
+            if (!writable()) false else {
+                write()
+                live()
+            }
+        }
+    }
+
     @Synchronized override fun capturePaste(): PasteTarget? {
         if (!writable()) return null
         return PasteTarget { text ->

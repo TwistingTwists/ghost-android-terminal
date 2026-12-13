@@ -4,6 +4,7 @@ import android.content.ClipData
 import android.content.ClipDescription
 import android.content.ContentResolver
 import android.net.Uri
+import android.os.CancellationSignal
 import android.view.inputmethod.InputConnection
 import android.view.inputmethod.InputContentInfo
 import android.webkit.MimeTypeMap
@@ -22,7 +23,7 @@ internal class TerminalPaste(
         val item = clip.getItemAt(0)
         val uri = item.uri
         if (uri != null && (clip.description.hasMimeType("image/*") || resolver.getType(uri)?.startsWith("image/") == true)) {
-            PasteContent.Image { ImageSource(open = { open(uri, clip.description) }) }
+            PasteContent.Image { source(uri, clip.description) }
         } else {
             PasteContent.Text(item.text?.toString() ?: error("Copy text or an image to paste."))
         }
@@ -40,20 +41,29 @@ internal class TerminalPaste(
                 } catch (_: SecurityException) {
                     error("The keyboard could not share this image.")
                 }
-                ImageSource(
-                    open = { open(content.contentUri, content.description) },
-                    release = { if (grant) content.releasePermission() },
-                )
+                source(content.contentUri, content.description) { if (grant) content.releasePermission() }
             }
         }
 
-    private fun open(uri: Uri, description: ClipDescription): OpenImage {
+    private fun source(uri: Uri, description: ClipDescription, release: () -> Unit = {}): ImageSource {
+        val signal = CancellationSignal()
+        return ImageSource({ open(uri, description, signal) }, release, signal::cancel)
+    }
+
+    private fun open(uri: Uri, description: ClipDescription, signal: CancellationSignal): OpenImage {
         require(uri.scheme == "content") { "Choose an image from a content provider." }
         val mime = resolver.getType(uri)?.takeIf { it.startsWith("image/") }
             ?: description.filterMimeTypes("image/*")?.firstOrNull()
             ?: error("The clipboard item is not an image.")
         val extension = MimeTypeMap.getSingleton().getExtensionFromMimeType(mime) ?: "img"
-        val stream = requireNotNull(resolver.openInputStream(uri)) { "Could not open the pasted image." }
-        return OpenImage(stream, extension)
+        val descriptor = requireNotNull(resolver.openAssetFileDescriptor(uri, "r", signal)) {
+            "Could not open the pasted image."
+        }
+        return try {
+            OpenImage(descriptor.createInputStream(), extension)
+        } catch (error: java.io.IOException) {
+            descriptor.close()
+            throw error
+        }
     }
 }

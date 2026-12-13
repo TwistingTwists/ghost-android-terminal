@@ -29,6 +29,7 @@ import dev.local.ghostterm.core.TerminalInput
 import dev.local.ghostterm.core.TerminalKey
 import dev.local.ghostterm.core.TerminalSession
 import dev.local.ghostterm.core.input.PasteController
+import dev.local.ghostterm.core.input.OrderedTerminal
 import dev.local.ghostterm.core.config.effectiveBar
 import dev.local.ghostterm.core.dictation.DictationState
 import dev.local.ghostterm.core.dictation.Recorder
@@ -71,15 +72,16 @@ internal fun FocusTerminal(
     recorder: Recorder,
     config: ConfigStore,
 ) {
+    val ordered = remember(session, pasteController) { OrderedTerminal(session, pasteController) }
     val frame by session.frame.collectAsStateWithLifecycle()
     val notice = info.local?.let(::sessionOverlay)
     val keyboardHeight = WindowInsets.ime.getBottom(LocalDensity.current)
     val keyboardVisible = keyboardHeight > 0
     val liveKeyboardHeight by rememberUpdatedState(keyboardHeight)
-    val dictation = rememberTerminalDictation(session, dictationEngines, dictationStore, recorder)
+    val dictation = rememberTerminalDictation(ordered, dictationEngines, dictationStore, recorder)
     val dictationState by dictation.state.collectAsStateWithLifecycle()
     val configState by config.observe().collectAsStateWithLifecycle()
-    val input = remember(session) { TerminalInput(session) }
+    val input = remember(ordered) { TerminalInput(ordered) }
     val ctrl by input.ctrlLatched.collectAsStateWithLifecycle()
     val paste = rememberTerminalPaste(pasteController)
     var view by remember { mutableStateOf<TerminalView?>(null) }
@@ -136,7 +138,6 @@ internal fun FocusTerminal(
     DisposableEffect(session) {
         onDispose { session.selectCell(0, 0, SelectionEdit.Clear) }
     }
-
     fun pasteClipboard() {
         if (snapshot == null) paste.clipboard(onPaste)
     }

@@ -115,6 +115,8 @@ interface TerminalSession {
     /** True when terminal input accepted the complete write. */
     fun paste(text: String): Boolean
     fun capturePaste(): PasteTarget? = PasteTarget(::paste)
+    /** Capture an editing action against this attachment before waiting for a paste. */
+    fun captureEdit(write: () -> Unit): () -> Boolean = { write(); true }
     fun resize(grid: Grid)
     fun selectCell(column: Int, row: Int, edit: SelectionEdit): Boolean
     fun selectRange(frame: Frame, range: CellRange): Boolean

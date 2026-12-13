@@ -3,6 +3,35 @@
 Paste once. The terminal should receive a path that the program running there can read.
 A successful copy and successful submission of the path are separate facts.
 
+## What the user should experience
+
+Copy a screenshot on Android. In Ghost Terminal, tap Paste, use Ctrl-Shift-V, or choose
+the image from a compatible keyboard. Continue typing the prompt. The image path should
+appear exactly once, before the text typed after the paste. Paste never submits a command.
+
+For a local shell, use the Android file or its Alpine or Ubuntu mount. For a supported
+remote shell, Ghost uploads to the connected computer and inserts the path on
+that computer. A program such as Codex running there can read the image without a
+separate upload step, file picker, or manual filename. Never substitute a phone path
+when remote placement is unavailable.
+
+While the image moves, show a small ASCII spinner and measured bytes above the shortcut
+bar. Keep the terminal grid stable. Show a separate outcome for each attempt, including
+two identical failures. Explain when the file exists but delivery of the path is uncertain.
+
+### Typing and cancellation
+
+- Queue edits behind the paste in arrival order. If Enter arrives during the wait, show
+  that it was skipped. Review the line and press Enter again once ready. Never replay a
+  pending Enter, including a newline from a keyboard, shortcut or multiline paste.
+- Ctrl+C interrupts immediately and cancels pending edits and pastes. A new paste can
+  start in the same session. A dictation draft stays available if insertion is busy.
+- Keep progress and the oldest unacknowledged result visible together. When the UI
+  dismisses that result, show the next. A later text write cannot clear an earlier failure.
+- Leaving the terminal cancels queued work. Cancel an in-flight Android provider open,
+  close an active stream, remove unfinished files and release keyboard access exactly once.
+  A late read error must not replace cancellation. Never replay input across a reconnect.
+
 ## Where the file goes
 
 Android, Alpine and Ubuntu keep their original local storage. A paired Ghost Link host
@@ -18,7 +47,10 @@ Paths below are relative to the Kotlin package roots and the ghost-link workspac
 | --- | --- | --- |
 | app/ui/input/TerminalPaste.kt | clipboard and keyboard callbacks | Interpret ClipData, request IME access synchronously and release it on every exit. Keep Android URIs here. |
 | core/input | PasteContent, PasteCapabilities | Describe the offered content and the kinds of paste a session accepts. Declare capabilities independently of the implementation. |
-| core/input/PasteController.kt | paste, observable state, disposal | Check capability and capture the intended input before work starts. Serialize requests. Own every transition and the decision to submit. |
+| core/input/PasteController.kt | paste, observable state, disposal | Admit requests, capture the destination, serialize edits and decide when to submit. |
+| core/input/PasteStatus.kt | progress, outcome and dismissal | Own the status transitions and retain distinct notices until consumed. |
+| core/input/OrderedTerminal.kt | interactive terminal input | Keep typing and editing keys ordered behind storage. Block early submission. |
+| core/input/ImageSource.kt | place and release | Own cancellation of open and read operations and close the borrowed stream once. |
 | core/input/PasteContent.kt | store image with progress, return ImagePath | Return a path only after the file is complete. Hide storage layout and protocol from the controller. |
 | app/link/GhostLinkImageStore.kt | GhostLinkImageStore | Stream the source through a bounded socket, cancel on disposal and wait for the host receipt. |
 | app/runtime/paste | LocalImageStore | Stream into private storage, enforce the 64 MiB limit, clean partial files and translate paths for guest mounts. |
@@ -97,7 +129,9 @@ The new-host test compares the PNG against a SHA-256 digest computed with the ho
 [PasteBehaviorTest.kt](../app/src/androidTest/java/dev/local/ghostterm/ui/input/PasteBehaviorTest.kt)
 covers menu paste into a real shell, IME insertion, text-only sessions,
 the hardware shortcut, empty clipboard, failed copy, rapid pastes with progress, reconnect, partial write
-and screen disposal. Android ClipData and a FileProvider URI stand in for a user's clipboard. Failure and
+and screen disposal. Four further cases cover typing and Enter, a failed paste followed by
+text, repeated failures and a provider blocked in read. Android ClipData and a FileProvider
+URI stand in for a user's clipboard. Failure and
 timing cases use controlled destinations. The suite leaves the system clipboard untouched.
 
 The UI binds these components in app/ui/input/PasteBinding.kt. Local screens declare TextAndImages.
