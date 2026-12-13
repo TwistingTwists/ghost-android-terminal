@@ -20,12 +20,21 @@ import kotlinx.coroutines.suspendCancellableCoroutine
 
 /** Only the foreground Link UI owns an unlocked identity. Each call gets its own copy. */
 internal class LinkAccess(private val seed: ByteArray, val biometric: Boolean = false) : AutoCloseable {
+    val recorder = LinkRecorder()
     private var closed = false
     private var scope = 0L
     private val route = kotlinx.coroutines.flow.MutableStateFlow<Long?>(0L)
     fun observeRoute(): kotlinx.coroutines.flow.StateFlow<Long?> = route
+    fun networkKind(kind: NetworkKind) = recorder.network(kind)
+    fun addressesChanged() {
+        recorder.event(LinkEvent.AddressChanged)
+        networkChanged()
+    }
+
     fun updateRoute(handle: Long?) {
         if (route.value == handle) return
+        recorder.event(LinkEvent.RouteChanged)
+        recorder.network(if (handle == null) NetworkKind.Offline else NetworkKind.Unknown)
         route.value = handle
         networkChanged()
     }
@@ -50,6 +59,7 @@ internal class LinkAccess(private val seed: ByteArray, val biometric: Boolean = 
 
     @Synchronized override fun close() {
         closed = true
+        recorder.clear()
         seed.fill(0)
         if (scope != 0L) LinkNative.call(ByteArray(32), "", "close", "", -1, -1, scope)
         scope = 0

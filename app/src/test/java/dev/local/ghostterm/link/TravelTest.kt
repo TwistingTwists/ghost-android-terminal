@@ -53,12 +53,14 @@ class TravelTest {
     }
 
     @Test fun trackSelectedRouteIndependentlyOfAvailablePaths() {
-        fun sample(selected: Int, direct: Int) = ByteBuffer.allocate(27)
+        fun sample(selected: Int, direct: Int) = ByteBuffer.allocate(43)
             .put(selected.toByte()).putLong(80).putLong(4).putLong(10)
-            .put(direct.toByte()).put(1).array()
+            .put(direct.toByte()).put(1).putLong(123).putLong(2).array()
         val relay = LinkMetrics().update(sample(2, 0))
         assertEquals("Relay", relay.route)
         assertEquals(0, relay.direct)
+        assertEquals(123L, relay.packets)
+        assertEquals(2L, relay.lost)
         val both = relay.update(sample(2, 1))
         assertEquals(1, both.direct)
         assertEquals(0, both.switches)

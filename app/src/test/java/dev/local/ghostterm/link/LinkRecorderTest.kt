@@ -1,0 +1,73 @@
+package dev.local.ghostterm.link
+
+import org.junit.Assert.*
+import org.junit.Test
+
+class LinkRecorderTest {
+    private var now = 100_000L
+    private val recorder = LinkRecorder { now }
+
+    @Test fun offByDefaultAndBoundedUntilCleared() {
+        recorder.network(NetworkKind.Wifi)
+        recorder.input()
+        recorder.event(LinkEvent.Live)
+        assertEquals("", recorder.report())
+        recorder.start()
+        assertTrue(recorder.report().contains("+0ms Started · Wifi"))
+        repeat(300) { recorder.event(LinkEvent.AddressChanged) }
+        recorder.stop()
+        val stopped = recorder.report()
+        assertTrue(stopped.contains("46 older events omitted"))
+        assertEquals(256, stopped.lines().count { it.startsWith("+") })
+        recorder.event(LinkEvent.Live)
+        recorder.network(NetworkKind.Cellular)
+        assertEquals(stopped, recorder.report())
+        recorder.clear()
+        assertEquals("", recorder.report())
+    }
+
+    @Test fun failedDialsShareOneOutageAndNoInputCrossesIt() {
+        recorder.start()
+        recorder.input()
+        now += 80
+        recorder.failed(LinkStatus.Interrupted, FailureKind.Reset)
+        recorder.retry(0)
+        now += 250
+        recorder.failed(LinkStatus.Unreachable, null)
+        recorder.retry(1000)
+        now += 1200
+        recorder.event(LinkEvent.Live)
+        recorder.output()
+        val report = recorder.report()
+        assertTrue(report.contains("Outages 1 · Retries scheduled 2"))
+        assertTrue(report.contains("Interrupted · Reset"))
+        assertTrue(report.contains("Recovered in 1450ms"))
+        assertFalse(report.contains("Input to next output"))
+        recorder.failed(LinkStatus.Interrupted, FailureKind.Closed)
+        recorder.event(LinkEvent.Detached)
+        recorder.event(LinkEvent.Live)
+        assertEquals(1, recorder.report().lines().count { "Recovered" in it })
+    }
+
+    @Test fun noFreeTextOrPerKeyLogAndOnlyRecentDelays() {
+        recorder.start()
+        val secret = "alice@host /private/path password"
+        recorder.path(LinkMetrics(route = secret, sync = secret, ms = 20, packets = 80, lost = 3))
+        repeat(257) { index ->
+            recorder.input()
+            now += if (index == 0) 999L else 10L
+            recorder.input()
+            now += 5
+            recorder.output()
+        }
+        recorder.failed(LinkStatus.Interrupted, FailureKind.classify("connection reset $secret"))
+        val report = recorder.report()
+        assertFalse(report.contains(secret))
+        assertTrue(report.contains("Unknown rtt=20ms"))
+        assertTrue(report.contains("sent=80 lost=3"))
+        assertTrue(report.contains("n=256) p50=15ms p95=15ms max=15ms"))
+        assertEquals(3, report.lines().count { it.startsWith("+") })
+        recorder.start()
+        assertFalse(recorder.report().contains("Input to next output"))
+    }
+}

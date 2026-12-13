@@ -20,7 +20,7 @@ internal class LinkSockets : AutoCloseable {
 
     fun start(
         access: LinkAccess, host: Host, request: String, create: Boolean,
-        dropped: (LinkStatus) -> Unit, receive: (Int, ByteArray) -> Unit,
+        dropped: (LinkStatus, FailureKind?) -> Unit, receive: (Int, ByteArray) -> Unit,
     ) {
         started = true
         val flags = Os.fcntlInt(data[0].fileDescriptor, OsConstants.F_GETFL, 0)
@@ -33,9 +33,11 @@ internal class LinkSockets : AutoCloseable {
                             request, keys.fd, stream.fd)
                     }
                 }
-                dropped(LinkStatus.Ended)
+                dropped(LinkStatus.Ended, null)
             } catch (failure: Exception) {
-                dropped(LinkStatus.failure(failure.message.orEmpty()))
+                val detail = failure.message.orEmpty()
+                val status = LinkStatus.failure(detail)
+                dropped(status, if (status == LinkStatus.Interrupted) FailureKind.classify(detail) else null)
             }
         }
         thread(name = "ghost-screen", isDaemon = true) {
@@ -52,7 +54,7 @@ internal class LinkSockets : AutoCloseable {
             } catch (_: java.io.EOFException) {
                 // The network worker reports the cause when it closes its end of the socket.
             } catch (_: Exception) {
-                dropped(LinkStatus.Interrupted)
+                dropped(LinkStatus.Interrupted, FailureKind.Read)
             }
         }
     }

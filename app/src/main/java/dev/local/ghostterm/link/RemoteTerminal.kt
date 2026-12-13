@@ -11,6 +11,7 @@ import kotlinx.coroutines.flow.StateFlow
 
 internal class RemoteTerminal(private val resume: ResumeScreen? = null, previous: Frame? = null) : RemoteDisplay(resume, previous), AutoCloseable {
     private val sockets = LinkSockets()
+    private var recorder: LinkRecorder? = null
     private lateinit var route: StateFlow<Long?>
     private var handle = 0L
     private var grid = Grid(80, 24)
@@ -19,15 +20,22 @@ internal class RemoteTerminal(private val resume: ResumeScreen? = null, previous
     override val history = LocalHistory(::capture, ::refresh)
     fun freezeHistory() = history.freeze()
     fun start(access: LinkAccess, host: Host, remote: Remote, create: Boolean) {
+        recorder = access.recorder
+        recorder?.event(if (create) LinkEvent.Creating else LinkEvent.Attaching)
         route = access.observeRoute()
         val request = if (create) remote.id else resume?.request(remote.id) ?: remote.id
         sockets.start(access, host, request, create, ::dropped) { tag, bytes ->
             when (tag) {
                 2 -> output(bytes)
                 4, 11, 12 -> snapshot(tag, bytes)
-                13, 14 -> progress.sample(tag, bytes)
+                13, 14 -> {
+                    progress.sample(tag, bytes)
+                    if (tag == 13) recorder?.path(progress.observeMetrics().value)
+                }
                 15 -> {
-                    slow.value = bytes.single().toInt() != 0
+                    val delayed = bytes.single().toInt() != 0
+                    if (slow.value != delayed) recorder?.event(if (delayed) LinkEvent.HeartbeatLate else LinkEvent.HeartbeatBack)
+                    slow.value = delayed
                     if (slow.value) preview.clear()
                 }
                 else -> error("Unknown screen frame")
@@ -39,7 +47,7 @@ internal class RemoteTerminal(private val resume: ResumeScreen? = null, previous
     @Volatile var keepReading = false
         private set
 
-    @Synchronized private fun dropped(reason: LinkStatus) {
+    @Synchronized private fun dropped(reason: LinkStatus, cause: FailureKind? = null) {
         if (closed || (status.value != LinkStatus.Live && status.value != LinkStatus.Connecting)) return
         if (handle != 0L) {
             val alreadyReading = history.observe().value != null
@@ -48,6 +56,7 @@ internal class RemoteTerminal(private val resume: ResumeScreen? = null, previous
             if (reason.retry && progress.park(handle, grid)) handle = 0
         }
         preview.clear()
+        if (reason != LinkStatus.Offline) recorder?.failed(reason, cause)
         status.value = reason
     }
 
@@ -68,6 +77,7 @@ internal class RemoteTerminal(private val resume: ResumeScreen? = null, previous
             preview.clear()
             latest.value = first
             frames++
+            if (status.value != LinkStatus.Live) recorder?.event(LinkEvent.Live)
             status.value = LinkStatus.Live
             if (refreshing) history.dismiss()
             refreshing = false
@@ -79,6 +89,7 @@ internal class RemoteTerminal(private val resume: ResumeScreen? = null, previous
     @Synchronized private fun output(bytes: ByteArray) {
         if (closed || handle == 0L) return
         HistoryNative.feed(handle, bytes)
+        if (recorder?.recording == true) recorder?.output()
         progress.advance(bytes.size)
         publish()
     }
@@ -119,7 +130,7 @@ internal class RemoteTerminal(private val resume: ResumeScreen? = null, previous
         try {
             action()
         } catch (_: Exception) {
-            dropped(LinkStatus.Interrupted)
+            dropped(LinkStatus.Interrupted, FailureKind.Write)
             close()
         }
     }
@@ -147,11 +158,14 @@ internal class RemoteTerminal(private val resume: ResumeScreen? = null, previous
         if (!writable()) return
         if (preview.observeEnabled().value && !slow.value && HistoryNative.primary(handle))
             preview.input(latest.value, bytes)
+        if (recorder?.recording == true) recorder?.input()
         deliver { Native.send(handle, bytes) }
     }
     @Synchronized override fun key(key: TerminalKey, modifiers: KeyModifiers) {
         preview.clear()
-        if (writable()) Native.key(handle, key.ordinal, modifiers.shift, modifiers.ctrl, modifiers.alt)
+        if (!writable()) return
+        if (recorder?.recording == true) recorder?.input()
+        Native.key(handle, key.ordinal, modifiers.shift, modifiers.ctrl, modifiers.alt)
     }
     @Synchronized override fun paste(text: String) {
         preview.clear()

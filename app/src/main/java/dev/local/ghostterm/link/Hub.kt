@@ -31,6 +31,8 @@ internal fun Hub(
     invitation: String?, consumed: () -> Unit, scan: () -> Unit, lock: @Composable () -> Unit,
 ) {
     val access = CurrentAccess.current
+    var recordingDialog by remember { mutableStateOf(false) }
+    if (recordingDialog) RecordingDialog(window, null) { recordingDialog = false }
     var restoring by remember { mutableStateOf(false) }
     val vault = Library.vault(LocalContext.current)
     val online = dev.local.ghostterm.ui.workspace.rememberNetworkAvailable()
@@ -139,6 +141,7 @@ internal fun Hub(
                 } }, remove = { remote -> confirm = "Remove this shortcut and its saved copy?" to { change { vault.forget(remote.id) } } })
         }
         HorizontalDivider()
+        TextButton(onClick = { recordingDialog = true }) { Text("Connection recorder") }
         lock()
         HorizontalDivider()
         Row(verticalAlignment = Alignment.CenterVertically) {

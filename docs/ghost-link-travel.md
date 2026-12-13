@@ -33,3 +33,21 @@ Add `-e stall true` to the paired test. Watch the emulator's LinkTest log for `P
 In the UI, repeat with **Show connection details** enabled. Pause the test daemon for eight seconds. Expect a delayed reply in details, no overlay, no retry and no keyboard reset. Confirm that a real stream failure keeps the last frame, shows status in the header and permits a manual retry. Check repeated failures and short-lived recoveries against the retry schedule in the setup guide.
 
 For a manual handoff, expand connection details to see open direct and relay paths. The selected path can change while a second path remains open. With drafts or typing preview active, confirm that a delayed response never submits a command twice. Check that reconnecting retains the keyboard and fullscreen setting. Try reading before and during the interruption.
+
+### Recording a problematic connection
+
+Open **Connection recorder** in Ghost Link or **Terminal options** and choose **Start recording**. The recorder follows all shells in the current unlocked Ghost Link view. Reproduce the interruption, then open the recorder again to review the snapshot. **Stop recording** freezes it. **Copy report** copies the latest report as sensitive text. **Clear** discards it. Leaving or locking Ghost Link, including backgrounding with biometric lock enabled, also discards it. A clipboard copy is separate.
+
+Times are milliseconds since recording started. The last 256 events are retained. Connection changes, foreground transitions, late heartbeats, input pauses, classified failures and scheduled retries have separate entries. A scheduled retry may still wait for the foreground or a route. Recovery time runs from the first retryable failure to the next live screen. Manual reconnects have their own marker. No shell names, addresses, raw errors or terminal contents are included.
+
+Path samples reuse the existing heartbeats and path notifications. RTT is the selected path estimate. Sent and lost are cumulative QUIC packet counts across paths for that connection, reset on a new connection. Compare differences within one connection. Loss is the sender's estimate. Input to next output measures the first input in a burst until new shell output reaches the parser. The summary uses the latest 256 completed samples. A silent prompt or unrelated background output can skew it. No character values or individual typing times are recorded.
+
+### Optional Alpine SSH comparison
+
+Use an isolated ARM64 emulator with a disposable Alpine root at the debug app's `cache/ghost-benchmark`, including OpenSSH, a disposable `/root/client` key and pinned `/root/known_hosts` for `[10.0.2.2]:41893`. Use a loopback-only SSH test server on port 41893 on the same machine as the emulator-mode test daemon. Restrict it to the disposable key, disable forwarding and use the forced command below.
+
+```sh
+printf 'BENCH-READY\n'; sleep 4.7; exec /bin/cat
+```
+
+Add `-e sshUser USER` to the paired test, replacing USER with the fixture account. The test uses a disposable Ghost Link shell, turns off PTY echo and runs the same delay and echo workload. It checks the first delayed character separately, then times 40 sequential characters from send to the corresponding parsed frame. This excludes keyboard, screen composition and startup time. Compare repeated runs under matched network conditions. A delayed echo tests host responsiveness only. Use the separate daemon pause and physical handoff tests for transport interruptions. Stop the disposable servers and remove their keys and test root after use.

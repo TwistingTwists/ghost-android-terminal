@@ -54,6 +54,10 @@ The host stores its private identity, authorized device IDs and control socket i
 
 Tap the session count to switch saved shells or swipe the header to move between shells on the same host. Tap the title to rename the shortcut, **+** to create a shell on this host or the fullscreen icon to hide the header. Use **Terminal options → Detach** to leave the shell running. The app shares shortcut settings, text paste and dictation with local terminals. Remote image transfer is unavailable.
 
+## Recording a connection
+
+Choose **Connection recorder → Start recording** in Ghost Link or Terminal options. Reopen it to stop, review, copy or clear the report before leaving Ghost Link. It starts off, runs in memory and adds no network probes. Only an explicit copy puts a report on the clipboard. See [what the measurements mean](../docs/ghost-link-travel.md#recording-a-problematic-connection).
+
 ## Reconnection and restoration
 
 Ghost Link keeps the Iroh endpoint open while the phone identity is unlocked. Android network changes tell Iroh to check its routes. The existing connection can migrate between Wi-Fi, mobile data and a relay. A missing route or a delayed reply on its own does not interrupt typing.

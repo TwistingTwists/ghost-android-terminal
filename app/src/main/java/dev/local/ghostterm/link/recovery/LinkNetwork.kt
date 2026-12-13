@@ -3,6 +3,7 @@ package dev.local.ghostterm.link
 import android.net.ConnectivityManager
 import android.net.LinkProperties
 import android.net.Network
+import android.net.NetworkCapabilities
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.ui.platform.LocalContext
@@ -28,10 +29,23 @@ internal fun ObserveLinkNetwork(access: LinkAccess) {
                 access.updateRoute(null)
             }
 
+            override fun onCapabilitiesChanged(network: Network, caps: NetworkCapabilities) {
+                if (network != current) return
+                access.networkKind(when {
+                    caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN) -> NetworkKind.VPN
+                    caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) -> NetworkKind.Wifi
+                    caps.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR) -> NetworkKind.Cellular
+                    caps.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET) -> NetworkKind.Ethernet
+                    else -> NetworkKind.Other
+                })
+            }
+
             override fun onLinkPropertiesChanged(network: Network, props: LinkProperties) {
                 if (network != current) return
                 val next = props.linkAddresses.map { it.toString() }.toSet()
-                if (addresses != null && next != addresses) access.networkChanged()
+                if (addresses != null && next != addresses) {
+                    access.addressesChanged()
+                }
                 addresses = next
             }
         }

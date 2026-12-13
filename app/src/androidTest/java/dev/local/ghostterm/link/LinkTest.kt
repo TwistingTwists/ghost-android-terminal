@@ -125,6 +125,7 @@ class LinkTest {
         suspend fun waitFor(terminal: RemoteTerminal, marker: String): String =
             withTimeout(8_000) { terminal.frame.first { marker in it.text() } }.text()
         val owner = LinkAccess(key.copyOf())
+        owner.recorder.start()
         try {
             val pid = RemoteTerminal().use { terminal ->
                 terminal.start(owner, host, remote, true)
@@ -172,6 +173,14 @@ class LinkTest {
                     waitFor(terminal, "RESUMED-$pid")
                     android.util.Log.i("LinkTest", "Delayed input arrived once on original attachment for $pid")
                 }
+            }
+            owner.recorder.stop()
+            val recording = owner.recorder.report()
+            assertTrue(recording.contains("Input to next output"))
+            assertTrue(recording.contains("Network Offline"))
+            assertTrue(recording.contains(" rtt="))
+            for (privateText in listOf(device, host.ticket, remote.id, "SHELL-", "ROUTE-", "echo", "stty")) {
+                assertFalse(recording.contains(privateText))
             }
             val dir = File(context.cacheDir, UUID.randomUUID().toString())
             try {
@@ -233,8 +242,20 @@ class LinkTest {
                     }
                 }
             }
+            args.getString("sshUser")?.let { user ->
+                owner.recorder.start()
+                RemoteTerminal().use { terminal ->
+                    terminal.start(owner, host, remote, false)
+                    connected(terminal)
+                    compareEcho(context, terminal, user)
+                    owner.recorder.stop()
+                    assertTrue(owner.recorder.report().contains("Outages 0"))
+                    assertFalse(owner.recorder.report().contains("qzjvx"))
+                }
+            }
         } finally {
             owner.close()
+            assertEquals("", owner.recorder.report())
             LinkNative.call(key, host.ticket, "terminate", remote.id, -1, -1)
         }
         Unit

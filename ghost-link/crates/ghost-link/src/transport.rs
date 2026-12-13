@@ -146,7 +146,7 @@ impl Link {
             paths.iter().filter(|p| p.is_relay()).count() as u8,
         )
     }
-    pub fn metrics(&self) -> (u8, u64, u64, u64) {
+    pub fn metrics(&self) -> (u8, u64, u64, u64, u64, u64) {
         let stats = self.0.stats();
         let paths = self.0.paths();
         let (route, rtt) = paths
@@ -164,7 +164,14 @@ impl Link {
                     path.rtt().as_millis() as u64,
                 )
             });
-        (route, rtt, stats.udp_tx.bytes, stats.udp_rx.bytes)
+        (
+            route,
+            rtt,
+            stats.udp_tx.bytes,
+            stats.udp_rx.bytes,
+            stats.sent_packets,
+            stats.lost_packets,
+        )
     }
     pub fn peer(&self) -> String {
         self.0.remote_id().to_string()
