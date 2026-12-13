@@ -23,8 +23,8 @@ android {
         applicationId = "dev.local.ghostterm"
         minSdk = 26
         targetSdk = 36
-        versionCode = 47
-        versionName = "0.23.13"
+        versionCode = 48
+        versionName = "0.23.14"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         ndk { abiFilters += "arm64-v8a" }
         externalNativeBuild.cmake {
