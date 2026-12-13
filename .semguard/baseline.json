@@ -4,14 +4,6 @@
     {
       "rule": "kotlin/function-size",
       "bindings": {
-        "F": "app/src/main/java/dev/local/ghostterm/ui/DictationSettings.kt#DictationSettings",
-        "Kind": "function",
-        "N": 158
-      }
-    },
-    {
-      "rule": "kotlin/function-size",
-      "bindings": {
         "F": "app/src/main/java/dev/local/ghostterm/ui/FocusTerminal.kt#FocusTerminal",
         "Kind": "function",
         "N": 288
@@ -35,8 +27,7 @@
     },
     {
       "rule": "kotlin/no-catch-generic",
-      "bindings": {},
-      "count": 2
+      "bindings": {}
     },
     {
       "rule": "kotlin/no-hardcoded-dispatcher",
@@ -50,7 +41,7 @@
       "bindings": {
         "Disp": "IO"
       },
-      "count": 12
+      "count": 11
     },
     {
       "rule": "kotlin/no-not-null-assertion",

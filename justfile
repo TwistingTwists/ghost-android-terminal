@@ -92,7 +92,7 @@ slop:
 
 # semguard fails on a NEW violation, and the count is what matters, not only the exit
 # code: a warning-severity rule exits 0 while still having found something, so a pass is
-# the "No new violations" line, not a green exit. 36 violations are baselined in
+# the "No new violations" line, not a green exit. 33 violations are baselined in
 # .semguard/baseline.json; a new one is fixed, or accepted on purpose, never tacked on.
 
 # Run the semguard gate over the program's graph (semguard.toml) alone.
