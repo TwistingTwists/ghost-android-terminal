@@ -10,6 +10,7 @@ import java.nio.file.StandardCopyOption.ATOMIC_MOVE
 import java.security.MessageDigest
 import java.util.zip.GZIPInputStream
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
@@ -31,6 +32,7 @@ class DistroStore(
     private val scope: CoroutineScope,
     private val bootstrap: SetupStep,
     private val chmod: (String, Int) -> Unit,
+    private val io: CoroutineDispatcher = Dispatchers.IO,
 ) : Distros {
     private data class Work(val result: Deferred<DistroState>, val includesSetup: Boolean)
     private data class Image(val url: String, val sha256: String)
@@ -85,7 +87,7 @@ class DistroStore(
         update(environment, if (initial == DistroState.Absent) DistroState.Installing("Downloading", setupStage = setupStage)
             else DistroState.SettingUp(checkNotNull(setupStage), wasReady))
 
-        val result = scope.async(Dispatchers.IO, start = CoroutineStart.LAZY) {
+        val result = scope.async(io, start = CoroutineStart.LAZY) {
             try {
                 if (initial == DistroState.Absent) install(environment, image, setupStage)
                 if (needsSetup) {
