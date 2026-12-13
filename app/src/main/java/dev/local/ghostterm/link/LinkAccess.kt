@@ -22,7 +22,13 @@ import kotlinx.coroutines.suspendCancellableCoroutine
 internal class LinkAccess(private val seed: ByteArray, val biometric: Boolean = false) : AutoCloseable {
     val recorder = LinkRecorder()
     private var closed = false
-    private var scope = 0L
+    private val handler by lazy { android.os.Handler(android.os.Looper.getMainLooper()) }
+    private val lifetime = LinkLifetime(
+        open = { LinkNative.call(seed, "", "open", "", -1, -1).toLong() },
+        release = { LinkNative.call(ByteArray(32), "", "close", "", -1, -1, it) },
+        schedule = { task, delay -> handler.postDelayed(task, delay) },
+        cancel = { handler.removeCallbacks(it) },
+    )
     private val route = kotlinx.coroutines.flow.MutableStateFlow<Long?>(0L)
     fun observeRoute(): kotlinx.coroutines.flow.StateFlow<Long?> = route
     fun networkKind(kind: NetworkKind) = recorder.network(kind)
@@ -41,28 +47,28 @@ internal class LinkAccess(private val seed: ByteArray, val biometric: Boolean = 
     init { require(seed.size == 32) }
 
     fun call(ticket: String, operation: String, argument: String, data: Int = -1, control: Int = -1): String {
-        val (copy, owner) = synchronized(this) {
-            check(!closed)
-            if (scope == 0L) scope = LinkNative.call(seed, "", "open", "", -1, -1).toLong()
-            seed.copyOf() to scope
-        }
-        return try {
-            LinkNative.call(copy, ticket, operation, argument, data, control, owner)
-        } finally {
-            copy.fill(0)
+        return lifetime.useConnection { owner ->
+            val copy = synchronized(this) {
+                check(!closed)
+                seed.copyOf()
+            }
+            try {
+                LinkNative.call(copy, ticket, operation, argument, data, control, owner)
+            } finally {
+                copy.fill(0)
+            }
         }
     }
 
-    @Synchronized fun networkChanged() {
-        if (scope != 0L) LinkNative.call(ByteArray(32), "", "network", "", -1, -1, scope)
+    fun networkChanged() = lifetime.ifOpen {
+        LinkNative.call(ByteArray(32), "", "network", "", -1, -1, it)
     }
 
     @Synchronized override fun close() {
         closed = true
         recorder.clear()
+        lifetime.close()
         seed.fill(0)
-        if (scope != 0L) LinkNative.call(ByteArray(32), "", "close", "", -1, -1, scope)
-        scope = 0
     }
 }
 

@@ -10,8 +10,6 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.repeatOnLifecycle
 import dev.local.ghostterm.ui.input.terminalIo
-import kotlinx.coroutines.delay
-import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
@@ -48,10 +46,8 @@ internal fun CheckShortcuts(hosts: List<Host>, remotes: List<Remote>, vault: Vau
         val saved by rememberUpdatedState(remotes)
         if (saved.any { it.host == host.id }) LaunchedEffect(owner, host, access) {
             owner.lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
-                while (isActive) {
-                    if (pruneShortcuts(vault, access, host, saved)) onPruned()
-                    delay(30_000)
-                }
+                if (pruneShortcuts(vault, access, host, saved)) onPruned()
+                kotlinx.coroutines.awaitCancellation()
             }
         }
     }

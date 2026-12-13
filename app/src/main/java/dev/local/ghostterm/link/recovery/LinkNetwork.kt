@@ -13,24 +13,27 @@ import androidx.compose.ui.platform.LocalContext
 internal fun ObserveLinkNetwork(access: LinkAccess) {
     val manager = LocalContext.current.getSystemService(ConnectivityManager::class.java)
     DisposableEffect(access, manager) {
+        val handler = android.os.Handler(android.os.Looper.getMainLooper())
+        val changes = RouteChanges<List<Any>, List<Boolean>>(
+            access::updateRoute, access::addressesChanged,
+            schedule = { handler.postDelayed(it, 200L) },
+            cancel = { handler.removeCallbacks(it) },
+        )
         val callback = object : ConnectivityManager.NetworkCallback() {
-            private var current: Network? = null
-            private var addresses: Set<String>? = null
-
-            override fun onAvailable(network: Network) {
-                current = network
-                addresses = null
-                access.updateRoute(network.networkHandle)
-            }
-
-            override fun onLost(network: Network) {
-                if (current != network) return
-                current = null
-                access.updateRoute(null)
-            }
+            override fun onAvailable(network: Network) = changes.select(network.networkHandle)
+            override fun onLost(network: Network) = changes.lost(network.networkHandle)
 
             override fun onCapabilitiesChanged(network: Network, caps: NetworkCapabilities) {
-                if (network != current) return
+                if (!changes.accepts(network.networkHandle)) return
+                changes.capabilities(network.networkHandle, listOf(
+                    caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED),
+                    caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET),
+                    caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_CAPTIVE_PORTAL),
+                    caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI),
+                    caps.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR),
+                    caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN),
+                    caps.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET),
+                ))
                 access.networkKind(when {
                     caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN) -> NetworkKind.VPN
                     caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) -> NetworkKind.Wifi
@@ -41,16 +44,16 @@ internal fun ObserveLinkNetwork(access: LinkAccess) {
             }
 
             override fun onLinkPropertiesChanged(network: Network, props: LinkProperties) {
-                if (network != current) return
-                val next = props.linkAddresses.map { it.toString() }.toSet()
-                if (addresses != null && next != addresses) {
-                    access.addressesChanged()
-                }
-                addresses = next
+                changes.links(network.networkHandle, listOf(
+                    props.linkAddresses.toSet(), props.routes.toSet(), props.dnsServers.toList(), props.mtu,
+                ))
             }
         }
-        access.updateRoute(manager.activeNetwork?.networkHandle)
-        manager.registerDefaultNetworkCallback(callback)
-        onDispose { manager.unregisterNetworkCallback(callback) }
+        changes.select(manager.activeNetwork?.networkHandle)
+        manager.registerDefaultNetworkCallback(callback, handler)
+        onDispose {
+            changes.close()
+            manager.unregisterNetworkCallback(callback)
+        }
     }
 }
