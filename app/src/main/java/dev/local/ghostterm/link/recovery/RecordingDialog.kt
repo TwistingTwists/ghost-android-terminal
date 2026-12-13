@@ -14,8 +14,9 @@ import dev.local.ghostterm.ui.workspace.WorkspaceWindow
 internal fun RecordingDialog(window: WorkspaceWindow, session: RemoteTerminal?, dismiss: () -> Unit) {
     val recorder = CurrentAccess.current.recorder
     // Read a snapshot only on open or a user action. A packet must never recompose the terminal.
-    var report by remember(recorder) { mutableStateOf(recorder.report()) }
-    val recording = recorder.recording
+    fun snapshot() = recorder.recording to recorder.report()
+    var state by remember(recorder) { mutableStateOf(snapshot()) }
+    val (recording, report) = state
     AlertDialog(
         onDismissRequest = dismiss,
         title = { Text(if (recording) "Recording connection" else "Connection recorder") },
@@ -26,12 +27,12 @@ internal fun RecordingDialog(window: WorkspaceWindow, session: RemoteTerminal?, 
                 if (report.isNotEmpty()) {
                     Row {
                         TextButton(onClick = {
-                            report = recorder.report()
-                            window.copy("Ghost Link diagnostics", report, true)
+                            state = snapshot()
+                            window.copy("Ghost Link diagnostics", state.second, true)
                         }) { Text("Copy report") }
                         TextButton(onClick = {
                             recorder.clear()
-                            report = ""
+                            state = snapshot()
                         }) { Text(if (recording) "Stop & clear" else "Clear") }
                     }
                     Text(report, fontFamily = FontFamily.Monospace, style = MaterialTheme.typography.bodySmall)
@@ -42,7 +43,7 @@ internal fun RecordingDialog(window: WorkspaceWindow, session: RemoteTerminal?, 
             when {
                 recording -> TextButton(onClick = {
                     recorder.stop()
-                    report = recorder.report()
+                    state = snapshot()
                 }) { Text("Stop recording") }
                 report.isEmpty() -> TextButton(onClick = {
                     recorder.start()
