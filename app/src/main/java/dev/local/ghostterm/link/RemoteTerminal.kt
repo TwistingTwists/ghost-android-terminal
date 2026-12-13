@@ -7,9 +7,11 @@ import dev.local.ghostterm.runtime.PtyShell
 import dev.local.ghostterm.runtime.PasteNative
 import dev.local.ghostterm.runtime.decodeTerminalFrame
 import java.nio.ByteBuffer
+import kotlinx.coroutines.flow.StateFlow
 
 internal class RemoteTerminal(private val resume: ResumeScreen? = null, previous: Frame? = null) : RemoteDisplay(resume, previous), AutoCloseable {
     private val sockets = LinkSockets()
+    private lateinit var route: StateFlow<Long?>
     private var handle = 0L
     private var grid = Grid(80, 24)
     private var closed = false
@@ -17,6 +19,7 @@ internal class RemoteTerminal(private val resume: ResumeScreen? = null, previous
     override val history = LocalHistory(::capture, ::refresh)
     fun freezeHistory() = history.freeze()
     fun start(access: LinkAccess, host: Host, remote: Remote, create: Boolean) {
+        route = access.observeRoute()
         val request = if (create) remote.id else resume?.request(remote.id) ?: remote.id
         sockets.start(access, host, request, create, ::dropped) { tag, bytes ->
             when (tag) {
@@ -24,8 +27,8 @@ internal class RemoteTerminal(private val resume: ResumeScreen? = null, previous
                 4, 11, 12 -> snapshot(tag, bytes)
                 13, 14 -> progress.sample(tag, bytes)
                 15 -> {
-                    health.value = bytes.single().toInt()
-                    if (health.value != 0) preview.clear()
+                    slow.value = bytes.single().toInt() != 0
+                    if (slow.value) preview.clear()
                 }
                 else -> error("Unknown screen frame")
             }
@@ -122,7 +125,7 @@ internal class RemoteTerminal(private val resume: ResumeScreen? = null, previous
     }
 
     private fun live() = !closed && handle != 0L && status.value == LinkStatus.Live
-    private fun writable() = live() && routeAvailable && health.value < 2
+    private fun writable() = !closed && handle != 0L && inputReady(status.value, route.value != null, slow.value)
 
     @Synchronized fun insertDraft(text: String): Boolean {
         if (!writable() || !validDraft(text)) return false
@@ -142,7 +145,7 @@ internal class RemoteTerminal(private val resume: ResumeScreen? = null, previous
 
     @Synchronized override fun send(bytes: ByteArray) {
         if (!writable()) return
-        if (preview.observeEnabled().value && health.value == 0 && HistoryNative.primary(handle))
+        if (preview.observeEnabled().value && !slow.value && HistoryNative.primary(handle))
             preview.input(latest.value, bytes)
         deliver { Native.send(handle, bytes) }
     }

@@ -56,11 +56,13 @@ Tap the session count to switch saved shells or swipe the header to move between
 
 ## Reconnection and restoration
 
-Ghost Link keeps the Iroh endpoint warm for the unlocked phone identity. Network changes trigger an immediate route check. The app gives the current connection a chance to migrate between Wi-Fi, mobile data and a relay. A missing default network gets a short grace period before offline mode.
+Ghost Link keeps the Iroh endpoint open while the phone identity is unlocked. Android network changes tell Iroh to check its routes. The existing connection can migrate between Wi-Fi, mobile data and a relay. A missing route or a delayed reply on its own does not interrupt typing.
 
-While typing, Ghost checks for replies about once per second. Idle checks are six seconds apart. A probe still unanswered after 1.5 seconds shows a warning. At three seconds Ghost pauses input and starts another QUIC handshake while the existing stream can still recover. If the original probe succeeds first, Ghost abandons the replacement. Only a verified replacement can take over the writer. A handshake can take longer than three seconds. Foreground retries start immediately, then wait 0.5, 1, 2 and at most 3 seconds between attempts. A network change resets the delay. Use **Terminal options → Reconnect** to retry manually.
+Heartbeats run every six seconds and on route changes, with one outstanding probe at a time. **Show connection details** reports a delayed reply after six seconds. If Android also has no default network, Ghost pauses input until a route or reply returns. While the stream is live, keys can arrive late on that same stream.
 
-The live viewport stays mounted during retries. Scroll or tap **Read** to pin the local copy. Tap **Draft** to edit a single command locally. It lives in memory for this shell view. Check the prompt before using **Insert**, then press Enter to run. Ghost never automatically replays keystrokes, pasted commands or shell creation. Only the read-only discovery request can use QUIC early data.
+Automatic reconnect starts when the stream fails. Ghost retries once immediately, then waits 1, 2, 4, 8, 16 and finally 30 seconds between attempts. It waits for the foreground and a network before dialing. The fast retry resets after 15 seconds of uninterrupted healthy service. Use **Terminal options → Reconnect** for an immediate manual attempt.
+
+The last frame stays visible during retries. Status appears in the header or a small fullscreen label. Scroll to pin the local copy. Choose **Terminal options → Draft command** to edit a single command locally. It lives in memory for this shell view. Check the prompt before using **Insert**, then press Enter to run. Ghost never automatically replays keystrokes, pasted commands or shell creation. Only the read-only discovery request can use QUIC early data.
 
 **Terminal options → Enable typing preview** enables tentative green characters on the current attachment. Ghost waits for a matching server echo at a recognized primary-screen shell prompt. A control key, a mismatch, a stall or an alternate screen cancels the prediction. The preview never enters the terminal parser, clipboard or saved reading copy.
 

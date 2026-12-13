@@ -10,12 +10,7 @@ import kotlinx.coroutines.flow.asStateFlow
 internal abstract class RemoteDisplay(resume: ResumeScreen?, previous: Frame?) : TerminalSession {
     protected val latest = MutableStateFlow(previous ?: Frame(emptyList(), 0xff101214.toInt(), null))
     protected val status = MutableStateFlow(LinkStatus.Connecting)
-    @Volatile protected var routeAvailable = true
-    fun routeChanged(available: Boolean) {
-        routeAvailable = available
-        if (!available) preview.clear()
-    }
-    protected val health = MutableStateFlow(0)
+    protected val slow = MutableStateFlow(false)
     protected val offlineScroll = MutableStateFlow(false)
     protected val progress = LinkProgress(resume)
     protected val preview = TypingPreview()
@@ -24,7 +19,7 @@ internal abstract class RemoteDisplay(resume: ResumeScreen?, previous: Frame?) :
         protected set
 
     fun observe(): StateFlow<LinkStatus> = status
-    fun observeHealth(): StateFlow<Int> = health
+    fun observeSlow(): StateFlow<Boolean> = slow
     fun observeScroll(): StateFlow<Boolean> = offlineScroll
     fun observeMetrics() = progress.observeMetrics()
     fun observeUnread() = progress.observeUnread()

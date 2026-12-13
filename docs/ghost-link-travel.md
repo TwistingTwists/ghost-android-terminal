@@ -26,8 +26,10 @@ Use an isolated test host as described in the [setup guide](../ghost-link/README
 
 Run `just check-device` and then the guide’s paired instrumented test with `-e cycles 100` on the instrumentation command. Compare the phone ID before approval. The test checks the same PID, one output marker per command, incremental sync and offline input suppression. It also generates 10,000 lines while detached, reconnects with a fresh parser and checks the history gap and retained lines. Use a disposable emulator and daemon. This loop deliberately drops the client connection. Test actual radio handovers separately.
 
-### Heartbeat stall check for 0.23.12
+### Slow replies and network changes
 
-Add `-e stall true` to the paired test. Watch the emulator's LinkTest log for `PAUSE_HOST`. Immediately suspend **only the disposable test daemon** for 4.7 seconds, then resume it. The test triggers a probe after 550 ms, waits for the three-second warning, checks the last frame and rejects a draft insert while stalled. It checks the PID and explicit draft insertion after reconnecting. The optional test requires an external pause fixture. Keep it disabled on ordinary suite runs.
+Add `-e stall true` to the paired test. Watch the emulator's LinkTest log for `PAUSE_HOST`. Immediately suspend **only the disposable test daemon** for 4.7 seconds, then resume it. The test sends a command after the former three-second cutoff. Expect one marker on the original attachment, the same PID and a working draft insert. The test also simulates a missing default route for 1.8 seconds while the stream still works. The optional stall test requires an external pause fixture.
+
+In the UI, repeat with **Show connection details** enabled. Pause the test daemon for eight seconds. Expect a delayed reply in details, no overlay, no retry and no keyboard reset. Confirm that a real stream failure keeps the last frame, shows status in the header and permits a manual retry. Check repeated failures and short-lived recoveries against the retry schedule in the setup guide.
 
 For a manual handoff, expand connection details to see open direct and relay paths. The selected path can change while a second path remains open. With drafts or typing preview active, confirm that a delayed response never submits a command twice. Check that reconnecting retains the keyboard and fullscreen setting. Try reading before and during the interruption.

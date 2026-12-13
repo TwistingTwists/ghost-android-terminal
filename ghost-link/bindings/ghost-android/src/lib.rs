@@ -3,10 +3,7 @@ mod health;
 use anyhow::{Context, Result, ensure};
 use client::Client;
 use futures_util::StreamExt;
-use ghost_link::{
-    transport::{self, Node},
-    *,
-};
+use ghost_link::{transport, *};
 use jni::{
     JNIEnv,
     objects::{JByteArray, JObject, JString},
@@ -30,8 +27,6 @@ fn socket(fd: RawFd) -> Result<tokio::net::UnixStream> {
 }
 async fn bridge(
     client: &Client,
-    node: &Node,
-    addr: &str,
     link: &transport::Link,
     (mut input, mut out): (Reader, Writer),
     data: i32,
@@ -84,13 +79,15 @@ async fn bridge(
         #[allow(unreachable_code)]
         Ok::<(), anyhow::Error>(())
     };
-    let mut probes = health::Probes::new(probe.clone());
+
     let send = async {
+        let mut heartbeat = tokio::time::interval(health::INTERVAL);
+        heartbeat.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         let mut buf = [0; 8192];
         loop {
             let ping = tokio::select! {
-                _=tokio::time::sleep_until(probes.next())=>probes.begin(false),
-                change=network.changed()=>{ change?; probes.begin(false) }
+                _=heartbeat.tick()=>true,
+                change=network.changed()=>{ change?; true }
                 Some((kind,b))=rx.recv()=>{
                     write(&mut out,kind,&b).await?;
                     if kind==DETACH {break}
@@ -99,18 +96,17 @@ async fn bridge(
                 n=keys.read(&mut buf)=>{
                     let n=n?;
                     if n==0 {break}
-                    let ping=probes.begin(true);
                     write(&mut out,DATA,&buf[..n]).await?;
-                    ping
+                    false
                 }
             };
-            if ping {
+            if ping && health::begin(&probe) {
                 write(&mut out, PING, &[]).await?;
             }
         }
         Ok::<(), anyhow::Error>(())
     };
-    tokio::select! {r=render=>r,r=controls=>r,r=send=>r,r=health::monitor(client,node,addr,pending,updates)=>r}
+    tokio::select! {r=render=>r,r=controls=>r,r=send=>r,r=health::monitor(pending, updates)=>r}
 }
 async fn run(
     client: &Client,
@@ -156,17 +152,9 @@ async fn run(
     };
     let connecting = async {
         loop {
-            let prepared = if op == "attach" {
-                client.take(addr)?
-            } else {
-                None
-            };
-            let link = match prepared {
-                Some(link) => link,
-                None => timeout(Duration::from_secs(10), node.dial(addr))
-                    .await
-                    .context("Host unreachable")??,
-            };
+            let link = timeout(Duration::from_secs(10), node.dial(addr))
+                .await
+                .context("Host unreachable")??;
             let (mut r, mut w) = link.outgoing().await?;
             request(&mut w, &req).await?;
             let wait = if op == "pair" { 95 } else { 6 };
@@ -204,7 +192,7 @@ async fn run(
     };
     let result = async {
         if matches!(op, "create" | "attach") {
-            bridge(client, node, addr, &link, (r, w), data, ctrl).await?
+            bridge(client, &link, (r, w), data, ctrl).await?
         }
         Ok(reply)
     }

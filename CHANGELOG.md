@@ -6,6 +6,7 @@ IDs, and notes. This file is only the index; write the entry before you release 
 <!-- changelog:index:start -->
 | Version | Released | Code | Notes |
 | --- | --- | --- | --- |
+| [0.23.13](changelog/0.23.13.md) | 2026-12-13 | 47 | Ghost Link keeps your shell open through slow replies and network changes. |
 | [0.23.12](changelog/0.23.12.md) | 2026-12-13 | 46 | Home has a direct Terminal config shortcut and a sidebar for sessions, Ghost Li… |
 | [0.23.10](changelog/0.23.10.md) | 2026-12-13 | 45 | Exited and killed shells now disappear from the switcher automatically. |
 | [0.23.9](changelog/0.23.9.md) | 2026-12-13 | 44 | Ghost Link catches up on missed output after a disconnect. |

@@ -1,14 +1,13 @@
 //! The runtime is process-wide. Keys, sockets and pending dials live only as
 //! long as the Android LinkAccess that owns them.
 use anyhow::{Context, Result, ensure};
-use ghost_link::transport::{self, Link, Node};
+use ghost_link::transport::{self, Node};
 use std::{
     collections::HashMap,
     sync::{
         Arc, LazyLock, Mutex, OnceLock,
         atomic::{AtomicI64, Ordering},
     },
-    time::{Duration, Instant},
 };
 use tokio::{
     runtime::Runtime,
@@ -33,8 +32,6 @@ pub struct Client {
     owner: String,
     internet: OnceCell<Node>,
     emulator: OnceCell<Node>,
-    // A replacement has completed QUIC but has never sent a shell request.
-    warm: Mutex<Option<(Instant, Link)>>,
     pub closed: watch::Sender<bool>,
     pub changed: watch::Sender<u64>,
 }
@@ -44,7 +41,6 @@ impl Client {
             owner: transport::identity(key),
             internet: OnceCell::new(),
             emulator: OnceCell::new(),
-            warm: Mutex::new(None),
             closed: watch::channel(false).0,
             changed: watch::channel(0).0,
         })
@@ -94,21 +90,6 @@ impl Client {
             &self.internet
         };
         slot.get_or_try_init(|| Node::client(key, addr)).await
-    }
-    pub fn prepare(&self, link: Link) {
-        *self.warm.lock().unwrap() = Some((Instant::now(), link));
-    }
-    pub fn take(&self, addr: &str) -> Result<Option<Link>> {
-        let host = transport::host_id(addr)?;
-        let mut warm = self.warm.lock().unwrap();
-        if warm.as_ref().is_some_and(|(_, link)| link.peer() == host) {
-            let (at, link) = warm.take().unwrap();
-            if at.elapsed() < Duration::from_secs(5) {
-                return Ok(Some(link));
-            }
-            link.close();
-        }
-        Ok(None)
     }
 }
 

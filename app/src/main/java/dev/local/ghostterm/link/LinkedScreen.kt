@@ -24,6 +24,7 @@ import dev.local.ghostterm.ui.workspace.EdgeSwipe
 import dev.local.ghostterm.ui.workspace.Workspace
 import dev.local.ghostterm.ui.workspace.WorkspaceWindow
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
@@ -39,7 +40,7 @@ internal fun LinkedScreen(
     val available = route != null
     var foreground by remember { mutableStateOf(false) }
     var attempt by remember { mutableIntStateOf(0) }
-    var failures by remember { mutableIntStateOf(0) }
+    val backoff = remember { LinkRetry() }
     var previous by remember { mutableStateOf(cached) }
     var pinned by remember { mutableStateOf(attachment.reading) }
     val state by workspace.observe().collectAsStateWithLifecycle()
@@ -48,7 +49,7 @@ internal fun LinkedScreen(
     val tools = remember { LinkTools() }
     var lastFrame by remember { mutableStateOf<dev.local.ghostterm.core.Frame?>(null) }
     val session = remember(attempt) { RemoteTerminal(resume, lastFrame) }
-    val health by key(session) { session.observeHealth().collectAsStateWithLifecycle() }
+    val slow by key(session) { session.observeSlow().collectAsStateWithLifecycle() }
     val scroll by key(session) { session.observeScroll().collectAsStateWithLifecycle() }
     LaunchedEffect(scroll) { if (scroll) pinned = true }
     var droppedAt by remember { mutableLongStateOf(0L) }
@@ -88,33 +89,24 @@ internal fun LinkedScreen(
         pinned = pinned || session.keepReading
         attempt++
     }
-    LaunchedEffect(available, session) {
-        session.routeChanged(available)
-        if (!available) {
-            // Brief route changes should migrate the existing QUIC connection.
-            delay(1500)
-            session.offline()
-        }
+    val canRetry by rememberUpdatedState(available && foreground)
+    LaunchedEffect(session, live, slow) {
+        if (live) backoff.healthChanged(SystemClock.elapsedRealtime(), slow)
     }
-    var previousRoute by remember { mutableStateOf(route) }
-    LaunchedEffect(status, route, foreground, session) {
-        val changed = previousRoute != route
-        previousRoute = route
-        if (changed) failures = 0
+    // One timer per failed attachment. Route callbacks and lifecycle changes
+    // can release a pending retry, but cannot restart its clock.
+    LaunchedEffect(status, session) {
+        val now = SystemClock.elapsedRealtime()
         if (live) {
             if (droppedAt != 0L) {
-                recovery = SystemClock.elapsedRealtime() - droppedAt
+                recovery = now - droppedAt
                 droppedAt = 0L
             }
-            failures = 0
             if (!pinned) previous = null
         } else if (status.retry) {
-            if (droppedAt == 0L) droppedAt = SystemClock.elapsedRealtime()
-            if (!available || !foreground) return@LaunchedEffect
-            if (status != LinkStatus.Offline && status != LinkStatus.Prepared) {
-                delay(retryMillis(failures))
-                failures++
-            }
+            if (droppedAt == 0L) droppedAt = now
+            if (status != LinkStatus.Offline) delay(backoff.disconnected(now))
+            snapshotFlow { canRetry }.first { it }
             retry()
         }
     }
@@ -122,7 +114,7 @@ internal fun LinkedScreen(
     RememberShortcut(status, holding, vault, remote) { show(null) }
     BackHandler(onBack = detach)
     val message = when {
-        !available -> "Offline · waiting for network"
+        !available && (!live || slow) -> "Offline · waiting for network"
         live && pinned -> "Reconnected · reading saved copy"
         live -> "Local history"
         busy && attempt > 0 -> "Reconnecting…"
@@ -159,20 +151,19 @@ internal fun LinkedScreen(
     } else {
         val keyboardVisible by rememberUpdatedState(WindowInsets.ime.getBottom(LocalDensity.current) > 0)
         DisposableEffect(Unit) { onDispose { keyboard = keyboardVisible } }
-        val warning = when {
-            !available -> "Offline"
-            !live -> "Reconnecting…"
-            health >= 2 -> "Restoring connection…"
-            health == 1 -> "Checking connection…"
-            else -> null
+        val ready = inputReady(status, available, slow)
+        val paused = when {
+            ready -> null
+            !available -> "Offline · input paused"
+            else -> "Reconnecting…"
         }
         Box(Modifier.fillMaxSize()) {
-            LiveScreen(session, attachment, window, workspace, hosts, remotes, attempt, recovery, tools, { next ->
-                if (next?.remote?.id != remote.id) saveBeforeDetach(session, vault, remote.id, title)
-                show(next)
-            }, onPruned, keyboard) { keyboard = false }
-            RecoveryTools(tools, session, warning, available && live && health < 2,
-                if (available) ::retry else null, if (reading != null) ({ pinned = true }) else null)
+            LiveScreen(session, attachment, window, workspace, hosts, remotes, attempt, recovery, tools, paused,
+                if (available && !busy) ::retry else null, { next ->
+                    if (next?.remote?.id != remote.id) saveBeforeDetach(session, vault, remote.id, title)
+                    show(next)
+                }, onPruned, keyboard) { keyboard = false }
+            RecoveryTools(tools, session, ready, if (state.fullscreen) paused else null)
         }
     }
 }
@@ -217,7 +208,8 @@ private fun saveBeforeDetach(session: RemoteTerminal, vault: Vault, id: String, 
 @Composable
 private fun LiveScreen(
     session: RemoteTerminal, attachment: Attach, window: WorkspaceWindow, workspace: Workspace,
-    hosts: List<Host>, remotes: List<Remote>, attempts: Int, recovery: Long, tools: LinkTools, show: (Attach?) -> Unit,
+    hosts: List<Host>, remotes: List<Remote>, attempts: Int, recovery: Long, tools: LinkTools,
+    paused: String?, reconnect: (() -> Unit)?, show: (Attach?) -> Unit,
     onPruned: () -> Unit, keyboard: Boolean, keyboardRequested: () -> Unit,
 ) {
     val (host, remote) = attachment
@@ -227,11 +219,8 @@ private fun LiveScreen(
     val state by workspace.observe().collectAsStateWithLifecycle()
     val config by graph.config.observe().collectAsStateWithLifecycle()
     val debug = config.config.linkDebug
-    val route by CurrentAccess.current.observeRoute().collectAsStateWithLifecycle()
     val previewing by key(session) { session.typing().observeEnabled().collectAsStateWithLifecycle() }
     val preview by key(session) { session.typing().observePaint().collectAsStateWithLifecycle() }
-    val status by key(session) { session.observe().collectAsStateWithLifecycle() }
-    val health by key(session) { session.observeHealth().collectAsStateWithLifecycle() }
     LaunchedEffect(preview) {
         if (preview != null) {
             delay(1200)
@@ -279,15 +268,15 @@ private fun LiveScreen(
                 },
                 rename = { editing = true },
                 open = open,
-                context = "Ghost Link · ${host.label}",
-                linkActions = listOf(
-                    TerminalMenuAction("Reconnect") { session.offline() },
+                context = paused ?: "Ghost Link · ${host.label}",
+                linkActions = listOfNotNull(
+                    reconnect?.let { TerminalMenuAction("Reconnect", it) },
                     TerminalMenuAction("Draft command") { tools.editing = true },
                     TerminalMenuAction(if (previewing) "Disable typing preview" else "Enable typing preview") {
                         session.typing().toggle()
                     },
                 ),
-                inputPaused = route == null || status != LinkStatus.Live || health >= 2,
+                inputPaused = paused != null,
                 displayFrame = { frame -> preview?.takeIf { it.base === frame }?.display ?: frame },
                 debugAction = TerminalMenuAction(if (debug) "Hide connection details" else "Show connection details") {
                     scope.launch(terminalIo) {

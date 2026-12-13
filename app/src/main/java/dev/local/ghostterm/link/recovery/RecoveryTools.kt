@@ -22,21 +22,20 @@ internal fun validDraft(text: String) = text.isNotEmpty() && text.length <= 4096
 
 @Composable
 internal fun BoxScope.RecoveryTools(
-    tools: LinkTools, session: RemoteTerminal, warning: String?, ready: Boolean,
-    retry: (() -> Unit)?, read: (() -> Unit)?,
+    tools: LinkTools, session: RemoteTerminal, ready: Boolean, fullscreenStatus: String?,
 ) {
-    if (warning != null || tools.draft.isNotEmpty()) {
+    // Normal mode already has a status line. Never cover the terminal with
+    // recovery actions. A draft is the user's explicit request.
+    if (tools.draft.isNotEmpty() || fullscreenStatus != null) {
         Surface(
-            modifier = Modifier.align(Alignment.TopCenter).statusBarsPadding().padding(top = 4.dp, start = 6.dp, end = 6.dp),
+            modifier = Modifier.align(Alignment.TopEnd).statusBarsPadding().padding(4.dp),
             color = MaterialTheme.colorScheme.surfaceContainerHighest,
-            shape = MaterialTheme.shapes.large, shadowElevation = 4.dp,
+            shape = MaterialTheme.shapes.small,
         ) {
-            Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(start = 12.dp)) {
-                Text(warning ?: "Draft ready", style = MaterialTheme.typography.labelMedium,
-                    modifier = Modifier.weight(1f, fill = false))
-                if (read != null) TextButton(onClick = read) { Text("Read") }
-                TextButton(onClick = { tools.editing = true }) { Text("Draft") }
-                if (warning != null && retry != null) TextButton(onClick = retry) { Text("Retry") }
+            if (tools.draft.isNotEmpty()) {
+                TextButton(onClick = { tools.editing = true }) { Text(fullscreenStatus ?: "Draft ready") }
+            } else {
+                Text(checkNotNull(fullscreenStatus), Modifier.padding(4.dp), style = MaterialTheme.typography.labelSmall)
             }
         }
     }

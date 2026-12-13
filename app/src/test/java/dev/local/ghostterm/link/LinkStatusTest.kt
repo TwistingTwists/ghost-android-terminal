@@ -24,9 +24,32 @@ class LinkStatusTest {
         assertTrue(LinkStatus.failure("Host unreachable").retry)
         assertTrue(LinkStatus.failure("connection reset").retry)
         assertTrue(LinkStatus.Offline.retry)
-        assertEquals(listOf(0L, 500L, 1000L, 2000L, 3000L, 3000L, 3000L),
-            (0..6).map(::retryMillis))
-        assertEquals(3000L, retryMillis(Int.MAX_VALUE))
+        val retry = LinkRetry()
+        assertEquals(listOf(0L, 1000L, 2000L, 4000L, 8000L, 16000L, 30000L, 30000L),
+            (0L..7L).map { retry.disconnected(it * 31_000) })
+    }
+
+    @Test fun flappingConnectionsDoNotResetBackoff() {
+        val retry = LinkRetry()
+        assertEquals(0L, retry.disconnected(0))
+        retry.healthChanged(100, slow = false)
+        assertEquals(1000L, retry.disconnected(200))
+        retry.healthChanged(1500, slow = false)
+        assertEquals(2000L, retry.disconnected(16499))
+        retry.healthChanged(19000, slow = false)
+        retry.healthChanged(20000, slow = true)
+        assertEquals(4000L, retry.disconnected(40000))
+        retry.healthChanged(44000, slow = false)
+        assertEquals(0L, retry.disconnected(59000))
+    }
+
+    @Test fun neitherSlowRepliesNorRouteHintsAloneBlockInput() {
+        assertTrue(inputReady(LinkStatus.Live, available = true, slow = true))
+        assertTrue(inputReady(LinkStatus.Live, available = false, slow = false))
+        assertFalse(inputReady(LinkStatus.Live, available = false, slow = true))
+        for (status in LinkStatus.entries.filterNot { it == LinkStatus.Live }) {
+            assertFalse(inputReady(status, available = true, slow = false))
+        }
     }
 
     @Test fun closingAccessErasesTheSeedAndBlocksNewCalls() {

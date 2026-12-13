@@ -147,29 +147,30 @@ class LinkTest {
                 terminal.send("echo SAME-\$\$\r".encodeToByteArray())
                 waitFor(terminal, "SAME-$pid")
                 android.util.Log.i("LinkTest", "Restored $pid, 96x32")
+                // Android route callbacks are only hints. The same live stream
+                // can still be writable before the next onAvailable callback.
+                owner.updateRoute(null)
+                delay(1800)
+                terminal.send("echo ROUTE-\$\$\r".encodeToByteArray())
+                waitFor(terminal, "ROUTE-$pid")
+                owner.updateRoute(1L)
                 if (args.getString("stall") == "true") {
-                    // The fixture pauses only this disposable ghostd for 4.7 s.
+                    // Pause only the disposable daemon for 4.7 s. A delayed PONG
+                    // used to disable input or replace this very attachment.
                     android.util.Log.i("LinkTest", "PAUSE_HOST")
                     delay(550)
-                    val start = android.os.SystemClock.elapsedRealtime()
                     owner.networkChanged()
-                    withTimeout(4400) { terminal.observeHealth().first { it == 2 } }
-                    val elapsed = android.os.SystemClock.elapsedRealtime() - start
+                    delay(3300)
+                    assertEquals(LinkStatus.Live, terminal.observe().value)
                     assertTrue("SAME-$pid" in terminal.frame.value.text())
-                    assertFalse(terminal.insertDraft("echo NEVER-REPLAY"))
-                    withTimeout(8000) {
-                        while (terminal.observeHealth().value != 0 && terminal.observe().value == LinkStatus.Live) delay(20)
-                    }
-                    android.util.Log.i("LinkTest", "Stall detected in $elapsed ms, recovered via ${terminal.observe().value}")
-                }
-            }
-            if (args.getString("stall") == "true") {
-                RemoteTerminal().use { terminal ->
-                    terminal.start(owner, host, remote, false)
-                    connected(terminal)
+                    terminal.send("echo SLOW-\$\$\r".encodeToByteArray())
+                    val screen = waitFor(terminal, "SLOW-$pid")
+                    assertEquals(1, screen.lines().count { it.trim() == "SLOW-$pid" })
+                    assertEquals(LinkStatus.Live, terminal.observe().value)
                     assertTrue(terminal.insertDraft("echo RESUMED-\$\$"))
                     terminal.send("\r".encodeToByteArray())
-                    assertFalse("NEVER-REPLAY" in waitFor(terminal, "RESUMED-$pid"))
+                    waitFor(terminal, "RESUMED-$pid")
+                    android.util.Log.i("LinkTest", "Delayed input arrived once on original attachment for $pid")
                 }
             }
             val dir = File(context.cacheDir, UUID.randomUUID().toString())

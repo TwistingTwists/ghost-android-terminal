@@ -25,6 +25,7 @@ internal class LinkAccess(private val seed: ByteArray, val biometric: Boolean = 
     private val route = kotlinx.coroutines.flow.MutableStateFlow<Long?>(0L)
     fun observeRoute(): kotlinx.coroutines.flow.StateFlow<Long?> = route
     fun updateRoute(handle: Long?) {
+        if (route.value == handle) return
         route.value = handle
         networkChanged()
     }

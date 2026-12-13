@@ -23,11 +23,10 @@ internal fun ConnectionBar(session: RemoteTerminal, debug: Boolean, attempts: In
     }
     if (!debug) return
     val status by key(session) { session.observe().collectAsStateWithLifecycle() }
-    val health by key(session) { session.observeHealth().collectAsStateWithLifecycle() }
+    val slow by key(session) { session.observeSlow().collectAsStateWithLifecycle() }
     val label = when {
         status != LinkStatus.Live -> status.message
-        health >= 2 -> "Recovering"
-        health == 1 -> "Checking"
+        slow -> "Delayed reply"
         else -> "Live"
     }
     val stats by key(session) { session.observeMetrics().collectAsStateWithLifecycle() }
