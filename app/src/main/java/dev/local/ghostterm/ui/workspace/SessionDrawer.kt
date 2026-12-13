@@ -15,6 +15,8 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import dev.local.ghostterm.core.DistroState
+import dev.local.ghostterm.core.Environment
 import dev.local.ghostterm.core.SessionId
 import dev.local.ghostterm.ui.RowStatus
 import dev.local.ghostterm.ui.label
@@ -38,20 +40,16 @@ private const val MIN_TARGET_DP = 48
 
 @Composable
 internal fun SessionDrawer(
-    running: List<DrawerSession>,
-    actions: Workspace,
     state: WorkspaceState,
-    modes: List<DrawerAction>,
-    exit: DrawerAction?,
-    notice: DrawerNotice?,
+    actions: Workspace,
+    onDictation: () -> Unit,
     dismissible: Boolean,
     onDismiss: () -> Unit,
-    onSelect: (SessionId) -> Unit,
-    modifier: Modifier = Modifier,
 ) {
+    val running = state.running
+    val library = dev.local.ghostterm.link.OpenLibrary.current
     Column(
-        modifier
-            .fillMaxWidth()
+        Modifier.fillMaxWidth()
             .then(if (dismissible) Modifier else Modifier.systemBarsPadding())
             .verticalScroll(rememberScrollState())
             .padding(start = 12.dp, end = 12.dp, top = 10.dp, bottom = 16.dp),
@@ -59,7 +57,7 @@ internal fun SessionDrawer(
     ) {
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
             Text(
-                "Sessions · ${running.size}",
+                if (running.isEmpty()) "Workspace" else "Sessions · ${running.size}",
                 style = MaterialTheme.typography.titleMedium,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
@@ -75,18 +73,46 @@ internal fun SessionDrawer(
             }
         }
 
-        notice?.let { Notice(it) }
+        if (running.isNotEmpty() && state.distro(Environment.Alpine) != DistroState.Ready) {
+            state.drawerNotice(actions)?.let { Notice(it) }
+        }
 
         running.sortedBy { it.id !in state.pinned }.forEach { row ->
             key(row.id) {
-                SessionItem(row, state, actions, onSelect, onDismiss)
+                SessionItem(row, state, actions, onDismiss)
             }
         }
         HorizontalDivider(Modifier.padding(vertical = 10.dp), color = MaterialTheme.colorScheme.surfaceVariant)
-        val open = dev.local.ghostterm.link.OpenLibrary.current
-        TextButton(onClick = { onDismiss(); open() }, modifier = Modifier.fillMaxWidth()) { Text("Ghost Link & saved history") }
-        ActionRow(modes)
-        exit?.let { ActionRow(listOf(it)) }
+        if (state.fullscreen) {
+            OutlinedButton(
+                onClick = { onDismiss(); actions.setFullscreen(false) },
+                modifier = Modifier.fillMaxWidth().heightIn(min = MIN_TARGET_DP.dp),
+            ) { Text("Exit fullscreen") }
+        }
+        WorkspaceAction(WorkspaceIcon.Link, "Ghost Link & saved history", highlighted = true) {
+            onDismiss()
+            library()
+        }
+        Spacer(Modifier.height(8.dp))
+        SectionLabel("Settings")
+        WorkspaceAction(WorkspaceIcon.Settings, "Terminal config", "Shortcuts, layout and TOML") {
+            onDismiss()
+            actions.show(WorkspaceTab.Config)
+        }
+        WorkspaceAction(WorkspaceIcon.Mic, "Dictation settings", "Voice models and aliases") {
+            onDismiss()
+            onDictation()
+        }
+        HorizontalDivider(Modifier.padding(vertical = 8.dp), color = MaterialTheme.colorScheme.surfaceVariant)
+        SectionLabel("Manage")
+        WorkspaceAction(WorkspaceIcon.Distros, "Distros", "Linux, SSH and phone storage") {
+            onDismiss()
+            actions.show(WorkspaceTab.Distros)
+        }
+        WorkspaceAction(WorkspaceIcon.Control, "Control", "Local API and Android bridge") {
+            onDismiss()
+            actions.show(WorkspaceTab.Control)
+        }
     }
 }
 
@@ -95,7 +121,6 @@ private fun SessionItem(
     row: DrawerSession,
     state: WorkspaceState,
     actions: Workspace,
-    onSelect: (SessionId) -> Unit,
     onDismiss: () -> Unit,
 ) {
     val info = state.session(row.id) ?: return
@@ -120,7 +145,7 @@ private fun SessionItem(
                 ) { change, dx -> change.consume(); distance += dx }
             }, verticalAlignment = Alignment.CenterVertically) {
             Row(Modifier.weight(1f).combinedClickable(
-                onClick = { if (reveal) reveal = false else onSelect(row.id) },
+                onClick = { if (reveal) reveal = false else { actions.select(row.id); onDismiss() } },
                 onLongClickLabel = "Session options", onLongClick = { menu = true },
             ).padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
                 StatusDot(row.status)
@@ -148,22 +173,6 @@ private fun SessionItem(
             })
             DropdownMenuItem(text = { Text(if (pinned) "Unpin" else "Pin") }, onClick = { menu = false; actions.sessionActions().pin(row.id) })
             DropdownMenuItem(text = { Text("Close") }, onClick = { menu = false; actions.sessionActions().requestClose(row.id) })
-        }
-    }
-}
-
-@Composable
-private fun ActionRow(actions: List<DrawerAction>) {
-    if (actions.isEmpty()) return
-    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-        actions.forEach { action ->
-            OutlinedButton(
-                onClick = action.onClick,
-                modifier = Modifier.weight(1f).heightIn(min = MIN_TARGET_DP.dp),
-                contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 6.dp),
-            ) {
-                Text(action.label, maxLines = 1, overflow = TextOverflow.Ellipsis)
-            }
         }
     }
 }

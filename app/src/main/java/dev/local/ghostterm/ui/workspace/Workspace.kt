@@ -24,7 +24,7 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 
-internal enum class WorkspaceTab { Sessions, Distros, Control }
+internal enum class WorkspaceTab { Sessions, Distros, Control, Config }
 
 internal data class RenameSession(val id: SessionId, val name: String)
 
@@ -173,7 +173,7 @@ internal class Workspace(
     }
 
     fun show(tab: WorkspaceTab) {
-        mutableState.update { it.copy(tab = tab, fullscreen = false) }
+        mutableState.update { it.copy(tab = tab, fullscreen = false, drawerOpen = false) }
     }
 
     /** Selecting a session never leaves fullscreen: switching or exiting are separate gestures. */
