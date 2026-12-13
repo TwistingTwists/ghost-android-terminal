@@ -1,0 +1,192 @@
+//! One sequential transfer per stream. The receiver's private partial file is
+//! the checkpoint. Revalidate its prefix before skipping any source bytes.
+use crate::{DATA, OK, Reader, Writer, read, response, write};
+use anyhow::{Result, ensure};
+use serde::{Deserialize, Serialize};
+use std::path::Path;
+use tokio::{
+    fs::{self, File},
+    io::{AsyncReadExt, AsyncWriteExt},
+};
+
+pub fn lock(root: &Path) -> Result<std::fs::File> {
+    let lock = std::fs::File::options()
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(root.join("transfer.lock"))?;
+    lock.try_lock().map_err(|_| anyhow::anyhow!("Host busy"))?;
+    Ok(lock)
+}
+
+pub const LIMIT: u64 = 256 * 1024 * 1024;
+#[derive(Debug, Serialize, Deserialize, Clone, PartialEq)]
+pub struct Offer {
+    pub name: String,
+    pub size: u64,
+    pub hash: String,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+pub enum Action {
+    List,
+    Put(Offer),
+    Get(Offer),
+    Cancel(Offer),
+}
+
+impl Offer {
+    pub fn check(&self) -> Result<()> {
+        ensure!(self.size <= LIMIT, "File exceeds 256 MiB");
+        ensure!(
+            !self.name.starts_with('.')
+                && (1..=120).contains(&self.name.len())
+                && self
+                    .name
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b"._- ".contains(&b)),
+            "Invalid filename"
+        );
+        ensure!(
+            blake3::Hash::from_hex(&self.hash)?.to_hex().as_str() == self.hash,
+            "Invalid digest"
+        );
+        Ok(())
+    }
+    pub fn json(&self) -> Result<String> {
+        Ok(serde_json::to_string(self)?)
+    }
+    pub fn parse(value: &str) -> Result<Self> {
+        let offer: Self = serde_json::from_str(value)?;
+        offer.check()?;
+        Ok(offer)
+    }
+    pub async fn inspect(path: &Path, name: String) -> Result<Self> {
+        let mut file = File::open(path).await?;
+        let size = file.metadata().await?.len();
+        let hash = prefix(&mut file, size).await?.finalize().to_string();
+        let offer = Self { name, size, hash };
+        offer.check()?;
+        Ok(offer)
+    }
+}
+
+async fn prefix(file: &mut File, mut size: u64) -> Result<blake3::Hasher> {
+    ensure!(size <= LIMIT, "File exceeds 256 MiB");
+    let mut digest = blake3::Hasher::new();
+    let mut buf = vec![0; 65536];
+    while size > 0 {
+        let n = size.min(65536) as usize;
+        file.read_exact(&mut buf[..n]).await?;
+        digest.update(&buf[..n]);
+        size -= n as u64;
+    }
+    Ok(digest)
+}
+
+pub async fn send(
+    path: &Path,
+    offer: &Offer,
+    r: &mut Reader,
+    w: &mut Writer,
+    progress: &mut Writer,
+) -> Result<u64> {
+    offer.check()?;
+    let checkpoint = response(r).await?;
+    let (offset, hash) = checkpoint
+        .split_once(':')
+        .ok_or_else(|| anyhow::anyhow!("Missing checkpoint"))?;
+    let start: u64 = offset.parse()?;
+    ensure!(start <= offer.size);
+    let mut file = File::open(path).await?;
+    ensure!(file.metadata().await?.len() == offer.size, "Source changed");
+    let mut digest = prefix(&mut file, start).await?;
+    ensure!(
+        digest.finalize().to_string() == hash,
+        "Partial file changed"
+    );
+    let mut buf = vec![0; 65536];
+    let mut pos = start;
+    progress.write_u64(pos).await?;
+    while pos < offer.size {
+        let n = (offer.size - pos).min(65536) as usize;
+        file.read_exact(&mut buf[..n]).await?;
+        digest.update(&buf[..n]);
+        write(w, DATA, &buf[..n]).await?;
+        pos += n as u64;
+        progress.write_u64(pos).await?;
+    }
+    ensure!(
+        digest.finalize().to_string() == offer.hash,
+        "Source changed"
+    );
+    write(w, OK, offer.hash.as_bytes()).await?;
+    ensure!(response(r).await? == offer.hash, "Missing receipt");
+    Ok(start)
+}
+
+pub async fn receive(
+    part: &Path,
+    dest: &Path,
+    offer: &Offer,
+    r: &mut Reader,
+    w: &mut Writer,
+    progress: &mut Writer,
+) -> Result<()> {
+    offer.check()?;
+    for path in [part, dest] {
+        match fs::symlink_metadata(path).await {
+            Ok(meta) => ensure!(meta.is_file(), "Invalid destination"),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => (),
+            Err(error) => return Err(error.into()),
+        }
+    }
+    let done = fs::try_exists(dest).await?;
+    let mut file = if done {
+        File::open(dest).await?
+    } else {
+        File::options()
+            .read(true)
+            .append(true)
+            .create(true)
+            .open(part)
+            .await?
+    };
+    let mut pos = file.metadata().await?.len();
+    ensure!(
+        pos <= offer.size && (!done || pos == offer.size),
+        "Destination exists"
+    );
+    let mut digest = prefix(&mut file, pos).await?;
+    write(w, OK, format!("{pos}:{}", digest.finalize()).as_bytes()).await?;
+    progress.write_u64(pos).await?;
+    while pos < offer.size {
+        let (kind, bytes) = read(r).await?;
+        ensure!(
+            kind == DATA && !bytes.is_empty() && bytes.len() as u64 <= offer.size - pos,
+            "Invalid file chunk"
+        );
+        file.write_all(&bytes).await?;
+        digest.update(&bytes);
+        pos += bytes.len() as u64;
+        progress.write_u64(pos).await?;
+    }
+    ensure!(
+        response(r).await? == offer.hash && digest.finalize().to_string() == offer.hash,
+        "File verification failed"
+    );
+    if !done {
+        file.sync_all().await?;
+        // SELinux denies hard links on Android. Its destination is a private
+        // staging slot, never the user-selected document.
+        #[cfg(target_os = "android")]
+        fs::rename(part, dest).await?;
+        #[cfg(not(target_os = "android"))]
+        {
+            fs::hard_link(part, dest).await?;
+            fs::remove_file(part).await?;
+        }
+    }
+    write(w, OK, offer.hash.as_bytes()).await?;
+    Ok(())
+}

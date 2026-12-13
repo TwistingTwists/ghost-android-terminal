@@ -1,3 +1,4 @@
+mod files;
 mod images;
 mod session;
 use anyhow::{Context, Result, ensure};
@@ -55,8 +56,22 @@ fn local(state: &mut Access, req: &Request, ticket: &str) -> Result<String> {
         }
         Request::Revoke(peer) => {
             ensure!(state.trusted.contains_key(peer), "Unknown peer");
+            let root = state
+                .dir
+                .parent()
+                .context("Invalid home")?
+                .join("files")
+                .join(peer);
             fs::remove_file(state.dir.join(peer))?;
             state.trusted.remove(peer);
+            // Re-pairing must not silently re-offer a previously shared file.
+            for name in ["offer.json", "outgoing"] {
+                if let Err(e) = fs::remove_file(root.join(name))
+                    && e.kind() != std::io::ErrorKind::NotFound
+                {
+                    eprintln!("Could not clear revoked file offer: {e}");
+                }
+            }
             Ok("Revoked".into())
         }
         Request::List => {
@@ -159,6 +174,9 @@ async fn handle(
             ids.join("\n")
         };
         return write(out, OK, ids.as_bytes()).await;
+    }
+    if let Request::Files(action) = req {
+        return files::handle(state, peer, action, input, out).await;
     }
     if let Request::Upload(offer) = req {
         return images::receive(state, peer, offer, input, out).await;

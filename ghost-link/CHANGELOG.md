@@ -1,5 +1,10 @@
 # Ghost Link host releases
 
+## 0.23.18 · 2026-12-13
+
+- Offer one file to a paired phone with `ghostctl offer PHONE_ID FILE`. Receive phone uploads in the per-device inbox.
+- Interrupted transfers resume from a checked prefix on a dedicated QUIC stream. Existing terminal clients remain compatible.
+
 ## 0.23.15 · 2026-12-13
 
 - Ghost Terminal 0.23.15 can paste images into a paired shell. The host checks the device, shell owner and generation, verifies the transferred bytes and returns the saved path.

@@ -186,6 +186,7 @@ private fun HostCard(host: Host, online: Boolean, sessions: List<Remote>, connec
                 }
             }
             Discovery(host, online, sessions, recover)
+            HostFiles(host)
             Row {
                 TextButton(enabled = online, onClick = { creating = true }) { Text("+ New shell") }
                 Spacer(Modifier.weight(1f))

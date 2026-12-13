@@ -1,3 +1,4 @@
+mod offer;
 use anyhow::{Context, Result, ensure};
 use ghost_link::*;
 use std::{io::IsTerminal, time::Duration};
@@ -67,6 +68,13 @@ async fn run() -> Result<()> {
     );
     let id = || args.get(1).cloned().context("Missing ID");
     let req = match args.first().map(String::as_str) {
+        Some("offer") => {
+            return offer::offer(
+                id()?,
+                std::path::Path::new(args.get(2).context("Missing file")?),
+            )
+            .await;
+        }
         Some("invite" | "pair") => Request::Invite,
         Some("approve") => Request::Approve(id()?),
         Some("revoke") => Request::Revoke(id()?),
@@ -75,7 +83,7 @@ async fn run() -> Result<()> {
         Some("attach") => Request::Attach(id()?),
         Some("terminate") => Request::Terminate(id()?),
         _ => anyhow::bail!(
-            "ghostctl pair [--text] | invite [--text] | list | approve DEVICE | revoke DEVICE | new ID | attach ID | terminate ID"
+            "ghostctl offer DEVICE FILE | pair [--text] | invite [--text] | list | approve DEVICE | revoke DEVICE | new ID | attach ID | terminate ID"
         ),
     };
     let (msg, input, out) = control(&req).await?;

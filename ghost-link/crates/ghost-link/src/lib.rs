@@ -4,6 +4,7 @@ use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 
+pub mod files;
 pub mod sync;
 #[cfg(feature = "iroh")]
 pub mod transport;
@@ -61,6 +62,7 @@ pub enum Request {
     List,
     Discover,
     Upload(upload::Offer),
+    Files(files::Action),
     Sync {
         id: String,
         create: bool,

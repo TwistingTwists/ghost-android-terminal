@@ -1,6 +1,16 @@
 # Ghost Link
 
-A remote shell for Ghost Terminal 0.23.15. Hosts from 0.23.9 onward support incremental sync and shell discovery. The Android app talks to a Rust host over authenticated Iroh QUIC streams. SSH, tmux and an HTTP server are optional. Existing SSH commands keep their own configuration. See the [host changelog](CHANGELOG.md).
+A remote shell for Ghost Terminal 0.23.18. Hosts from 0.23.9 onward support incremental sync and shell discovery. The Android app talks to a Rust host over authenticated Iroh QUIC streams. SSH, tmux and an HTTP server are optional. Existing SSH commands keep their own configuration. See the [host changelog](CHANGELOG.md).
+
+## Transfer a file
+
+Use Ghost Terminal and Ghost Link host 0.23.18 or newer. The older 0.23.15 Linux installer below supports terminal sessions only for this workflow. Use the matching local archive and installer or build from source for Files. Restarting ghostd ends running shells. Finish them before upgrading.
+
+Open **Ghost Link → Files** on the paired host card. Choose a file, check the name and size, then tap **Send**. The host stores uploads under `~/.ghost-link/files/PHONE_ID/inbox/`. If you set `GHOST_LINK_HOME`, use that directory in place of `~/.ghost-link`. Existing files are preserved. Rename a conflicting source before sending.
+
+To send from the computer, run `ghostctl list` and copy the trusted phone ID. Run `ghostctl offer PHONE_ID /path/to/artifact.zip`. This snapshots one file for that phone. Open Files again, select **Receive**, then **Save as** to export the verified copy. Declining skips the current download. The host retains the snapshot until the next offer replaces it. Use simple filenames of up to 120 ASCII letters, digits, spaces, underscores, hyphens and dots, without a leading dot.
+
+Transfers support up to 256 MiB per file and one active transfer per peer. The host inbox has a 1 GiB limit and a maximum of 128 entries including partial uploads. Leave enough storage for staging on both ends. Use **Pause**, then reopen Files and confirm the transfer to resume. The receiver retains a private partial file and both sides hash its prefix before sending the remaining bytes. A final BLAKE3 digest and receipt confirm delivery to private storage. Export to an Android document provider is a separate step. Resume is manual and may use mobile data. Discard unwanted partial files before forgetting a host.
 
 ## Install on Linux
 

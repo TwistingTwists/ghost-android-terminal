@@ -6,6 +6,7 @@ IDs, and notes. This file is only the index; write the entry before you release 
 <!-- changelog:index:start -->
 | Version | Released | Code | Notes |
 | --- | --- | --- | --- |
+| [0.23.18](changelog/0.23.18.md) | 2026-12-13 | 52 | Open Files on a paired host to send or receive a file up to 256 MiB. |
 | [0.23.17](changelog/0.23.17.md) | 2026-12-13 | 51 | Ghost Link releases unused connections after two minutes. |
 | [0.23.16](changelog/0.23.16.md) | 2026-12-13 | 50 | Open the same sidebar in local and Ghost Link shells. |
 | [0.23.15](changelog/0.23.15.md) | 2026-12-13 | 49 | Paste a screenshot into a Ghost Link shell from the clipboard or a compatible k… |

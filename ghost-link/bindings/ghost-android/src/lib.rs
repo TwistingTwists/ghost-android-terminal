@@ -1,4 +1,5 @@
 mod client;
+mod files_io;
 mod health;
 use anyhow::{Context, Result, ensure};
 use client::Client;
@@ -135,6 +136,9 @@ async fn run(
         (id, None)
     };
     let node = client.node(key, addr).await?;
+    if op.starts_with("file-") {
+        return files_io::run(node, addr, op, id, data, ctrl).await;
+    }
     if op == "upload" {
         let mut parts = id.split(':');
         let offer = upload::Offer {

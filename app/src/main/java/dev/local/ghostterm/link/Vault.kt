@@ -91,6 +91,7 @@ internal class Vault(private val dir: File) {
 
     @Synchronized fun resetInvalidIdentity() {
         check(protected())
+        File(dir, "transfers").deleteRecursively()
         clear()
         resume(null)
         file("book").delete()
@@ -151,6 +152,7 @@ internal class Vault(private val dir: File) {
     }
 
     @Synchronized fun forget(id: String) {
+        if (id.matches(Regex("[a-f0-9]{64}"))) File(dir, "transfers/$id").deleteRecursively()
         val entries = book()
         entries.keys().asSequence().toList().filter { it == id || entries.getJSONObject(it).optString("host") == id }
             .forEach { entries.remove(it); deletePage(it) }

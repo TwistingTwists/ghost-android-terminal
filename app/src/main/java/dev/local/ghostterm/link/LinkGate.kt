@@ -43,6 +43,7 @@ internal fun GhostLibrary(window: WorkspaceWindow, workspace: Workspace, content
     var error by remember { mutableStateOf("") }
     // CaptureActivity stops MainActivity. Receive its result outside the unlocked subtree.
     var invitation by remember { mutableStateOf<String?>(null) }
+    val picker = rememberFilePicker()
     val scan = rememberLauncherForActivityResult(ScanContract()) { invitation = it.contents }
     LifecycleStartEffect(vault) {
         if (access == null) action = LockAction.Open
@@ -111,7 +112,7 @@ internal fun GhostLibrary(window: WorkspaceWindow, workspace: Workspace, content
         }
     } else {
         ObserveLinkNetwork(active)
-        CompositionLocalProvider(CurrentAccess provides active) {
+        CompositionLocalProvider(CurrentAccess provides active, CurrentPicker provides picker) {
             Hub(window, workspace, dismiss, invitation, { invitation = null }, { scan.launch(invitationScanOptions()) }) {
                 val available = biometricAvailable(context)
                 Row(verticalAlignment = Alignment.CenterVertically) {
