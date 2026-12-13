@@ -132,7 +132,9 @@ check: _require
 # Do NOT replace this with Gradle's `:app:connectedDebugAndroidTest`. It hangs at the
 # connected task in this environment (two attempts, the test APK never installed, killed by
 # hand), so the steps are driven through adb here instead. `-w` waits for the result.
-check-device: _require
+# Pass "paired" to also verify the live Ghost Link shell against a disposable host.
+[positional-arguments]
+check-device mode="standard": _require
     #!/usr/bin/env bash
     set -euo pipefail
     command -v adb >/dev/null \
@@ -153,17 +155,32 @@ check-device: _require
         [ -n "$serial" ] \
             || { echo "no booted device: start an emulator or attach a phone, or set ANDROID_SERIAL (adb devices shows none ready)"; exit 1; }
     fi
+    case "$1" in
+        standard) ;;
+        paired)
+            : "${GHOST_LINK_HOME:?Set GHOST_LINK_HOME to the isolated test daemon directory}"
+            [[ "$serial" == emulator-* ]] || { echo "Use an emulator with ghostd --emulator"; exit 1; }
+            ;;
+        *) echo "Usage: just check-device [paired]"; exit 1 ;;
+    esac
     echo "using $serial"
     ./gradlew :app:assembleDebug :app:assembleDebugAndroidTest --console=plain
     adb -s "$serial" install -r app/build/outputs/apk/debug/app-debug.apk
     adb -s "$serial" install -r app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk
-    status=0
-    out="$(adb -s "$serial" shell am instrument -w dev.local.ghostterm.test/androidx.test.runner.AndroidJUnitRunner 2>&1)" || status=$?
-    printf '%s\n' "$out"
-    [ "$status" -eq 0 ] || { echo "instrumentation failed (adb exit $status)"; exit "$status"; }
-    # `am instrument` can exit 0 on a failing suite, so the runner's own verdict is the gate.
-    grep -q '^OK (' <<<"$out" \
-        || { echo "instrumentation did not report OK: tests failed or the runner crashed"; exit 1; }
+    run_instrumentation() {
+        local status=0 out
+        out="$(adb -s "$serial" shell am instrument -w "$@" dev.local.ghostterm.test/androidx.test.runner.AndroidJUnitRunner 2>&1)" || status=$?
+        printf '%s\n' "$out"
+        # adb can exit successfully on a failing suite. Require the runner's verdict too.
+        [[ "$status" == 0 ]] && grep -q '^OK (' <<<"$out" || { echo "Instrumentation failed"; exit 1; }
+    }
+    run_instrumentation
+    if [[ "$1" == paired ]]; then
+        echo "Compare NavigationTest in logcat to ghostctl list, then approve the matching phone."
+        invite="$(ghost-link/target/release/ghostctl invite --text)"
+        [[ -n "$invite" ]] || exit 1
+        run_instrumentation -e class 'dev.local.ghostterm.ui.workspace.WorkspaceNavigationBehaviorTest#pairedShellSurvivesSettingsAndReconnect' -e invite "$invite"
+    fi
 
 # Bump the patch version (or set GHOST_RELEASE_VERSION for a jump), build, verify and publish.
 release: _require

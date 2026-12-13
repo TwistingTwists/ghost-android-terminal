@@ -53,6 +53,32 @@ Verify the critical path with an isolated paired Iroh shell as well as UI tests.
 11. Widths immediately below and at 600 dp select the correct layout without a second drawer.
 12. A restored linked session works even when there are no local shells.
 
+## Device checks
+
+Run `just check-device` for the standard suite. The offline case checks all four
+settings destinations against the connection recorder without a host.
+
+For live coverage, start a disposable host on the Mac from the app root. Use a
+booted ARM64 emulator and the release builds of ghostd and ghostctl.
+
+```sh
+export ANDROID_SERIAL=emulator-5554
+export GHOST_LINK_HOME="$(mktemp -d /tmp/nav-link.XXXXXXXX)"
+echo "$GHOST_LINK_HOME"
+ghost-link/target/release/ghostd --emulator &
+daemon=$!
+just check-device paired
+```
+
+The paired mode runs the standard suite, then sends a fresh invitation only to
+the live navigation test. In a second terminal, export `GHOST_LINK_HOME` with the printed
+path and use the same emulator. Compare the full device ID printed by
+`adb -s emulator-5554 logcat -d -s NavigationTest:I` with the pending ID from
+`ghost-link/target/release/ghostctl list`. Approve only the matching test ID
+with `ghost-link/target/release/ghostctl approve DEVICE_ID`. The second test
+run checks the PID, attachment events, reconnect and fullscreen switches.
+Stop the disposable daemon with `kill "$daemon"` in the first terminal.
+
 ## Delivery
 
 Land the contract first, then the shared workspace, the linked session adapter and
