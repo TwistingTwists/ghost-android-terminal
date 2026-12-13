@@ -2,7 +2,6 @@ package dev.local.ghostterm.ui
 
 import android.content.ClipData
 import android.net.Uri
-import androidx.compose.ui.platform.LocalContext
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.horizontalScroll
@@ -29,12 +28,14 @@ import dev.local.ghostterm.core.KeyModifiers
 import dev.local.ghostterm.core.TerminalInput
 import dev.local.ghostterm.core.TerminalKey
 import dev.local.ghostterm.core.TerminalSession
+import dev.local.ghostterm.core.input.PasteController
 import dev.local.ghostterm.core.config.effectiveBar
 import dev.local.ghostterm.core.dictation.DictationState
 import dev.local.ghostterm.core.dictation.Recorder
 import dev.local.ghostterm.runtime.dictation.DictationEngines
 import dev.local.ghostterm.runtime.DictationStore
-import dev.local.ghostterm.ui.input.TerminalPaste
+import dev.local.ghostterm.ui.input.rememberTerminalPaste
+import dev.local.ghostterm.ui.input.PasteIndicator
 import dev.local.ghostterm.ui.shortcuts.TerminalShortcut
 import dev.local.ghostterm.ui.shortcuts.TerminalShortcutBar
 import dev.local.ghostterm.ui.shortcuts.barModel
@@ -49,6 +50,7 @@ import kotlinx.coroutines.withTimeoutOrNull
 internal fun FocusTerminal(
     info: TerminalPane,
     session: TerminalSession,
+    pasteController: PasteController,
     showKeyboardOnOpen: Boolean,
     onKeyboardRequested: () -> Unit,
     fontSize: Float,
@@ -74,16 +76,12 @@ internal fun FocusTerminal(
     val keyboardHeight = WindowInsets.ime.getBottom(LocalDensity.current)
     val keyboardVisible = keyboardHeight > 0
     val liveKeyboardHeight by rememberUpdatedState(keyboardHeight)
-    val context = LocalContext.current.applicationContext
-    val scope = rememberCoroutineScope()
     val dictation = rememberTerminalDictation(session, dictationEngines, dictationStore, recorder)
     val dictationState by dictation.state.collectAsStateWithLifecycle()
     val configState by config.observe().collectAsStateWithLifecycle()
     val input = remember(session) { TerminalInput(session) }
     val ctrl by input.ctrlLatched.collectAsStateWithLifecycle()
-    val paste = remember(session, info.local?.environment, feedback) {
-        TerminalPaste(context, scope, session, info.local?.environment, feedback)
-    }
+    val paste = rememberTerminalPaste(pasteController)
     var view by remember { mutableStateOf<TerminalView?>(null) }
     LaunchedEffect(view, showKeyboardOnOpen) {
         val terminalView = view
@@ -139,7 +137,9 @@ internal fun FocusTerminal(
         onDispose { session.selectCell(0, 0, SelectionEdit.Clear) }
     }
 
-    fun pasteClipboard() = paste.clipboard(onPaste)
+    fun pasteClipboard() {
+        if (snapshot == null) paste.clipboard(onPaste)
+    }
 
     fun openReader() {
         snapshot = session.frame.value.text()
@@ -280,7 +280,7 @@ internal fun FocusTerminal(
                         terminalView.inputSuspended = notice != null || navigation.inputPaused
                         terminalView.keyboardOnTap = { tapShowsKeyboard(configState.config.bar.revealOnTap, it, info.local == null) }
                         terminalView.onPaste = ::pasteClipboard
-                        terminalView.onImage = { content, flags -> snapshot == null && paste.keyboard(content, flags) }
+                        terminalView.onImage = if (snapshot == null) paste.keyboardHandler else null
                         terminalView.reportGrid()
                     },
                 )
@@ -293,6 +293,7 @@ internal fun FocusTerminal(
                         )
                     }
                     DictationSubtitle(dictationState, Modifier.align(Alignment.BottomCenter).padding(12.dp))
+                    PasteIndicator(pasteController, Modifier.align(Alignment.BottomEnd).padding(8.dp))
                 }
             }
             val railInsets = if (immersive) {

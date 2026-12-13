@@ -130,7 +130,14 @@ internal class TerminalView(context: Context) : View(context) {
         invalidate()
     }
     var onPaste: () -> Unit = {}
-    var onImage: (InputContentInfo, Int) -> Boolean = { _, _ -> false }
+    var onImage: ((InputContentInfo, Int) -> Boolean)? = null
+        set(value) {
+            val changed = (field == null) != (value == null)
+            field = value
+            if (changed && hasFocus()) {
+                context.getSystemService(android.view.inputmethod.InputMethodManager::class.java)?.restartInput(this)
+            }
+        }
     var isCtrlLatched: () -> Boolean = { false }
 
     /** `reveal_on_tap`: a plain terminal tap raises the keyboard, and keyboard-only bars with it. */
@@ -470,11 +477,11 @@ internal class TerminalView(context: Context) : View(context) {
 
     override fun onCreateInputConnection(info: EditorInfo): BaseInputConnection {
         info.inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
-        info.contentMimeTypes = arrayOf("image/*")
+        info.contentMimeTypes = if (onImage != null) arrayOf("image/*") else emptyArray()
         info.imeOptions = EditorInfo.IME_FLAG_NO_EXTRACT_UI or EditorInfo.IME_ACTION_NONE
         return object : BaseInputConnection(this, true) {
             override fun commitContent(inputContentInfo: InputContentInfo, flags: Int, opts: android.os.Bundle?) =
-                onImage(inputContentInfo, flags)
+                onImage?.invoke(inputContentInfo, flags) == true
 
             override fun performContextMenuAction(id: Int): Boolean {
                 if (id != android.R.id.paste) return super.performContextMenuAction(id)

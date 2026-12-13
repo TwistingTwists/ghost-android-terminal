@@ -1,6 +1,7 @@
 package dev.local.ghostterm.link
 
 import dev.local.ghostterm.core.*
+import dev.local.ghostterm.core.input.PasteTarget
 import dev.local.ghostterm.runtime.HistoryNative
 import dev.local.ghostterm.runtime.Native
 import dev.local.ghostterm.runtime.PtyShell
@@ -140,8 +141,7 @@ internal class RemoteTerminal(private val resume: ResumeScreen? = null, previous
 
     @Synchronized fun insertDraft(text: String): Boolean {
         if (!writable() || !validDraft(text)) return false
-        paste(text)
-        return live()
+        return paste(text)
     }
     @Synchronized override fun resize(grid: Grid) {
         if (!live() || grid == this.grid) return
@@ -167,9 +167,23 @@ internal class RemoteTerminal(private val resume: ResumeScreen? = null, previous
         if (recorder?.recording == true) recorder?.input()
         Native.key(handle, key.ordinal, modifiers.shift, modifiers.ctrl, modifiers.alt)
     }
-    @Synchronized override fun paste(text: String) {
+    @Synchronized override fun capturePaste(): PasteTarget? {
+        if (!writable()) return null
+        return PasteTarget { text ->
+            synchronized(this) {
+                if (!writable()) return@synchronized false
+                // A write that dropped the link may have sent a prefix. Never report a clean refusal.
+                check(paste(text)) { "Paste delivery unconfirmed." }
+                true
+            }
+        }
+    }
+
+    @Synchronized override fun paste(text: String): Boolean {
         preview.clear()
-        if (writable()) deliver { Native.send(handle, PtyShell.pastePayload(text, PasteNative.bracketedPaste(handle))) }
+        if (!writable()) return false
+        deliver { Native.send(handle, PtyShell.pastePayload(text, PasteNative.bracketedPaste(handle))) }
+        return live()
     }
     @Synchronized override fun scroll(lines: Int) {
         if (!live()) {

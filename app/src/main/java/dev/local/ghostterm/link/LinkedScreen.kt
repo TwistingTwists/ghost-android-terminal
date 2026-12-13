@@ -13,6 +13,8 @@ import androidx.lifecycle.compose.LifecycleEventEffect
 import androidx.lifecycle.compose.LifecycleStartEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import dev.local.ghostterm.core.SessionId
+import dev.local.ghostterm.core.input.PasteCapabilities
+import dev.local.ghostterm.ui.input.rememberPasteController
 import dev.local.ghostterm.ui.TerminalMenuAction
 import android.os.SystemClock
 import dev.local.ghostterm.terminalGraph
@@ -281,6 +283,7 @@ private fun LiveScreen(
         FocusTerminal(
             info = TerminalPane(SessionId(remote.id), remote.label),
             session = session,
+            pasteController = rememberPasteController(session, PasteCapabilities.TextOnly),
             showKeyboardOnOpen = keyboard,
             onKeyboardRequested = keyboardRequested,
             fontSize = state.fontSize,

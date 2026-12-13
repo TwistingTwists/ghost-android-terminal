@@ -60,8 +60,9 @@ class SessionStoreTest {
             sent += key.name
         }
 
-        override fun paste(text: String) {
+        override fun paste(text: String): Boolean {
             sent += text
+            return true
         }
 
         override fun resize(grid: Grid) = error("Unexpected resize")
@@ -220,6 +221,19 @@ class SessionStoreTest {
         session.paste("y")
 
         assertEquals(listOf("uptime\r"), shell.sent)
+    }
+
+    @Test
+    fun pendingPasteCannotCrossARespawn() {
+        val session = store.attach(supervised())
+        val shell = shells.opened.single()
+        val before = checkNotNull(session.capturePaste())
+        shell.exit(255)
+        assertTrue(session.capturePaste() == null)
+        timers.fire()
+        assertFalse(before.submit("old"))
+        assertTrue(session.paste("new"))
+        assertEquals(listOf("new"), shell.sent)
     }
 
     @Test

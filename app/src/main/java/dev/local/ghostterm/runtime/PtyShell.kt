@@ -224,10 +224,10 @@ internal class PtyShell private constructor(
         Native.key(handle, key.ordinal, modifiers.shift, modifiers.ctrl, modifiers.alt)
     }
 
-    override fun paste(text: String) = input {
-        // send() carries the 64 KiB limit; building the payload here keeps the bracketed paste
-        // query off a handle the gate just said is gone.
+    override fun paste(text: String): Boolean = synchronized(lock) {
+        if (handle == 0L || stopping || exited) return false
         send(pastePayload(text, PasteNative.bracketedPaste(handle)))
+        true
     }
 
     override fun resize(grid: Grid) = synchronized(lock) {

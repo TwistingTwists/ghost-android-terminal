@@ -15,6 +15,9 @@ import androidx.compose.runtime.remember
 import dev.local.ghostterm.config.ConfigStore
 import dev.local.ghostterm.core.Feedback
 import dev.local.ghostterm.core.SessionInfo
+import dev.local.ghostterm.core.input.PasteCapabilities
+import dev.local.ghostterm.runtime.LocalImageStore
+import dev.local.ghostterm.ui.input.rememberPasteController
 import dev.local.ghostterm.core.dictation.Recorder
 import dev.local.ghostterm.runtime.dictation.DictationEngines
 import dev.local.ghostterm.runtime.DictationStore
@@ -55,6 +58,10 @@ internal fun TerminalScreen(
             FocusTerminal(
                 info = TerminalPane(current),
                 session = session,
+                pasteController = rememberPasteController(
+                    session, PasteCapabilities.TextAndImages,
+                    remember(app, current.environment) { LocalImageStore(app.filesDir, current.environment) },
+                ),
                 showKeyboardOnOpen = state.keyboardSession == current.id,
                 onKeyboardRequested = actions::keyboardRequested,
                 fontSize = state.fontSize,

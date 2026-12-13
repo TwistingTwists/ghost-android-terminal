@@ -52,7 +52,7 @@ class SupervisorTest {
 
         override fun send(bytes: ByteArray) = Unit
         override fun key(key: TerminalKey, modifiers: KeyModifiers) = Unit
-        override fun paste(text: String) = Unit
+        override fun paste(text: String) = true
         override fun resize(grid: Grid) = Unit
         override fun selectCell(column: Int, row: Int, edit: SelectionEdit) = false
         override fun selectRange(frame: Frame, range: CellRange) = false

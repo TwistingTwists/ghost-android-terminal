@@ -1,5 +1,6 @@
 package dev.local.ghostterm.core
 
+import dev.local.ghostterm.core.input.PasteTarget
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -111,7 +112,9 @@ interface TerminalSession {
 
     fun send(bytes: ByteArray)
     fun key(key: TerminalKey, modifiers: KeyModifiers = KeyModifiers())
-    fun paste(text: String)
+    /** True when terminal input accepted the complete write. */
+    fun paste(text: String): Boolean
+    fun capturePaste(): PasteTarget? = PasteTarget(::paste)
     fun resize(grid: Grid)
     fun selectCell(column: Int, row: Int, edit: SelectionEdit): Boolean
     fun selectRange(frame: Frame, range: CellRange): Boolean

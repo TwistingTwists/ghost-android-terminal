@@ -64,7 +64,9 @@ internal fun rememberTerminalDictation(
     return remember(session, engines, corrections, recorder) {
         // The provider is read once per take, so switching engines never splits a recording or
         // changes the engine of a transcript that is already being reviewed.
-        DictationController(engines::transcriber, recorder, corrections, scope, session::paste)
+        DictationController(engines::transcriber, recorder, corrections, scope) { text ->
+            check(session.paste(text)) { "Terminal input unavailable." }
+        }
     }
 }
 

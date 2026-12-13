@@ -36,7 +36,7 @@ internal class LocalShells(
     private val proot = PRootCommand(
         File(context.applicationInfo.nativeLibraryDir),
         temp,
-        File(context.filesDir, PastedImages.DIRECTORY).apply { mkdirs() },
+        File(context.filesDir, LocalImageStore.DIRECTORY).apply { mkdirs() },
         configDirectory,
         dotfiles,
         assets,
@@ -226,7 +226,7 @@ private class PRootCommand(
                 "SHELL" to "/bin/sh",
             ),
             mounts = listOf(
-                Mount("/dev"), Mount("/proc"), Mount("/sys"), Mount(pastedImages.path, PastedImages.GUEST_PATH),
+                Mount("/dev"), Mount("/proc"), Mount("/sys"), Mount(pastedImages.path, LocalImageStore.GUEST_PATH),
             ) + guestTools + extraMounts(),
             command = listOf("-w", "/root") + command,
         )

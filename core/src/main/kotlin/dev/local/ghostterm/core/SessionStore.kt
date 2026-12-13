@@ -136,7 +136,8 @@ private class GatedSession(private val shell: Shell, private val gate: InputGate
 
     override fun key(key: TerminalKey, modifiers: KeyModifiers) = gate.write { shell.key(key, modifiers) }
 
-    override fun paste(text: String) = gate.write { shell.paste(text) }
+    override fun capturePaste() = gate.capturePaste(shell::paste)
+    override fun paste(text: String) = capturePaste()?.submit(text) == true
 }
 
 internal fun uniqueTitle(base: String, list: List<SessionInfo>): String {

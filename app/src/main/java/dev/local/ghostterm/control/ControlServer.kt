@@ -134,7 +134,7 @@ internal class ControlServer(
                 .put("frames", session.frames)
             "session.resync" -> session.resync().json()
             "session.send" -> true.also { session.send(request.getString("text").toByteArray()) }
-            "session.paste" -> true.also { session.paste(request.getString("text")) }
+            "session.paste" -> session.paste(request.getString("text"))
             "session.resize" -> true.also { session.resize(request.grid()) }
             "session.scroll" -> true.also { session.scroll(request.getInt("lines").coerceIn(-5000, 5000)) }
             "session.key" -> true.also {
