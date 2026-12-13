@@ -76,8 +76,15 @@ class WorkspaceNavigationBehaviorTest {
         owner.recorder.start()
         render { workspace ->
             CompositionLocalProvider(CurrentAccess provides owner) {
-                LinkedScreen(attachment, window, workspace, vault, listOf(attachment.host), listOf(attachment.remote),
-                    local = { exits++ }, onPruned = {}) { exits++ }
+                var current by remember { mutableStateOf(attachment) }
+                val shells = remember { mutableStateListOf(attachment.remote) }
+                LinkedScreen(current, window, workspace, vault, listOf(attachment.host), shells,
+                    local = { exits++ }, onPruned = {}) { next ->
+                    if (next == null) exits++ else {
+                        if (next.create) shells.add(next.remote)
+                        current = next
+                    }
+                }
             }
         }
     }
@@ -303,5 +310,22 @@ class WorkspaceNavigationBehaviorTest {
         back()
         ui.waitUntil(25_000) { requireNotNull(access).recorder.report().lines().count { " Live" in it } >= 2 }
         assertEquals(original, pid("RECONNECTED"))
+
+        button("Fullscreen").performClick()
+        swipe(4f)
+        text("+ New").performClick()
+        text("Start shell").performClick()
+        fun awaitLive(count: Int) {
+            ui.waitUntil(25_000) { requireNotNull(access).recorder.report().lines().count { " Live" in it } >= count }
+            ui.waitForIdle()
+            button("Terminal options").assertDoesNotExist()
+            swipe(4f)
+            text("Exit fullscreen").assertExists()
+        }
+        awaitLive(3)
+        text("Live shell").performClick()
+        awaitLive(4)
+        choose("Exit fullscreen")
+        assertEquals(original, pid("SWITCHED"))
     }
 }

@@ -73,12 +73,10 @@ internal fun Hub(
     BackHandler(onBack = dismiss)
     if (restoring) return
     attach?.let { a ->
-        key(a.remote.id) {
-            LinkedScreen(a, window, workspace, vault, hosts, remotes, local = dismiss, onPruned = { epoch++ }) { next ->
-                if (next == null) vault.resume(null)
-                attach = next
-                epoch++
-            }
+        LinkedScreen(a, window, workspace, vault, hosts, remotes, local = dismiss, onPruned = { epoch++ }) { next ->
+            if (next == null) vault.resume(null)
+            attach = next
+            epoch++
         }
         return
     }

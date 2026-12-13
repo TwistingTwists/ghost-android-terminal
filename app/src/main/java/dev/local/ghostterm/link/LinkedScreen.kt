@@ -4,6 +4,7 @@ import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.layout.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
@@ -33,6 +34,18 @@ import kotlinx.coroutines.withContext
 @Composable
 internal fun LinkedScreen(
     attachment: Attach, window: WorkspaceWindow, workspace: Workspace, vault: Vault,
+    hosts: List<Host>, remotes: List<Remote>, local: () -> Unit, onPruned: () -> Unit, show: (Attach?) -> Unit,
+) {
+    // Fullscreen belongs to the linked workspace. Only the connection subtree follows the shell ID.
+    val fullscreen = rememberSaveable { mutableStateOf(false) }
+    key(attachment.remote.id) {
+        LinkedAttachment(attachment, window, workspace, vault, fullscreen, hosts, remotes, local, onPruned, show)
+    }
+}
+
+@Composable
+private fun LinkedAttachment(
+    attachment: Attach, window: WorkspaceWindow, workspace: Workspace, vault: Vault, fullscreen: MutableState<Boolean>,
     hosts: List<Host>, remotes: List<Remote>, local: () -> Unit, onPruned: () -> Unit, show: (Attach?) -> Unit,
 ) {
     val (host, remote, create, cached) = attachment
@@ -117,7 +130,7 @@ internal fun LinkedScreen(
     val scope = rememberCoroutineScope()
     val graph = LocalContext.current.terminalGraph
     LinkedWorkspace(
-        attachment, vault, state, workspace, window, hosts, remotes, onPruned,
+        attachment, vault, state, workspace, window, fullscreen, hosts, remotes, onPruned,
         detach = detach, local = { leave(local) },
         readHistory = { privateMode ->
             scope.launch(terminalIo) {

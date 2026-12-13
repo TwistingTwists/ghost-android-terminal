@@ -20,14 +20,13 @@ import kotlinx.coroutines.withContext
 @Composable
 internal fun LinkedWorkspace(
     attachment: Attach, vault: Vault, state: WorkspaceState, actions: Workspace, window: WorkspaceWindow,
-    hosts: List<Host>, remotes: List<Remote>, onPruned: () -> Unit,
+    fullscreen: MutableState<Boolean>, hosts: List<Host>, remotes: List<Remote>, onPruned: () -> Unit,
     detach: () -> Unit, local: () -> Unit, readHistory: (Boolean) -> Unit, show: (Attach) -> Unit,
     content: @Composable (WorkspaceNavigation, SessionNavigation) -> Unit,
 ) {
     val (host, remote) = attachment
     val graph = LocalContext.current.terminalGraph
     val scope = rememberCoroutineScope()
-    var fullscreen by rememberSaveable { mutableStateOf(false) }
     var tab by rememberSaveable { mutableStateOf(WorkspaceTab.Sessions) }
     var editing by remember { mutableStateOf(false) }
     var creating by remember { mutableStateOf<Host?>(null) }
@@ -47,7 +46,7 @@ internal fun LinkedWorkspace(
     val add = { creating = host }
     WorkspaceScaffold(
         state, actions, window, title = "Ghost Link", create = add,
-        fullscreen = fullscreen, setFullscreen = { fullscreen = it },
+        fullscreen = fullscreen.value, setFullscreen = { fullscreen.value = it },
         tab = tab, show = { tab = it },
         rows = { dismiss ->
             CheckShortcuts(hosts, remotes.filterNot { it.id == remote.id }, vault, onPruned)
