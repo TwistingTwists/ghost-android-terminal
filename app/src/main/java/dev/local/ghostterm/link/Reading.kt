@@ -31,8 +31,8 @@ internal val writes = CoroutineScope(SupervisorJob() + terminalIo.limitedParalle
 internal fun Reading(
     saved: SavedPage, font: Float, status: String,
     back: () -> Unit, refresh: (() -> Unit)?, sessions: (() -> Unit)? = null, onRead: () -> Unit = {}, newOutput: Boolean = false,
+    vault: Vault = Library.vault(LocalContext.current),
 ) {
-    val vault = Library.vault(LocalContext.current)
     val page = saved.page
     val keyboard = LocalSoftwareKeyboardController.current
     val touched by rememberUpdatedState(onRead)

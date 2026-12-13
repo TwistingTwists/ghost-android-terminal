@@ -1,0 +1,128 @@
+package dev.local.ghostterm.link
+
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.*
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.ui.platform.LocalContext
+import dev.local.ghostterm.terminalGraph
+import dev.local.ghostterm.ui.SessionNavigation
+import dev.local.ghostterm.ui.input.terminalIo
+import dev.local.ghostterm.ui.workspace.*
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+
+/** Session choices belong to the attachment, even while its stream is reconnecting. */
+@Composable
+internal fun LinkedWorkspace(
+    attachment: Attach, vault: Vault, state: WorkspaceState, actions: Workspace, window: WorkspaceWindow,
+    hosts: List<Host>, remotes: List<Remote>, onPruned: () -> Unit,
+    detach: () -> Unit, local: () -> Unit, readHistory: (Boolean) -> Unit, show: (Attach) -> Unit,
+    content: @Composable (WorkspaceNavigation, SessionNavigation) -> Unit,
+) {
+    val (host, remote) = attachment
+    val graph = LocalContext.current.terminalGraph
+    val scope = rememberCoroutineScope()
+    var fullscreen by rememberSaveable { mutableStateOf(false) }
+    var tab by rememberSaveable { mutableStateOf(WorkspaceTab.Sessions) }
+    var editing by remember { mutableStateOf(false) }
+    var creating by remember { mutableStateOf<Host?>(null) }
+    val shells = remotes.filter { it.host == host.id }.ifEmpty { listOf(remote) }
+    fun change(block: () -> Attach) {
+        scope.launch {
+            graph.feedback.perform("Couldn’t update remote session.") {
+                show(withContext(terminalIo) { block() })
+            }
+        }
+    }
+    fun switch(target: Host, shell: Remote) {
+        if (shell.id != remote.id) change {
+            Attach(target, shell, false, vault.pages().find { it.id == shell.id })
+        }
+    }
+    val add = { creating = host }
+    WorkspaceScaffold(
+        state, actions, window, title = "Ghost Link", create = add,
+        fullscreen = fullscreen, setFullscreen = { fullscreen = it },
+        tab = tab, show = { tab = it },
+        rows = { dismiss ->
+            CheckShortcuts(hosts, remotes.filterNot { it.id == remote.id }, vault, onPruned)
+            RemoteRows(hosts, remotes, remote,
+                select = { target, shell -> dismiss(); switch(target, shell) },
+                create = { dismiss(); creating = it })
+            TextButton(onClick = detach) { Text("Detach") }
+            WorkspaceAction(WorkspaceIcon.Shell, "Local sessions", "Detach and return to this phone", onClick = local)
+        },
+    ) { navigation ->
+        content(navigation, SessionNavigation(
+            count = shells.size,
+            add = add,
+            choose = navigation.openDrawer,
+            step = { delta ->
+                val index = shells.indexOfFirst { it.id == remote.id }
+                if (index >= 0) shells.getOrNull(index + delta)?.let { switch(host, it) }
+            },
+            rename = { editing = true },
+            open = navigation.openDrawer,
+            context = "Ghost Link · ${host.label}",
+            readHistory = readHistory,
+        ))
+    }
+    if (editing) RenameRemote(remote, { editing = false }) { renamed ->
+        editing = false
+        change {
+            vault.rename(renamed)
+            attachment.copy(remote = renamed)
+        }
+    }
+    creating?.let { target ->
+        NewShellDialog(target, remotes.count { it.host == target.id }, { creating = null }) { shell ->
+            creating = null
+            change {
+                vault.remember(shell)
+                Attach(target, shell, true, null)
+            }
+        }
+    }
+}
+
+@Composable
+private fun RemoteRows(
+    hosts: List<Host>, remotes: List<Remote>, current: Remote,
+    select: (Host, Remote) -> Unit, create: (Host) -> Unit,
+) {
+    hosts.sortedBy { it.id != current.host }.forEach { host ->
+        HorizontalDivider()
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text(host.label, Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis,
+                style = MaterialTheme.typography.titleMedium)
+            if (host.id != current.host) TextButton(onClick = { create(host) }) { Text("+ New") }
+        }
+        remotes.filter { it.host == host.id }.forEach { shell ->
+            ListItem(
+                headlineContent = { Text(shell.label, maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                trailingContent = {
+                    if (shell.id == current.id) Text("Attached", color = MaterialTheme.colorScheme.primary)
+                    else Text("Attach")
+                },
+                modifier = Modifier.clickable { select(host, shell) },
+            )
+        }
+    }
+}
+
+@Composable
+internal fun RenameRemote(remote: Remote, dismiss: () -> Unit, save: (Remote) -> Unit) {
+    var name by remember { mutableStateOf(remote.label) }
+    AlertDialog(
+        onDismissRequest = dismiss,
+        title = { Text("Rename session") },
+        text = { OutlinedTextField(name, { name = it.take(48) }, singleLine = true, label = { Text("Name") }) },
+        confirmButton = { TextButton(enabled = name.isNotBlank(), onClick = { save(remote.copy(label = name.trim())) }) { Text("Save") } },
+        dismissButton = { TextButton(onClick = dismiss) { Text("Cancel") } },
+    )
+}

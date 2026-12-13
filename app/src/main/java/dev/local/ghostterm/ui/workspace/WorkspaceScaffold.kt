@@ -25,6 +25,8 @@ private val DrawerColumnWidth = 300.dp
 internal val PermanentDrawerWidth = 600.dp
 
 internal class WorkspaceNavigation(
+    val fullscreen: Boolean,
+    val setFullscreen: (Boolean) -> Unit,
     val permanent: Boolean,
     val covered: Boolean,
     val openDrawer: () -> Unit,
@@ -80,7 +82,7 @@ internal fun WorkspaceScaffold(
                 },
             ) {
                 Box(Modifier.fillMaxSize()) {
-                    content(WorkspaceNavigation(permanent, visible || tab != WorkspaceTab.Sessions, open, show))
+                    content(WorkspaceNavigation(fullscreen, setFullscreen, permanent, visible || tab != WorkspaceTab.Sessions, open, show))
                     if (!permanent && !visible) EdgeSwipe(open)
                 }
                 BackHandler(enabled = visible, onBack = close)
@@ -121,7 +123,7 @@ private fun WorkspaceSettings(
 }
 
 @Composable
-internal fun BoxScope.EdgeSwipe(onOpen: () -> Unit) {
+private fun BoxScope.EdgeSwipe(onOpen: () -> Unit) {
     val open by rememberUpdatedState(onOpen)
     Box(
         Modifier.align(Alignment.CenterStart).fillMaxHeight().width(14.dp).systemGestureExclusion()

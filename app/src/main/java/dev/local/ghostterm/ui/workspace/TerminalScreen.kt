@@ -66,9 +66,7 @@ internal fun TerminalScreen(
                 onKeyboardRequested = actions::keyboardRequested,
                 fontSize = state.fontSize,
                 onFontSizeChange = actions::resizeFont,
-                fullscreen = state.fullscreen,
-                drawerOpen = navigation.covered,
-                onFullscreen = actions::setFullscreen,
+                workspace = navigation,
                 navigation = SessionNavigation(
                     count = state.count,
                     add = { actions.open(current.environment) },

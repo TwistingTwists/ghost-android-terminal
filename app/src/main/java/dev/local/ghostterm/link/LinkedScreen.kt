@@ -22,7 +22,7 @@ import dev.local.ghostterm.ui.FocusTerminal
 import dev.local.ghostterm.ui.SessionNavigation
 import dev.local.ghostterm.ui.TerminalPane
 import dev.local.ghostterm.ui.input.terminalIo
-import dev.local.ghostterm.ui.workspace.EdgeSwipe
+import dev.local.ghostterm.ui.workspace.WorkspaceNavigation
 import dev.local.ghostterm.ui.workspace.Workspace
 import dev.local.ghostterm.ui.workspace.WorkspaceWindow
 import kotlinx.coroutines.delay
@@ -32,11 +32,10 @@ import kotlinx.coroutines.withContext
 
 @Composable
 internal fun LinkedScreen(
-    attachment: Attach, window: WorkspaceWindow, workspace: Workspace,
-    hosts: List<Host>, remotes: List<Remote>, onPruned: () -> Unit, show: (Attach?) -> Unit,
+    attachment: Attach, window: WorkspaceWindow, workspace: Workspace, vault: Vault,
+    hosts: List<Host>, remotes: List<Remote>, local: () -> Unit, onPruned: () -> Unit, show: (Attach?) -> Unit,
 ) {
     val (host, remote, create, cached) = attachment
-    val vault = Library.vault(LocalContext.current)
     val access = CurrentAccess.current
     val recorder = access.recorder
     val route by access.observeRoute().collectAsStateWithLifecycle()
@@ -85,10 +84,11 @@ internal fun LinkedScreen(
         onDispose { session.close() }
     }
     val currentCopy by rememberUpdatedState(reading)
-    val detach = {
+    fun leave(destination: () -> Unit) {
         if (reading == null) saveBeforeDetach(session, vault, remote.id, title)
-        show(null)
+        destination()
     }
+    val detach = { leave { show(null) } }
     fun retry(manual: Boolean) {
         if (manual) recorder.event(LinkEvent.ManualRetry)
         if (live) session.offline()
@@ -114,45 +114,61 @@ internal fun LinkedScreen(
     val recovering = !live && (status.retry || busy) && session.frame.value.rows.isNotEmpty()
     val stayOnScreen = recovering && !pinned && !session.keepReading
     if (stayOnScreen && reading != null) SaveRecoveryCopy(vault, reading)
-    if (reading != null && !stayOnScreen) {
-        fun returnLive() {
-            pinned = false
-            previous = null
-            session.scroll(0)
-            session.history.dismiss()
-            keyboard = true
-        }
-        Reading(reading, state.fontSize, message, { if (live) returnLive() else detach() },
-            if (!available || busy) null else ({
-                when {
-                    live && unread -> returnLive()
-                    live && page != null -> session.history.refresh()
-                    live -> returnLive()
-                    else -> { retry(manual = true); pinned = false }
+    val scope = rememberCoroutineScope()
+    val graph = LocalContext.current.terminalGraph
+    LinkedWorkspace(
+        attachment, vault, state, workspace, window, hosts, remotes, onPruned,
+        detach = detach, local = { leave(local) },
+        readHistory = { privateMode ->
+            scope.launch(terminalIo) {
+                graph.feedback.perform {
+                    if (privateMode) vault.privateMode(remote.id, true)
+                    session.freezeHistory()
                 }
-            }), sessions = detach, newOutput = live && unread, onRead = { if (!live) pinned = true })
-    } else if (!live && !stayOnScreen) {
-        Column(Modifier.safeDrawingPadding().padding(20.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-            TextButton(onClick = detach) { Text("‹ Ghost Link") }
-            Text(title, style = MaterialTheme.typography.titleLarge)
-            Text(message)
-            if (!busy && available && status != LinkStatus.Ended) Button(onClick = { retry(manual = true) }) { Text("Retry now") }
-        }
-    } else {
-        val keyboardVisible by rememberUpdatedState(WindowInsets.ime.getBottom(LocalDensity.current) > 0)
-        DisposableEffect(Unit) { onDispose { keyboard = keyboardVisible } }
-        val paused = when {
-            ready -> null
-            !available -> "Offline · input paused"
-            else -> "Reconnecting…"
-        }
-        Box(Modifier.fillMaxSize()) {
-            LiveScreen(session, attachment, window, workspace, hosts, remotes, attempt, recovery, tools, paused,
-                if (available && !busy) ({ retry(manual = true) }) else null, { next ->
-                    if (next?.remote?.id != remote.id) saveBeforeDetach(session, vault, remote.id, title)
-                    show(next)
-                }, onPruned, keyboard) { keyboard = false }
-            RecoveryTools(tools, session, ready, if (state.fullscreen) paused else null)
+            }
+        },
+        show = { next -> if (next.remote.id == remote.id) show(next) else leave { show(next) } },
+    ) { navigation, sessions ->
+        if (reading != null && !stayOnScreen) {
+            fun returnLive() {
+                pinned = false
+                previous = null
+                session.scroll(0)
+                session.history.dismiss()
+                keyboard = true
+            }
+            Reading(reading, state.fontSize, message, { if (live) returnLive() else detach() },
+                if (!available || busy) null else ({
+                    when {
+                        live && unread -> returnLive()
+                        live && page != null -> session.history.refresh()
+                        live -> returnLive()
+                        else -> { retry(manual = true); pinned = false }
+                    }
+                }), sessions = navigation.openDrawer, vault = vault, newOutput = live && unread, onRead = { if (!live) pinned = true })
+        } else if (!live && !stayOnScreen) {
+            Column(Modifier.safeDrawingPadding().padding(20.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                Row {
+                    TextButton(onClick = detach) { Text("‹ Ghost Link") }
+                    if (!navigation.permanent) TextButton(onClick = navigation.openDrawer) { Text("Sessions") }
+                }
+                Text(title, style = MaterialTheme.typography.titleLarge)
+                Text(message)
+                if (!busy && available && status != LinkStatus.Ended) Button(onClick = { retry(manual = true) }) { Text("Retry now") }
+            }
+        } else {
+            val keyboardVisible by rememberUpdatedState(WindowInsets.ime.getBottom(LocalDensity.current) > 0)
+            DisposableEffect(Unit) { onDispose { keyboard = keyboardVisible } }
+            val paused = when {
+                ready -> null
+                !available -> "Offline · input paused"
+                else -> "Reconnecting…"
+            }
+            Box(Modifier.fillMaxSize()) {
+                LiveScreen(session, remote, window, workspace, navigation, sessions, attempt, recovery, tools, paused,
+                    if (available && !busy) ({ retry(manual = true) }) else null, detach, keyboard) { keyboard = false }
+                RecoveryTools(tools, session, ready, if (navigation.fullscreen) paused else null)
+            }
         }
     }
 }
@@ -237,15 +253,12 @@ private fun saveBeforeDetach(session: RemoteTerminal, vault: Vault, id: String, 
 
 @Composable
 private fun LiveScreen(
-    session: RemoteTerminal, attachment: Attach, window: WorkspaceWindow, workspace: Workspace,
-    hosts: List<Host>, remotes: List<Remote>, attempts: Int, recovery: Long, tools: LinkTools,
-    paused: String?, reconnect: (() -> Unit)?, show: (Attach?) -> Unit,
-    onPruned: () -> Unit, keyboard: Boolean, keyboardRequested: () -> Unit,
+    session: RemoteTerminal, remote: Remote, window: WorkspaceWindow, workspace: Workspace,
+    navigation: WorkspaceNavigation, sessions: SessionNavigation, attempts: Int, recovery: Long, tools: LinkTools,
+    paused: String?, reconnect: (() -> Unit)?, detach: () -> Unit,
+    keyboard: Boolean, keyboardRequested: () -> Unit,
 ) {
-    val (host, remote) = attachment
-
     val graph = LocalContext.current.terminalGraph
-    val vault = Library.vault(LocalContext.current)
     val state by workspace.observe().collectAsStateWithLifecycle()
     val config by graph.config.observe().collectAsStateWithLifecycle()
     val debug = config.config.linkDebug
@@ -258,111 +271,48 @@ private fun LiveScreen(
         }
     }
     val scope = rememberCoroutineScope()
-    var drawer by remember { mutableStateOf(false) }
     var recordingDialog by remember { mutableStateOf(false) }
     if (recordingDialog) RecordingDialog(window, session) { recordingDialog = false }
-    var editing by remember { mutableStateOf(false) }
-    var creating by remember { mutableStateOf<Host?>(null) }
-    val shells = remotes.filter { it.host == host.id }.ifEmpty { listOf(remote) }
-    fun change(block: () -> Attach) {
-        scope.launch {
-            graph.feedback.perform("Couldn’t update remote session.") {
-                show(withContext(terminalIo) { block() })
-            }
-        }
-    }
-    fun switch(target: Host, shell: Remote) {
-        drawer = false
-        if (shell.id != remote.id) change {
-            Attach(target, shell, false, vault.pages().find { it.id == shell.id })
-        }
-    }
-    val add = { creating = host }
-    val open = { drawer = true }
     val images by key(session) { session.observeImages().collectAsStateWithLifecycle() }
     val paste = if (images == null) PasteCapabilities.TextOnly else PasteCapabilities.TextAndImages
-    Box(Modifier.fillMaxSize()) {
-        FocusTerminal(
-            info = TerminalPane(SessionId(remote.id), remote.label),
-            session = session,
-            pasteController = rememberPasteController(session, paste, images),
-            showKeyboardOnOpen = keyboard,
-            onKeyboardRequested = keyboardRequested,
-            fontSize = state.fontSize,
-            onFontSizeChange = workspace::resizeFont,
-            fullscreen = state.fullscreen,
-            drawerOpen = drawer,
-            onFullscreen = workspace::setFullscreen,
-            navigation = SessionNavigation(
-                count = shells.size,
-                add = add,
-                choose = open,
-                step = { delta ->
-                    val index = shells.indexOfFirst { it.id == remote.id }
-                    if (index >= 0) shells.getOrNull(index + delta)?.let { switch(host, it) }
-                },
-                rename = { editing = true },
-                open = open,
-                context = paused ?: "Ghost Link · ${host.label}",
-                linkActions = listOfNotNull(
-                    reconnect?.let { TerminalMenuAction("Reconnect", it) },
-                    TerminalMenuAction("Connection recorder") { recordingDialog = true },
-                    TerminalMenuAction("Draft command") { tools.editing = true },
-                    TerminalMenuAction(if (previewing) "Disable typing preview" else "Enable typing preview") {
-                        session.typing().toggle()
-                    },
-                ),
-                inputPaused = paused != null,
-                displayFrame = { frame -> preview?.takeIf { it.base === frame }?.display ?: frame },
-                debugAction = TerminalMenuAction(if (debug) "Hide connection details" else "Show connection details") {
-                    scope.launch(terminalIo) {
-                        graph.feedback.perform { graph.config.set("link.debug", (!debug).toString()) }
-                    }
-                },
-                statusBar = { ConnectionBar(session, debug, attempts, recovery) },
-                readHistory = { privateMode ->
-                    scope.launch(terminalIo) {
-                        graph.feedback.perform {
-                            if (privateMode) vault.privateMode(remote.id, true)
-                            session.freezeHistory()
-                        }
-                    }
+    FocusTerminal(
+        info = TerminalPane(SessionId(remote.id), remote.label),
+        session = session,
+        pasteController = rememberPasteController(session, paste, images),
+        showKeyboardOnOpen = keyboard,
+        onKeyboardRequested = keyboardRequested,
+        fontSize = state.fontSize,
+        onFontSizeChange = workspace::resizeFont,
+        workspace = navigation,
+        navigation = sessions.copy(
+            context = paused ?: sessions.context,
+            linkActions = listOfNotNull(
+                reconnect?.let { TerminalMenuAction("Reconnect", it) },
+                TerminalMenuAction("Connection recorder") { recordingDialog = true },
+                TerminalMenuAction("Draft command") { tools.editing = true },
+                TerminalMenuAction(if (previewing) "Disable typing preview" else "Enable typing preview") {
+                    session.typing().toggle()
                 },
             ),
-            onClose = { show(null) },
-            onNewSession = add,
-            onCopy = { window.copy("Terminal", it, true) },
-            onPaste = window.clip,
-            onOpenLink = window.openInBrowser,
-            onSystemBars = window.systemBars,
-            feedback = graph.feedback,
-            dictationEngines = graph.dictationEngines,
-            dictationStore = graph.dictationStore,
-            recorder = graph.recorder,
-            config = graph.config,
-        )
-        if (!drawer) EdgeSwipe(open)
-    }
-    if (drawer) {
-        CheckShortcuts(hosts, remotes.filterNot { it.id == remote.id }, onPruned)
-        RemoteSwitcher(hosts, remotes, remote, ::switch,
-            create = { drawer = false; creating = it }, detach = { show(null) },
-            dismiss = { drawer = false })
-    }
-    if (editing) RenameRemote(remote, { editing = false }) { renamed ->
-        editing = false
-        change {
-            vault.rename(renamed)
-            attachment.copy(remote = renamed)
-        }
-    }
-    creating?.let { target ->
-        NewShellDialog(target, remotes.count { it.host == target.id }, { creating = null }) { shell ->
-            creating = null
-            change {
-                vault.remember(shell)
-                Attach(target, shell, true, null)
-            }
-        }
-    }
+            inputPaused = paused != null,
+            displayFrame = { frame -> preview?.takeIf { it.base === frame }?.display ?: frame },
+            debugAction = TerminalMenuAction(if (debug) "Hide connection details" else "Show connection details") {
+                scope.launch(terminalIo) {
+                    graph.feedback.perform { graph.config.set("link.debug", (!debug).toString()) }
+                }
+            },
+            statusBar = { ConnectionBar(session, debug, attempts, recovery) },
+        ),
+        onClose = detach,
+        onNewSession = sessions.add,
+        onCopy = { window.copy("Terminal", it, true) },
+        onPaste = window.clip,
+        onOpenLink = window.openInBrowser,
+        onSystemBars = window.systemBars,
+        feedback = graph.feedback,
+        dictationEngines = graph.dictationEngines,
+        dictationStore = graph.dictationStore,
+        recorder = graph.recorder,
+        config = graph.config,
+    )
 }

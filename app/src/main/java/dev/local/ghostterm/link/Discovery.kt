@@ -41,9 +41,8 @@ internal suspend fun pruneShortcuts(vault: Vault, access: LinkAccess, host: Host
 
 /** Check only while the user is looking at a shell list. Recovery remains opt-in. */
 @Composable
-internal fun CheckShortcuts(hosts: List<Host>, remotes: List<Remote>, onPruned: () -> Unit) {
+internal fun CheckShortcuts(hosts: List<Host>, remotes: List<Remote>, vault: Vault = Library.vault(LocalContext.current), onPruned: () -> Unit) {
     val access = CurrentAccess.current
-    val vault = Library.vault(LocalContext.current)
     val owner = LocalLifecycleOwner.current
     for (host in hosts) key(host.id) {
         val saved by rememberUpdatedState(remotes)

@@ -40,6 +40,8 @@ import dev.local.ghostterm.ui.input.PasteIndicator
 import dev.local.ghostterm.ui.shortcuts.TerminalShortcut
 import dev.local.ghostterm.ui.shortcuts.TerminalShortcutBar
 import dev.local.ghostterm.ui.shortcuts.barModel
+import dev.local.ghostterm.ui.workspace.WorkspaceNavigation
+import dev.local.ghostterm.ui.workspace.WorkspaceTab
 import dev.local.ghostterm.ui.workspace.SessionOverlayBanner
 import dev.local.ghostterm.ui.workspace.sessionOverlay
 import java.text.DateFormat
@@ -56,9 +58,7 @@ internal fun FocusTerminal(
     onKeyboardRequested: () -> Unit,
     fontSize: Float,
     onFontSizeChange: (Float) -> Unit,
-    fullscreen: Boolean,
-    drawerOpen: Boolean,
-    onFullscreen: (Boolean) -> Unit,
+    workspace: WorkspaceNavigation,
     navigation: SessionNavigation,
     onClose: () -> Unit,
     onNewSession: () -> Unit,
@@ -85,22 +85,14 @@ internal fun FocusTerminal(
     val ctrl by input.ctrlLatched.collectAsStateWithLifecycle()
     val paste = rememberTerminalPaste(pasteController)
     var view by remember { mutableStateOf<TerminalView?>(null) }
-    LaunchedEffect(view, showKeyboardOnOpen) {
-        val terminalView = view
-        if (showKeyboardOnOpen && terminalView != null) {
-            terminalView.requestKeyboardOnWindowFocus()
-            onKeyboardRequested()
-        }
-    }
-    var dictationSettings by rememberSaveable { mutableStateOf(false) }
-    var configScreen by rememberSaveable { mutableStateOf(false) }
     var selecting by remember { mutableStateOf(false) }
     var snapshot by rememberSaveable { mutableStateOf<String?>(null) }
     var takenAt by rememberSaveable { mutableStateOf("") }
     var menuKeyboardHeight by remember { mutableIntStateOf(0) }
     var readerKeyboardHeight by rememberSaveable { mutableIntStateOf(0) }
     var restoringKeyboard by remember { mutableStateOf(false) }
-    var drawerKeyboardHeight by rememberSaveable { mutableIntStateOf(0) }
+    val fullscreen = workspace.fullscreen
+    val interactive = !workspace.covered && snapshot == null
     val immersive = fullscreen && snapshot == null
     val terminalInsets = if (immersive) WindowInsets.ime.only(WindowInsetsSides.Bottom) else WindowInsets.safeDrawing
     val barRows = remember(configState.config, immersive, keyboardVisible) {
@@ -111,10 +103,8 @@ internal fun FocusTerminal(
         )
     }
 
-    DisposableEffect(immersive, configScreen, snapshot != null) {
-        // The reader is a light page and the config screen a dark one; neither keeps the immersive
-        // bars the terminal hides.
-        onSystemBars(immersive && !configScreen, snapshot != null && !configScreen)
+    DisposableEffect(immersive, workspace.covered, snapshot != null) {
+        onSystemBars(immersive && !workspace.covered, snapshot != null && !workspace.covered)
         onDispose { onSystemBars(false, false) }
     }
 
@@ -139,7 +129,7 @@ internal fun FocusTerminal(
         onDispose { session.selectCell(0, 0, SelectionEdit.Clear) }
     }
     fun pasteClipboard() {
-        if (snapshot == null) paste.clipboard(onPaste)
+        if (interactive) paste.clipboard(onPaste)
     }
 
     fun openReader() {
@@ -164,30 +154,33 @@ internal fun FocusTerminal(
         }
     }
 
-    // The drawer covers the lower half of a phone, so the keyboard goes while it is open and comes
-    // back at the same height afterwards — the same restore the reader uses, for the same reason.
-    LaunchedEffect(drawerOpen, view) {
-        if (drawerOpen) {
-            drawerKeyboardHeight = liveKeyboardHeight
-            view?.hideKeyboard()
-        } else if (drawerKeyboardHeight > 0) {
-            val height = drawerKeyboardHeight
-            drawerKeyboardHeight = 0
-            view?.performClick()
-            withTimeoutOrNull(900) { snapshotFlow { liveKeyboardHeight }.first { it >= height } }
+    // A drawer followed by settings is one continuous interruption.
+    var restoreIme by rememberSaveable { mutableStateOf(false) }
+    fun settings(tab: WorkspaceTab) {
+        restoreIme = menuKeyboardHeight > 0
+        workspace.show(tab)
+    }
+
+    LaunchedEffect(workspace.covered, view, showKeyboardOnOpen, snapshot != null) {
+        val terminal = view ?: return@LaunchedEffect
+        if (workspace.covered) {
+            restoreIme = restoreIme || (snapshot == null && liveKeyboardHeight > 0)
+            terminal.hideKeyboard()
+        } else if (interactive && (restoreIme || showKeyboardOnOpen)) {
+            terminal.requestKeyboardOnWindowFocus()
+            if (showKeyboardOnOpen) onKeyboardRequested()
+            if (restoreIme) {
+                withTimeoutOrNull(900) { snapshotFlow { liveKeyboardHeight }.first { it > 0 } }
+                restoreIme = false
+            }
         }
     }
 
-    if (dictationSettings) {
-        DictationSettings(dictationStore, dictationEngines) { dictationSettings = false }
-    }
-
-    BackHandler(enabled = configScreen || snapshot != null || fullscreen || selecting) {
+    BackHandler(enabled = !workspace.covered && (snapshot != null || fullscreen || selecting)) {
         when {
-            configScreen -> configScreen = false
             snapshot != null -> closeReader()
             selecting -> clearSelection()
-            else -> onFullscreen(false)
+            else -> workspace.setFullscreen(false)
         }
     }
 
@@ -215,7 +208,7 @@ internal fun FocusTerminal(
                     TerminalSessionHeader(
                         session = info,
                         navigation = navigation,
-                        onFullscreen = { onFullscreen(true) },
+                        onFullscreen = { workspace.setFullscreen(true) },
                         onOpenMenu = { menuKeyboardHeight = keyboardHeight },
                         onDetach = onClose,
                         actions = listOfNotNull(
@@ -225,12 +218,8 @@ internal fun FocusTerminal(
                             TerminalMenuAction("Larger text") { onFontSizeChange((fontSize + 1).coerceAtMost(26f)) },
                             TerminalMenuAction("Copy screen") { onCopy(frame.text()) },
                             TerminalMenuAction("Paste", ::pasteClipboard),
-                            TerminalMenuAction("Dictation settings") { dictationSettings = true },
-                            TerminalMenuAction("Terminal config") {
-                                view?.clearFocus()
-                                view?.hideKeyboard()
-                                configScreen = true
-                            },
+                            TerminalMenuAction("Dictation settings") { settings(WorkspaceTab.Dictation) },
+                            TerminalMenuAction("Terminal config") { settings(WorkspaceTab.Config) },
                             TerminalMenuAction("Rename session", navigation.rename),
                             if (info.local != null) TerminalMenuAction("Close session", onClose) else null,
                         ),
@@ -249,16 +238,16 @@ internal fun FocusTerminal(
                         ),
                     factory = { TerminalView(it).also { terminalView -> view = terminalView } },
                     update = { terminalView ->
-                        terminalView.isFocusableInTouchMode = snapshot == null
-                        terminalView.isFocusable = snapshot == null
-                        terminalView.importantForAccessibility = if (snapshot == null) android.view.View.IMPORTANT_FOR_ACCESSIBILITY_AUTO
+                        terminalView.isFocusableInTouchMode = interactive
+                        terminalView.isFocusable = interactive
+                        terminalView.importantForAccessibility = if (interactive) android.view.View.IMPORTANT_FOR_ACCESSIBILITY_AUTO
                             else android.view.View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
                         terminalView.fontSizeSp = fontSize
                         if (snapshot == null) terminalView.frame = navigation.displayFrame?.invoke(frame) ?: frame
                         terminalView.onFontSizeChange = onFontSizeChange
-                        terminalView.onInput = { if (snapshot == null) enter(it) }
-                        terminalView.onKey = { key, modifiers -> if (snapshot == null) press(key, modifiers) }
-                        terminalView.onGrid = { grid -> if (snapshot == null && !restoringKeyboard) session.resize(grid) }
+                        terminalView.onInput = { if (interactive) enter(it) }
+                        terminalView.onKey = { key, modifiers -> if (interactive) press(key, modifiers) }
+                        terminalView.onGrid = { grid -> if (interactive && !restoringKeyboard && !restoreIme) session.resize(grid) }
                         terminalView.onScroll = { if (snapshot == null) session.scroll(it) }
                         terminalView.onTouchScroll = { lines, x, y -> if (snapshot == null) session.scrollAt(lines, x, y) }
                         terminalView.onTap = { x, y, modifiers ->
@@ -278,10 +267,10 @@ internal fun FocusTerminal(
                             }
                         }
                         terminalView.isCtrlLatched = input::isCtrlLatched
-                        terminalView.inputSuspended = notice != null || navigation.inputPaused
+                        terminalView.inputSuspended = !interactive || notice != null || navigation.inputPaused
                         terminalView.keyboardOnTap = { tapShowsKeyboard(configState.config.bar.revealOnTap, it, info.local == null) }
                         terminalView.onPaste = ::pasteClipboard
-                        terminalView.onImage = if (snapshot == null) paste.keyboardHandler else null
+                        terminalView.onImage = if (interactive) paste.keyboardHandler else null
                         terminalView.reportGrid()
                     },
                 )
@@ -318,7 +307,7 @@ internal fun FocusTerminal(
                         TerminalShortcut.ToggleCtrl -> input.toggleCtrl()
                         TerminalShortcut.Interrupt -> enter("\u0003")
                         TerminalShortcut.ToggleKeyboard -> if (keyboardVisible) view?.hideKeyboard() else view?.performClick()
-                        TerminalShortcut.ExitFullscreen -> onFullscreen(false)
+                        TerminalShortcut.ExitFullscreen -> workspace.setFullscreen(false)
                     }
                 },
             )
@@ -326,9 +315,7 @@ internal fun FocusTerminal(
         if (immersive) {
             Box(Modifier.align(Alignment.TopStart).displayCutoutPadding()) { FeedbackBanner(feedback) }
         }
-        if (configScreen) {
-            TerminalConfigScreen(config, configState, onDismiss = { configScreen = false })
-        } else snapshot?.let { captured ->
+        snapshot?.let { captured ->
             Surface(Modifier.fillMaxSize(), color = Color(0xfff8f7f3), contentColor = Color(0xff222b34)) {
                 Column(Modifier.safeDrawingPadding().padding(horizontal = 16.dp, vertical = 10.dp)) {
                     FeedbackBanner(feedback)
