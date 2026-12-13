@@ -12,6 +12,9 @@ sealed interface PasteState {
     sealed interface Finished : PasteState
     data object Preparing : Active
     data class Copying(val bytes: Long) : Active
+    data class Uploading(val bytes: Long) : Active
+    data object WaitingForHost : Active
+    data object UploadUnconfirmed : Finished
     data object Submitting : Active
     data object PathSent : Finished
     data object SavedOnly : Finished
@@ -84,9 +87,13 @@ class PasteController(
                     } catch (cancelled: CancellationException) {
                         current.value = PasteState.Cancelled
                         throw cancelled
+                    } catch (rejected: ImageRejected) {
+                        PasteState.Failed(rejected.message ?: "Image rejected.")
                     } catch (error: Exception) {
                         when (current.value) {
                             PasteState.Submitting -> PasteState.PathUnconfirmed
+                            PasteState.WaitingForHost -> PasteState.UploadUnconfirmed
+                            is PasteState.Uploading -> PasteState.Failed(error.message ?: "Image upload failed.")
                             PasteState.Preparing, is PasteState.Copying -> PasteState.Failed(error.message ?: "Image copy failed.")
                             else -> PasteState.Failed(error.message ?: "Paste unconfirmed.")
                         }
@@ -101,10 +108,15 @@ class PasteController(
     private suspend fun place(source: ImageSource): ImagePath = withContext(io) {
         val image = source.open()
         image.stream.use {
-            checkNotNull(images).store(image) { bytes ->
-                ensureActive()
-                current.value = PasteState.Copying(bytes)
-            }
+            checkNotNull(images).store(image, object : ImageProgress {
+                private fun update(next: PasteState.Active) {
+                    ensureActive()
+                    current.value = next
+                }
+                override fun invoke(bytes: Long) = update(PasteState.Copying(bytes))
+                override fun uploading(bytes: Long) = update(PasteState.Uploading(bytes))
+                override fun waitingForHost() = update(PasteState.WaitingForHost)
+            })
         }
     }
 

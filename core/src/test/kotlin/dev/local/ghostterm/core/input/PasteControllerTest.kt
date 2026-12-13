@@ -57,6 +57,31 @@ class PasteControllerTest {
         }
     }
 
+    @Test fun uploadRequiresReceiptAndNeverSubmitsOnFailure() = runBlocking {
+        var writes = 0
+        var reject = false
+        lateinit var controller: PasteController
+        val store = ImageStore { _, progress ->
+            progress.uploading(2048)
+            assertEquals(PasteState.Uploading(2048), controller.observe().value)
+            progress.waitingForHost()
+            assertEquals(PasteState.WaitingForHost, controller.observe().value)
+            if (reject) throw ImageRejected("Image folder full")
+            throw IOException("lost receipt")
+        }
+        controller = PasteController(this, Dispatchers.Unconfined, PasteCapabilities.TextAndImages, store) {
+            PasteTarget { writes++; true }
+        }
+        controller.use {
+            it.paste { image() }
+            assertEquals(PasteState.UploadUnconfirmed, it.observe().value)
+            reject = true
+            it.paste { image() }
+            assertEquals(PasteState.Failed("Image folder full"), it.observe().value)
+            assertEquals(0, writes)
+        }
+    }
+
     @Test fun showsMeasuredBytesUntilCommitAndPreservesOrder() = runBlocking {
         val commit = CompletableDeferred<Unit>()
         val sent = mutableListOf<String>()

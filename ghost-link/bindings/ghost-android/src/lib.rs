@@ -135,6 +135,28 @@ async fn run(
         (id, None)
     };
     let node = client.node(key, addr).await?;
+    if op == "upload" {
+        let mut parts = id.split(':');
+        let offer = upload::Offer {
+            id: parts.next().context("Missing session")?.into(),
+            generation: parts.next().context("Missing generation")?.into(),
+            extension: parts.next().context("Missing image type")?.into(),
+        };
+        let mut source = socket(data)?;
+        let mut cancel = socket(ctrl)?;
+        let transfer = async {
+            let link = timeout(Duration::from_secs(12), node.dial(addr)).await??;
+            let (mut r, mut w) = link.outgoing().await?;
+            let result = upload::send(&mut source, &mut r, &mut w, offer).await;
+            link.close();
+            result
+        };
+        return tokio::select! {
+            biased;
+            _ = cancel.read_u8() => anyhow::bail!("Upload cancelled"),
+            result = timeout(Duration::from_secs(180), transfer) => result?,
+        };
+    }
     if op == "discover" {
         return timeout(Duration::from_secs(12), node.discover(addr))
             .await
@@ -145,6 +167,7 @@ async fn run(
         "create" | "attach" => Request::Sync {
             id: id.into(),
             create: op == "create",
+            images: true,
             cursor,
         },
         "terminate" => Request::Terminate(id.into()),

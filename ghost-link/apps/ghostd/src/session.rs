@@ -23,7 +23,7 @@ const HISTORY: usize = 2000;
 #[derive(Clone, Copy)]
 pub enum AttachMode<'a> {
     Legacy,
-    Sync(Option<&'a sync::Cursor>),
+    Sync(Option<&'a sync::Cursor>, bool),
 }
 
 impl Screen {
@@ -121,8 +121,12 @@ impl Screen {
         generation: &str,
         mode: AttachMode<'_>,
     ) -> (u8, Vec<u8>, broadcast::Receiver<Vec<u8>>) {
-        if let AttachMode::Sync(cursor) = mode {
-            return self.sync(generation, cursor);
+        if let AttachMode::Sync(cursor, images) = mode {
+            let (kind, mut bytes, changes) = self.sync(generation, cursor);
+            if images {
+                bytes[0] |= upload::SUPPORTED;
+            }
+            return (kind, bytes, changes);
         }
         let (frame, rx) = self.snapshot();
         (SNAPSHOT, frame, rx)
@@ -307,14 +311,14 @@ impl Session {
             loop {
                 tokio::select! {
                     Some(kind)=events.recv()=>if kind==PING {
-                        if matches!(mode,AttachMode::Sync(_)) {
+                        if matches!(mode,AttachMode::Sync(..)) {
                             let head = self.screen.lock().unwrap().journal.head();
                             write(out,HEAD,&head.to_be_bytes()).await?;
                         }
                         write(out,PONG,&[]).await?
                     }
                     else {
-                        let (kind,snapshot,next)=self.screen.lock().unwrap().initial(&self.generation,match mode {AttachMode::Legacy=>AttachMode::Legacy, AttachMode::Sync(_)=>AttachMode::Sync(None)});
+                        let (kind,snapshot,next)=self.screen.lock().unwrap().initial(&self.generation,match mode {AttachMode::Legacy=>AttachMode::Legacy, AttachMode::Sync(_,images)=>AttachMode::Sync(None,images)});
                         changes=next;
                         write(out,kind,&snapshot).await?;
                     },

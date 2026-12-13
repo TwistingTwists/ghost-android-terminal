@@ -27,9 +27,18 @@ value class ImagePath(val value: String) {
     }
 }
 
+/** A definitive refusal, as opposed to a missing receipt after the last byte. */
+class ImageRejected(reason: String) : Exception(reason)
+
+fun interface ImageProgress {
+    operator fun invoke(bytes: Long)
+    fun uploading(bytes: Long) = invoke(bytes)
+    fun waitingForHost() {}
+}
+
 fun interface ImageStore {
     /** Borrow the stream until return. Report cumulative bytes and return only a committed path. */
-    suspend fun store(image: OpenImage, copied: (Long) -> Unit): ImagePath
+    suspend fun store(image: OpenImage, copied: ImageProgress): ImagePath
 }
 
 /** Bound to the original input generation. False means the terminal declined the write. */

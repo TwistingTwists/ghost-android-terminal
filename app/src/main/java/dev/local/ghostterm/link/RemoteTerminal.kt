@@ -12,6 +12,8 @@ import kotlinx.coroutines.flow.StateFlow
 
 internal class RemoteTerminal(private val resume: ResumeScreen? = null, previous: Frame? = null) : RemoteDisplay(resume, previous), AutoCloseable {
     private val sockets = LinkSockets()
+    private val images = kotlinx.coroutines.flow.MutableStateFlow<GhostLinkImageStore?>(null)
+    fun observeImages(): StateFlow<GhostLinkImageStore?> = images
     private var recorder: LinkRecorder? = null
     private lateinit var route: StateFlow<Long?>
     private var handle = 0L
@@ -28,7 +30,7 @@ internal class RemoteTerminal(private val resume: ResumeScreen? = null, previous
         sockets.start(access, host, request, create, ::dropped) { tag, bytes ->
             when (tag) {
                 2 -> output(bytes)
-                4, 11, 12 -> snapshot(tag, bytes)
+                4, 11, 12 -> snapshot(tag, bytes, access, host, remote)
                 13, 14 -> {
                     progress.sample(tag, bytes)
                     if (tag == 13) recorder?.path(progress.observeMetrics().value)
@@ -58,10 +60,11 @@ internal class RemoteTerminal(private val resume: ResumeScreen? = null, previous
         }
         preview.clear()
         if (reason != LinkStatus.Offline) recorder?.failed(reason, cause)
+        images.value = null
         status.value = reason
     }
 
-    @Synchronized private fun snapshot(tag: Int, bytes: ByteArray) {
+    @Synchronized private fun snapshot(tag: Int, bytes: ByteArray, access: LinkAccess, host: Host, remote: Remote) {
         if (closed || (status.value != LinkStatus.Live && status.value != LinkStatus.Connecting)) return
         val (next, initial, payload) = progress.prepare(tag, bytes)
         try {
@@ -79,6 +82,9 @@ internal class RemoteTerminal(private val resume: ResumeScreen? = null, previous
             latest.value = first
             frames++
             if (status.value != LinkStatus.Live) recorder?.event(LinkEvent.Live)
+            if (status.value == LinkStatus.Connecting) {
+                images.value = progress.imageGeneration()?.let { GhostLinkImageStore(access, host, remote.id, it) }
+            }
             status.value = LinkStatus.Live
             if (refreshing) history.dismiss()
             refreshing = false

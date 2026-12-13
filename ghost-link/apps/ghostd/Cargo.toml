@@ -7,9 +7,10 @@ publish = false
 
 [dependencies]
 anyhow = "1"
-tokio.workspace = true
+tokio = { workspace = true, features = ["fs"] }
 ghost-link = { path = "../../crates/ghost-link", features = ["iroh"] }
 vt100 = "0.16"
+tempfile = "3"
 portable-pty = "0.9"
 
 [dev-dependencies]

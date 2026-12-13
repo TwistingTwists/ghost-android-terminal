@@ -129,6 +129,8 @@ Hide the keyboard to open a second row of keys: the arrows plus **PgUp** and **P
 
 Choose **Paste** in terminal options, press **Ctrl-Shift-V**, or select an image from a keyboard that supports image insertion. Ghost Terminal copies the image into app-private storage and inserts its path at the cursor. Alpine and Ubuntu expose the files under `/mnt/pasted-images`. The files stay available after the session ends and can be removed from the shell.
 
+In a paired Ghost Link shell, **Paste** and keyboard image insertion upload the original image to a compatible host and insert its path without pressing Enter. The host retains the file, including for private shells. Older hosts remain text-only. See [image paste](docs/image-paste.md) for storage, limits and verification.
+
 **Reader** captures the visible terminal text in a selectable snapshot. The shell continues to run with its current grid while you read. **Back to live** returns to the same session. The fullscreen button hides the system bars and trims the terminal controls. Tap **Exit** at the end of the shortcut row or use Android Back to return to the normal view.
 
 ## Terminal rendering

@@ -3,12 +3,12 @@
 Paste once. The terminal should receive a path that the program running there can read.
 A successful copy and successful submission of the path are separate facts.
 
-## Scope of the first change
+## Where the file goes
 
-Keep Android, Alpine and Ubuntu file placement local. Keep Ghost Link text-only.
-Extract the contracts, the session-bound state machine and the status display first.
-Review remote transfer after this refactor. Defer outbound SSH design until then.
-The existing guest SSH listener serves connections into the phone.
+Android, Alpine and Ubuntu keep their original local storage. A paired Ghost Link host
+that advertises image support receives a copy over a separate authenticated connection.
+An SSH command typed into a local shell does not change the paste destination.
+Older Ghost Link hosts continue to accept text only.
 
 ## Where each decision belongs
 
@@ -20,6 +20,7 @@ Paths below are relative to the Kotlin package roots and the ghost-link workspac
 | core/input | PasteContent, PasteCapabilities | Describe the offered content and the kinds of paste a session accepts. Declare capabilities independently of the implementation. |
 | core/input/PasteController.kt | paste, observable state, disposal | Check capability and capture the intended input before work starts. Serialize requests. Own every transition and the decision to submit. |
 | core/input/PasteContent.kt | store image with progress, return ImagePath | Return a path only after the file is complete. Hide storage layout and protocol from the controller. |
+| app/link/GhostLinkImageStore.kt | GhostLinkImageStore | Stream the source through a bounded socket, cancel on disposal and wait for the host receipt. |
 | app/runtime/paste | LocalImageStore | Stream into private storage, enforce the 64 MiB limit, clean partial files and translate paths for guest mounts. |
 | core/Terminal.kt, core/input/InputGate.kt, app/runtime/PtyShell.kt, app/link/RemoteTerminal.kt | capture input and report acceptance | Protect the original attachment across disconnects. Preserve terminal paste encoding. |
 | app/ui/workspace/TerminalScreen.kt and app/link/LinkedScreen.kt | bind session capabilities and destination | Select dependencies when composing the screen. FocusTerminal has no routing rules. |
@@ -39,6 +40,8 @@ destination. A closed gate or new child invalidates outstanding writes even if t
 | Unsupported input, denied permission or invalid source | Show the reason. Never open an unsupported image. |
 | Image accepted | Preparing |
 | Bytes copied | Show measured bytes and an ASCII spinner. Only show percentages for a reliable total. |
+| Upload in progress | Show bytes passed to the upload worker. Wait for the host after the provider finishes. |
+| Missing receipt | Upload unconfirmed. Never insert or retry the path. |
 | Storage committed | Submitting the path |
 | Input accepted | Path sent to terminal input. This makes no claim about what the foreground program did. |
 | Storage failed | Show the reason. Discard partial data and leave input untouched. |
@@ -49,39 +52,54 @@ destination. A closed gate or new child invalidates outstanding writes even if t
 Use the same state for feedback and rendering. The view can animate a spinner and hide a finished label.
 It must never infer completion from a byte count, timer, or connection indicator.
 
-## Later Ghost Link change
+## Ghost Link protocol
 
-1. Advertise support in the host protocol. Older hosts retain text paste. Bind an authorized
-   GhostLinkImageStore only when the paired host declares support.
-2. In ghost-link/crates/ghost-link add a reusable bounded file transfer request and streaming codec.
-   Keep content type, declared length when known, byte counts and completion separate from PTY frames.
-   The current daemon accepts one stream per connection. Use a separate authenticated connection via the
-   existing client first. Keep keyboard input, heartbeat and reconnection independent.
-3. In ghost-link/bindings/ghost-android bridge a readable descriptor, progress and cancellation.
-   LinkAccess owns the unlocked identity. No image payload belongs in terminal input, logs or screen history.
-4. In ghost-link/apps/ghostd dispatch after checking pairing, session ownership and generation. Watch revocation.
-   Isolate host storage from the request handler and session.rs. The host chooses a private directory and
-   unique filename, enforces size and retention limits, and publishes by atomic rename. Return a safe
-   absolute path only after commit. Reject client-selected filesystem paths.
-5. Add distinct uploading and waiting-for-host states when those events exist. An interrupted final
-   acknowledgement leaves the outcome unknown. Never claim a completed upload from bytes sent alone.
+1. The phone opts in with `Sync.images`. The host responds with bit 4 in the sync flags byte.
+   Bits 1 and 2 still indicate a history gap or truncation. Without the new flag, Android
+   declines images before acquiring a keyboard grant.
+2. The [Android store](../app/src/main/java/dev/local/ghostterm/link/GhostLinkImageStore.kt)
+   streams 32 KiB chunks from the provider. The JNI worker reuses the unlocked Iroh endpoint
+   and dials a separate connection. The terminal keeps its original stream and keyboard.
+3. An upload offer identifies the session, its generation and the extension. The host
+   checks device approval, ownership and the live generation, watches revocation and checks
+   again before publication. No remote filename or URI is accepted.
+4. The [stream codec](../ghost-link/crates/ghost-link/src/upload.rs) borrows the BLAKE3
+   content identity used by [Iroh Blobs](https://docs.rs/iroh-blobs/0.105.0/iroh_blobs/).
+   Ghost can read a non-seekable image in one pass. It sends the final byte count and digest
+   in an explicit finish frame and checks them before publication. This is a Ghost-specific
+   push protocol. It has no general blob-serving endpoint, range resume or persistent phone cache.
+   The transport authenticates the peer. The digest verifies the transferred bytes.
+5. [Host storage](../ghost-link/apps/ghostd/src/images.rs) stages a private file in
+   `$GHOST_LINK_HOME/pasted-images` (normally `~/.ghost-link/pasted-images`). One upload at
+   a time, 180 seconds per transfer, 1 byte to 64 MiB per image. Committed files stay until
+   manually removed. New uploads are refused above 256 MiB or 256 files. The host directory
+   must have a safe absolute path without spaces or shell metacharacters. The extension is
+   metadata. Ghost does not decode or transcode the image.
+6. A successful save returns the generated absolute path. The original attachment must still
+   accept input before Android inserts the path. No automatic Enter. Cancelling after the host
+   commits may leave a saved file. No paste is replayed. The connection recorder omits the
+   image and its path. The foreground program may echo the inserted path into terminal history.
 
 ## Verification and review
 
 Exercise ordered requests, source errors, capability denial, permission lifetime, unknown lengths, byte
 limits, cancellation, failed writes, gate close and reopen, and both Android and guest paths.
 Run JVM suites, compile Android tests and run the architecture checks. Exercise real clipboard and PTY
-behaviour on an emulator. Before enabling remote transfer, test old hosts, revocation, full disks,
-disconnects before and after commit, and typing during a slow upload.
+behaviour on an emulator. Test old hosts, revocation, quota and disk failures, disconnects before and after
+commit, and typing during a slow upload. For [RemoteImageTest](../app/src/androidTest/java/dev/local/ghostterm/link/RemoteImageTest.kt),
+start a disposable emulator-mode daemon as described in the [host guide](../ghost-link/README.md).
+Pass `-e imageInvite INVITATION`, compare the RemoteImageTest device ID with the pending request
+and approve it only in this test home. Add `-e legacy true` when testing an older host.
+The new-host test compares the PNG against a SHA-256 digest computed with the host's shasum.
 
 ## App behavior suite
 
 [PasteBehaviorTest.kt](../app/src/androidTest/java/dev/local/ghostterm/ui/input/PasteBehaviorTest.kt)
-is the single app-level suite. It covers menu paste into a real shell, IME insertion, text-only sessions,
+covers menu paste into a real shell, IME insertion, text-only sessions,
 the hardware shortcut, empty clipboard, failed copy, rapid pastes with progress, reconnect, partial write
 and screen disposal. Android ClipData and a FileProvider URI stand in for a user's clipboard. Failure and
 timing cases use controlled destinations. The suite leaves the system clipboard untouched.
 
-The UI binds these components in app/ui/input/PasteBinding.kt. Local screens declare TextAndImages,
-linked screens declare TextOnly. The same declaration controls IME advertisement and admission. A real
+The UI binds these components in app/ui/input/PasteBinding.kt. Local screens declare TextAndImages.
+Linked screens use the negotiated capability. The same declaration controls IME advertisement and admission. A real
 keyboard grant and a physical phone remain manual checks.

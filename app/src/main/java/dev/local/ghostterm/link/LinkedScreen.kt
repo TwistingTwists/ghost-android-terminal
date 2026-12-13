@@ -279,11 +279,13 @@ private fun LiveScreen(
     }
     val add = { creating = host }
     val open = { drawer = true }
+    val images by key(session) { session.observeImages().collectAsStateWithLifecycle() }
+    val paste = if (images == null) PasteCapabilities.TextOnly else PasteCapabilities.TextAndImages
     Box(Modifier.fillMaxSize()) {
         FocusTerminal(
             info = TerminalPane(SessionId(remote.id), remote.label),
             session = session,
-            pasteController = rememberPasteController(session, PasteCapabilities.TextOnly),
+            pasteController = rememberPasteController(session, paste, images),
             showKeyboardOnOpen = keyboard,
             onKeyboardRequested = keyboardRequested,
             fontSize = state.fontSize,

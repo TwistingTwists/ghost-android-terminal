@@ -52,7 +52,7 @@ The host stores its private identity, authorized device IDs and control socket i
 
 ## Attached shells
 
-Tap the session count to switch saved shells or swipe the header to move between shells on the same host. Tap the title to rename the shortcut, **+** to create a shell on this host or the fullscreen icon to hide the header. Use **Terminal options → Detach** to leave the shell running. The app shares shortcut settings, text paste and dictation with local terminals. Remote image transfer is unavailable.
+Tap the session count to switch saved shells or swipe the header to move between shells on the same host. Tap the title to rename the shortcut, **+** to create a shell on this host or the fullscreen icon to hide the header. Use **Terminal options → Detach** to leave the shell running. The app shares shortcut settings, text paste and dictation with local terminals. To paste an image from the clipboard or keyboard, use a host with [image upload support](../docs/image-paste.md). The phone sends the original bytes to that paired computer and inserts the confirmed file path without pressing Enter. Older hosts remain text-only. Files persist under `~/.ghost-link/pasted-images` by default, including for private shells. Each image can be up to 64 MiB. Remove old files manually when the folder reaches 256 MiB or 256 files.
 
 ## Recording a connection
 

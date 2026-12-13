@@ -7,6 +7,7 @@ use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 pub mod sync;
 #[cfg(feature = "iroh")]
 pub mod transport;
+pub mod upload;
 
 // A sync frame begins with flags, output offset, 43-byte generation, columns and rows.
 pub const FULL: u8 = 11;
@@ -59,10 +60,13 @@ pub enum Request {
     Revoke(String),
     List,
     Discover,
+    Upload(upload::Offer),
     Sync {
         id: String,
         create: bool,
         cursor: Option<sync::Cursor>,
+        #[serde(default)]
+        images: bool,
     },
 }
 pub fn valid_id(s: &str) -> bool {
@@ -83,7 +87,8 @@ pub async fn read<R: AsyncRead + Unpin>(input: &mut R) -> Result<(u8, Vec<u8>)> 
     let n = input.read_u32().await? as usize;
     let limit = match kind {
         SNAPSHOT | FULL | DELTA => MAX_FRAME,
-        DATA => 65536,
+        DATA | upload::CHUNK => 65536,
+        upload::FINISH => 40,
         RESIZE => 4,
         PING | PONG | DETACH | REFRESH => 0,
         _ => 8192,

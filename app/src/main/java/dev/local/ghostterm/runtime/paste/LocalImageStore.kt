@@ -2,6 +2,7 @@ package dev.local.ghostterm.runtime
 
 import dev.local.ghostterm.core.Environment
 import dev.local.ghostterm.core.input.ImagePath
+import dev.local.ghostterm.core.input.ImageProgress
 import dev.local.ghostterm.core.input.ImageStore
 import dev.local.ghostterm.core.input.OpenImage
 import java.io.File
@@ -19,7 +20,7 @@ internal class LocalImageStore(files: File, private val environment: Environment
 
     private val folder = File(files, DIRECTORY)
 
-    override suspend fun store(image: OpenImage, copied: (Long) -> Unit): ImagePath {
+    override suspend fun store(image: OpenImage, copied: ImageProgress): ImagePath {
         val extension = image.extension.takeIf { it.matches(Regex("[a-zA-Z0-9]+")) } ?: "img"
         folder.mkdirs()
         val part = File.createTempFile("paste-", ".$extension.part", folder)

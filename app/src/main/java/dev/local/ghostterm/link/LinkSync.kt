@@ -77,6 +77,7 @@ internal class LinkProgress(private val resume: ResumeScreen?) {
     private val unread = MutableStateFlow(false)
     private val diagnostics = metrics.asStateFlow()
     private val arrivals = unread.asStateFlow()
+    fun imageGeneration() = cursor?.takeIf { it.flags and 4 != 0 }?.generation
     fun observeMetrics() = diagnostics
     fun observeUnread() = arrivals
     fun markRead() { unread.value = false }
@@ -116,7 +117,7 @@ internal class LinkProgress(private val resume: ResumeScreen?) {
         }
         cursor = header
         val mode = if (delta) "Incremental · ${payload.size} B" else "Full screen"
-        metrics.value = metrics.value.copy(sync = mode, local = header.offset, server = header.offset, gap = header.flags != 0)
+        metrics.value = metrics.value.copy(sync = mode, local = header.offset, server = header.offset, gap = header.flags and 3 != 0)
         unread.value = delta && payload.isNotEmpty()
         return IncomingScreen(next, header.grid, payload)
     }

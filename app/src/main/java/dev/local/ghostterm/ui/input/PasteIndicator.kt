@@ -34,7 +34,7 @@ internal fun PasteIndicator(controller: PasteController, modifier: Modifier) {
             controller.dismiss(status)
         }
     }
-    val warning = status is PasteState.Failed || status == PasteState.SavedOnly || status == PasteState.PathUnconfirmed
+    val warning = status == PasteState.UploadUnconfirmed || status is PasteState.Failed || status == PasteState.SavedOnly || status == PasteState.PathUnconfirmed
     Surface(modifier, shape = RoundedCornerShape(6.dp), color = Color(0xff20272b)) {
         Text(
             pasteLabel(status, tick), Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
@@ -50,6 +50,9 @@ internal fun pasteLabel(state: PasteState, tick: Int): String {
         PasteState.Idle -> ""
         PasteState.Preparing -> "$spinner Preparing image"
         is PasteState.Copying -> "$spinner Copying ${byteCount(state.bytes)}"
+        is PasteState.Uploading -> "$spinner Uploading ${byteCount(state.bytes)}"
+        PasteState.WaitingForHost -> "$spinner Waiting for host"
+        PasteState.UploadUnconfirmed -> "! Upload unconfirmed. Path not sent."
         PasteState.Submitting -> "$spinner Sending path"
         PasteState.PathSent -> "+ Path sent"
         PasteState.SavedOnly -> "! Image saved. Path not sent."

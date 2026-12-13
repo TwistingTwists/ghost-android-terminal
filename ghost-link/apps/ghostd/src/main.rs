@@ -1,3 +1,4 @@
+mod images;
 mod session;
 use anyhow::{Context, Result, ensure};
 use ghost_link::{transport::Node, *};
@@ -159,8 +160,16 @@ async fn handle(
         };
         return write(out, OK, ids.as_bytes()).await;
     }
+    if let Request::Upload(offer) = req {
+        return images::receive(state, peer, offer, input, out).await;
+    }
     let (req, mode) = match req {
-        Request::Sync { id, create, cursor } => {
+        Request::Sync {
+            id,
+            create,
+            cursor,
+            images,
+        } => {
             ensure!(!create || cursor.is_none(), "Invalid session cursor");
             (
                 if create {
@@ -168,13 +177,13 @@ async fn handle(
                 } else {
                     Request::Attach(id)
                 },
-                Some(cursor),
+                Some((cursor, images)),
             )
         }
         other => (other, None),
     };
     let mode = match &mode {
-        Some(cursor) => AttachMode::Sync(cursor.as_ref()),
+        Some((cursor, images)) => AttachMode::Sync(cursor.as_ref(), *images),
         None => AttachMode::Legacy,
     };
     let (session, mut revoke) = {
