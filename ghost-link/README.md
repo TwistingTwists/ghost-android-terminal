@@ -1,6 +1,6 @@
 # Ghost Link
 
-A remote shell for Ghost Terminal 0.23.8. The existing 0.23.4 host is compatible. The Android app talks to a Rust host over authenticated Iroh QUIC streams. SSH, tmux and an HTTP server are optional. Existing SSH commands keep their own configuration.
+A remote shell for Ghost Terminal 0.23.9. Older hosts support full-screen refresh. Use the 0.23.9 host for incremental sync and shell discovery. The Android app talks to a Rust host over authenticated Iroh QUIC streams. SSH, tmux and an HTTP server are optional. Existing SSH commands keep their own configuration.
 
 ## Start on a Mac or Linux machine
 
@@ -27,9 +27,19 @@ Tap the session count to switch saved shells or swipe the header to move between
 
 ## Reconnection and restoration
 
-When Android gets a network back, Ghost Link tries to attach to the same shell ID. For a stalled connection the client waits up to 27 seconds for a reply. Temporary failures retry in the foreground with delays of 1, 2, 4, 8, 16 and then 30 seconds. A new attachment starts with a complete screen from the host. Input is disabled while disconnected. Retries only attach and never repeat shell creation, keystrokes or pasted commands. Revocation, a busy shell or an ended shell stops automatic retries.
+When Android gets a network back, Ghost Link tries to attach to the same shell ID. For a stalled connection the client waits up to 27 seconds for a reply. Temporary failures retry in the foreground with delays of 1, 2, 4, 8, 16 and then 30 seconds. A new attachment starts with a complete screen from the host. Reconnecting with a matching terminal can use the missing output alone. Input is disabled while disconnected. Retries only attach and never repeat shell creation, keystrokes or pasted commands. Revocation, a busy shell or an ended shell stops automatic retries.
 
 Ghost Terminal remembers the last attached shell on this phone. Opening the app after process death reattaches if the shell is still running. **Detach** clears the automatic return. The host must stay running. A private shell can reconnect by ID but has no saved reading copy after a restart.
+
+## Catching up and finding shells
+
+The host keeps the most recent 1 MiB of PTY output per running shell in RAM. An uninterrupted Android process can reuse its terminal parser after a drop. The host checks the shell generation, byte offset and size before sending the suffix. The client feeds the suffix into the existing parser with terminal replies disabled until catch-up completes. There is no replay of user input.
+
+A fresh attachment, alternate-screen program, incompatible geometry or expired cursor triggers a full screen. For ordinary shells the host can also restore up to 2,000 rows of unformatted scrollback, capped at 1 MiB. A warning indicates possible truncation. History lives as long as the shell. **Private** controls saved reading copies on the phone. It does not disable the host’s in-memory buffer.
+
+Use **Find running shells** on a host card to list running shells owned by this phone. **Save shortcut** restores a missing shortcut with private history enabled. Labels are local, so a recovered shortcut starts with a shortened ID. The desktop administrator can still use `ghostctl list`.
+
+**Terminal options → Show connection details** adds an expandable strip under the header. It shows the selected Iroh path, RTT and transfer counts for this connection. Expand for local output offset, sampled host offset, last sync, retry count and recovery duration. The host sample can trail the local offset between heartbeats. Hide it from the same menu. The switch writes `[link]` / `debug` in `terminal.toml`.
 
 ## Biometric lock
 
@@ -41,13 +51,15 @@ Before changing your enrolled biometrics, turn off the lock and enable it again 
 
 ## Reading offline
 
-**Terminal options → Local history** freezes text and lets you scroll, select and copy locally. Loss of the connection also opens the reader. Scroll or select text there to keep your place when the network returns. Otherwise Ghost Link returns to live output automatically. **Refresh from server** waits for a complete screen before returning to the live shell. Check the prompt after a disconnect before repeating a command. Input is never replayed on a new connection. Refresh can replace scrollback. The host sends the current visible screen, including an idle TUI, with best-effort terminal modes. A detached session does not retain a full output log.
+**Terminal options → Local history** freezes text and lets you scroll, select and copy locally. Loss of the connection also opens the reader. Scroll or select text there to keep your place when the network returns. When more output arrives, tap **New output ↓** to return to live output. If you leave the reader untouched during a drop, the shell resumes automatically. **Refresh from server** waits for a complete screen before returning to the live shell. Check the prompt after a disconnect before repeating a command. Input is never replayed on a new connection. Refresh can replace scrollback. The host sends the current visible screen, including an idle TUI, with best-effort terminal modes. A detached session does not retain a full output log.
 
 Reading copies are encrypted on the phone. They can include secrets visible in terminal output. Choose private history before using a sensitive shell. Use **Clear all** in saved history to delete copies. Pairing and shell shortcuts live in the app, separate from Alpine and Ubuntu. A phone backup excludes the identity and saved pages. Losing that identity requires new approval.
 
 Iroh can use direct paths or public relays. The same authorized phone can reclaim a stale connection immediately. A desktop client must detach before a phone can take over. A host restart ends PTYs. If the host address changes and becomes unreachable, issue a new invitation for the same identity.
 
 ## Development
+
+See the [travel and regression test plan](../docs/ghost-link-travel.md).
 
 The library in `crates/ghost-link` owns the versioned wire format and optional Iroh adapter. The host in `apps/ghostd` owns PTYs, authorization and terminal state. The Android adapter in `bindings/ghost-android` translates between JNI sockets and QUIC. All packages are private. To run the isolated checks use `cargo test --locked --workspace`, `cargo clippy --locked --workspace --all-targets -- -D warnings` and `cargo fmt --all --check`. Android builds use `rustup target add aarch64-linux-android` and the Android NDK.
 

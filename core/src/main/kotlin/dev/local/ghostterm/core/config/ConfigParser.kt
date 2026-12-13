@@ -25,9 +25,16 @@ fun parseConfig(text: String): ConfigResult {
     if (problems.hasError) return ConfigResult(TerminalConfig(), problems.all())
     val bar = readBar(document, problems)
     val terminal = readTerminal(document, problems)
+    var debug = false
+    for (entry in document.entries) {
+        val table = entry.table ?: continue
+        if (table.array || table.path != linkPath) continue
+        if (entry.key == "debug") debug = readBoolean(entry, "link.debug", debug, problems)
+        else problems.warn(entry.line, "unknown setting `link.${entry.key}`")
+    }
     // A known setting with an unusable value rejects the file as a whole.
     if (problems.hasError) return ConfigResult(TerminalConfig(), problems.all())
-    return ConfigResult(TerminalConfig(version, bar, terminal), problems.all())
+    return ConfigResult(TerminalConfig(version, bar, terminal, debug), problems.all())
 }
 
 /**
@@ -134,6 +141,7 @@ private fun readVersion(document: TomlDocument, problems: Problems): Int {
     }
 }
 
+private val linkPath = listOf("link")
 private val barPath = listOf("bar")
 private val labelPath = listOf("bar", "labels")
 private val customPath = listOf("bar", "custom")
@@ -188,7 +196,7 @@ private fun readBar(document: TomlDocument, problems: Problems): BarConfig {
 
             table.path == labelPath -> readLabel(entry, labels, problems)
 
-            table.path == terminalPath -> {}
+            table.path == terminalPath || table.path == linkPath -> {}
 
             else -> problems.unknownSection(table)
         }

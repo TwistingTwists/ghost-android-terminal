@@ -86,6 +86,26 @@ impl Node {
     }
 }
 impl Link {
+    pub fn metrics(&self) -> (u8, u64, u64, u64) {
+        let stats = self.0.stats();
+        let paths = self.0.paths();
+        let (route, rtt) = paths
+            .iter()
+            .find(|path| path.is_selected())
+            .map_or((0, 0), |path| {
+                (
+                    if path.is_ip() {
+                        1
+                    } else if path.is_relay() {
+                        2
+                    } else {
+                        0
+                    },
+                    path.rtt().as_millis() as u64,
+                )
+            });
+        (route, rtt, stats.udp_tx.bytes, stats.udp_rx.bytes)
+    }
     pub fn peer(&self) -> String {
         self.0.remote_id().to_string()
     }

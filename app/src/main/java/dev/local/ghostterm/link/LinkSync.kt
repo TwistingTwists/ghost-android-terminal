@@ -1,0 +1,118 @@
+package dev.local.ghostterm.link
+
+import dev.local.ghostterm.core.Grid
+import dev.local.ghostterm.runtime.Native
+import java.nio.ByteBuffer
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.asStateFlow
+
+internal data class SyncHeader(val flags: Int, val offset: Long, val generation: String, val grid: Grid) {
+    companion object {
+        const val SIZE = 56
+        fun decode(bytes: ByteArray): SyncHeader {
+            val input = ByteBuffer.wrap(bytes)
+            val flags = input.get().toInt()
+            val offset = input.long
+            val generation = ByteArray(43).also { input.get(it) }.decodeToString()
+            require(offset >= 0 && generation.matches(Regex("[A-Za-z0-9_-]{43}")))
+            return SyncHeader(flags, offset, generation, Grid(input.short.toInt(), input.short.toInt()))
+        }
+    }
+}
+
+/** A single owner transfers the live parser between connection attempts for one shell. */
+internal class ResumeScreen : AutoCloseable {
+    private var handle = 0L
+    private var cursor: SyncHeader? = null
+
+    @Synchronized fun park(engine: Long, current: SyncHeader) {
+        close()
+        Native.attach(engine, -1)
+        handle = engine
+        cursor = current
+    }
+
+    @Synchronized fun request(id: String): String {
+        val c = cursor ?: return id
+        return "$id:${c.generation}:${c.offset}:${c.grid.columns}:${c.grid.rows}"
+    }
+
+    @Synchronized fun take(next: SyncHeader, length: Int): Long {
+        val c = checkNotNull(cursor)
+        require(next.generation == c.generation && next.offset - c.offset == length.toLong())
+        require(next.grid.columns == c.grid.columns && next.grid.rows == c.grid.rows)
+        cursor = null
+        return handle.also { handle = 0 }
+    }
+
+    @Synchronized override fun close() {
+        if (handle != 0L) Native.destroy(handle)
+        handle = 0
+        cursor = null
+    }
+}
+
+internal data class LinkMetrics(
+    val route: String = "Finding path", val ms: Long? = null,
+    val sent: Long = 0, val received: Long = 0, val sync: String = "Connecting",
+    val local: Long? = null, val server: Long? = null, val gap: Boolean = false,
+) {
+    fun update(bytes: ByteArray): LinkMetrics {
+        val buffer = ByteBuffer.wrap(bytes)
+        val path = when (buffer.get().toInt()) { 1 -> "Direct"; 2 -> "Relay"; else -> "Finding path" }
+        return copy(route = path, ms = buffer.long.takeIf { path != "Finding path" }, sent = buffer.long, received = buffer.long)
+    }
+}
+
+internal data class IncomingScreen(val handle: Long, val grid: Grid, val payload: ByteArray)
+
+internal class LinkProgress(private val resume: ResumeScreen?) {
+    private var cursor: SyncHeader? = null
+    private val metrics = MutableStateFlow(LinkMetrics())
+    private val unread = MutableStateFlow(false)
+    private val diagnostics = metrics.asStateFlow()
+    private val arrivals = unread.asStateFlow()
+    fun observeMetrics() = diagnostics
+    fun observeUnread() = arrivals
+    fun markRead() { unread.value = false }
+    fun park(handle: Long, grid: Grid): Boolean {
+        val current = cursor ?: return false
+        if (resume == null) return false
+        resume.park(handle, current.copy(grid = grid))
+        return true
+    }
+
+    fun sample(tag: Int, bytes: ByteArray) {
+        metrics.value = if (tag == 13) metrics.value.update(bytes)
+            else metrics.value.copy(server = ByteBuffer.wrap(bytes).long)
+    }
+
+    fun advance(size: Int) {
+        cursor = cursor?.let { it.copy(offset = it.offset + size) }
+        metrics.value = metrics.value.copy(local = cursor?.offset)
+        unread.value = true
+    }
+
+    fun prepare(tag: Int, bytes: ByteArray): IncomingScreen {
+        if (tag == 4) {
+            val header = ByteBuffer.wrap(bytes)
+            val initial = Grid(header.short.toInt(), header.short.toInt())
+            resume?.close()
+            metrics.value = metrics.value.copy(sync = "Full screen · legacy host")
+            cursor = null
+            return IncomingScreen(Native.create(-1, initial.columns, initial.rows), initial, bytes.copyOfRange(4, bytes.size))
+        }
+        val delta = tag == 12
+        val header = SyncHeader.decode(bytes)
+        val payload = bytes.copyOfRange(SyncHeader.SIZE, bytes.size)
+        val next = if (delta) checkNotNull(resume).take(header, payload.size) else {
+            resume?.close()
+            Native.create(-1, header.grid.columns, header.grid.rows)
+        }
+        cursor = header
+        val mode = if (delta) "Incremental · ${payload.size} B" else "Full screen"
+        metrics.value = metrics.value.copy(sync = mode, local = header.offset, server = header.offset, gap = header.flags != 0)
+        unread.value = delta && payload.isNotEmpty()
+        return IncomingScreen(next, header.grid, payload)
+    }
+}

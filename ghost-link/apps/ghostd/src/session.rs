@@ -14,10 +14,120 @@ use tokio::sync::{broadcast, mpsc};
 
 struct Screen {
     parser: vt100::Parser,
+    journal: sync::Journal,
     changes: broadcast::Sender<Vec<u8>>,
     size: PtySize,
 }
+const HISTORY: usize = 2000;
+
+#[derive(Clone, Copy)]
+pub enum AttachMode<'a> {
+    Legacy,
+    Sync(Option<&'a sync::Cursor>),
+}
+
 impl Screen {
+    fn process(&mut self, bytes: &[u8]) {
+        let was_alt = self.parser.screen().alternate_screen();
+        self.parser.process(bytes);
+        self.journal.append(bytes);
+        if was_alt || self.parser.screen().alternate_screen() {
+            self.journal.invalidate();
+        }
+        let _ = self.changes.send(bytes.to_vec());
+    }
+
+    fn history(&mut self) -> (Vec<u8>, bool) {
+        let screen = self.parser.screen_mut();
+        if screen.alternate_screen() {
+            return (Vec::new(), false);
+        }
+        screen.set_scrollback(HISTORY);
+        let mut left = screen.scrollback();
+        let mut truncated = left == HISTORY;
+        let mut lines = std::collections::VecDeque::new();
+        let mut bytes = 0;
+        while left > 0 {
+            let count = left.min(usize::from(self.size.rows));
+            // History may contain rows from a wider pre-rotation grid.
+            for line in screen.rows(0, 300).take(count) {
+                let mut row = line.into_bytes();
+                row.extend(b"\r\n");
+                bytes += row.len();
+                lines.push_back(row);
+                while bytes > sync::WINDOW {
+                    bytes -= lines.pop_front().unwrap().len();
+                    truncated = true;
+                }
+            }
+            left -= count;
+            screen.set_scrollback(left);
+        }
+        let mut text: Vec<u8> = lines.into_iter().flatten().collect();
+        if !text.is_empty() {
+            for _ in 1..self.size.rows {
+                text.extend(b"\r\n");
+            }
+        }
+        (text, truncated)
+    }
+
+    // Capture history, cursor and subscriber under the same mutex as PTY output.
+    fn sync(
+        &mut self,
+        generation: &str,
+        cursor: Option<&sync::Cursor>,
+    ) -> (u8, Vec<u8>, broadcast::Receiver<Vec<u8>>) {
+        let mut gap = false;
+        let delta = cursor.and_then(|c| {
+            gap = c.generation != generation || self.journal.expired(c.offset);
+            if gap
+                || c.cols != self.size.cols
+                || c.rows != self.size.rows
+                || self.parser.screen().alternate_screen()
+            {
+                return None;
+            }
+            self.journal.delta(c.offset)
+        });
+        let mut buf = vec![u8::from(gap)];
+        buf.extend(self.journal.head().to_be_bytes());
+        buf.extend(generation.as_bytes());
+        buf.extend(self.size.cols.to_be_bytes());
+        buf.extend(self.size.rows.to_be_bytes());
+        let kind = if let Some(bytes) = delta {
+            buf.extend(bytes);
+            DELTA
+        } else {
+            let (history, truncated) = self.history();
+            if truncated {
+                buf[0] |= 2;
+            }
+            let (snapshot, _) = self.snapshot();
+            if buf.len() + history.len() + snapshot.len() <= MAX_FRAME {
+                buf.extend(history);
+            } else {
+                buf[0] |= 2;
+            }
+            // Android renders into a fresh engine. A second RIS would erase recovered history.
+            buf.extend(&snapshot[6..]);
+            FULL
+        };
+        (kind, buf, self.changes.subscribe())
+    }
+
+    fn initial(
+        &mut self,
+        generation: &str,
+        mode: AttachMode<'_>,
+    ) -> (u8, Vec<u8>, broadcast::Receiver<Vec<u8>>) {
+        if let AttachMode::Sync(cursor) = mode {
+            return self.sync(generation, cursor);
+        }
+        let (frame, rx) = self.snapshot();
+        (SNAPSHOT, frame, rx)
+    }
+
     // Take the snapshot and subscribe under the same lock as process() + send().
     fn snapshot(&self) -> (Vec<u8>, broadcast::Receiver<Vec<u8>>) {
         let screen = self.parser.screen();
@@ -64,7 +174,8 @@ impl Session {
         let ended = Arc::new(AtomicBool::new(false));
         let done = ended.clone();
         let screen = Arc::new(Mutex::new(Screen {
-            parser: vt100::Parser::new(24, 80, 0),
+            parser: vt100::Parser::new(24, 80, HISTORY),
+            journal: sync::Journal::default(),
             changes: broadcast::channel(128).0,
             size,
         }));
@@ -76,8 +187,7 @@ impl Session {
                     break;
                 }
                 let mut state = output.lock().unwrap();
-                state.parser.process(&buf[..n]);
-                let _ = state.changes.send(buf[..n].to_vec());
+                state.process(&buf[..n]);
             }
             done.store(true, Ordering::Release);
             let _ = output.lock().unwrap().changes.send(Vec::new());
@@ -130,16 +240,25 @@ impl Session {
             pixel_height: 0,
         };
         self.master.lock().unwrap().resize(size)?;
+        if size.cols != state.size.cols || size.rows != state.size.rows {
+            state.journal.invalidate();
+        }
         state.parser.screen_mut().set_size(rows, cols);
         state.size = size;
         Ok(())
     }
-    pub async fn attach(&self, peer: &str, input: &mut Reader, out: &mut Writer) -> Result<()> {
+    pub async fn attach(
+        &self,
+        peer: &str,
+        input: &mut Reader,
+        out: &mut Writer,
+        mode: AttachMode<'_>,
+    ) -> Result<()> {
         if peer == "local" {
             let Ok(_writer) = self.writer_lock.try_lock() else {
                 return write(out, ERROR, b"Session already attached").await;
             };
-            return self.interact(input, out).await;
+            return self.interact(input, out, mode).await;
         }
         ensure!(peer == self.owner, "Session unavailable");
         // Only the same authorized phone may supersede its previous connection.
@@ -153,16 +272,22 @@ impl Session {
                 let Ok(_writer) = tokio::time::timeout(Duration::from_secs(2), self.writer_lock.lock()).await else {
                     return write(out, ERROR, b"Session already attached").await;
                 };
-                self.interact(input, out).await
+                self.interact(input, out, mode).await
             } => result,
         }
     }
 
-    async fn interact(&self, input: &mut Reader, out: &mut Writer) -> Result<()> {
+    async fn interact(
+        &self,
+        input: &mut Reader,
+        out: &mut Writer,
+        mode: AttachMode<'_>,
+    ) -> Result<()> {
         ensure!(!self.ended.load(Ordering::Acquire), "Session ended");
-        let (snapshot, mut changes) = self.screen.lock().unwrap().snapshot();
+        let (kind, snapshot, mut changes) =
+            self.screen.lock().unwrap().initial(&self.generation, mode);
         write(out, OK, self.generation.as_bytes()).await?;
-        write(out, SNAPSHOT, &snapshot).await?;
+        write(out, kind, &snapshot).await?;
         let (actions, mut events) = mpsc::channel(8);
         // Never cancel a partially read length prefix when terminal output arrives.
         let incoming = async {
@@ -181,11 +306,17 @@ impl Session {
         let outgoing = async {
             loop {
                 tokio::select! {
-                    Some(kind)=events.recv()=>if kind==PING {write(out,PONG,&[]).await?}
+                    Some(kind)=events.recv()=>if kind==PING {
+                        if matches!(mode,AttachMode::Sync(_)) {
+                            let head = self.screen.lock().unwrap().journal.head();
+                            write(out,HEAD,&head.to_be_bytes()).await?;
+                        }
+                        write(out,PONG,&[]).await?
+                    }
                     else {
-                        let (snapshot,next)=self.screen.lock().unwrap().snapshot();
+                        let (kind,snapshot,next)=self.screen.lock().unwrap().initial(&self.generation,match mode {AttachMode::Legacy=>AttachMode::Legacy, AttachMode::Sync(_)=>AttachMode::Sync(None)});
                         changes=next;
-                        write(out,SNAPSHOT,&snapshot).await?;
+                        write(out,kind,&snapshot).await?;
                     },
                     bytes=changes.recv()=> {
                         let bytes=bytes?;
@@ -202,7 +333,8 @@ impl Session {
 #[test]
 fn idle_alternate_screen_restores_cursor_style_and_wide_cells() {
     let mut screen = Screen {
-        parser: vt100::Parser::new(24, 80, 0),
+        parser: vt100::Parser::new(24, 80, HISTORY),
+        journal: sync::Journal::default(),
         changes: broadcast::channel(2).0,
         size: PtySize {
             rows: 24,
@@ -227,4 +359,102 @@ fn idle_alternate_screen_restores_cursor_style_and_wide_cells() {
     assert_eq!(screen.parser.screen().fgcolor(), next.screen().fgcolor());
     screen.changes.send(vec![1]).unwrap();
     assert_eq!(changes.try_recv().unwrap(), vec![1]);
+}
+
+#[cfg(test)]
+mod sync_tests {
+    use super::*;
+    fn screen() -> Screen {
+        Screen {
+            parser: vt100::Parser::new(24, 80, HISTORY),
+            journal: sync::Journal::default(),
+            changes: broadcast::channel(32).0,
+            size: PtySize {
+                rows: 24,
+                cols: 80,
+                pixel_width: 0,
+                pixel_height: 0,
+            },
+        }
+    }
+    fn cursor(generation: &str, offset: u64) -> sync::Cursor {
+        sync::Cursor {
+            generation: generation.to_owned(),
+            offset,
+            cols: 80,
+            rows: 24,
+        }
+    }
+
+    #[test]
+    fn disconnect_mid_escape_and_unicode_without_duplication() {
+        let generation = nonce().unwrap();
+        let mut host = screen();
+        let mut local = vt100::Parser::new(24, 80, HISTORY);
+        let data = "before\r\n\x1b[1;32m界😀\x1b[0mafter\r\n".as_bytes();
+        for cut in 0..=data.len() {
+            host.process(&data[..cut]);
+            local.process(&data[..cut]);
+            let start = cursor(&generation, host.journal.head());
+            host.process(&data[cut..]);
+            let (kind, delta, mut updates) = host.sync(&generation, Some(&start));
+            assert_eq!(kind, DELTA);
+            assert_eq!(&delta[56..], &data[cut..]);
+            local.process(&delta[56..]);
+            host.process(b"live");
+            local.process(&updates.try_recv().unwrap());
+            assert_eq!(local.screen().contents(), host.parser.screen().contents());
+        }
+    }
+
+    #[test]
+    fn ten_thousand_lines_truncation_and_geometry_mismatch() {
+        let mut host = screen();
+        let generation = nonce().unwrap();
+        for i in 0..10000 {
+            host.process(format!("line-{i:05}\r\n").as_bytes());
+        }
+        let (kind, delta, _) = host.sync(&generation, Some(&cursor(&generation, 0)));
+        assert_eq!(kind, DELTA);
+        assert_eq!(delta.len(), 56 + 120000);
+        let (kind, full, _) = host.sync(&generation, None);
+        assert_eq!(kind, FULL);
+        assert_eq!(full[0], 2);
+        let mut restored = vt100::Parser::new(24, 80, HISTORY);
+        restored.process(&full[56..]);
+        assert_eq!(
+            restored.screen().contents(),
+            host.parser.screen().contents()
+        );
+        restored.screen_mut().set_scrollback(HISTORY);
+        assert_eq!(restored.screen().scrollback(), HISTORY);
+        assert!(restored.screen().contents().starts_with("line-07977"));
+        let mut wrong = cursor(&generation, host.journal.head());
+        wrong.cols = 81;
+        assert_eq!(host.sync(&generation, Some(&wrong)).0, FULL);
+        assert_eq!(
+            host.sync(&generation, Some(&cursor("other", 0))).1[0] & 1,
+            1
+        );
+        host.process(&vec![b'x'; sync::WINDOW + 1]);
+        let (kind, full, _) = host.sync(&generation, Some(&cursor(&generation, 0)));
+        assert_eq!(kind, FULL);
+        assert_eq!(full[0] & 1, 1);
+    }
+
+    #[test]
+    fn alternate_screen_uses_fresh_snapshot() {
+        let mut host = screen();
+        let generation = nonce().unwrap();
+        host.process(b"\x1b[?1049h\x1b[2;3Heditor");
+        let (kind, full, _) = host.sync(&generation, Some(&cursor(&generation, 0)));
+        assert_eq!(kind, FULL);
+        let mut restored = vt100::Parser::new(24, 80, 0);
+        restored.process(&full[56..]);
+        assert!(restored.screen().alternate_screen());
+        assert_eq!(
+            restored.screen().contents(),
+            host.parser.screen().contents()
+        );
+    }
 }

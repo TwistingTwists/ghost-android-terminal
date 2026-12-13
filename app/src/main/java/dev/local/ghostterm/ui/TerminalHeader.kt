@@ -43,6 +43,8 @@ internal data class SessionNavigation(
     val open: () -> Unit,
     val context: String?,
     val readHistory: (Boolean) -> Unit,
+    val debugAction: TerminalMenuAction? = null,
+    val statusBar: (@Composable () -> Unit)? = null,
 )
 
 internal data class TerminalMenuAction(val label: String, val run: () -> Unit)
@@ -113,7 +115,7 @@ internal fun TerminalSessionHeader(
                     menuOpen = false
                     navigation.readHistory(true)
                 })
-                actions.forEach { action ->
+                (listOfNotNull(navigation.debugAction) + actions).forEach { action ->
                     DropdownMenuItem(text = { Text(action.label) }, onClick = {
                         menuOpen = false
                         action.run()
@@ -122,6 +124,7 @@ internal fun TerminalSessionHeader(
             }
         }
     }
+    navigation.statusBar?.invoke()
 }
 
 @Composable

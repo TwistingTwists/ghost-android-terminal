@@ -4,8 +4,15 @@ use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 
+pub mod sync;
 #[cfg(feature = "iroh")]
 pub mod transport;
+
+// A sync frame begins with flags, output offset, 43-byte generation, columns and rows.
+pub const FULL: u8 = 11;
+pub const DELTA: u8 = 12;
+pub const METRICS: u8 = 13;
+pub const HEAD: u8 = 14;
 
 pub const ALPN: &[u8] = b"ghost/terminal/1";
 pub const MAX_FRAME: usize = 2 * 1024 * 1024;
@@ -51,6 +58,12 @@ pub enum Request {
     Approve(String),
     Revoke(String),
     List,
+    Discover,
+    Sync {
+        id: String,
+        create: bool,
+        cursor: Option<sync::Cursor>,
+    },
 }
 pub fn valid_id(s: &str) -> bool {
     (1..=64).contains(&s.len())
@@ -69,7 +82,7 @@ pub async fn read<R: AsyncRead + Unpin>(input: &mut R) -> Result<(u8, Vec<u8>)> 
     let kind = input.read_u8().await?;
     let n = input.read_u32().await? as usize;
     let limit = match kind {
-        SNAPSHOT => MAX_FRAME,
+        SNAPSHOT | FULL | DELTA => MAX_FRAME,
         DATA => 65536,
         RESIZE => 4,
         PING | PONG | DETACH | REFRESH => 0,

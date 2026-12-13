@@ -241,6 +241,7 @@ internal class ControlServer(
 
     private fun TerminalConfig.json(): JSONObject = JSONObject()
         .put("version", version)
+        .put("link", JSONObject().put("debug", linkDebug))
         .put("bar", JSONObject()
             .put("visible", bar.visible.name.lowercase())
             .put("fullscreen", bar.fullscreen.name.lowercase())

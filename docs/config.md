@@ -234,3 +234,14 @@ Outside fullscreen, `visible` always controls whether the bar appears. In fullsc
 
 Fullscreen defaults to `follow`. `reveal_on_tap` controls whether a tap on the terminal
 raises the keyboard.
+
+## Ghost Link diagnostics
+
+The remote terminal header hides connection details by default. Change the setting from **Terminal options → Show connection details** or add this section to `terminal.toml`.
+
+```toml
+[link]
+debug = true
+```
+
+Tap the strip to expand sync and recovery details. Set `debug = false` or choose **Hide connection details** to remove it. Fullscreen hides the header and its strip.

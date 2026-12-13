@@ -30,7 +30,7 @@ internal val writes = CoroutineScope(SupervisorJob() + terminalIo.limitedParalle
 @Composable
 internal fun Reading(
     saved: SavedPage, font: Float, status: String,
-    back: () -> Unit, refresh: (() -> Unit)?, sessions: (() -> Unit)? = null, onRead: () -> Unit = {},
+    back: () -> Unit, refresh: (() -> Unit)?, sessions: (() -> Unit)? = null, onRead: () -> Unit = {}, newOutput: Boolean = false,
 ) {
     val vault = Library.vault(LocalContext.current)
     val page = saved.page
@@ -90,7 +90,8 @@ internal fun Reading(
                     .onFailure { failed = true }
             }) { Text(if (privateMode) "Private · save?" else "Make private") }
             Spacer(Modifier.weight(1f))
-            if (refresh != null) TextButton(onClick = refresh) { Text("Refresh from server") }
+            if (refresh != null && newOutput) FilledTonalButton(onClick = refresh) { Text("New output ↓") }
+            else if (refresh != null) TextButton(onClick = refresh) { Text("Refresh from server") }
         }
     }
 }

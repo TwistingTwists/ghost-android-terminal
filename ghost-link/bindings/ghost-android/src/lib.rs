@@ -24,17 +24,30 @@ fn socket(fd: RawFd) -> Result<tokio::net::UnixStream> {
     stream.set_nonblocking(true)?;
     Ok(tokio::net::UnixStream::from_std(stream)?)
 }
-async fn bridge(mut input: Reader, mut out: Writer, data: i32, ctrl: i32) -> Result<()> {
+async fn bridge(
+    link: &transport::Link,
+    mut input: Reader,
+    mut out: Writer,
+    data: i32,
+    ctrl: i32,
+) -> Result<()> {
     let mut keys = socket(data)?;
     let (mut ops, mut display) = socket(ctrl)?.into_split();
     let render = async {
         loop {
             let (kind, b) = timeout(Duration::from_secs(27), read(&mut input)).await??;
             match kind {
-                PONG => continue,
+                PONG => {
+                    let (path, ms, up, down) = link.metrics();
+                    let mut record = vec![path];
+                    for n in [ms, up, down] {
+                        record.extend(n.to_be_bytes());
+                    }
+                    write(&mut display, METRICS, &record).await?;
+                }
                 ERROR => anyhow::bail!("{}", String::from_utf8_lossy(&b)),
                 DETACH => return Ok::<(), anyhow::Error>(()),
-                DATA | SNAPSHOT => write(&mut display, kind, &b).await?,
+                DATA | SNAPSHOT | FULL | DELTA | HEAD => write(&mut display, kind, &b).await?,
                 _ => anyhow::bail!("Session ended"),
             }
         }
@@ -78,26 +91,63 @@ async fn run(
     data: i32,
     ctrl: i32,
 ) -> Result<String> {
-    let req = match op {
+    let (id, cursor) = if matches!(op, "attach" | "create") {
+        let mut parts = id.split(':');
+        let id = parts.next().unwrap();
+        let cursor = if let Some(generation) = parts.next() {
+            Some(sync::Cursor {
+                generation: generation.to_owned(),
+                offset: parts.next().context("Missing revision")?.parse()?,
+                cols: parts.next().context("Missing columns")?.parse()?,
+                rows: parts.next().context("Missing rows")?.parse()?,
+            })
+        } else {
+            None
+        };
+        (id, cursor)
+    } else {
+        (id, None)
+    };
+    let mut req = match op {
         "pair" => Request::Pair(id.into()),
-        "create" => Request::Create(id.into()),
-        "attach" => Request::Attach(id.into()),
+        "create" | "attach" => Request::Sync {
+            id: id.into(),
+            create: op == "create",
+            cursor,
+        },
+        "discover" => Request::Discover,
         "terminate" => Request::Terminate(id.into()),
         _ => anyhow::bail!("Invalid operation"),
     };
     let connecting = async {
-        let node = Node::client(key, addr).await?;
-        let link = timeout(Duration::from_secs(15), node.dial(addr))
-            .await
-            .context("Host unreachable")??;
-        let (mut r, mut w) = link.outgoing().await?;
-        request(&mut w, &req).await?;
-        let wait = if op == "pair" { 95 } else { 15 };
-        let reply = timeout(Duration::from_secs(wait), response(&mut r))
-            .await
-            .context("Host did not respond")?
-            .context("Host response")?;
-        Ok::<_, anyhow::Error>((node, link, r, w, reply))
+        loop {
+            let node = Node::client(key, addr).await?;
+            let link = timeout(Duration::from_secs(15), node.dial(addr))
+                .await
+                .context("Host unreachable")??;
+            let (mut r, mut w) = link.outgoing().await?;
+            request(&mut w, &req).await?;
+            let wait = if op == "pair" { 95 } else { 15 };
+            let reply = timeout(Duration::from_secs(wait), response(&mut r))
+                .await
+                .context("Host did not respond")?;
+            // Only an explicit pre-dispatch rejection by a legacy decoder permits
+            // retrying a create. Never repeat a mutation on transport failure.
+            if let Err(error) = &reply
+                && matches!(req, Request::Sync { .. })
+                && error.to_string().starts_with("unknown variant `Sync`")
+            {
+                link.close();
+                node.close().await;
+                req = if op == "create" {
+                    Request::Create(id.into())
+                } else {
+                    Request::Attach(id.into())
+                };
+                continue;
+            }
+            break Ok::<_, anyhow::Error>((node, link, r, w, reply.context("Host response")?));
+        }
     };
     // Kotlin sends no controls until the first snapshot. A closed UI during a
     // dial must cancel it before a stale attach can supersede a newer one.
@@ -112,8 +162,8 @@ async fn run(
         connecting.await?
     };
     let result = async {
-        if matches!(req, Request::Create(_) | Request::Attach(_)) {
-            bridge(r, w, data, ctrl).await?
+        if matches!(op, "create" | "attach") {
+            bridge(&link, r, w, data, ctrl).await?
         }
         Ok(reply)
     }

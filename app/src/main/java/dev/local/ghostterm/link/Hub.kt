@@ -121,6 +121,12 @@ internal fun Hub(
                             .onFailure { error = "Couldn’t save the shell shortcut." }
                     } else attach = Attach(host, remote, false, pages.find { it.id == remote.id })
                 },
+                recover = { shell ->
+                    change {
+                        require(vault.remotes().none { it.id == shell.id } && vault.hosts().none { it.id == shell.id })
+                        vault.remember(shell)
+                    }
+                },
                 forget = { confirm = "Forget this host and its saved copies? Remote shells keep running." to {
                     change { vault.forget(host.id) }
                 } },
@@ -153,7 +159,7 @@ internal fun Hub(
 
 @Composable
 private fun HostCard(host: Host, online: Boolean, sessions: List<Remote>, connect: (Remote, Boolean) -> Unit,
-    forget: () -> Unit, end: (Remote) -> Unit, remove: (Remote) -> Unit) {
+    recover: (Remote) -> Unit, forget: () -> Unit, end: (Remote) -> Unit, remove: (Remote) -> Unit) {
     var creating by remember(host.id) { mutableStateOf(false) }
     if (creating) NewShellDialog(host, sessions.size, { creating = false }) { remote ->
         creating = false
@@ -177,6 +183,7 @@ private fun HostCard(host: Host, online: Boolean, sessions: List<Remote>, connec
                     }
                 }
             }
+            Discovery(host, online, sessions, recover)
             Row {
                 TextButton(enabled = online, onClick = { creating = true }) { Text("+ New shell") }
                 Spacer(Modifier.weight(1f))

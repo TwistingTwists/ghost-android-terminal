@@ -123,6 +123,54 @@ class LinkTest {
                 waitFor(terminal, "SAME-$pid")
                 android.util.Log.i("LinkTest", "Restored $pid, 96x32")
             }
+            val cycles = args.getString("cycles")?.toInt() ?: 0
+            if (cycles > 0) {
+                LinkAccess(key.copyOf()).use { access ->
+                    assertTrue(remote.id in access.call(host.ticket, "discover", "").lines())
+                    ResumeScreen().use { slot ->
+                        for (i in 0..cycles) {
+                            RemoteTerminal(slot).use { terminal ->
+                                terminal.start(access, host, remote, false)
+                                connected(terminal)
+                                if (i == 0) {
+                                    terminal.send("counter=0\r".encodeToByteArray())
+                                } else {
+                                    val sync = terminal.observeMetrics().value.sync
+                                    assertTrue("Attempt $i used $sync", sync.startsWith("Incremental"))
+                                    val screen = waitFor(terminal, "MARK-$pid-$i!")
+                                    assertFalse("NEVER-REPLAY" in screen)
+                                    assertEquals(1, screen.lines().count { it.trim() == "MARK-$pid-$i!" })
+                                }
+                                if (i < cycles) {
+                                    terminal.send("((counter+=1)); echo PRE-\$\$-\$counter; sleep 0.1; echo MARK-\$\$-\$counter'!'\r".encodeToByteArray())
+                                    waitFor(terminal, "PRE-$pid-${i + 1}")
+                                }
+                                terminal.offline()
+                                terminal.send("echo NEVER-REPLAY\r".encodeToByteArray())
+                                delay(160)
+                            }
+                        }
+                        android.util.Log.i("LinkTest", "Passed $cycles resumes for PID $pid")
+                    }
+                    RemoteTerminal().use { terminal ->
+                        terminal.start(access, host, remote, false)
+                        connected(terminal)
+                        terminal.send("echo START-\$\$; sleep 0.3; seq 1 10000; echo FINISH-\$\$\r".encodeToByteArray())
+                        waitFor(terminal, "START-$pid")
+                    }
+                    delay(1200)
+                    RemoteTerminal().use { terminal ->
+                        terminal.start(access, host, remote, false)
+                        connected(terminal)
+                        waitFor(terminal, "FINISH-$pid")
+                        assertTrue(terminal.observeMetrics().value.gap)
+                        val lines = checkNotNull(terminal.detachCopy()).lines.map { it.trim() }
+                        assertTrue("9900" in lines)
+                        assertEquals(1, lines.count { it == "9999" })
+                        assertFalse("5000" in lines)
+                    }
+                }
+            }
         } finally {
             LinkNative.call(key, host.ticket, "terminate", remote.id, -1, -1)
         }

@@ -275,7 +275,7 @@ internal class ConfigEngine(
 
     /** `version`, the `[bar]` keys and the `[terminal]` margins the contract lets a caller set. */
     private fun isSettableKey(key: String): Boolean =
-        key == "version" ||
+        key == "version" || key == "link.debug" ||
             key in SETTABLE_BAR_KEYS ||
             key in SETTABLE_TERMINAL_KEYS ||
             key.startsWith("bar.labels.")

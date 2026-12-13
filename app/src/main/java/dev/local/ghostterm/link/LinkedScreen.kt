@@ -13,7 +13,8 @@ import androidx.lifecycle.compose.LifecycleEventEffect
 import androidx.lifecycle.compose.LifecycleStartEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import dev.local.ghostterm.core.SessionId
-import dev.local.ghostterm.core.TerminalSession
+import dev.local.ghostterm.ui.TerminalMenuAction
+import android.os.SystemClock
 import dev.local.ghostterm.terminalGraph
 import dev.local.ghostterm.ui.FocusTerminal
 import dev.local.ghostterm.ui.SessionNavigation
@@ -42,7 +43,12 @@ internal fun LinkedScreen(
     var previous by remember { mutableStateOf(cached) }
     var pinned by remember { mutableStateOf(attachment.reading) }
     val state by workspace.observe().collectAsStateWithLifecycle()
-    val session = remember(attempt) { RemoteTerminal() }
+    val resume = remember { ResumeScreen() }
+    DisposableEffect(resume) { onDispose { resume.close() } }
+    val session = remember(attempt) { RemoteTerminal(resume) }
+    var droppedAt by remember { mutableLongStateOf(0L) }
+    var recovery by remember { mutableLongStateOf(0L) }
+    val unread by key(session) { session.observeUnread().collectAsStateWithLifecycle() }
     val status by key(session) { session.observe().collectAsStateWithLifecycle() }
     val page by key(session) { session.history.observe().collectAsStateWithLifecycle() }
     val title by rememberUpdatedState("${remote.label} · ${host.label}")
@@ -78,9 +84,15 @@ internal fun LinkedScreen(
     LaunchedEffect(available, session) { if (!available) session.offline() }
     LaunchedEffect(status, available, foreground, session) {
         if (live) {
+            if (droppedAt != 0L) {
+                recovery = SystemClock.elapsedRealtime() - droppedAt
+                droppedAt = 0L
+            }
             failures = 0
             if (!pinned) previous = null
-        } else if (status.retry && available && foreground) {
+        } else if (status.retry) {
+            if (droppedAt == 0L) droppedAt = SystemClock.elapsedRealtime()
+            if (!available || !foreground) return@LaunchedEffect
             if (status != LinkStatus.Offline) {
                 delay(retryMillis(failures))
                 failures++
@@ -111,17 +123,19 @@ internal fun LinkedScreen(
         fun returnLive() {
             pinned = false
             previous = null
+            session.scroll(0)
             session.history.dismiss()
             keyboard = true
         }
         Reading(reading, state.fontSize, message, { if (live) returnLive() else detach() },
             if (!available || busy) null else ({
                 when {
+                    live && unread -> returnLive()
                     live && page != null -> session.history.refresh()
                     live -> returnLive()
                     else -> { retry(); pinned = false }
                 }
-            }), sessions = detach, onRead = { if (!live) pinned = true })
+            }), sessions = detach, newOutput = live && unread, onRead = { if (!live) pinned = true })
     } else if (!live) {
         Column(Modifier.safeDrawingPadding().padding(20.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
             TextButton(onClick = detach) { Text("‹ Ghost Link") }
@@ -132,7 +146,7 @@ internal fun LinkedScreen(
     } else {
         val keyboardVisible by rememberUpdatedState(WindowInsets.ime.getBottom(LocalDensity.current) > 0)
         DisposableEffect(session) { onDispose { keyboard = keyboardVisible } }
-        LiveScreen(session, attachment, window, workspace, hosts, remotes, { next ->
+        LiveScreen(session, attachment, window, workspace, hosts, remotes, attempt, recovery, { next ->
             if (next?.remote?.id != remote.id) saveBeforeDetach(session, vault, remote.id, title)
             show(next)
         }, keyboard) { keyboard = false }
@@ -149,8 +163,8 @@ private fun saveBeforeDetach(session: RemoteTerminal, vault: Vault, id: String, 
 
 @Composable
 private fun LiveScreen(
-    session: TerminalSession, attachment: Attach, window: WorkspaceWindow, workspace: Workspace,
-    hosts: List<Host>, remotes: List<Remote>, show: (Attach?) -> Unit,
+    session: RemoteTerminal, attachment: Attach, window: WorkspaceWindow, workspace: Workspace,
+    hosts: List<Host>, remotes: List<Remote>, attempts: Int, recovery: Long, show: (Attach?) -> Unit,
     keyboard: Boolean, keyboardRequested: () -> Unit,
 ) {
     val (host, remote) = attachment
@@ -158,6 +172,8 @@ private fun LiveScreen(
     val graph = LocalContext.current.terminalGraph
     val vault = Library.vault(LocalContext.current)
     val state by workspace.observe().collectAsStateWithLifecycle()
+    val config by graph.config.observe().collectAsStateWithLifecycle()
+    val debug = config.config.linkDebug
     val scope = rememberCoroutineScope()
     var drawer by remember { mutableStateOf(false) }
     var editing by remember { mutableStateOf(false) }
@@ -200,11 +216,17 @@ private fun LiveScreen(
                 rename = { editing = true },
                 open = open,
                 context = "Ghost Link · ${host.label}",
+                debugAction = TerminalMenuAction(if (debug) "Hide connection details" else "Show connection details") {
+                    scope.launch(terminalIo) {
+                        graph.feedback.perform { graph.config.set("link.debug", (!debug).toString()) }
+                    }
+                },
+                statusBar = { ConnectionBar(session, debug, attempts, recovery) },
                 readHistory = { privateMode ->
                     scope.launch(terminalIo) {
                         graph.feedback.perform {
                             if (privateMode) vault.privateMode(remote.id, true)
-                            session.history?.freeze()
+                            session.freezeHistory()
                         }
                     }
                 },

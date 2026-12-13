@@ -1,78 +1,41 @@
 package dev.local.ghostterm.link
 
-import android.os.ParcelFileDescriptor
-import android.system.Os
-import android.system.OsConstants
 import dev.local.ghostterm.core.*
 import dev.local.ghostterm.runtime.HistoryNative
 import dev.local.ghostterm.runtime.Native
 import dev.local.ghostterm.runtime.PtyShell
 import dev.local.ghostterm.runtime.PasteNative
 import dev.local.ghostterm.runtime.decodeTerminalFrame
-import java.io.DataInputStream
-import java.io.DataOutputStream
-import java.io.FileInputStream
-import java.io.FileOutputStream
 import java.nio.ByteBuffer
-import kotlin.concurrent.thread
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 
-/** The worker keeps the Rust descriptors alive. Closing the UI end cancels the attachment. */
-internal class RemoteTerminal : TerminalSession, AutoCloseable {
-    private val data = ParcelFileDescriptor.createSocketPair()
-    private val control = ParcelFileDescriptor.createSocketPair()
-    private val commands = DataOutputStream(FileOutputStream(control[0].fileDescriptor))
+internal class RemoteTerminal(private val resume: ResumeScreen? = null) : TerminalSession, AutoCloseable {
+    private val sockets = LinkSockets()
     private val latest = MutableStateFlow(Frame(emptyList(), 0xff101214.toInt(), null))
     private var handle = 0L
     private var grid = Grid(80, 24)
-    private var started = false
     private var closed = false
     private var refreshing = false
+    private val progress = LinkProgress(resume)
+    fun observeMetrics() = progress.observeMetrics()
+    fun observeUnread() = progress.observeUnread()
+    fun freezeHistory() = history.freeze()
     private val status = MutableStateFlow(LinkStatus.Connecting)
     override val frame = latest.asStateFlow()
     override var frames = 0L
         private set
     override val history = LocalHistory(::capture, ::refresh)
-    private val connection = status.asStateFlow()
-    fun observe() = connection
+    fun observe() = status.asStateFlow()
 
     fun start(access: LinkAccess, host: Host, remote: Remote, create: Boolean) {
-        started = true
-        val flags = Os.fcntlInt(data[0].fileDescriptor, OsConstants.F_GETFL, 0)
-        Os.fcntlInt(data[0].fileDescriptor, OsConstants.F_SETFL, flags or OsConstants.O_NONBLOCK)
-        thread(name = "ghost-link", isDaemon = true) {
-            try {
-                data[1].use { keys ->
-                    control[1].use { stream ->
-                        access.call(host.ticket, if (create) "create" else "attach",
-                            remote.id, keys.fd, stream.fd)
-                    }
-                }
-                dropped(LinkStatus.Ended)
-            } catch (failure: Exception) {
-                dropped(LinkStatus.failure(failure.message.orEmpty()))
-            }
-        }
-        thread(name = "ghost-screen", isDaemon = true) {
-            try {
-                val input = DataInputStream(FileInputStream(control[0].fileDescriptor))
-                while (true) {
-                    val tag = input.readUnsignedByte()
-                    val size = input.readInt()
-                    require(size in 0..2097152)
-                    val bytes = ByteArray(size)
-                    input.readFully(bytes)
-                    if (tag == 4) snapshot(bytes) else {
-                        require(tag == 2)
-                        output(bytes)
-                    }
-                }
-            } catch (_: java.io.EOFException) {
-                // The network worker reports the cause when it closes its end of the socket.
-            } catch (_: Exception) {
-                dropped(LinkStatus.Interrupted)
-                close()
+        val request = if (create) remote.id else resume?.request(remote.id) ?: remote.id
+        sockets.start(access, host, request, create, ::dropped) { tag, bytes ->
+            when (tag) {
+                2 -> output(bytes)
+                4, 11, 12 -> snapshot(tag, bytes)
+                13, 14 -> progress.sample(tag, bytes)
+                else -> error("Unknown screen frame")
             }
         }
     }
@@ -87,20 +50,22 @@ internal class RemoteTerminal : TerminalSession, AutoCloseable {
             val alreadyReading = history.observe().value != null
             history.freeze()
             keepReading = alreadyReading || scrolled || latest.value.selectionStart != null
+            if (reason.retry && progress.park(handle, grid)) handle = 0
         }
         status.value = reason
     }
 
-    @Synchronized private fun snapshot(bytes: ByteArray) {
+    @Synchronized private fun snapshot(tag: Int, bytes: ByteArray) {
         if (closed || (status.value != LinkStatus.Live && status.value != LinkStatus.Connecting)) return
-        val header = ByteBuffer.wrap(bytes)
-        val initial = Grid(header.short.toInt(), header.short.toInt())
-        require(initial.columns in 2..300 && initial.rows in 2..150)
-        val next = Native.create(data[0].fd, initial.columns, initial.rows)
+        val (next, initial, payload) = progress.prepare(tag, bytes)
         try {
-            HistoryNative.feed(next, bytes.copyOfRange(4, bytes.size))
+            // Keep the socket disconnected while feeding historical output. Terminal
+            // queries in a replay must never generate input on the new connection.
+            HistoryNative.feed(next, payload)
+            Native.scroll(next, 0)
             if (handle != 0L && initial != grid) Native.resize(next, grid.columns, grid.rows, grid.cellWidth, grid.cellHeight)
             val first = decodeTerminalFrame(checkNotNull(Native.frame(next)))
+            Native.attach(next, sockets.inputFd())
             if (handle == 0L) grid = initial
             if (handle != 0L) Native.destroy(handle)
             handle = next
@@ -117,6 +82,7 @@ internal class RemoteTerminal : TerminalSession, AutoCloseable {
     @Synchronized private fun output(bytes: ByteArray) {
         if (closed || handle == 0L) return
         HistoryNative.feed(handle, bytes)
+        progress.advance(bytes.size)
         publish()
     }
 
@@ -130,6 +96,7 @@ internal class RemoteTerminal : TerminalSession, AutoCloseable {
 
     private var scrolled = false
     @Synchronized private fun capture(): ReadingPage? {
+        progress.markRead()
         if (handle == 0L) return null
         fun outside(before: Boolean) = HistoryNative.history(handle, before).decodeToString()
             .takeIf { it.isNotEmpty() }?.lines().orEmpty()
@@ -142,7 +109,7 @@ internal class RemoteTerminal : TerminalSession, AutoCloseable {
     @Synchronized private fun refresh(): Boolean {
         if (live() && !refreshing) {
             refreshing = true
-            deliver { commands.write(byteArrayOf(8, 0, 0, 0, 0)) }
+            deliver { sockets.send(byteArrayOf(8, 0, 0, 0, 0)) }
         }
         // The reader remains visible until snapshot() commits a complete replacement.
         return false
@@ -164,7 +131,7 @@ internal class RemoteTerminal : TerminalSession, AutoCloseable {
         this.grid = grid
         Native.resize(handle, grid.columns, grid.rows, grid.cellWidth, grid.cellHeight)
         deliver {
-            commands.write(ByteBuffer.allocate(9).put(3).putInt(4).putShort(grid.columns.toShort()).putShort(grid.rows.toShort()).array())
+            sockets.send(ByteBuffer.allocate(9).put(3).putInt(4).putShort(grid.columns.toShort()).putShort(grid.rows.toShort()).array())
             publish()
         }
     }
@@ -210,11 +177,8 @@ internal class RemoteTerminal : TerminalSession, AutoCloseable {
     @Synchronized override fun close() {
         if (closed) return
         closed = true
-        if (!started) { data[1].close(); control[1].close() }
         if (handle != 0L) Native.destroy(handle)
         handle = 0L
-        runCatching { Os.shutdown(control[0].fileDescriptor, OsConstants.SHUT_RDWR) }
-        control[0].close()
-        data[0].close()
+        sockets.close()
     }
 }
