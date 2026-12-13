@@ -24,7 +24,7 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 
-internal enum class WorkspaceTab { Sessions, Distros, Control, Config }
+internal enum class WorkspaceTab { Sessions, Distros, Control, Config, Dictation }
 
 internal data class RenameSession(val id: SessionId, val name: String)
 
@@ -36,7 +36,6 @@ internal data class WorkspaceState(
     val selected: SessionId?,
     val keyboardSession: SessionId?,
     val fullscreen: Boolean,
-    val drawerOpen: Boolean,
     val fontSize: Float,
     val mountPhone: Boolean,
     val phonePermission: Boolean,
@@ -75,7 +74,6 @@ internal data class WorkspaceState(
             confirmClose = confirmClose?.takeIf { it in ids },
             rename = rename?.takeIf { it.id in ids },
             fullscreen = fullscreen && active.isNotEmpty(),
-            drawerOpen = drawerOpen && active.isNotEmpty(),
         )
     }
 
@@ -112,7 +110,6 @@ internal class Workspace(
         selected = saved?.getString("session")?.let(::SessionId),
         keyboardSession = saved?.getString("keyboard")?.let(::SessionId),
         fullscreen = saved?.getBoolean("fullscreen") ?: false,
-        drawerOpen = false,
         fontSize = saved?.getFloat("fontSize", 13f) ?: 13f,
         mountPhone = phoneStorage.mountEnabled,
         phonePermission = phoneStorage.hasPermission(),
@@ -173,17 +170,12 @@ internal class Workspace(
     }
 
     fun show(tab: WorkspaceTab) {
-        mutableState.update { it.copy(tab = tab, fullscreen = false, drawerOpen = false) }
+        mutableState.update { it.copy(tab = tab) }
     }
 
     /** Selecting a session never leaves fullscreen: switching or exiting are separate gestures. */
     fun select(id: SessionId) {
         mutableState.update { it.copy(selected = id, keyboardSession = null) }
-    }
-
-    /** Transient: the sheet's own animation owns the value, and the terminal reacts to it. */
-    fun setDrawerOpen(open: Boolean) {
-        mutableState.update { it.copy(drawerOpen = open) }
     }
 
     fun setFullscreen(fullscreen: Boolean) {
@@ -209,7 +201,6 @@ internal class Workspace(
         mutableState.update {
             it.copy(
                 tab = WorkspaceTab.Sessions,
-                drawerOpen = false,
                 selected = id,
                 keyboardSession = id.takeIf { showKeyboard },
             )
@@ -226,7 +217,6 @@ internal class Workspace(
         mutableState.update {
             it.copy(
                 tab = WorkspaceTab.Sessions,
-                drawerOpen = false,
                 selected = id,
                 keyboardSession = id.takeIf { showKeyboard },
             )

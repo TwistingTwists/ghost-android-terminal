@@ -2,19 +2,11 @@ package dev.local.ghostterm.ui.workspace
 
 import android.content.ClipData
 import android.net.Uri
-import androidx.activity.compose.BackHandler
-import androidx.compose.foundation.background
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.layout.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
-import androidx.compose.runtime.saveable.rememberSaveable
-import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.input.pointer.pointerInput
-import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -24,22 +16,7 @@ import dev.local.ghostterm.core.Environment
 import dev.local.ghostterm.core.Feedback
 import dev.local.ghostterm.core.SessionInfo
 import dev.local.ghostterm.runtime.PhoneStorage
-import dev.local.ghostterm.terminalGraph
-import dev.local.ghostterm.ui.DictationSettings
 import dev.local.ghostterm.ui.FeedbackBanner
-import dev.local.ghostterm.ui.TerminalConfigScreen
-import kotlinx.coroutines.launch
-
-/** From this width up the drawer is permanent and the terminal takes what is left. */
-internal val PermanentDrawerWidth = 600.dp
-
-/** How wide the drawer column is when it is a column rather than a sheet. */
-private val DrawerColumnWidth = 300.dp
-
-/** The strip a left-edge swipe starts on while the drawer is closed. */
-private val EdgeSwipeWidth = 14.dp
-
-private val EdgeSwipeThreshold = 28.dp
 
 internal class WorkspaceWindow(
     val copy: (label: String, text: String, sensitive: Boolean) -> Unit,
@@ -56,106 +33,24 @@ internal fun WorkspaceScreen(
     actions: Workspace,
     window: WorkspaceWindow,
     feedback: Feedback,
-    terminal: @Composable (state: WorkspaceState, session: SessionInfo, openDrawer: () -> Unit) -> Unit,
+    terminal: @Composable (WorkspaceState, SessionInfo, WorkspaceNavigation) -> Unit,
 ) {
     val state by actions.observe().collectAsStateWithLifecycle()
-    val graph = LocalContext.current.terminalGraph
-    val back = { actions.show(WorkspaceTab.Sessions) }
-    var dictation by rememberSaveable { mutableStateOf(false) }
     LaunchedEffect(actions) { actions.enter() }
-    BackHandler(enabled = state.tab != WorkspaceTab.Sessions, onBack = back)
-    when (state.tab) {
-        WorkspaceTab.Config -> {
-            val config by graph.config.observe().collectAsStateWithLifecycle()
-            TerminalConfigScreen(graph.config, config, back)
-        }
-        WorkspaceTab.Distros, WorkspaceTab.Control -> Column(Modifier.fillMaxSize().safeDrawingPadding().imePadding()) {
-            Row(Modifier.fillMaxWidth().padding(horizontal = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-                TextButton(onClick = back) { Text("‹ Terminal") }
-                Text(state.tab.name, style = MaterialTheme.typography.titleLarge, modifier = Modifier.padding(start = 8.dp))
-            }
+    WorkspaceScaffold(
+        state, actions, window,
+        title = if (state.running.isEmpty()) "Workspace" else "Sessions · ${state.running.size}",
+        create = { actions.sessionActions().choose(true) },
+        rows = { dismiss -> LocalSessionRows(state, actions, dismiss) },
+    ) { navigation ->
+        val session = state.current
+        if (session != null) terminal(state, session, navigation)
+        else Column(Modifier.fillMaxSize().safeDrawingPadding().imePadding()) {
             FeedbackBanner(feedback)
-            if (state.tab == WorkspaceTab.Distros) DistrosScreen(state, actions)
-            else ControlScreen(state, actions, window)
-        }
-        WorkspaceTab.Sessions -> WithSidebar(state, actions, { dictation = true }) { open ->
-            val session = state.current
-            if (session != null) terminal(state, session, open ?: { actions.sessionActions().choose(true) })
-            else Column(Modifier.fillMaxSize().safeDrawingPadding().imePadding()) {
-                FeedbackBanner(feedback)
-                SessionsScreen(state, actions, open)
-            }
+            SessionsScreen(state, actions, navigation.openDrawer.takeUnless { navigation.permanent })
         }
     }
-    if (dictation) DictationSettings(graph.dictationStore, graph.dictationEngines) { dictation = false }
     dialogs(state, actions)
-}
-
-@Composable
-private fun WithSidebar(
-    state: WorkspaceState,
-    actions: Workspace,
-    onDictation: () -> Unit,
-    content: @Composable (open: (() -> Unit)?) -> Unit,
-) {
-    BoxWithConstraints(Modifier.fillMaxSize()) {
-        if (maxWidth >= PermanentDrawerWidth && !state.fullscreen) {
-            Row(Modifier.fillMaxSize()) {
-                Box(Modifier.width(DrawerColumnWidth).fillMaxHeight().background(MaterialTheme.colorScheme.surfaceContainerLow)) {
-                    SessionDrawer(state, actions, onDictation, dismissible = false, onDismiss = {})
-                }
-                VerticalDivider(color = MaterialTheme.colorScheme.surfaceVariant)
-                Box(Modifier.weight(1f).fillMaxHeight()) { content(null) }
-            }
-            return@BoxWithConstraints
-        }
-
-        val drawer = rememberDrawerState(DrawerValue.Closed)
-        val scope = rememberCoroutineScope()
-        val open: () -> Unit = { scope.launch { drawer.open() } }
-        val close: () -> Unit = { scope.launch { drawer.close() } }
-        val visible = drawer.isOpen || drawer.targetValue == DrawerValue.Open
-        val width = minOf(DrawerColumnWidth, maxWidth - 40.dp).coerceAtLeast(0.dp)
-        LaunchedEffect(visible) { actions.setDrawerOpen(visible) }
-        DisposableEffect(actions) { onDispose { actions.setDrawerOpen(false) } }
-        ModalNavigationDrawer(
-            drawerState = drawer,
-            // Terminal drag gestures belong to the application except on the left edge.
-            gesturesEnabled = visible,
-            drawerContent = {
-                ModalDrawerSheet(
-                    drawerState = drawer,
-                    modifier = Modifier.width(width),
-                    drawerContainerColor = MaterialTheme.colorScheme.surfaceContainerLow,
-                    windowInsets = WindowInsets.safeDrawing,
-                ) {
-                    if (visible) SessionDrawer(state, actions, onDictation, dismissible = true, onDismiss = close)
-                }
-            },
-        ) {
-            Box(Modifier.fillMaxSize()) {
-                content(open)
-                if (!visible) EdgeSwipe(onOpen = open)
-            }
-        }
-    }
-}
-
-/** A left-edge drag opens the drawer; a tap is left to the terminal underneath. */
-@Composable
-internal fun BoxScope.EdgeSwipe(onOpen: () -> Unit) {
-    val threshold = with(LocalDensity.current) { EdgeSwipeThreshold.toPx() }
-    Box(
-        Modifier.align(Alignment.CenterStart).fillMaxHeight().width(EdgeSwipeWidth)
-            .pointerInput(onOpen) {
-                var travelled = 0f
-                detectHorizontalDragGestures(
-                    onDragStart = { travelled = 0f },
-                    onDragEnd = { if (travelled > threshold) onOpen() },
-                    onHorizontalDrag = { _, delta -> travelled += delta },
-                )
-            },
-    )
 }
 
 @Composable
@@ -188,7 +83,6 @@ private fun dialogs(state: WorkspaceState, actions: Workspace) {
             confirmButton = { TextButton(onClick = { actions.sessionActions().choose(false) }) { Text("Cancel") } },
         )
     }
-    if (state.askForPhoneStorage) PhoneStoragePrompt(actions)
     state.pendingRename?.let { RenameDialog(it, actions) }
 }
 
@@ -241,7 +135,7 @@ internal fun sshLabel(environment: Environment): String = when (environment) {
 }
 
 @Composable
-private fun PhoneStoragePrompt(actions: Workspace) {
+internal fun PhoneStoragePrompt(actions: Workspace) {
     AlertDialog(
         onDismissRequest = actions::continueWithoutStorage,
         title = { Text("Mount phone storage in Alpine?") },

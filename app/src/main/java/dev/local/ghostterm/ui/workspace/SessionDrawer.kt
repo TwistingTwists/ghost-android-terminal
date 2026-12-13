@@ -39,15 +39,34 @@ internal data class DrawerNotice(val text: String, val actionLabel: String, val 
 private const val MIN_TARGET_DP = 48
 
 @Composable
+internal fun LocalSessionRows(state: WorkspaceState, actions: Workspace, onDismiss: () -> Unit) {
+    val running = state.running
+    val library = dev.local.ghostterm.link.OpenLibrary.current
+    if (running.isNotEmpty() && state.distro(Environment.Alpine) != DistroState.Ready) {
+        state.drawerNotice(actions)?.let { Notice(it) }
+    }
+
+    running.sortedBy { it.id !in state.pinned }.forEach { row ->
+        key(row.id) {
+            SessionItem(row, state, actions, onDismiss)
+        }
+    }
+    WorkspaceAction(WorkspaceIcon.Link, "Ghost Link & saved history", highlighted = true) {
+        onDismiss()
+        library()
+    }
+}
+
+@Composable
 internal fun SessionDrawer(
-    state: WorkspaceState,
-    actions: Workspace,
-    onDictation: () -> Unit,
+    title: String,
+    create: () -> Unit,
+    rows: @Composable (dismiss: () -> Unit) -> Unit,
+    exitFullscreen: (() -> Unit)?,
+    show: (WorkspaceTab) -> Unit,
     dismissible: Boolean,
     onDismiss: () -> Unit,
 ) {
-    val running = state.running
-    val library = dev.local.ghostterm.link.OpenLibrary.current
     Column(
         Modifier.fillMaxWidth()
             .then(if (dismissible) Modifier else Modifier.systemBarsPadding())
@@ -57,13 +76,13 @@ internal fun SessionDrawer(
     ) {
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
             Text(
-                if (running.isEmpty()) "Workspace" else "Sessions · ${running.size}",
+                title,
                 style = MaterialTheme.typography.titleMedium,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.weight(1f),
             )
-            TextButton(onClick = { onDismiss(); actions.sessionActions().choose(true) }) { Text("+ New") }
+            TextButton(onClick = { onDismiss(); create() }) { Text("+ New") }
             if (dismissible) {
                 IconButton(onClick = onDismiss, modifier = Modifier.size(MIN_TARGET_DP.dp).semantics {
                     contentDescription = "Dismiss switcher"
@@ -73,45 +92,33 @@ internal fun SessionDrawer(
             }
         }
 
-        if (running.isNotEmpty() && state.distro(Environment.Alpine) != DistroState.Ready) {
-            state.drawerNotice(actions)?.let { Notice(it) }
-        }
-
-        running.sortedBy { it.id !in state.pinned }.forEach { row ->
-            key(row.id) {
-                SessionItem(row, state, actions, onDismiss)
-            }
-        }
+        rows(onDismiss)
         HorizontalDivider(Modifier.padding(vertical = 10.dp), color = MaterialTheme.colorScheme.surfaceVariant)
-        if (state.fullscreen) {
+        if (exitFullscreen != null) {
             OutlinedButton(
-                onClick = { onDismiss(); actions.setFullscreen(false) },
+                onClick = { onDismiss(); exitFullscreen() },
                 modifier = Modifier.fillMaxWidth().heightIn(min = MIN_TARGET_DP.dp),
             ) { Text("Exit fullscreen") }
-        }
-        WorkspaceAction(WorkspaceIcon.Link, "Ghost Link & saved history", highlighted = true) {
-            onDismiss()
-            library()
         }
         Spacer(Modifier.height(8.dp))
         SectionLabel("Settings")
         WorkspaceAction(WorkspaceIcon.Settings, "Terminal config", "Shortcuts, layout and TOML") {
             onDismiss()
-            actions.show(WorkspaceTab.Config)
+            show(WorkspaceTab.Config)
         }
         WorkspaceAction(WorkspaceIcon.Mic, "Dictation settings", "Voice models and aliases") {
             onDismiss()
-            onDictation()
+            show(WorkspaceTab.Dictation)
         }
         HorizontalDivider(Modifier.padding(vertical = 8.dp), color = MaterialTheme.colorScheme.surfaceVariant)
         SectionLabel("Manage")
         WorkspaceAction(WorkspaceIcon.Distros, "Distros", "Linux, SSH and phone storage") {
             onDismiss()
-            actions.show(WorkspaceTab.Distros)
+            show(WorkspaceTab.Distros)
         }
         WorkspaceAction(WorkspaceIcon.Control, "Control", "Local API and Android bridge") {
             onDismiss()
-            actions.show(WorkspaceTab.Control)
+            show(WorkspaceTab.Control)
         }
     }
 }

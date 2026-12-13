@@ -80,7 +80,7 @@ internal fun TerminalSessionHeader(
                 Text("$count", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary)
             }
         }
-        Column(Modifier.weight(1f).combinedClickable(onClick = onRename, onLongClick = onOpenDrawer)
+        Column(Modifier.weight(1f).combinedClickable(onClick = onOpenDrawer, onLongClick = onRename, onLongClickLabel = "Rename session")
             .heightIn(min = 48.dp).padding(horizontal = 8.dp), verticalArrangement = Arrangement.Center) {
             Text(session.title, style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
             val status = when {

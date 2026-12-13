@@ -36,13 +36,13 @@ internal fun TerminalScreen(
     dictationStore: DictationStore,
     recorder: Recorder,
     config: ConfigStore,
-    openDrawer: () -> Unit,
+    navigation: WorkspaceNavigation,
 ) = key(current.id) {
     val session = remember(current.id) { actions.attach(current.id) }
     if (session != null) {
         val scope = rememberCoroutineScope()
         val app = androidx.compose.ui.platform.LocalContext.current.applicationContext
-        HistoryOrTerminal(session, current, state.fontSize, openDrawer) {
+        HistoryOrTerminal(session, current, state.fontSize, navigation.openDrawer) {
             val owner = LocalLifecycleOwner.current
             val context by produceState<String?>(null, owner, current.connected) {
                 value = null
@@ -67,7 +67,7 @@ internal fun TerminalScreen(
                 fontSize = state.fontSize,
                 onFontSizeChange = actions::resizeFont,
                 fullscreen = state.fullscreen,
-                drawerOpen = state.drawerOpen,
+                drawerOpen = navigation.covered,
                 onFullscreen = actions::setFullscreen,
                 navigation = SessionNavigation(
                     count = state.count,
@@ -75,7 +75,7 @@ internal fun TerminalScreen(
                     choose = { actions.sessionActions().choose(true) },
                     step = { delta -> state.neighbor(delta)?.let(actions::select) },
                     rename = { actions.rename(current) },
-                    open = openDrawer,
+                    open = navigation.openDrawer,
                     context = context,
                     readHistory = { privateMode ->
                         scope.launch(terminalIo) {

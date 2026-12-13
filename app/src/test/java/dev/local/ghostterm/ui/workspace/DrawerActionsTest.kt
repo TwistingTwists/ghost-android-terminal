@@ -20,7 +20,6 @@ class DrawerActionsTest {
         selected = null,
         keyboardSession = null,
         fullscreen = false,
-        drawerOpen = false,
         fontSize = 13f,
         mountPhone = true,
         phonePermission = true,
@@ -37,7 +36,7 @@ class DrawerActionsTest {
         val before = state().copy(
             sessions = listOf(dead, live), selected = dead.id, keyboardSession = dead.id,
             pinned = setOf(dead.id, live.id), confirmClose = dead.id, rename = RenameSession(dead.id, "edit"),
-            fullscreen = true, drawerOpen = true,
+            fullscreen = true,
         )
         val after = before.withSessions(listOf(live))
         assertEquals(live, after.current)
