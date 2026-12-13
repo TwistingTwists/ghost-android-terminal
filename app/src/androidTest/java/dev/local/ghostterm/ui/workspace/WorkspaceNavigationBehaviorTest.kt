@@ -221,6 +221,15 @@ class WorkspaceNavigationBehaviorTest {
         drawer().assertIsDisplayed()
         back()
         assertFalse(ime())
+        ui.runOnIdle { assertTrue("Drawer should return hardware focus", view.hasFocus()) }
+        badge()
+        choose("Terminal config")
+        text("Reload").assertExists()
+        back()
+        ui.runOnIdle { assertTrue("Settings should return hardware focus", view.hasFocus()) }
+        assertFalse(ime())
+        InstrumentationRegistry.getInstrumentation().sendKeyDownUpSync(KeyEvent.KEYCODE_Q)
+        ui.waitUntil(3000) { ui.runOnUiThread { view.frame?.text()?.trimEnd()?.endsWith("q") == true } }
     }
 
     @Test fun widthThresholdChangesLayoutWithoutDuplicatingNavigation() {

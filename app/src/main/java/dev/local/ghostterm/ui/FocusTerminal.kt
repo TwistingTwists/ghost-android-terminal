@@ -92,6 +92,7 @@ internal fun FocusTerminal(
     var readerKeyboardHeight by rememberSaveable { mutableIntStateOf(0) }
     var restoringKeyboard by remember { mutableStateOf(false) }
     val fullscreen = workspace.fullscreen
+    val focus = remember { TerminalFocus() }
     val interactive = !workspace.covered && snapshot == null
     val immersive = fullscreen && snapshot == null
     val terminalInsets = if (immersive) WindowInsets.ime.only(WindowInsetsSides.Bottom) else WindowInsets.safeDrawing
@@ -238,10 +239,7 @@ internal fun FocusTerminal(
                         ),
                     factory = { TerminalView(it).also { terminalView -> view = terminalView } },
                     update = { terminalView ->
-                        terminalView.isFocusableInTouchMode = interactive
-                        terminalView.isFocusable = interactive
-                        terminalView.importantForAccessibility = if (interactive) android.view.View.IMPORTANT_FOR_ACCESSIBILITY_AUTO
-                            else android.view.View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
+                        focus.update(terminalView, interactive, workspace.covered)
                         terminalView.fontSizeSp = fontSize
                         if (snapshot == null) terminalView.frame = navigation.displayFrame?.invoke(frame) ?: frame
                         terminalView.onFontSizeChange = onFontSizeChange
@@ -336,6 +334,23 @@ internal fun FocusTerminal(
                     }
                 }
             }
+        }
+    }
+}
+
+/** Hardware focus and soft keyboard visibility are independent. Capture focus before disabling it. */
+private class TerminalFocus {
+    private var restore = false
+
+    fun update(view: TerminalView, interactive: Boolean, covered: Boolean) {
+        if (covered && view.hasFocus()) restore = true
+        view.isFocusableInTouchMode = interactive
+        view.isFocusable = interactive
+        view.importantForAccessibility = if (interactive) android.view.View.IMPORTANT_FOR_ACCESSIBILITY_AUTO
+            else android.view.View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
+        if (interactive && restore) {
+            restore = false
+            view.requestFocus()
         }
     }
 }

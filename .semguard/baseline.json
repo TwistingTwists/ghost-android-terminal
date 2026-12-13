@@ -14,7 +14,7 @@
       "bindings": {
         "F": "app/src/main/java/dev/local/ghostterm/ui/FocusTerminal.kt#FocusTerminal",
         "Kind": "function",
-        "N": 290
+        "N": 288
       }
     },
     {
