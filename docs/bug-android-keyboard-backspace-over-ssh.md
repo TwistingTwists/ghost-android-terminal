@@ -1,6 +1,6 @@
 # Backspace fails over SSH with some Android keyboards
 
-Fixed in the working tree on 2026-12-10; not released yet. Reported 2026-12-10.
+Fixed in [0.20.3](../changelog/0.20.3.md). Reported 2026-12-10.
 
 Ghost Terminal handled input poorly with Android keyboards other than Gboard. Backspace was the
 clearest symptom, and an SSH session is where it showed. The app now forwards the text a keyboard

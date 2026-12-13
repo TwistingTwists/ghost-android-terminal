@@ -13,6 +13,10 @@ import dev.local.ghostterm.ui.workspace.WorkspaceWindow
 @Composable
 internal fun RecordingDialog(window: WorkspaceWindow, session: RemoteTerminal?, dismiss: () -> Unit) {
     val recorder = CurrentAccess.current.recorder
+    val battery = androidx.compose.ui.platform.LocalContext.current.getSystemService(android.os.BatteryManager::class.java)
+    fun sampleCharge() {
+        recorder.battery(battery.getIntProperty(android.os.BatteryManager.BATTERY_PROPERTY_CHARGE_COUNTER), battery.isCharging)
+    }
     // Read a snapshot only on open or a user action. A packet must never recompose the terminal.
     fun snapshot() = recorder.recording to recorder.report()
     var state by remember(recorder) { mutableStateOf(snapshot()) }
@@ -23,7 +27,7 @@ internal fun RecordingDialog(window: WorkspaceWindow, session: RemoteTerminal?, 
         text = {
             Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Text("Saves the latest 256 events in memory across shells until you leave or lock Ghost Link.")
-                Text("Includes network type, path, packet counts, delays and retries. Excludes keys, terminal text, names and addresses.")
+                Text("Includes network type, path, packet counts, delays, transfers, device charge and retries. Excludes keys, terminal text, names and addresses.")
                 if (report.isNotEmpty()) {
                     Row {
                         TextButton(onClick = {
@@ -42,11 +46,13 @@ internal fun RecordingDialog(window: WorkspaceWindow, session: RemoteTerminal?, 
         confirmButton = {
             when {
                 recording -> TextButton(onClick = {
+                    sampleCharge()
                     recorder.stop()
                     state = snapshot()
                 }) { Text("Stop recording") }
                 report.isEmpty() -> TextButton(onClick = {
                     recorder.start()
+                    sampleCharge()
                     session?.let {
                         if (it.observe().value == LinkStatus.Live) recorder.event(LinkEvent.Live)
                         recorder.path(it.observeMetrics().value)

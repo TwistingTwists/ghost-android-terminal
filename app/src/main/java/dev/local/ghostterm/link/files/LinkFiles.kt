@@ -90,37 +90,8 @@ internal class LinkFiles(private val access: LinkAccess, private val host: Host,
         check(pending() == offer)
         val op = if (offer.sending) "file-put" else "file-get"
         val path = if (offer.sending) upload else received
-        val pair = ParcelFileDescriptor.createSocketPair()
-        val stop = ParcelFileDescriptor.createSocketPair()
-        try {
-            val reader = launch {
-                DataInputStream(ParcelFileDescriptor.AutoCloseInputStream(pair[0])).use { input ->
-                    try {
-                        while (true) progress(input.readLong())
-                    } catch (_: java.io.EOFException) {
-                        // The native worker reports success or the reason for stopping.
-                    }
-                }
-            }
-            val cancel = launch(start = CoroutineStart.UNDISPATCHED) {
-                try { awaitCancellation() } finally { stop[0].close() }
-            }
-            try {
-                pair[1].use {
-                    check(access.call(host.ticket, op, "$path\n${offer.json}", it.fd, stop[1].fd) == "saved")
-                }
-                reader.join()
-                if (offer.sending) clear()
-            } catch (error: IOException) {
-                currentCoroutineContext().ensureActive()
-                throw error
-            } finally {
-                cancel.cancel()
-            }
-        } finally {
-            pair[1].close()
-            stop[1].close()
-        }
+        check(transferBytes(access, host, op, "$path\n${offer.json}", progress) == "saved")
+        if (offer.sending) clear()
     }
 
     fun export(resolver: ContentResolver, uri: Uri) {
@@ -138,5 +109,41 @@ internal class LinkFiles(private val access: LinkAccess, private val host: Host,
 
     private fun clear() {
         listOf(upload, received, partial, manifest).forEach { it.delete() }
+    }
+}
+
+internal suspend fun transferBytes(
+    access: LinkAccess, host: Host, op: String, argument: String, progress: (Long) -> Unit,
+): String = coroutineScope {
+    val pair = ParcelFileDescriptor.createSocketPair()
+    val stop = ParcelFileDescriptor.createSocketPair()
+    try {
+        val reader = launch {
+            DataInputStream(ParcelFileDescriptor.AutoCloseInputStream(pair[0])).use { input ->
+                try {
+                    while (true) progress(input.readLong())
+                } catch (_: java.io.EOFException) {
+                    // The native worker reports success or the reason for stopping.
+                }
+            }
+        }
+        val cancel = launch(start = CoroutineStart.UNDISPATCHED) {
+            try { awaitCancellation() } finally { stop[0].close() }
+        }
+        try {
+            val response = pair[1].use {
+                access.call(host.ticket, op, argument, it.fd, stop[1].fd)
+            }
+            reader.join()
+            response
+        } catch (error: IOException) {
+            currentCoroutineContext().ensureActive()
+            throw error
+        } finally {
+            cancel.cancel()
+        }
+    } finally {
+        pair[1].close()
+        stop[1].close()
     }
 }

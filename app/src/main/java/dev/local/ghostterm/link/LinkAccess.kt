@@ -52,9 +52,12 @@ internal class LinkAccess(private val seed: ByteArray, val biometric: Boolean = 
                 check(!closed)
                 seed.copyOf()
             }
+            val transferring = operation in listOf("upload", "file-image", "file-put", "file-get")
+            if (transferring) recorder.transfer(true)
             try {
                 LinkNative.call(copy, ticket, operation, argument, data, control, owner)
             } finally {
+                if (transferring) recorder.transfer(false)
                 copy.fill(0)
             }
         }

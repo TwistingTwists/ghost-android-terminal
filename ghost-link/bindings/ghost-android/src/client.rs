@@ -30,6 +30,7 @@ pub fn runtime() -> &'static Runtime {
 
 pub struct Client {
     owner: String,
+    pub activity: ghost_link::files::Activity,
     internet: OnceCell<Node>,
     emulator: OnceCell<Node>,
     pub closed: watch::Sender<bool>,
@@ -39,6 +40,7 @@ impl Client {
     pub fn new(key: &[u8; 32]) -> Arc<Self> {
         Arc::new(Self {
             owner: transport::identity(key),
+            activity: Default::default(),
             internet: OnceCell::new(),
             emulator: OnceCell::new(),
             closed: watch::channel(false).0,

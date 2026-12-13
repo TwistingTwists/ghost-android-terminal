@@ -30,9 +30,9 @@ class RemoteImageTest {
         val remote = Remote(UUID.randomUUID().toString(), "image", host.id)
         LinkAccess(key).use { access ->
             assertEquals("paired", access.call(host.ticket, "pair", parts[2]))
-            RemoteTerminal().use { session ->
+            RemoteTerminal(cache = InstrumentationRegistry.getInstrumentation().targetContext.cacheDir).use { session ->
                 session.start(access, host, remote, true)
-                withTimeout(25000) {
+                withTimeout(if (args.getString("load") == "true") 120000L else 25000L) {
                     assertEquals(LinkStatus.Live, session.observe().first { it != LinkStatus.Connecting })
                     val store = session.observeImages().value
                     if (args.getString("legacy") == "true") {
@@ -42,9 +42,50 @@ class RemoteImageTest {
                         session.frame.first { f -> f.text().lines().any { it.trim() == "legacy" } }
                     } else {
                         pasteImage(session, checkNotNull(store))
+                        if (args.getString("load") == "true") measureTransfer(session, access, host)
                     }
                 }
             }
+        }
+    }
+
+    private suspend fun measureTransfer(session: RemoteTerminal, access: LinkAccess, host: Host) = coroutineScope {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val source = File.createTempFile("load-", ".bin", context.cacheDir)
+        try {
+            java.io.RandomAccessFile(source, "rw").use { it.setLength(100L * 1024 * 1024) }
+            val offer = access.call(host.ticket, "file-inspect", "$source\nload.bin")
+            session.send("stty -echo; echo R'EA'DY; while read -r x; do [ \"\$x\" = done ] && break; echo \"\$x-END\"; done; stty echo\r".encodeToByteArray())
+            session.frame.first { "READY" in it.text() }
+            suspend fun sample(label: String) {
+                val times = mutableListOf<Long>()
+                repeat(24) { i ->
+                    val marker = "$label-$i-END"
+                    val before = android.os.SystemClock.elapsedRealtime()
+                    session.send("$label-$i\r".encodeToByteArray())
+                    session.frame.first { marker in it.text() }
+                    times.add(android.os.SystemClock.elapsedRealtime() - before)
+                }
+                times.sort()
+                android.util.Log.i("RemoteImageTest", "$label marker n=24 p50=${times[11]}ms p95=${times[22]}ms")
+            }
+            access.recorder.start()
+            sample("IDLE")
+            val started = CompletableDeferred<Unit>()
+            val transfer = async(Dispatchers.IO) {
+                transferBytes(access, host, "file-put", "$source\n$offer") {
+                    if (it > 0) started.complete(Unit)
+                }
+            }
+            started.await()
+            sample("LOAD")
+            assertTrue("Transfer finished before the sample", transfer.isActive)
+            assertEquals("saved", transfer.await())
+            access.recorder.stop()
+            session.send("done\r".encodeToByteArray())
+            android.util.Log.i("RemoteImageTest", access.recorder.report())
+        } finally {
+            source.delete()
         }
     }
 
@@ -72,7 +113,7 @@ class RemoteImageTest {
             }
             PasteController(this, Dispatchers.IO, PasteCapabilities.TextAndImages, slow, session::capturePaste).use { controller ->
                 assertTrue(TerminalPaste(context.contentResolver, controller).clipboard { clip })
-                controller.observe().first { it.active is PasteState.Uploading }
+                controller.observe().first { it.active is PasteState.Uploading || it.active is PasteState.Copying }
                 // Type through the PTY while the independent transfer is paused.
                 session.send("stty -echo; printf 'WAIT%s\\n' ING; read -r p extra; test \"\$extra\" = next && shasum -a 256 < \"\$p\"; stty echo\r".encodeToByteArray())
                 session.frame.first { "WAITING" in it.text() }

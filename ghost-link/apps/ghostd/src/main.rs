@@ -178,6 +178,9 @@ async fn handle(
     if let Request::Files(action) = req {
         return files::handle(state, peer, action, input, out).await;
     }
+    if let Request::ImageFile(shell, file) = req {
+        return images::resume(state, peer, shell, file, input, out).await;
+    }
     if let Request::Upload(offer) = req {
         return images::receive(state, peer, offer, input, out).await;
     }
@@ -246,10 +249,28 @@ async fn main() -> Result<()> {
         println!("{} {}", env!("CARGO_PKG_NAME"), env!("CARGO_PKG_VERSION"));
         return Ok(());
     }
+    let args: Vec<_> = std::env::args().skip(1).collect();
+    if args.first().is_some_and(|arg| arg == "upgrade") {
+        let status = std::process::Command::new("bash")
+            .args(["-c", include_str!("../upgrade.sh"), "ghostd-upgrade"])
+            .arg(std::env::current_exe()?)
+            .arg(env!("CARGO_PKG_VERSION"))
+            .args(&args[1..])
+            .status()?;
+        ensure!(status.success(), "Upgrade failed");
+        return Ok(());
+    }
     let path = local_socket()?;
     let dir = path.parent().context("Invalid home")?;
     fs::create_dir_all(dir)?;
     fs::set_permissions(dir, fs::Permissions::from_mode(0o700))?;
+    if args.first().is_some_and(|arg| arg == "images") {
+        return images::manage(dir, &args[1..]);
+    }
+    ensure!(
+        args.is_empty() || args == ["--emulator"],
+        "Usage: ghostd [upgrade | images | --emulator]"
+    );
     let lock = fs::OpenOptions::new()
         .write(true)
         .create(true)

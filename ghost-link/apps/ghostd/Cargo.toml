@@ -1,12 +1,13 @@
 [package]
 name = "ghostd"
 edition = "2024"
-version = "0.23.18"
+version = "0.23.20"
 license = "Apache-2.0"
 publish = false
 
 [dependencies]
 anyhow = "1"
+blake3 = "1.8"
 tokio = { workspace = true, features = ["fs"] }
 ghost-link = { path = "../../crates/ghost-link", features = ["iroh"] }
 vt100 = "0.16"

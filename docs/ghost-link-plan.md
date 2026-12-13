@@ -20,6 +20,8 @@ The host uses one reliable ordered bidirectional stream per attachment with ALPN
 
 The phone persists rendered text, title, capture time, row and pixel offset in app-private files encrypted with AES-GCM. Reopening saved history is read-only. Pages have an 8 MiB limit each. Pruning on open and save limits the collection to 24 pages, 32 MiB and seven days since last use. Host shortcuts and the device identity use a separate Keystore key. An ordinary SSH session can use local reading copies. Ghost Link reconnects only to ghostd.
 
-## Verified and remaining
+## Verification at 0.23.4
+
+Since this snapshot, automatic reconnect, incremental sync and shell discovery have shipped. See the [current release priorities](ship-next.md).
 
 The API 35 ARM64 emulator and Apple Silicon host exercised the direct probe, real pairing, resize, live input, detach, full refresh, and reattachment to the original shell PID. An airplane-mode test recovered the same visible line after a forced app stop. Host tests cover unauthorized access, expired or reused invitations, revocation, writer ownership and an idle alternate screen with wide characters. Physical phone, Linux runtime, forced relay, network handover and battery tests remain separate. Automatic reconnect, revision deltas, remote session enumeration and tmux or Herdr integration are later milestones.

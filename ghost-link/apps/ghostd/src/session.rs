@@ -124,7 +124,7 @@ impl Screen {
         if let AttachMode::Sync(cursor, images) = mode {
             let (kind, mut bytes, changes) = self.sync(generation, cursor);
             if images {
-                bytes[0] |= upload::SUPPORTED;
+                bytes[0] |= upload::SUPPORTED | upload::RESUMABLE;
             }
             return (kind, bytes, changes);
         }
@@ -148,6 +148,7 @@ impl Screen {
 }
 pub struct Session {
     pub owner: String,
+    pub activity: ghost_link::files::Activity,
     pub pid: u32,
     pub generation: String,
     pub ended: Arc<AtomicBool>,
@@ -211,6 +212,7 @@ impl Session {
             owner,
             pid,
             generation: nonce()?,
+            activity: Default::default(),
             ended,
             writer_lock: tokio::sync::Mutex::new(()),
             active_phone: Mutex::new(None),
@@ -299,7 +301,10 @@ impl Session {
                 let (kind, b) =
                     tokio::time::timeout(Duration::from_secs(40), read(input)).await??;
                 match kind {
-                    DATA => self.writer.send(b).await?,
+                    DATA => {
+                        self.activity.input();
+                        self.writer.send(b).await?
+                    }
                     RESIZE => self.resize(&b)?,
                     REFRESH | PING => actions.send(kind).await?,
                     DETACH => return Ok::<(), anyhow::Error>(()),

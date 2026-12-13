@@ -37,6 +37,19 @@ internal class LinkRecorder(private val clock: () -> Long = { SystemClock.elapse
     private var pendingInput: Long? = null
     private val delays = LongArray(256)
     private var samples = 0
+    private var transfers = 0
+    private var duringTransfer = false
+    private val transferDelays = LongArray(256)
+    private var transferSamples = 0
+
+    @Synchronized fun transfer(active: Boolean) {
+        transfers = (transfers + if (active) 1 else -1).coerceAtLeast(0)
+        if (recording) append("Active transfers $transfers")
+    }
+
+    @Synchronized fun battery(charge: Int, charging: Boolean) {
+        if (recording && charge > 0) append("Device charge $charge µAh · charging=$charging")
+    }
 
     @Synchronized fun start() {
         clear()
@@ -61,6 +74,8 @@ internal class LinkRecorder(private val clock: () -> Long = { SystemClock.elapse
         pendingInput = null
         delays.fill(0)
         samples = 0
+        transferSamples = 0
+        transferDelays.fill(0)
     }
 
     private fun append(line: String, now: Long = clock()) {
@@ -123,13 +138,17 @@ internal class LinkRecorder(private val clock: () -> Long = { SystemClock.elapse
 
     // Aggregate response times only. Background output may arrive before a real echo.
     @Synchronized fun input() {
-        if (recording && pendingInput == null) pendingInput = clock()
+        if (recording && pendingInput == null) {
+            pendingInput = clock()
+            duringTransfer = transfers > 0
+        }
     }
 
     @Synchronized fun output() {
         val sent = pendingInput ?: return
         pendingInput = null
-        delays[samples++ % delays.size] = clock() - sent
+        if (duringTransfer) transferDelays[transferSamples++ % transferDelays.size] = clock() - sent
+        else delays[samples++ % delays.size] = clock() - sent
     }
 
     @Synchronized fun report(): String {
@@ -141,6 +160,11 @@ internal class LinkRecorder(private val clock: () -> Long = { SystemClock.elapse
                 fun percentile(p: Int) = recent[(recent.size * p - 1) / 100]
                 appendLine("Input to next output (approx, n=${recent.size}) " +
                     "p50=${percentile(50)}ms p95=${percentile(95)}ms max=${recent.last()}ms")
+            }
+            if (transferSamples > 0) {
+                val times = transferDelays.copyOf(minOf(transferSamples, transferDelays.size)).sorted()
+                appendLine("During transfer, input to next output (approx, n=${times.size}) " +
+                    "p50=${times[(times.size - 1) / 2]}ms p95=${times[(times.size * 95 - 1) / 100]}ms")
             }
             if (omitted > 0) appendLine("$omitted older events omitted")
             events.forEach { appendLine(it) }

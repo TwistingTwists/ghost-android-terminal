@@ -97,6 +97,7 @@ async fn bridge(
                 n=keys.read(&mut buf)=>{
                     let n=n?;
                     if n==0 {break}
+                    client.activity.input();
                     write(&mut out,DATA,&buf[..n]).await?;
                     false
                 }
@@ -137,7 +138,7 @@ async fn run(
     };
     let node = client.node(key, addr).await?;
     if op.starts_with("file-") {
-        return files_io::run(node, addr, op, id, data, ctrl).await;
+        return files_io::run(node, addr, op, id, data, ctrl, &client.activity).await;
     }
     if op == "upload" {
         let mut parts = id.split(':');

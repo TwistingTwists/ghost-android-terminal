@@ -6,6 +6,7 @@ use serde::{Deserialize, Serialize};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 
 pub const SUPPORTED: u8 = 4; // negotiated sync header flag
+pub const RESUMABLE: u8 = 8;
 pub const CHUNK: u8 = 16;
 pub const FINISH: u8 = 17;
 pub const LIMIT: u64 = 64 * 1024 * 1024;

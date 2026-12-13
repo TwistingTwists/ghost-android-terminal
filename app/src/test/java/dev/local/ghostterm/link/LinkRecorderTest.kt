@@ -7,6 +7,26 @@ class LinkRecorderTest {
     private var now = 100_000L
     private val recorder = LinkRecorder { now }
 
+    @Test fun transferSamplesStaySeparateAcrossHandover() {
+        recorder.start()
+        recorder.battery(4000000, false)
+        recorder.network(NetworkKind.Wifi)
+        recorder.input()
+        now += 10
+        recorder.output()
+        recorder.transfer(true)
+        recorder.network(NetworkKind.Cellular)
+        recorder.input()
+        now += 22
+        recorder.output()
+        recorder.transfer(false)
+        val report = recorder.report()
+        assertTrue(report.contains("4000000 µAh"))
+        assertTrue(report.contains("Network Cellular"))
+        assertTrue(report.contains("p95=10ms"))
+        assertTrue(report.contains("During transfer, input to next output (approx, n=1) p50=22ms p95=22ms"))
+    }
+
     @Test fun offByDefaultAndBoundedUntilCleared() {
         recorder.network(NetworkKind.Wifi)
         recorder.input()

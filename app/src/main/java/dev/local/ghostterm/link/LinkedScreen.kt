@@ -69,7 +69,8 @@ private fun LinkedAttachment(
     }
     val tools = remember { LinkTools() }
     var lastFrame by remember { mutableStateOf<dev.local.ghostterm.core.Frame?>(null) }
-    val session = remember(attempt) { RemoteTerminal(resume, lastFrame) }
+    val cache = androidx.compose.ui.platform.LocalContext.current.cacheDir
+    val session = remember(attempt) { RemoteTerminal(resume, lastFrame, cache) }
     val slow by key(session) { session.observeSlow().collectAsStateWithLifecycle() }
     val scroll by key(session) { session.observeScroll().collectAsStateWithLifecycle() }
     LaunchedEffect(scroll) { if (scroll) pinned = true }
@@ -179,7 +180,7 @@ private fun LinkedAttachment(
                 else -> "Reconnecting…"
             }
             Box(Modifier.fillMaxSize()) {
-                LiveScreen(session, remote, window, workspace, navigation, sessions, attempt, recovery, tools, paused,
+                LiveScreen(session, remote, title, window, workspace, navigation, sessions, attempt, recovery, tools, paused,
                     if (available && !busy) ({ retry(manual = true) }) else null, detach, keyboard) { keyboard = false }
                 RecoveryTools(tools, session, ready, if (navigation.fullscreen) paused else null)
             }
@@ -285,7 +286,7 @@ private fun saveBeforeDetach(session: RemoteTerminal, vault: Vault, id: String, 
 
 @Composable
 private fun LiveScreen(
-    session: RemoteTerminal, remote: Remote, window: WorkspaceWindow, workspace: Workspace,
+    session: RemoteTerminal, remote: Remote, destination: String, window: WorkspaceWindow, workspace: Workspace,
     navigation: WorkspaceNavigation, sessions: SessionNavigation, attempts: Int, recovery: Long, tools: LinkTools,
     paused: String?, reconnect: (() -> Unit)?, detach: () -> Unit,
     keyboard: Boolean, keyboardRequested: () -> Unit,
@@ -308,7 +309,7 @@ private fun LiveScreen(
     val images by key(session) { session.observeImages().collectAsStateWithLifecycle() }
     val paste = if (images == null) PasteCapabilities.TextOnly else PasteCapabilities.TextAndImages
     FocusTerminal(
-        info = TerminalPane(SessionId(remote.id), remote.label),
+        info = TerminalPane(SessionId(remote.id), remote.label, destination = destination),
         session = session,
         pasteController = rememberPasteController(session, paste, images),
         showKeyboardOnOpen = keyboard,

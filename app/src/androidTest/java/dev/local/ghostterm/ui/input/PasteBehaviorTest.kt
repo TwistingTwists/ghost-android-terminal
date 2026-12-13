@@ -78,6 +78,30 @@ class PasteBehaviorTest {
         }
     }
 
+    @Test fun shareStagesBeforeInsertionAndKeepsTheOriginalOnDecline() = scenario {
+        val images = SharedImages(context.applicationContext as android.app.Application)
+        val intent = android.content.Intent(android.content.Intent.ACTION_SEND)
+            .setType("image/png").putExtra(android.content.Intent.EXTRA_STREAM, uri)
+        val bitmap = android.graphics.Bitmap.createBitmap(32, 32, android.graphics.Bitmap.Config.ARGB_8888)
+        source.outputStream().use { check(bitmap.compress(android.graphics.Bitmap.CompressFormat.PNG, 100, it)) }
+        images.accept(intent)
+        while (images.busy) delay(10)
+        val original = requireNotNull(images.pending)
+        images.accept(intent)
+        while (images.busy) delay(10)
+        assertNotNull(images.replacement)
+        images.replace(false)
+        assertSame(original, images.pending)
+        val expected = source.readBytes()
+        source.delete()
+        assertTrue(writes.isEmpty())
+        images.paste(controller)
+        while (images.busy) delay(10)
+        assertNull(images.pending)
+        assertArrayEquals(expected, File(writes.single()).readBytes())
+        assertFalse(original.file.exists())
+    }
+
     @Test fun clipboardPathReachesTheShellWithoutExecutingIt() = scenario {
         val shell = PtyShell.open(
             SessionCommand(listOf("/system/bin/sh", "-c", "stty -echo; printf READY; cat"),

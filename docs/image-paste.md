@@ -3,6 +3,12 @@
 Paste once. The terminal should receive a path that the program running there can read.
 A successful copy and successful submission of the path are separate facts.
 
+## Sharing and resuming in 0.23.20
+
+Share one image into Ghost Terminal. The phone stages a private copy and a thumbnail. Switching terminals leaves it pending. Tap **Paste image** to send it to the displayed destination. A second share asks before replacing the first. Closing the activity or losing its process can require sharing again.
+
+Linked hosts that advertise sync flag 8 use the verified Files protocol on a separate connection. The checkpoint is scoped to device, live shell generation, content digest and extension. A retry reads the source again locally but sends only missing bytes. A completed transfer can reuse its path. A user must request every insertion. When delivery is uncertain, inspect the current line before retrying. Use **Saved images** for phone cleanup and [host image management](../ghost-link/README.md#host-updates-and-image-storage-in-02320) for remote copies.
+
 ## What the user should experience
 
 Copy a screenshot on Android. In Ghost Terminal, tap Paste, use Ctrl-Shift-V, or choose
@@ -29,7 +35,7 @@ two identical failures. Explain when the file exists but delivery of the path is
 - Keep progress and the oldest unacknowledged result visible together. When the UI
   dismisses that result, show the next. A later text write cannot clear an earlier failure.
 - Leaving the terminal cancels queued work. Cancel an in-flight Android provider open,
-  close an active stream, remove unfinished files and release keyboard access exactly once.
+  close an active stream, remove temporary phone files and release keyboard access exactly once.
   A late read error must not replace cancellation. Never replay input across a reconnect.
 
 ## Where the file goes
@@ -52,7 +58,7 @@ Paths below are relative to the Kotlin package roots and the ghost-link workspac
 | core/input/OrderedTerminal.kt | interactive terminal input | Keep typing and editing keys ordered behind storage. Block early submission. |
 | core/input/ImageSource.kt | place and release | Own cancellation of open and read operations and close the borrowed stream once. |
 | core/input/PasteContent.kt | store image with progress, return ImagePath | Return a path only after the file is complete. Hide storage layout and protocol from the controller. |
-| app/link/GhostLinkImageStore.kt | GhostLinkImageStore | Stream the source through a bounded socket, cancel on disposal and wait for the host receipt. |
+| app/link/files/GhostLinkImageStore.kt | GhostLinkImageStore | Stream the source through a bounded socket, cancel on disposal and wait for the host receipt. |
 | app/runtime/paste | LocalImageStore | Stream into private storage, enforce the 64 MiB limit, clean partial files and translate paths for guest mounts. |
 | core/Terminal.kt, core/input/InputGate.kt, app/runtime/PtyShell.kt, app/link/RemoteTerminal.kt | capture input and report acceptance | Protect the original attachment across disconnects. Preserve terminal paste encoding. |
 | app/ui/workspace/TerminalScreen.kt and app/link/LinkedScreen.kt | bind session capabilities and destination | Select dependencies when composing the screen. FocusTerminal has no routing rules. |
@@ -76,7 +82,7 @@ destination. A closed gate or new child invalidates outstanding writes even if t
 | Missing receipt | Upload unconfirmed. Never insert or retry the path. |
 | Storage committed | Submitting the path |
 | Input accepted | Path sent to terminal input. This makes no claim about what the foreground program did. |
-| Storage failed | Show the reason. Discard partial data and leave input untouched. |
+| Storage failed | Show the reason. Keep only resumable host checkpoints and leave input untouched. |
 | Input closed after commit | Saved, path not sent. Do not repeat the write. |
 | Write interrupted | Delivery unconfirmed. Never assume the write reached the application or replay it. |
 | Screen disposed or request cancelled | Cancel pending work, release grants and suppress late insertion. |
@@ -84,12 +90,12 @@ destination. A closed gate or new child invalidates outstanding writes even if t
 Use the same state for feedback and rendering. The view can animate a spinner and hide a finished label.
 It must never infer completion from a byte count, timer, or connection indicator.
 
-## Ghost Link protocol
+## Legacy Ghost Link image protocol (flag 4 only)
 
 1. The phone opts in with `Sync.images`. The host responds with bit 4 in the sync flags byte.
    Bits 1 and 2 still indicate a history gap or truncation. Without the new flag, Android
    declines images before acquiring a keyboard grant.
-2. The [Android store](../app/src/main/java/dev/local/ghostterm/link/GhostLinkImageStore.kt)
+2. The [Android store](../app/src/main/java/dev/local/ghostterm/link/files/GhostLinkImageStore.kt)
    streams 32 KiB chunks from the provider. The JNI worker reuses the unlocked Iroh endpoint
    and dials a separate connection. The terminal keeps its original stream and keyboard.
 3. An upload offer identifies the session, its generation and the extension. The host

@@ -1,5 +1,7 @@
 # Ghost Terminal features
 
+[What to ship next](ship-next.md) reconciles the rough notes with released features and lists acceptance checks.
+
 Use the `GT-` ID when referring to a feature in a plan, changelog entry, or commit. Assign the next unused number to new features and keep the ID when the title or status changes.
 
 | ID | Feature | Status |

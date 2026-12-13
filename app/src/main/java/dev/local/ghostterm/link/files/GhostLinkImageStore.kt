@@ -13,9 +13,11 @@ import kotlinx.coroutines.*
 /** One upload belongs to the paired host and the original shell generation. */
 internal class GhostLinkImageStore(
     private val access: LinkAccess, private val host: Host, private val id: String, private val generation: String,
+    private val cache: java.io.File? = null,
 ) : ImageStore {
     override suspend fun store(image: OpenImage, copied: ImageProgress): ImagePath {
         val ext = image.extension.lowercase().takeIf { it.matches(Regex("[a-z0-9]{1,8}")) } ?: "img"
+        if (cache != null) return resumeImage(access, host, "$id:$generation", cache, image, ext, copied)
         val data = ParcelFileDescriptor.createSocketPair()
         try {
             val cancel = ParcelFileDescriptor.createSocketPair()
@@ -70,5 +72,42 @@ internal class GhostLinkImageStore(
         require(total > 0) { "The pasted image is empty." }
         progress.waitingForHost()
         output.writeInt(0)
+    }
+}
+
+// The Android provider can be a pipe. Stage once per attempt to identify the
+// exact content before asking the host which verified prefix it already has.
+private suspend fun resumeImage(
+    access: LinkAccess, host: Host, shell: String, cache: java.io.File,
+    image: OpenImage, extension: String, progress: ImageProgress,
+): ImagePath {
+    val file = java.io.File.createTempFile("image-", ".upload", cache)
+    try {
+        file.outputStream().use { out ->
+            val buffer = ByteArray(65536)
+            var bytes = 0L
+            while (true) {
+                currentCoroutineContext().ensureActive()
+                val n = runInterruptible { image.stream.read(buffer) }
+                if (n < 0) break
+                bytes += n
+                require(bytes <= 64L * 1024 * 1024) { "Paste an image up to 64 MiB." }
+                out.write(buffer, 0, n)
+                progress(bytes)
+            }
+            require(bytes > 0) { "Empty image." }
+        }
+        val offer = access.call(host.ticket, "file-inspect", "$file\n$extension")
+        val size = file.length()
+        val path = transferBytes(access, host, "file-image", "$file\n$shell\n$offer") {
+            if (it == size) progress.waitingForHost() else progress.uploading(it)
+        }
+        return ImagePath(path)
+    } catch (error: IOException) {
+        currentCoroutineContext().ensureActive()
+        if (error.message?.contains("folder full") == true) throw ImageRejected("Host full. Run ghostd images on host.")
+        throw IOException("Paste the same image here to resume.")
+    } finally {
+        file.delete()
     }
 }

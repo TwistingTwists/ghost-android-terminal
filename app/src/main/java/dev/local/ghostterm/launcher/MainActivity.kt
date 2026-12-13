@@ -9,6 +9,10 @@ import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.provider.Settings
+import androidx.activity.viewModels
+import dev.local.ghostterm.ui.input.SharedImages
+import dev.local.ghostterm.ui.input.LocalSharedImages
+import dev.local.ghostterm.ui.input.SharePrompt
 import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
 import androidx.activity.compose.setContent
@@ -35,6 +39,13 @@ import dev.local.ghostterm.ui.workspace.WorkspaceScreen
 import dev.local.ghostterm.ui.workspace.WorkspaceWindow
 
 class MainActivity : ComponentActivity() {
+    private val shares by viewModels<SharedImages>()
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        shares.accept(intent)
+    }
+
     private val graph get() = terminalGraph
     private val clipboard get() = getSystemService(ClipboardManager::class.java)
     private lateinit var workspace: Workspace
@@ -48,6 +59,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        if (savedInstanceState == null) shares.accept(intent)
         workspace = Workspace(
             sessions = graph.sessions,
             distros = graph.distros,
@@ -82,7 +94,8 @@ class MainActivity : ComponentActivity() {
                 onBackground = Color(0xffe6e9ed), onSurface = Color(0xffe6e9ed),
             )) {
                 Surface(Modifier.fillMaxSize()) {
-                    CompositionLocalProvider(LocalTerminalServices provides graph) {
+                    CompositionLocalProvider(LocalTerminalServices provides graph, LocalSharedImages provides shares) {
+                        SharePrompt(shares)
                         GhostLibrary(platform, workspace) {
                             WorkspaceScreen(workspace, platform, graph.feedback) { state, session, navigation ->
                                 TerminalScreen(state, session, workspace, platform, navigation)

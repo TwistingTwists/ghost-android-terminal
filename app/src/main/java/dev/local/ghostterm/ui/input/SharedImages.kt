@@ -1,0 +1,183 @@
+package dev.local.ghostterm.ui.input
+
+import android.app.Application
+import android.content.Intent
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.net.Uri
+import android.webkit.MimeTypeMap
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.layout.*
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.unit.dp
+import androidx.lifecycle.AndroidViewModel
+import androidx.lifecycle.viewModelScope
+import dev.local.ghostterm.core.input.*
+import java.io.File
+import kotlinx.coroutines.*
+
+internal val LocalSharedImages = staticCompositionLocalOf<SharedImages?> { null }
+internal data class Attachment(val file: File, val thumbnail: Bitmap, val size: Long)
+
+internal class SharedImages(app: Application) : AndroidViewModel(app) {
+    init {
+        // The system may have killed the previous activity without onCleared.
+        viewModelScope.launch(terminalIo) {
+            val cutoff = System.currentTimeMillis() - 86_400_000L
+            app.cacheDir.listFiles().orEmpty().filter {
+                (it.name.startsWith("share-") || (it.name.startsWith("image-") && it.name.endsWith(".upload"))) &&
+                    it.lastModified() < cutoff && it.isFile
+            }.forEach { it.delete() }
+        }
+    }
+
+    var pending by mutableStateOf<Attachment?>(null)
+        private set
+    var replacement by mutableStateOf<Attachment?>(null)
+        private set
+    var message by mutableStateOf<String?>(null)
+    var busy by mutableStateOf(false)
+        private set
+    var retry by mutableStateOf(false)
+        private set
+
+    fun accept(intent: Intent) {
+        if (intent.action != Intent.ACTION_SEND || intent.type?.startsWith("image/") != true) return
+        if (busy || replacement != null) {
+            message = "Finish the current image first."
+            return
+        }
+        val uri = androidx.core.content.IntentCompat.getParcelableExtra(intent, Intent.EXTRA_STREAM, Uri::class.java)
+            ?: intent.clipData?.takeIf { it.itemCount == 1 }?.getItemAt(0)?.uri
+        if (uri?.scheme != "content" || uri.authority.isNullOrBlank()) {
+            message = "Choose an image from a content provider."
+            return
+        }
+        busy = true
+        viewModelScope.launch {
+            try {
+                val image = withContext(terminalIo) { stage(getApplication(), uri) }
+                if (pending == null) pending = image else replacement = image
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                message = "Cannot open this image. Share a readable image up to 64 MiB."
+            } finally {
+                busy = false
+            }
+        }
+    }
+
+    fun replace(accept: Boolean) {
+        if (accept) {
+            remove()
+            pending = replacement
+        } else replacement?.file?.delete()
+        replacement = null
+    }
+
+    fun remove() {
+        pending?.file?.delete()
+        pending = null
+        retry = false
+    }
+
+    fun paste(controller: PasteController) {
+        val item = pending ?: return
+        if (busy || replacement != null) return
+        busy = true
+        val admitted = controller.pasteWithReceipt({ remove() }) {
+            PasteContent.Image {
+                ImageSource(
+                    open = { OpenImage(item.file.inputStream(), item.file.extension) },
+                    release = { busy = false; retry = pending === item },
+                )
+            }
+        }
+        if (!admitted) busy = false
+    }
+
+    override fun onCleared() {
+        remove()
+        replacement?.file?.delete()
+    }
+}
+
+private suspend fun stage(app: Application, uri: Uri): Attachment {
+    val resolver = app.contentResolver
+    val mime = resolver.getType(uri) ?: "image/*"
+    require(mime.startsWith("image/"))
+    val ext = MimeTypeMap.getSingleton().getExtensionFromMimeType(mime) ?: "img"
+    val file = File.createTempFile("share-", ".$ext", app.cacheDir)
+    try {
+        requireNotNull(resolver.openInputStream(uri)).use { input ->
+            file.outputStream().use { output ->
+                val buffer = ByteArray(65536)
+                var size = 0L
+                while (true) {
+                    currentCoroutineContext().ensureActive()
+                    val count = runInterruptible { input.read(buffer) }
+                    if (count < 0) break
+                    size += count
+                    require(size <= 64L * 1024 * 1024)
+                    output.write(buffer, 0, count)
+                }
+            }
+        }
+        val options = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeFile(file.path, options)
+        require(options.outWidth > 0 && options.outHeight > 0)
+        options.inJustDecodeBounds = false
+        options.inSampleSize = 1
+        while (maxOf(options.outWidth, options.outHeight) / options.inSampleSize > 192) {
+            options.inSampleSize *= 2
+        }
+        val thumb = requireNotNull(BitmapFactory.decodeFile(file.path, options))
+        return Attachment(file, thumb, file.length())
+    } catch (error: Exception) {
+        file.delete()
+        throw error
+    }
+}
+
+@Composable
+internal fun SharePrompt(images: SharedImages) {
+    val context = androidx.compose.ui.platform.LocalContext.current
+    LaunchedEffect(images.pending) {
+        if (images.pending != null) android.widget.Toast.makeText(context,
+            "Image ready. Choose a shell and tap Paste image.", android.widget.Toast.LENGTH_SHORT).show()
+    }
+    val message = images.message
+    if (message != null) {
+        AlertDialog(onDismissRequest = { images.message = null }, text = { Text(message) },
+            confirmButton = { TextButton({ images.message = null }) { Text("OK") } })
+    } else if (images.replacement != null) {
+        AlertDialog(onDismissRequest = { images.replace(false) }, title = { Text("Replace pending image?") },
+            confirmButton = { TextButton({ images.replace(true) }) { Text("Replace") } },
+            dismissButton = { TextButton({ images.replace(false) }) { Text("Keep original") } })
+    }
+}
+
+@Composable
+internal fun SharedImageBar(controller: PasteController, title: String, paused: Boolean) {
+    val shares = LocalSharedImages.current ?: return
+    val item = shares.pending ?: return
+    val supports = controller.capabilities.images
+    Surface(color = MaterialTheme.colorScheme.surfaceVariant) {
+        Row(Modifier.fillMaxWidth().padding(horizontal = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+            Image(item.thumbnail.asImageBitmap(), "Pending image", Modifier.size(40.dp))
+            Column(Modifier.weight(1f).padding(start = 8.dp)) {
+                Text(title, maxLines = 1, style = MaterialTheme.typography.labelMedium)
+                Text(if (supports) "${(item.size + 1023) / 1024} KiB" else "Text only", style = MaterialTheme.typography.labelSmall)
+            }
+            TextButton({ shares.remove() }, enabled = !shares.busy) { Text("Remove") }
+            TextButton({ shares.paste(controller) }, enabled = !paused && supports && !shares.busy) {
+                Text(if (shares.retry) "Retry paste" else "Paste image")
+            }
+        }
+    }
+}

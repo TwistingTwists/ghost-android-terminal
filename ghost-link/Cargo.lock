@@ -898,7 +898,7 @@ dependencies = [
 
 [[package]]
 name = "ghostctl"
-version = "0.23.18"
+version = "0.23.20"
 dependencies = [
  "anyhow",
  "crossterm",
@@ -909,9 +909,10 @@ dependencies = [
 
 [[package]]
 name = "ghostd"
-version = "0.23.18"
+version = "0.23.20"
 dependencies = [
  "anyhow",
+ "blake3",
  "ghost-link",
  "portable-pty",
  "serde_json",

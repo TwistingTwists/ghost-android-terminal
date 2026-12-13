@@ -54,7 +54,15 @@ pub async fn handle(
                     Offer::parse(&fs::read_to_string(&offered).await?)? == offer,
                     "Offer changed"
                 );
-                files::send(&root.join("outgoing"), &offer, r, w, &mut silent).await?;
+                files::send(&root.join("outgoing"), &offer, r, w, &mut silent, || {
+                    state
+                        .lock()
+                        .unwrap()
+                        .sessions
+                        .values()
+                        .any(|s| s.owner == peer && s.activity.recent())
+                })
+                .await?;
                 write(w, OK, b"saved").await?;
             }
             Action::Put(offer) => {
@@ -109,7 +117,7 @@ mod tests {
         let part = root.join("part");
         let dest = root.join("dest");
         let (start, ()) = tokio::try_join!(
-            files::send(&src, offer, &mut ar, &mut aw, &mut ap),
+            files::send(&src, offer, &mut ar, &mut aw, &mut ap, || false),
             files::receive(&part, &dest, offer, &mut br, &mut bw, &mut bp)
         )?;
         Ok(start)

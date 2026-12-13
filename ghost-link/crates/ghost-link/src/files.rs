@@ -84,12 +84,29 @@ async fn prefix(file: &mut File, mut size: u64) -> Result<blake3::Hasher> {
     Ok(digest)
 }
 
+/// A quiet shell never throttles file traffic. A short burst of typing
+/// temporarily leaves room for PTY traffic on the same network path.
+#[derive(Default)]
+pub struct Activity(std::sync::Mutex<Option<std::time::Instant>>);
+impl Activity {
+    pub fn input(&self) {
+        *self.0.lock().unwrap() = Some(std::time::Instant::now());
+    }
+    pub fn recent(&self) -> bool {
+        self.0
+            .lock()
+            .unwrap()
+            .is_some_and(|at| at.elapsed() < std::time::Duration::from_millis(750))
+    }
+}
+
 pub async fn send(
     path: &Path,
     offer: &Offer,
     r: &mut Reader,
     w: &mut Writer,
     progress: &mut Writer,
+    interactive: impl Fn() -> bool,
 ) -> Result<u64> {
     offer.check()?;
     let checkpoint = response(r).await?;
@@ -109,6 +126,9 @@ pub async fn send(
     let mut pos = start;
     progress.write_u64(pos).await?;
     while pos < offer.size {
+        if interactive() {
+            tokio::time::sleep(std::time::Duration::from_millis(12)).await;
+        }
         let n = (offer.size - pos).min(65536) as usize;
         file.read_exact(&mut buf[..n]).await?;
         digest.update(&buf[..n]);

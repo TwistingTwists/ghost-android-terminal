@@ -34,6 +34,8 @@ import dev.local.ghostterm.core.dictation.DictationState
 import dev.local.ghostterm.core.input.OrderedTerminal
 import dev.local.ghostterm.core.input.PasteController
 import dev.local.ghostterm.ui.components.FeedbackBanner
+import dev.local.ghostterm.ui.input.SharedImageBar
+import dev.local.ghostterm.ui.input.ImageLibrary
 import dev.local.ghostterm.ui.input.PasteIndicator
 import dev.local.ghostterm.ui.input.rememberTerminalPaste
 import dev.local.ghostterm.ui.shortcuts.TerminalShortcut
@@ -88,6 +90,8 @@ internal fun FocusTerminal(
     val input = remember(ordered) { TerminalInput(ordered) }
     val ctrl by input.ctrlLatched.collectAsStateWithLifecycle()
     val paste = rememberTerminalPaste(pasteController)
+    var library by remember { mutableStateOf(false) }
+    if (library) ImageLibrary { library = false }
     var view by remember { mutableStateOf<TerminalView?>(null) }
     var selecting by remember { mutableStateOf(false) }
     var snapshot by rememberSaveable { mutableStateOf<String?>(null) }
@@ -223,6 +227,7 @@ internal fun FocusTerminal(
                             TerminalMenuAction("Larger text") { onFontSizeChange((fontSize + 1).coerceAtMost(26f)) },
                             TerminalMenuAction("Copy screen") { onCopy(frame.text()) },
                             TerminalMenuAction("Paste", ::pasteClipboard),
+                            TerminalMenuAction("Saved images") { library = true },
                             TerminalMenuAction("Dictation settings") { settings(WorkspaceTab.Dictation) },
                             TerminalMenuAction("Terminal config") { settings(WorkspaceTab.Config) },
                             TerminalMenuAction("Rename session", navigation.rename),
@@ -232,6 +237,7 @@ internal fun FocusTerminal(
                 }
             }
 
+            if (interactive) SharedImageBar(pasteController, info.destination, navigation.inputPaused || notice != null)
             BoxWithConstraints(Modifier.weight(1f).fillMaxWidth()) {
                 val margins = configState.config.terminal
                 AndroidView(
@@ -318,26 +324,7 @@ internal fun FocusTerminal(
         // A custom config can hide the entire shortcut bar, including its sidebar button.
         if (immersive) FullscreenOverlay(feedback, barRows.visible, workspace.openDrawer)
         snapshot?.let { captured ->
-            Surface(Modifier.fillMaxSize(), color = Color(0xfff8f7f3), contentColor = Color(0xff222b34)) {
-                Column(Modifier.safeDrawingPadding().padding(horizontal = 16.dp, vertical = 10.dp)) {
-                    FeedbackBanner(feedback)
-                    val actions = ButtonDefaults.textButtonColors(contentColor = Color(0xff254e42))
-                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                        TextButton(onClick = ::closeReader, colors = actions) { Text("‹ Back to live") }
-                        TextButton(onClick = { onCopy(captured) }, colors = actions) { Text("Copy") }
-                    }
-                    Text(info.title, style = MaterialTheme.typography.headlineSmall)
-                    Text("Snapshot · $takenAt", color = Color(0xff53645b), style = MaterialTheme.typography.bodySmall)
-                    HorizontalDivider(Modifier.padding(top = 16.dp, bottom = 12.dp), color = Color(0xffd9dfd9))
-                    Box(Modifier.fillMaxWidth().weight(1f).verticalScroll(rememberScrollState())
-                        .horizontalScroll(rememberScrollState())) {
-                        SelectionContainer {
-                            Text(captured, fontFamily = FontFamily.Monospace, softWrap = false,
-                                style = MaterialTheme.typography.bodyMedium)
-                        }
-                    }
-                }
-            }
+            ReaderSnapshot(captured, info.title, takenAt, feedback, ::closeReader, onCopy)
         }
     }
 }
@@ -371,6 +358,33 @@ private class TerminalFocus {
         if (interactive && restore) {
             restore = false
             view.requestFocus()
+        }
+    }
+}
+
+@Composable
+private fun ReaderSnapshot(
+    captured: String, title: String, takenAt: String, feedback: Feedback,
+    closeReader: () -> Unit, onCopy: (String) -> Unit,
+) {
+    Surface(Modifier.fillMaxSize(), color = Color(0xfff8f7f3), contentColor = Color(0xff222b34)) {
+        Column(Modifier.safeDrawingPadding().padding(horizontal = 16.dp, vertical = 10.dp)) {
+            FeedbackBanner(feedback)
+            val actions = ButtonDefaults.textButtonColors(contentColor = Color(0xff254e42))
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                TextButton(onClick = closeReader, colors = actions) { Text("‹ Back to live") }
+                TextButton(onClick = { onCopy(captured) }, colors = actions) { Text("Copy") }
+            }
+            Text(title, style = MaterialTheme.typography.headlineSmall)
+            Text("Snapshot · $takenAt", color = Color(0xff53645b), style = MaterialTheme.typography.bodySmall)
+            HorizontalDivider(Modifier.padding(top = 16.dp, bottom = 12.dp), color = Color(0xffd9dfd9))
+            Box(Modifier.fillMaxWidth().weight(1f).verticalScroll(rememberScrollState())
+                .horizontalScroll(rememberScrollState())) {
+                SelectionContainer {
+                    Text(captured, fontFamily = FontFamily.Monospace, softWrap = false,
+                        style = MaterialTheme.typography.bodyMedium)
+                }
+            }
         }
     }
 }

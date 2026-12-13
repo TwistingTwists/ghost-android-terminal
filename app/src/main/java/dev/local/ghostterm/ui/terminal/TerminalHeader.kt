@@ -30,7 +30,7 @@ import dev.local.ghostterm.core.SessionInfo
 private val HeaderBackground = Color(0xff121518)
 
 /** Attached shells have a display identity but no local environment or child process. */
-internal data class TerminalPane(val id: SessionId, val title: String, val local: SessionInfo? = null) {
+internal data class TerminalPane(val id: SessionId, val title: String, val local: SessionInfo? = null, val destination: String = title) {
     constructor(session: SessionInfo) : this(session.id, session.title, session)
 }
 

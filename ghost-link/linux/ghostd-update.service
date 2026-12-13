@@ -1,0 +1,7 @@
+[Unit]
+Description=Check for and install verified Ghost Link host binaries
+
+[Service]
+Type=oneshot
+Environment=PATH=%h/.local/bin:/usr/local/bin:/usr/bin:/bin
+ExecStart=%h/.local/bin/ghostd upgrade

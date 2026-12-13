@@ -129,6 +129,8 @@ Long-press a shell command to select it across wrapped rows and recognized conti
 
 Hide the keyboard to open a second row of keys: the arrows plus **PgUp** and **PgDn**. The single row scrolls to the same keys while you type.
 
+Use **Share → Ghost Terminal** in Photos to stage one image up to 64 MiB. Switch to the intended shell and tap **Paste image**. Sharing does not send anything to a host or change your clipboard. **Remove** discards the pending copy. **Terminal options → Saved images** shows files already pasted on this phone and lets you delete them individually.
+
 Choose **Paste** in terminal options, press **Ctrl-Shift-V**, or select an image from a keyboard that supports image insertion. Ghost Terminal copies the image into app-private storage and inserts its path at the cursor. Alpine and Ubuntu expose the files under `/mnt/pasted-images`. The files stay available after the session ends and can be removed from the shell.
 
 In a paired Ghost Link shell, **Paste** and keyboard image insertion upload the original image to a compatible host and insert its path without pressing Enter. The host retains the file, including for private shells. Older hosts remain text-only. See [image paste](docs/image-paste.md) for storage, limits and verification.

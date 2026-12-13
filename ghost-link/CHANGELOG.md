@@ -1,5 +1,12 @@
 # Ghost Link host releases
 
+## 0.23.20 · 2026-12-14
+
+- Resume interrupted image uploads to the same shell by pasting the same image. Check the saved prefix and reuse verified files on retry.
+- List host image usage with `ghostd images`. Remove one saved image or checkpoint with `ghostd images --remove NAME`.
+- Use `ghostd upgrade --check`, `ghostd upgrade` or `ghostd upgrade --rollback`. Running shells keep their original daemon until manual restart.
+- Pace file traffic briefly during terminal input.
+
 ## 0.23.18 · 2026-12-13
 
 - Offer one file to a paired phone with `ghostctl offer PHONE_ID FILE`. Receive phone uploads in the per-device inbox.

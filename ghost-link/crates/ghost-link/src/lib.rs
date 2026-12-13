@@ -62,6 +62,7 @@ pub enum Request {
     List,
     Discover,
     Upload(upload::Offer),
+    ImageFile(upload::Offer, files::Offer),
     Files(files::Action),
     Sync {
         id: String,

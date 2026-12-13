@@ -8,3 +8,11 @@ java = "temurin-21"
 
 [env]
 _.file = ".env"
+
+[tasks.ghostd-check]
+description = "Compare the installed host with stable Ghost Link releases"
+run = "ghostd upgrade --check"
+
+[tasks.ghostd-upgrade]
+description = "Verify and replace the host binaries without restarting running shells"
+run = "ghostd upgrade"

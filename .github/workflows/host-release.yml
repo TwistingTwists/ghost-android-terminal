@@ -1,0 +1,54 @@
+name: Publish Ghost Link
+on:
+  push:
+    tags: ['ghost-link-v*']
+permissions:
+  contents: read
+jobs:
+  build:
+    strategy:
+      matrix:
+        os: [ubuntu-latest, macos-15]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: mlugg/setup-zig@v2
+        if: runner.os == 'Linux'
+        with:
+          version: 0.14.1
+      - working-directory: ghost-link
+        run: |
+          set -eu
+          version=${GITHUB_REF_NAME#ghost-link-v}
+          for cmd in ghostd ghostctl; do grep -Fx "version = \"$version\"" apps/$cmd/Cargo.toml; done
+          cargo test --locked --workspace
+          bash apps/ghostd/test-upgrade.sh
+          mkdir release
+          if [ "$RUNNER_OS" = Linux ]; then
+            rustup target add x86_64-unknown-linux-musl aarch64-unknown-linux-musl
+            bash linux/build.sh
+            bash linux/package.sh
+            cp target/"$GITHUB_REF_NAME"/{*.tar.gz,install.sh} release/
+          else
+            test "$(uname -m)" = arm64
+            cargo build --locked --release -p ghostd -p ghostctl
+            COPYFILE_DISABLE=1 tar czf "release/ghost-link-$version-macos-arm64.tar.gz" LICENSE README.md CHANGELOG.md -C target/release ghostctl ghostd
+          fi
+      - uses: actions/upload-artifact@v4
+        with:
+          name: host-${{ matrix.os }}
+          path: ghost-link/release/
+  publish:
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          merge-multiple: true
+      - env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          sha256sum install.sh *.tar.gz > SHA256SUMS
+          gh release create "$GITHUB_REF_NAME" --verify-tag -R "$GITHUB_REPOSITORY" --generate-notes install.sh *.tar.gz SHA256SUMS

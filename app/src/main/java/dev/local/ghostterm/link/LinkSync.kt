@@ -77,6 +77,7 @@ internal class LinkProgress(private val resume: ResumeScreen?) {
     private val unread = MutableStateFlow(false)
     private val diagnostics = metrics.asStateFlow()
     private val arrivals = unread.asStateFlow()
+    fun resumableImages() = cursor?.let { it.flags and 8 != 0 } == true
     fun imageGeneration() = cursor?.takeIf { it.flags and 4 != 0 }?.generation
     fun observeMetrics() = diagnostics
     fun observeUnread() = arrivals

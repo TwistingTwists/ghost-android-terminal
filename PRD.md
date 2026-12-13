@@ -19,7 +19,9 @@ See the [feature index](docs/features.md) for stable IDs and status.
 
 Release checks include a fresh install of each distro on Android, running a newly installed package with `apk` and `apt`, reopening the distro with its files intact, and switching between concurrent sessions. Run Herdr in Alpine as the practical full-screen workflow. Verify that the UI and API observe the same session and that disabling control rejects further requests. Test a physical phone in addition to the emulator before calling device support complete.
 
-## Future capabilities
+## Roadmap and original goals
+
+Offline dictation (GT-9), persistent remote shells via Ghost Link (GT-14) and setup for both guests (GT-15) are available. The original SSH proposal below describes a different transport. See [what to ship next](docs/ship-next.md) for current priorities.
 
 | ID | Feature | Intended behavior |
 | --- | --- | --- |
@@ -29,7 +31,7 @@ Release checks include a fresh install of each distro on Android, running a newl
 | GT-12 | Scheduled jobs and cron | Define and inspect jobs tied to a distro or remote host. Save schedules and run history. Decide how to report deferred or missed jobs under Android background limits and distinguish phone-side schedules from guest cron. |
 | GT-13 | Inline graphics | Evaluate rendering images in the terminal. |
 | GT-14 | Persistent remote sessions | Save SSH hosts and reconnect through Mosh or autossh where supported. Use a remote multiplexer such as Herdr or tmux when a shell must survive the client being killed. Verify host identity, store credentials securely, and surface reconnect state in the session list. |
-| GT-15 | First-run Alpine setup | Set up Zsh, curl, Git, mise, optional runtimes and Codex CLI, and key-only SSH from the [bundled bootstrap flow](docs/features.md#gt-15-first-run-alpine-setup). |
+| GT-15 | First-run Alpine setup | Set up Zsh, curl, Git, mise, optional runtimes and Codex CLI, and key-only SSH from the [bundled bootstrap flow](docs/features.md#gt-15-first-run-guest-setup). |
 | GT-16 | Private device discovery and remote shells | Find other Ghost Terminal devices enrolled under your identity and open a shell by name. See the [device discovery requirements](#gt-16-private-device-discovery-and-remote-shells). |
 
 ### GT-16 Private device discovery and remote shells

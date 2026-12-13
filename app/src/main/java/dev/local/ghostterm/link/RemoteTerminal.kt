@@ -10,7 +10,7 @@ import dev.local.ghostterm.runtime.decodeTerminalFrame
 import java.nio.ByteBuffer
 import kotlinx.coroutines.flow.StateFlow
 
-internal class RemoteTerminal(private val resume: ResumeScreen? = null, previous: Frame? = null) : RemoteDisplay(resume, previous), AutoCloseable {
+internal class RemoteTerminal(private val resume: ResumeScreen? = null, previous: Frame? = null, private val cache: java.io.File? = null) : RemoteDisplay(resume, previous), AutoCloseable {
     private val sockets = LinkSockets()
     private val images = kotlinx.coroutines.flow.MutableStateFlow<GhostLinkImageStore?>(null)
     fun observeImages(): StateFlow<GhostLinkImageStore?> = images
@@ -83,7 +83,7 @@ internal class RemoteTerminal(private val resume: ResumeScreen? = null, previous
             frames++
             if (status.value != LinkStatus.Live) recorder?.event(LinkEvent.Live)
             if (status.value == LinkStatus.Connecting) {
-                images.value = progress.imageGeneration()?.let { GhostLinkImageStore(access, host, remote.id, it) }
+                images.value = progress.imageGeneration()?.let { GhostLinkImageStore(access, host, remote.id, it, cache?.takeIf { progress.resumableImages() }) }
             }
             status.value = LinkStatus.Live
             if (refreshing) history.dismiss()

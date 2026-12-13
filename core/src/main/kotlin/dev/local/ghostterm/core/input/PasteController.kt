@@ -25,7 +25,9 @@ class PasteController(
     fun dismiss(notice: PasteNotice) = status.dismiss(notice)
 
     /** True means admitted, including requests waiting behind another paste. */
-    fun paste(read: () -> PasteContent): Boolean {
+    fun paste(read: () -> PasteContent): Boolean = pasteWithReceipt({}, read)
+
+    fun pasteWithReceipt(sent: () -> Unit, read: () -> PasteContent): Boolean {
         if (!lifetime.isActive) return false
         try {
             val target = checkNotNull(capture()) { "Terminal input unavailable." }
@@ -49,7 +51,7 @@ class PasteController(
                         })
                         currentCoroutineContext().ensureActive()
                         status.progress(PasteState.Submitting)
-                        submit(target, path.value, image = true)
+                        submit(target, path.value, image = true).also { if (it == PasteState.PathSent) sent() }
                     }
                 }
             }
