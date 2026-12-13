@@ -124,11 +124,13 @@ class LinkTest {
         }
         suspend fun waitFor(terminal: RemoteTerminal, marker: String): String =
             withTimeout(8_000) { terminal.frame.first { marker in it.text() } }.text()
+        val owner = LinkAccess(key.copyOf())
         try {
             val pid = RemoteTerminal().use { terminal ->
-                terminal.start(LinkAccess(key.copyOf()), host, remote, true)
+                terminal.start(owner, host, remote, true)
                 connected(terminal)
                 terminal.resize(Grid(96, 32, 8, 16))
+                terminal.typing().toggle()
                 terminal.send("printf 'SHELL-%s\\n' \"\$\$\"; stty size\r".encodeToByteArray())
                 val output = waitFor(terminal, "32 96")
                 val pid = requireNotNull(Regex("SHELL-([0-9]+)").find(output)).groupValues[1]
@@ -139,12 +141,36 @@ class LinkTest {
             }
             delay(750)
             RemoteTerminal().use { terminal ->
-                terminal.start(LinkAccess(key.copyOf()), host, remote, false)
+                terminal.start(owner, host, remote, false)
                 connected(terminal)
                 waitFor(terminal, "SHELL-$pid")
                 terminal.send("echo SAME-\$\$\r".encodeToByteArray())
                 waitFor(terminal, "SAME-$pid")
                 android.util.Log.i("LinkTest", "Restored $pid, 96x32")
+                if (args.getString("stall") == "true") {
+                    // The fixture pauses only this disposable ghostd for 4.7 s.
+                    android.util.Log.i("LinkTest", "PAUSE_HOST")
+                    delay(550)
+                    val start = android.os.SystemClock.elapsedRealtime()
+                    owner.networkChanged()
+                    withTimeout(4400) { terminal.observeHealth().first { it == 2 } }
+                    val elapsed = android.os.SystemClock.elapsedRealtime() - start
+                    assertTrue("SAME-$pid" in terminal.frame.value.text())
+                    assertFalse(terminal.insertDraft("echo NEVER-REPLAY"))
+                    withTimeout(8000) {
+                        while (terminal.observeHealth().value != 0 && terminal.observe().value == LinkStatus.Live) delay(20)
+                    }
+                    android.util.Log.i("LinkTest", "Stall detected in $elapsed ms, recovered via ${terminal.observe().value}")
+                }
+            }
+            if (args.getString("stall") == "true") {
+                RemoteTerminal().use { terminal ->
+                    terminal.start(owner, host, remote, false)
+                    connected(terminal)
+                    assertTrue(terminal.insertDraft("echo RESUMED-\$\$"))
+                    terminal.send("\r".encodeToByteArray())
+                    assertFalse("NEVER-REPLAY" in waitFor(terminal, "RESUMED-$pid"))
+                }
             }
             val dir = File(context.cacheDir, UUID.randomUUID().toString())
             try {
@@ -161,7 +187,7 @@ class LinkTest {
             val cycles = args.getString("cycles")?.toInt() ?: 0
             if (cycles > 0) {
                 LinkAccess(key.copyOf()).use { access ->
-                    assertTrue(remote.id in access.call(host.ticket, "discover", "").lines())
+                    repeat(3) { assertTrue(remote.id in access.call(host.ticket, "discover", "").lines()) }
                     ResumeScreen().use { slot ->
                         for (i in 0..cycles) {
                             RemoteTerminal(slot).use { terminal ->
@@ -207,6 +233,7 @@ class LinkTest {
                 }
             }
         } finally {
+            owner.close()
             LinkNative.call(key, host.ticket, "terminate", remote.id, -1, -1)
         }
         Unit

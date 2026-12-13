@@ -54,13 +54,16 @@ internal class ResumeScreen : AutoCloseable {
 
 internal data class LinkMetrics(
     val route: String = "Finding path", val ms: Long? = null,
+    val direct: Int = 0, val relays: Int = 0, val switches: Int = 0,
     val sent: Long = 0, val received: Long = 0, val sync: String = "Connecting",
     val local: Long? = null, val server: Long? = null, val gap: Boolean = false,
 ) {
     fun update(bytes: ByteArray): LinkMetrics {
         val buffer = ByteBuffer.wrap(bytes)
         val path = when (buffer.get().toInt()) { 1 -> "Direct"; 2 -> "Relay"; else -> "Finding path" }
-        return copy(route = path, ms = buffer.long.takeIf { path != "Finding path" }, sent = buffer.long, received = buffer.long)
+        return copy(route = path, ms = buffer.long.takeIf { path != "Finding path" }, sent = buffer.long, received = buffer.long,
+            direct = buffer.get().toInt(), relays = buffer.get().toInt(),
+            switches = switches + if (ms != null && path != route && path != "Finding path") 1 else 0)
     }
 }
 

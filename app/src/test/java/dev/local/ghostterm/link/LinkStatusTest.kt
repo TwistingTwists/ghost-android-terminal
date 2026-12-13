@@ -24,9 +24,9 @@ class LinkStatusTest {
         assertTrue(LinkStatus.failure("Host unreachable").retry)
         assertTrue(LinkStatus.failure("connection reset").retry)
         assertTrue(LinkStatus.Offline.retry)
-        assertEquals(listOf(1000L, 2000L, 4000L, 8000L, 16000L, 30000L, 30000L),
+        assertEquals(listOf(0L, 500L, 1000L, 2000L, 3000L, 3000L, 3000L),
             (0..6).map(::retryMillis))
-        assertEquals(30000L, retryMillis(Int.MAX_VALUE))
+        assertEquals(3000L, retryMillis(Int.MAX_VALUE))
     }
 
     @Test fun closingAccessErasesTheSeedAndBlocksNewCalls() {

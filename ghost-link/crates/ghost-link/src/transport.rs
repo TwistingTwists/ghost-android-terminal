@@ -4,7 +4,7 @@ use anyhow::{Context, Result, ensure};
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD as B64};
 use iroh::{
     Endpoint, EndpointAddr, SecretKey,
-    endpoint::{Connection, presets},
+    endpoint::{Connection, ZeroRttStatus, presets},
 };
 use std::time::Duration;
 
@@ -20,14 +20,19 @@ fn decode(ticket: &str) -> Result<EndpointAddr> {
     ensure!(ticket.len() <= 4096, "invalid address");
     Ok(serde_json::from_slice(&B64.decode(ticket)?)?)
 }
+pub fn emulator_ticket(ticket: &str) -> Result<bool> {
+    let addr = decode(ticket)?;
+    Ok(addr.addrs.len() == 1
+        && addr
+            .ip_addrs()
+            .any(|a| a.ip() == std::net::Ipv4Addr::new(10, 0, 2, 2)))
+}
 impl Node {
+    pub async fn network_change(&self) {
+        self.0.network_change().await;
+    }
     pub async fn client(key: &[u8; 32], ticket: &str) -> Result<Self> {
-        let addr = decode(ticket)?;
-        if addr.addrs.len() == 1
-            && addr
-                .ip_addrs()
-                .any(|a| a.ip() == std::net::Ipv4Addr::new(10, 0, 2, 2))
-        {
+        if emulator_ticket(ticket)? {
             return Ok(Self(
                 Endpoint::builder(presets::Minimal)
                     .secret_key(SecretKey::from_bytes(key))
@@ -74,6 +79,51 @@ impl Node {
             tokio::time::timeout(Duration::from_secs(8), incoming.into_future()).await??,
         ))
     }
+    /// The only early data allowed is a fixed, read-only discovery request.
+    /// Never accept a caller-supplied request here. Attach transfers a writer.
+    pub async fn discover(&self, ticket: &str) -> Result<String> {
+        let addr = decode(ticket)?;
+        let id = addr.id;
+        let dial = self
+            .0
+            .connect_with_opts(addr, ALPN, Default::default())
+            .await?;
+        let (conn, early) = match dial.into_0rtt() {
+            Err(normal) => (normal.await?, None),
+            Ok(attempt) => {
+                let sent = async {
+                    let (mut tx, rx) = attempt.open_bi().await?;
+                    crate::write(
+                        &mut tx,
+                        crate::HELLO,
+                        &serde_json::to_vec(&crate::Request::Discover)?,
+                    )
+                    .await?;
+                    tx.finish()?;
+                    Ok::<_, anyhow::Error>(rx)
+                }
+                .await;
+                match attempt.handshake_completed().await? {
+                    ZeroRttStatus::Accepted(conn) => (conn, Some(sent?)),
+                    ZeroRttStatus::Rejected(conn) => (conn, None),
+                }
+            }
+        };
+        ensure!(conn.remote_id() == id, "host identity changed");
+        let link = Link(conn);
+        let mut input: Reader = match early {
+            Some(rx) => Box::new(rx),
+            None => {
+                let (rx, mut tx) = link.outgoing().await?;
+                crate::request(&mut tx, &crate::Request::Discover).await?;
+                rx
+            }
+        };
+        let result = crate::response(&mut input).await;
+        link.close();
+        result
+    }
+
     pub async fn dial(&self, ticket: &str) -> Result<Link> {
         let addr = decode(ticket)?;
         let id = addr.id;
@@ -86,6 +136,16 @@ impl Node {
     }
 }
 impl Link {
+    pub fn path_events(&self) -> iroh::endpoint::PathEventStream {
+        self.0.path_events()
+    }
+    pub fn path_counts(&self) -> (u8, u8) {
+        let paths = self.0.paths();
+        (
+            paths.iter().filter(|p| p.is_ip()).count() as u8,
+            paths.iter().filter(|p| p.is_relay()).count() as u8,
+        )
+    }
     pub fn metrics(&self) -> (u8, u64, u64, u64) {
         let stats = self.0.stats();
         let paths = self.0.paths();

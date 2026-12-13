@@ -7,27 +7,15 @@ import dev.local.ghostterm.runtime.PtyShell
 import dev.local.ghostterm.runtime.PasteNative
 import dev.local.ghostterm.runtime.decodeTerminalFrame
 import java.nio.ByteBuffer
-import kotlinx.coroutines.flow.MutableStateFlow
-import kotlinx.coroutines.flow.asStateFlow
 
-internal class RemoteTerminal(private val resume: ResumeScreen? = null) : TerminalSession, AutoCloseable {
+internal class RemoteTerminal(private val resume: ResumeScreen? = null, previous: Frame? = null) : RemoteDisplay(resume, previous), AutoCloseable {
     private val sockets = LinkSockets()
-    private val latest = MutableStateFlow(Frame(emptyList(), 0xff101214.toInt(), null))
     private var handle = 0L
     private var grid = Grid(80, 24)
     private var closed = false
     private var refreshing = false
-    private val progress = LinkProgress(resume)
-    fun observeMetrics() = progress.observeMetrics()
-    fun observeUnread() = progress.observeUnread()
-    fun freezeHistory() = history.freeze()
-    private val status = MutableStateFlow(LinkStatus.Connecting)
-    override val frame = latest.asStateFlow()
-    override var frames = 0L
-        private set
     override val history = LocalHistory(::capture, ::refresh)
-    fun observe() = status.asStateFlow()
-
+    fun freezeHistory() = history.freeze()
     fun start(access: LinkAccess, host: Host, remote: Remote, create: Boolean) {
         val request = if (create) remote.id else resume?.request(remote.id) ?: remote.id
         sockets.start(access, host, request, create, ::dropped) { tag, bytes ->
@@ -35,6 +23,10 @@ internal class RemoteTerminal(private val resume: ResumeScreen? = null) : Termin
                 2 -> output(bytes)
                 4, 11, 12 -> snapshot(tag, bytes)
                 13, 14 -> progress.sample(tag, bytes)
+                15 -> {
+                    health.value = bytes.single().toInt()
+                    if (health.value != 0) preview.clear()
+                }
                 else -> error("Unknown screen frame")
             }
         }
@@ -52,6 +44,7 @@ internal class RemoteTerminal(private val resume: ResumeScreen? = null) : Termin
             keepReading = alreadyReading || scrolled || latest.value.selectionStart != null
             if (reason.retry && progress.park(handle, grid)) handle = 0
         }
+        preview.clear()
         status.value = reason
     }
 
@@ -69,6 +62,7 @@ internal class RemoteTerminal(private val resume: ResumeScreen? = null) : Termin
             if (handle == 0L) grid = initial
             if (handle != 0L) Native.destroy(handle)
             handle = next
+            preview.clear()
             latest.value = first
             frames++
             status.value = LinkStatus.Live
@@ -89,6 +83,9 @@ internal class RemoteTerminal(private val resume: ResumeScreen? = null) : Termin
     private fun publish() {
         frames++
         latest.value = decodeTerminalFrame(Native.frame(handle) ?: return)
+        if (preview.observeEnabled().value) {
+            if (HistoryNative.primary(handle)) preview.reconcile(latest.value) else preview.clear()
+        }
     }
 
     @Synchronized fun detachCopy(): ReadingPage? =
@@ -125,6 +122,13 @@ internal class RemoteTerminal(private val resume: ResumeScreen? = null) : Termin
     }
 
     private fun live() = !closed && handle != 0L && status.value == LinkStatus.Live
+    private fun writable() = live() && routeAvailable && health.value < 2
+
+    @Synchronized fun insertDraft(text: String): Boolean {
+        if (!writable() || !validDraft(text)) return false
+        paste(text)
+        return live()
+    }
     @Synchronized override fun resize(grid: Grid) {
         if (!live() || grid == this.grid) return
         if (grid.columns !in 2..300 || grid.rows !in 2..150) return
@@ -137,24 +141,33 @@ internal class RemoteTerminal(private val resume: ResumeScreen? = null) : Termin
     }
 
     @Synchronized override fun send(bytes: ByteArray) {
-        if (live()) deliver { Native.send(handle, bytes) }
+        if (!writable()) return
+        if (preview.observeEnabled().value && health.value == 0 && HistoryNative.primary(handle))
+            preview.input(latest.value, bytes)
+        deliver { Native.send(handle, bytes) }
     }
     @Synchronized override fun key(key: TerminalKey, modifiers: KeyModifiers) {
-        if (live()) Native.key(handle, key.ordinal, modifiers.shift, modifiers.ctrl, modifiers.alt)
+        preview.clear()
+        if (writable()) Native.key(handle, key.ordinal, modifiers.shift, modifiers.ctrl, modifiers.alt)
     }
     @Synchronized override fun paste(text: String) {
-        if (live()) send(PtyShell.pastePayload(text, PasteNative.bracketedPaste(handle)))
+        preview.clear()
+        if (writable()) deliver { Native.send(handle, PtyShell.pastePayload(text, PasteNative.bracketedPaste(handle))) }
     }
     @Synchronized override fun scroll(lines: Int) {
-        if (handle == 0L) return
+        if (!live()) {
+            if (lines != 0) offlineScroll.value = true
+            return
+        }
+        preview.clear()
         Native.scroll(handle, lines)
         publish()
     }
     @Synchronized override fun scrollAt(lines: Int, x: Float, y: Float) {
-        if (!live() || !Native.scrollInput(handle, lines, x, y)) scroll(lines)
+        if (!writable() || !Native.scrollInput(handle, lines, x, y)) scroll(lines)
     }
     @Synchronized override fun tap(x: Float, y: Float, modifiers: KeyModifiers) =
-        live() && Native.tapInput(handle, x, y, modifiers.shift, modifiers.ctrl, modifiers.alt)
+        writable() && Native.tapInput(handle, x, y, modifiers.shift, modifiers.ctrl, modifiers.alt)
 
     @Synchronized override fun selectCell(column: Int, row: Int, edit: SelectionEdit): Boolean {
         if (handle == 0L) return false

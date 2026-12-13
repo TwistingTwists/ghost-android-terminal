@@ -866,6 +866,7 @@ name = "ghost-android"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "futures-util",
  "ghost-link",
  "jni 0.21.1",
  "tokio",

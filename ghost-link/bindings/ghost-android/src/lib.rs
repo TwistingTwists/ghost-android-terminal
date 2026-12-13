@@ -1,4 +1,8 @@
+mod client;
+mod health;
 use anyhow::{Context, Result, ensure};
+use client::Client;
+use futures_util::StreamExt;
 use ghost_link::{
     transport::{self, Node},
     *,
@@ -25,25 +29,43 @@ fn socket(fd: RawFd) -> Result<tokio::net::UnixStream> {
     Ok(tokio::net::UnixStream::from_std(stream)?)
 }
 async fn bridge(
+    client: &Client,
+    node: &Node,
+    addr: &str,
     link: &transport::Link,
-    mut input: Reader,
-    mut out: Writer,
+    (mut input, mut out): (Reader, Writer),
     data: i32,
     ctrl: i32,
 ) -> Result<()> {
     let mut keys = socket(data)?;
     let (mut ops, mut display) = socket(ctrl)?.into_split();
+    let (probe, pending) = tokio::sync::watch::channel(None);
+    let (updates, mut health) = tokio::sync::watch::channel(0u8);
+    let mut network = client.changed.subscribe();
+    let mut paths = link.path_events();
     let render = async {
         loop {
-            let (kind, b) = timeout(Duration::from_secs(27), read(&mut input)).await??;
+            // Retain the in-flight read across status changes. A cancelled
+            // read could otherwise discard half a frame header.
+            let frame = read(&mut input);
+            tokio::pin!(frame);
+            let (kind, b) = loop {
+                tokio::select! {
+                    result=&mut frame=>break result?,
+                    Some(_)=paths.next()=>{
+                        write(&mut display, METRICS, &health::metrics(link)).await?;
+                    }
+                    result=health.changed()=>{
+                        result?;
+                        let code=*health.borrow_and_update();
+                        write(&mut display,health::HEALTH,&[code]).await?;
+                    }
+                }
+            };
             match kind {
                 PONG => {
-                    let (path, ms, up, down) = link.metrics();
-                    let mut record = vec![path];
-                    for n in [ms, up, down] {
-                        record.extend(n.to_be_bytes());
-                    }
-                    write(&mut display, METRICS, &record).await?;
+                    probe.send_replace(None);
+                    write(&mut display, METRICS, &health::metrics(link)).await?;
                 }
                 ERROR => anyhow::bail!("{}", String::from_utf8_lossy(&b)),
                 DETACH => return Ok::<(), anyhow::Error>(()),
@@ -62,28 +84,36 @@ async fn bridge(
         #[allow(unreachable_code)]
         Ok::<(), anyhow::Error>(())
     };
+    let mut probes = health::Probes::new(probe.clone());
     let send = async {
-        let mut ping = tokio::time::interval(Duration::from_secs(8));
         let mut buf = [0; 8192];
         loop {
-            tokio::select! {
-                _=ping.tick()=>write(&mut out,PING,&[]).await?,
+            let ping = tokio::select! {
+                _=tokio::time::sleep_until(probes.next())=>probes.begin(false),
+                change=network.changed()=>{ change?; probes.begin(false) }
                 Some((kind,b))=rx.recv()=>{
                     write(&mut out,kind,&b).await?;
                     if kind==DETACH {break}
+                    false
                 }
                 n=keys.read(&mut buf)=>{
                     let n=n?;
                     if n==0 {break}
+                    let ping=probes.begin(true);
                     write(&mut out,DATA,&buf[..n]).await?;
+                    ping
                 }
+            };
+            if ping {
+                write(&mut out, PING, &[]).await?;
             }
         }
         Ok::<(), anyhow::Error>(())
     };
-    tokio::select! {r=render=>r,r=controls=>r,r=send=>r}
+    tokio::select! {r=render=>r,r=controls=>r,r=send=>r,r=health::monitor(client,node,addr,pending,updates)=>r}
 }
 async fn run(
+    client: &Client,
     key: &[u8; 32],
     addr: &str,
     op: &str,
@@ -108,6 +138,12 @@ async fn run(
     } else {
         (id, None)
     };
+    let node = client.node(key, addr).await?;
+    if op == "discover" {
+        return timeout(Duration::from_secs(12), node.discover(addr))
+            .await
+            .context("Host unreachable")?;
+    }
     let mut req = match op {
         "pair" => Request::Pair(id.into()),
         "create" | "attach" => Request::Sync {
@@ -115,19 +151,25 @@ async fn run(
             create: op == "create",
             cursor,
         },
-        "discover" => Request::Discover,
         "terminate" => Request::Terminate(id.into()),
         _ => anyhow::bail!("Invalid operation"),
     };
     let connecting = async {
         loop {
-            let node = Node::client(key, addr).await?;
-            let link = timeout(Duration::from_secs(15), node.dial(addr))
-                .await
-                .context("Host unreachable")??;
+            let prepared = if op == "attach" {
+                client.take(addr)?
+            } else {
+                None
+            };
+            let link = match prepared {
+                Some(link) => link,
+                None => timeout(Duration::from_secs(10), node.dial(addr))
+                    .await
+                    .context("Host unreachable")??,
+            };
             let (mut r, mut w) = link.outgoing().await?;
             request(&mut w, &req).await?;
-            let wait = if op == "pair" { 95 } else { 15 };
+            let wait = if op == "pair" { 95 } else { 6 };
             let reply = timeout(Duration::from_secs(wait), response(&mut r))
                 .await
                 .context("Host did not respond")?;
@@ -138,7 +180,6 @@ async fn run(
                 && error.to_string().starts_with("unknown variant `Sync`")
             {
                 link.close();
-                node.close().await;
                 req = if op == "create" {
                     Request::Create(id.into())
                 } else {
@@ -146,12 +187,12 @@ async fn run(
                 };
                 continue;
             }
-            break Ok::<_, anyhow::Error>((node, link, r, w, reply.context("Host response")?));
+            break Ok::<_, anyhow::Error>((link, r, w, reply.context("Host response")?));
         }
     };
     // Kotlin sends no controls until the first snapshot. A closed UI during a
     // dial must cancel it before a stale attach can supersede a newer one.
-    let (node, link, r, w, reply) = if ctrl >= 0 {
+    let (link, r, w, reply) = if ctrl >= 0 {
         let mut control = socket(ctrl)?;
         tokio::select! {
             biased;
@@ -163,13 +204,12 @@ async fn run(
     };
     let result = async {
         if matches!(op, "create" | "attach") {
-            bridge(&link, r, w, data, ctrl).await?
+            bridge(client, node, addr, &link, (r, w), data, ctrl).await?
         }
         Ok(reply)
     }
     .await;
     link.close();
-    node.close().await;
     result
 }
 #[unsafe(no_mangle)]
@@ -182,6 +222,7 @@ pub extern "system" fn Java_dev_local_ghostterm_link_LinkNative_call(
     id: JString,
     data: i32,
     ctrl: i32,
+    scope: i64,
 ) -> jstring {
     let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| -> Result<_> {
         let key: [u8; 32] = env
@@ -194,11 +235,31 @@ pub extern "system" fn Java_dev_local_ghostterm_link_LinkNative_call(
         let value = match op.as_str() {
             "device" => transport::identity(&key),
             "host" => transport::host_id(&addr)?,
-            _ => tokio::runtime::Builder::new_multi_thread()
-                .worker_threads(2)
-                .enable_all()
-                .build()?
-                .block_on(run(&key, &addr, &op, &id, data, ctrl))?,
+            "open" => Client::register(&key).to_string(),
+            "close" => {
+                Client::release(scope);
+                String::new()
+            }
+            "network" => {
+                Client::get(scope)?.network_changed();
+                String::new()
+            }
+            _ => {
+                let client = if scope == 0 {
+                    Client::new(&key)
+                } else {
+                    Client::get(scope)?
+                };
+                let mut closed = client.closed.subscribe();
+                ensure!(!*closed.borrow(), "Ghost Link locked");
+                client::runtime().block_on(async {
+                    tokio::select! {
+                        biased;
+                        _=closed.changed()=>anyhow::bail!("Ghost Link locked"),
+                        result=run(&client,&key,&addr,&op,&id,data,ctrl)=>result
+                    }
+                })?
+            }
         };
         Ok(env.new_string(value)?.into_raw())
     }));

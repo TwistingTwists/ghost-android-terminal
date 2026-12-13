@@ -21,7 +21,7 @@ internal data class Remote(val id: String, val label: String, val host: String, 
 
 internal object LinkNative {
     init { System.loadLibrary("ghost_android") }
-    external fun call(secret: ByteArray, ticket: String, operation: String, argument: String, data: Int, control: Int): String
+    external fun call(secret: ByteArray, ticket: String, operation: String, argument: String, data: Int, control: Int, scope: Long = 0): String
 }
 
 /** Only rendered text is eligible for history. The identity and address book use separate keys. */

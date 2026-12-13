@@ -22,14 +22,28 @@ internal fun ConnectionBar(session: RemoteTerminal, debug: Boolean, attempts: In
         }
     }
     if (!debug) return
-    val stats by session.observeMetrics().collectAsStateWithLifecycle()
+    val status by key(session) { session.observe().collectAsStateWithLifecycle() }
+    val health by key(session) { session.observeHealth().collectAsStateWithLifecycle() }
+    val label = when {
+        status != LinkStatus.Live -> status.message
+        health >= 2 -> "Recovering"
+        health == 1 -> "Checking"
+        else -> "Live"
+    }
+    val stats by key(session) { session.observeMetrics().collectAsStateWithLifecycle() }
     var expanded by remember { mutableStateOf(false) }
     val latency = stats.ms?.let { "$it ms" } ?: "…"
     Surface(color = MaterialTheme.colorScheme.surfaceContainerHigh) {
         Column(Modifier.fillMaxWidth().clickable { expanded = !expanded }.padding(horizontal = 12.dp, vertical = 7.dp)) {
-            Text("● Live   ·   ${stats.route}   ·   $latency    ↑ ${size(stats.sent)}    ↓ ${size(stats.received)}",
+            Text("● $label   ·   ${stats.route}   ·   $latency    ↑ ${size(stats.sent)}    ↓ ${size(stats.received)}",
                 style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary)
             if (expanded) {
+                Text("Paths   ·   ${stats.direct} direct   ·   ${stats.relays} relay   ·   ${stats.switches} switches",
+                    style = MaterialTheme.typography.bodySmall)
+                if (stats.route == "Relay") Text(
+                    if (stats.direct == 0) "No direct path open. Iroh is using a relay."
+                    else "Iroh selected the relay while a direct path is also open.",
+                    style = MaterialTheme.typography.bodySmall)
                 Text(stats.sync + if (stats.gap) " · History gap" else "", style = MaterialTheme.typography.bodySmall)
                 Text("Local ${stats.local ?: "—"}   ·   Host sample ${stats.server ?: "—"}", style = MaterialTheme.typography.bodySmall)
                 Text("Retries $attempts   ·   Recovery ${if (recovery > 0) "$recovery ms" else "—"}",

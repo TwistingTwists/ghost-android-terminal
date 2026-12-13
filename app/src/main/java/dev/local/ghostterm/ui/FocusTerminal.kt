@@ -253,7 +253,7 @@ internal fun FocusTerminal(
                         terminalView.importantForAccessibility = if (snapshot == null) android.view.View.IMPORTANT_FOR_ACCESSIBILITY_AUTO
                             else android.view.View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
                         terminalView.fontSizeSp = fontSize
-                        if (snapshot == null) terminalView.frame = frame
+                        if (snapshot == null) terminalView.frame = navigation.displayFrame?.invoke(frame) ?: frame
                         terminalView.onFontSizeChange = onFontSizeChange
                         terminalView.onInput = { if (snapshot == null) enter(it) }
                         terminalView.onKey = { key, modifiers -> if (snapshot == null) press(key, modifiers) }
@@ -277,7 +277,7 @@ internal fun FocusTerminal(
                             }
                         }
                         terminalView.isCtrlLatched = input::isCtrlLatched
-                        terminalView.inputSuspended = notice != null
+                        terminalView.inputSuspended = notice != null || navigation.inputPaused
                         terminalView.keyboardOnTap = { tapShowsKeyboard(configState.config.bar.revealOnTap, it, info.local == null) }
                         terminalView.onPaste = ::pasteClipboard
                         terminalView.onImage = { content, flags -> snapshot == null && paste.keyboard(content, flags) }

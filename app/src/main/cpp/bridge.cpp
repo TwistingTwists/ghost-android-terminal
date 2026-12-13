@@ -191,6 +191,14 @@ extern "C" JNIEXPORT void JNICALL JNI(attach)(JNIEnv*, jobject, jlong handle, ji
     reinterpret_cast<Engine*>(handle)->master = fd;
 }
 
+extern "C" JNIEXPORT jboolean JNICALL Java_dev_local_ghostterm_runtime_HistoryNative_primary(
+        JNIEnv*, jobject, jlong handle) {
+    auto& engine = *reinterpret_cast<Engine*>(handle);
+    GhosttyTerminalScreen screen = GHOSTTY_TERMINAL_SCREEN_ALTERNATE;
+    return ghostty_terminal_get(engine.terminal, GHOSTTY_TERMINAL_DATA_ACTIVE_SCREEN, &screen)
+        == GHOSTTY_SUCCESS && screen == GHOSTTY_TERMINAL_SCREEN_PRIMARY;
+}
+
 extern "C" JNIEXPORT jint JNICALL JNI(pump)(JNIEnv*, jobject, jlong handle) {
     auto& engine = *reinterpret_cast<Engine*>(handle);
     struct pollfd input{engine.master, POLLIN, 0};

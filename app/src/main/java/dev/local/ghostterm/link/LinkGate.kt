@@ -110,6 +110,7 @@ internal fun GhostLibrary(window: WorkspaceWindow, workspace: Workspace, content
             TextButton(onClick = dismiss) { Text("Back to terminal") }
         }
     } else {
+        ObserveLinkNetwork(active)
         CompositionLocalProvider(CurrentAccess provides active) {
             Hub(window, workspace, dismiss, invitation, { invitation = null }, { scan.launch(invitationScanOptions()) }) {
                 val available = biometricAvailable(context)

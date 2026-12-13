@@ -1,6 +1,6 @@
 # Ghost Link
 
-A remote shell for Ghost Terminal 0.23.9. Hosts from 0.23.9 onward support incremental sync and shell discovery. The Android app talks to a Rust host over authenticated Iroh QUIC streams. SSH, tmux and an HTTP server are optional. Existing SSH commands keep their own configuration. See the [host changelog](CHANGELOG.md).
+A remote shell for Ghost Terminal 0.23.12. Hosts from 0.23.9 onward support incremental sync and shell discovery. The Android app talks to a Rust host over authenticated Iroh QUIC streams. SSH, tmux and an HTTP server are optional. Existing SSH commands keep their own configuration. See the [host changelog](CHANGELOG.md).
 
 ## Install on Linux
 
@@ -56,7 +56,13 @@ Tap the session count to switch saved shells or swipe the header to move between
 
 ## Reconnection and restoration
 
-When Android gets a network back, Ghost Link tries to attach to the same shell ID. For a stalled connection the client waits up to 27 seconds for a reply. Temporary failures retry in the foreground with delays of 1, 2, 4, 8, 16 and then 30 seconds. A new attachment starts with a complete screen from the host. Reconnecting with a matching terminal can use the missing output alone. Input is disabled while disconnected. Retries only attach and never repeat shell creation, keystrokes or pasted commands. Revocation, a busy shell or an ended shell stops automatic retries.
+Ghost Link keeps the Iroh endpoint warm for the unlocked phone identity. Network changes trigger an immediate route check. The app gives the current connection a chance to migrate between Wi-Fi, mobile data and a relay. A missing default network gets a short grace period before offline mode.
+
+While typing, Ghost checks for replies about once per second. Idle checks are six seconds apart. A probe still unanswered after 1.5 seconds shows a warning. At three seconds Ghost pauses input and starts another QUIC handshake while the existing stream can still recover. If the original probe succeeds first, Ghost abandons the replacement. Only a verified replacement can take over the writer. A handshake can take longer than three seconds. Foreground retries start immediately, then wait 0.5, 1, 2 and at most 3 seconds between attempts. A network change resets the delay. Use **Terminal options → Reconnect** to retry manually.
+
+The live viewport stays mounted during retries. Scroll or tap **Read** to pin the local copy. Tap **Draft** to edit a single command locally. It lives in memory for this shell view. Check the prompt before using **Insert**, then press Enter to run. Ghost never automatically replays keystrokes, pasted commands or shell creation. Only the read-only discovery request can use QUIC early data.
+
+**Terminal options → Enable typing preview** enables tentative green characters on the current attachment. Ghost waits for a matching server echo at a recognized primary-screen shell prompt. A control key, a mismatch, a stall or an alternate screen cancels the prediction. The preview never enters the terminal parser, clipboard or saved reading copy.
 
 Ghost Terminal remembers the last attached shell on this phone. Opening the app after process death reattaches if the shell is still running. **Detach** clears the automatic return. The host must stay running. A private shell can reconnect by ID but has no saved reading copy after a restart.
 
@@ -70,7 +76,7 @@ Ghost Link checks saved shortcuts when you open the host list or switcher and ev
 
 Use **Find running shells** on a host card to list running shells owned by this phone. **Save shortcut** restores a missing shortcut with private history enabled. Labels are local, so a recovered shortcut starts with a shortened ID. The desktop administrator can still use `ghostctl list`.
 
-**Terminal options → Show connection details** adds an expandable strip under the header. It shows the selected Iroh path, RTT and transfer counts for this connection. Expand for local output offset, sampled host offset, last sync, retry count and recovery duration. The host sample can trail the local offset between heartbeats. Hide it from the same menu. The switch writes `[link]` / `debug` in `terminal.toml`.
+**Terminal options → Show connection details** adds an expandable strip under the header. It shows the selected Iroh path, RTT and transfer counts for this connection. Expand for open direct and relay path counts, switches between path types, local output offset, sampled host offset, last sync, retry count and recovery duration. The host sample can trail the local offset between heartbeats. Hide it from the same menu. The switch writes `[link]` / `debug` in `terminal.toml`.
 
 ## Biometric lock
 

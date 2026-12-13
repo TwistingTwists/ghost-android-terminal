@@ -25,3 +25,9 @@ Record the network, time offline, route, latency, sync type, retries, recovery d
 Use an isolated test host as described in the [setup guide](../ghost-link/README.md). Run `cargo test --locked --workspace` from `ghost-link`. Tests cover interruption at every byte of a stream with Unicode and escape codes, retention limits, screen replacement, session ownership and revocation.
 
 Run `just check-device` and then the guide’s paired instrumented test with `-e cycles 100` on the instrumentation command. Compare the phone ID before approval. The test checks the same PID, one output marker per command, incremental sync and offline input suppression. It also generates 10,000 lines while detached, reconnects with a fresh parser and checks the history gap and retained lines. Use a disposable emulator and daemon. This loop deliberately drops the client connection. Test actual radio handovers separately.
+
+### Heartbeat stall check for 0.23.12
+
+Add `-e stall true` to the paired test. Watch the emulator's LinkTest log for `PAUSE_HOST`. Immediately suspend **only the disposable test daemon** for 4.7 seconds, then resume it. The test triggers a probe after 550 ms, waits for the three-second warning, checks the last frame and rejects a draft insert while stalled. It checks the PID and explicit draft insertion after reconnecting. The optional test requires an external pause fixture. Keep it disabled on ordinary suite runs.
+
+For a manual handoff, expand connection details to see open direct and relay paths. The selected path can change while a second path remains open. With drafts or typing preview active, confirm that a delayed response never submits a command twice. Check that reconnecting retains the keyboard and fullscreen setting. Try reading before and during the interruption.

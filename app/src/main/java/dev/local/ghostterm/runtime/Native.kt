@@ -79,6 +79,7 @@ internal object Native {
 internal object HistoryNative {
     init { System.loadLibrary("ghostterm") }
 
+    external fun primary(handle: Long): Boolean
     external fun history(handle: Long, before: Boolean): ByteArray
     external fun redraw(handle: Long)
     external fun feed(handle: Long, bytes: ByteArray)
