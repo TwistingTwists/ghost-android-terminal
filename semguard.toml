@@ -21,7 +21,7 @@ warn = [
   # down; adding a dispatcher parameter to eight app singletons buys nothing a test can use.
   "kotlin/no-hardcoded-dispatcher",
 ]
-deny = []
+deny = ["no-package-cycle"]
 off = [
   # False positive, not a finding: semguard resolves Kotlin method references by name, so a
   # production call also binds to every same-named method in the project, test fakes included

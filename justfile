@@ -101,12 +101,12 @@ guard:
     set -euo pipefail
     command -v "{{ semguard }}" >/dev/null \
         || { echo "semguard not found; install it or set SEMGUARD (see semguard.toml)"; exit 1; }
-    if ! out="$("{{ semguard }}" check 2>&1)"; then
+    if ! out="$("{{ semguard }}" check --format full 2>&1)"; then
         printf '%s\n' "$out"
         exit 1
     fi
     printf '%s\n' "$out"
-    grep -q '^No new violations from ' <<<"$out" \
+    grep -Eq '^No (new )?violations from ' <<<"$out" \
         || { echo "semguard found a new violation: fix it, or baseline it deliberately"; exit 1; }
 
 # Release checks, both test modules, an instrumentation compile, the architectural linter,
