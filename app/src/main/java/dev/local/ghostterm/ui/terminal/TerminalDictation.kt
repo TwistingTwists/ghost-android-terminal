@@ -1,4 +1,4 @@
-package dev.local.ghostterm.ui
+package dev.local.ghostterm.ui.terminal
 
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -47,11 +47,11 @@ import dev.local.ghostterm.core.dictation.Dictation
 import dev.local.ghostterm.core.dictation.DictationController
 import dev.local.ghostterm.core.dictation.DictationState
 import dev.local.ghostterm.core.dictation.Recorder
-import dev.local.ghostterm.runtime.dictation.DictationEngine
-import dev.local.ghostterm.runtime.dictation.DictationEngines
 import dev.local.ghostterm.runtime.ModelInstallation
 import dev.local.ghostterm.runtime.PermissionGrant
 import dev.local.ghostterm.runtime.appPermissionSettings
+import dev.local.ghostterm.runtime.dictation.DictationEngine
+import dev.local.ghostterm.runtime.dictation.DictationEngines
 
 @Composable
 internal fun rememberTerminalDictation(

@@ -1,9 +1,22 @@
 package dev.local.ghostterm.link
 
+import dev.local.ghostterm.ui.workspace.WorkspaceNavigation
+import dev.local.ghostterm.ui.workspace.WorkspaceTab
 import org.junit.Assert.*
 import org.junit.Test
 
 class LinkStatusTest {
+    @Test fun discoveryFollowsTheVisibleShellList() {
+        fun screen(wide: Boolean, open: Boolean = false, tab: WorkspaceTab = WorkspaceTab.Sessions) =
+            WorkspaceNavigation(false, {}, wide, open, tab, {}, {})
+        assertFalse(screen(false).shouldCheckShortcuts(online = true, reading = false))
+        assertTrue(screen(false, open = true).shouldCheckShortcuts(online = true, reading = true))
+        assertTrue(screen(true).shouldCheckShortcuts(online = true, reading = false))
+        assertFalse(screen(true).shouldCheckShortcuts(online = false, reading = false))
+        assertFalse(screen(true).shouldCheckShortcuts(online = true, reading = true))
+        assertFalse(screen(true, tab = WorkspaceTab.Config).shouldCheckShortcuts(online = true, reading = false))
+    }
+
     @Test fun onlyAValidDiscoveryReplyCanConfirmMissingShells() {
         assertEquals(emptyList<String>(), runningIds(""))
         assertEquals(listOf("a", "b-c_2"), runningIds("a\nb-c_2"))

@@ -16,10 +16,10 @@ import dev.local.ghostterm.core.DistroState
 import dev.local.ghostterm.core.Environment
 import dev.local.ghostterm.core.GuestPorts
 import dev.local.ghostterm.runtime.PhoneStorage
-import dev.local.ghostterm.ui.DistroRow
-import dev.local.ghostterm.ui.RowStatus
-import dev.local.ghostterm.ui.progressLabel
-import dev.local.ghostterm.ui.stageDetail
+import dev.local.ghostterm.ui.components.DistroRow
+import dev.local.ghostterm.ui.components.RowStatus
+import dev.local.ghostterm.ui.components.progressLabel
+import dev.local.ghostterm.ui.components.stageDetail
 
 @Composable
 internal fun DistrosScreen(state: WorkspaceState, actions: Workspace) {

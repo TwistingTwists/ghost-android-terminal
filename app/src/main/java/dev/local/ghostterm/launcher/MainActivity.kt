@@ -1,4 +1,4 @@
-package dev.local.ghostterm.ui
+package dev.local.ghostterm.launcher
 
 import android.content.ActivityNotFoundException
 import android.content.ClipData
@@ -18,15 +18,17 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.darkColorScheme
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
 import dev.local.ghostterm.bridge.CatalogBridgeService
+import dev.local.ghostterm.link.GhostLibrary
 import dev.local.ghostterm.runtime.PermissionGrant
 import dev.local.ghostterm.runtime.phoneStorageGrant
-import dev.local.ghostterm.terminalGraph
+import dev.local.ghostterm.ui.terminal.LocalTerminalServices
 import dev.local.ghostterm.ui.workspace.TerminalScreen
 import dev.local.ghostterm.ui.workspace.Workspace
 import dev.local.ghostterm.ui.workspace.WorkspaceScreen
@@ -80,12 +82,11 @@ class MainActivity : ComponentActivity() {
                 onBackground = Color(0xffe6e9ed), onSurface = Color(0xffe6e9ed),
             )) {
                 Surface(Modifier.fillMaxSize()) {
-                    dev.local.ghostterm.link.GhostLibrary(platform, workspace) {
-                        WorkspaceScreen(workspace, platform, graph.feedback) { state, session, navigation ->
-                            TerminalScreen(
-                                state, session, workspace, platform, graph.feedback,
-                                graph.dictationEngines, graph.dictationStore, graph.recorder, graph.config, navigation,
-                            )
+                    CompositionLocalProvider(LocalTerminalServices provides graph) {
+                        GhostLibrary(platform, workspace) {
+                            WorkspaceScreen(workspace, platform, graph.feedback) { state, session, navigation ->
+                                TerminalScreen(state, session, workspace, platform, navigation)
+                            }
                         }
                     }
                 }

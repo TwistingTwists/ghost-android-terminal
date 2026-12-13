@@ -2,7 +2,7 @@ package dev.local.ghostterm.runtime
 
 import androidx.test.platform.app.InstrumentationRegistry
 import dev.local.ghostterm.core.Environment
-import dev.local.ghostterm.terminalGraph
+import dev.local.ghostterm.launcher.terminalGraph
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout

@@ -4,23 +4,15 @@
     {
       "rule": "kotlin/function-size",
       "bindings": {
-        "F": "app/src/main/java/dev/local/ghostterm/ui/DictationSettings.kt#DictationSettings",
+        "F": "app/src/main/java/dev/local/ghostterm/ui/workspace/FocusTerminal.kt#FocusTerminal",
         "Kind": "function",
-        "N": 158
+        "N": 285
       }
     },
     {
       "rule": "kotlin/function-size",
       "bindings": {
-        "F": "app/src/main/java/dev/local/ghostterm/ui/FocusTerminal.kt#FocusTerminal",
-        "Kind": "function",
-        "N": 288
-      }
-    },
-    {
-      "rule": "kotlin/function-size",
-      "bindings": {
-        "F": "app/src/main/java/dev/local/ghostterm/ui/TerminalConfigScreen.kt#TerminalConfigScreen",
+        "F": "app/src/main/java/dev/local/ghostterm/ui/workspace/TerminalConfigScreen.kt#TerminalConfigScreen",
         "Kind": "function",
         "N": 249
       }
@@ -28,15 +20,14 @@
     {
       "rule": "kotlin/function-size",
       "bindings": {
-        "F": "app/src/main/java/dev/local/ghostterm/ui/TerminalDictation.kt#terminalDictationAction",
+        "F": "app/src/main/java/dev/local/ghostterm/ui/terminal/TerminalDictation.kt#terminalDictationAction",
         "Kind": "function",
         "N": 157
       }
     },
     {
       "rule": "kotlin/no-catch-generic",
-      "bindings": {},
-      "count": 2
+      "bindings": {}
     },
     {
       "rule": "kotlin/no-hardcoded-dispatcher",
@@ -50,7 +41,7 @@
       "bindings": {
         "Disp": "IO"
       },
-      "count": 12
+      "count": 11
     },
     {
       "rule": "kotlin/no-not-null-assertion",
@@ -68,7 +59,7 @@
       "rule": "structure/large-types",
       "bindings": {
         "N": 74,
-        "T": "app/src/main/java/dev/local/ghostterm/ui/TerminalView.kt#TerminalView"
+        "T": "app/src/main/java/dev/local/ghostterm/ui/terminal/TerminalView.kt#TerminalView"
       }
     }
   ]

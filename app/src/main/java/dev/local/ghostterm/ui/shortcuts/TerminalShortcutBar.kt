@@ -88,6 +88,7 @@ internal fun TerminalShortcutBar(
     expandedAllowed: Boolean,
     dictation: @Composable (label: String?, description: String?) -> Unit,
     modifier: Modifier = Modifier,
+    sidebar: (@Composable () -> Unit)? = null,
     onShortcut: (TerminalShortcut) -> Unit,
 ) {
     if (!model.visible) return
@@ -98,7 +99,7 @@ internal fun TerminalShortcutBar(
             ModifierPinning.Always -> model.pinned.isNotEmpty()
             ModifierPinning.Never -> false
             ModifierPinning.Auto -> model.pinned.isNotEmpty() && railLayout(
-                contentWidthDp = maxWidth.value,
+                contentWidthDp = maxWidth.value - (if (sidebar != null) 48f else 0f),
                 keyWidthDp = keyWidth.value,
                 pinnedModifiers = model.pinned.size,
                 trailingKeys = model.trailing.size,
@@ -106,6 +107,7 @@ internal fun TerminalShortcutBar(
         }
         Column(Modifier.fillMaxWidth()) {
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                sidebar?.invoke()
                 if (pinPrimary) {
                     Row { BarEntries(model.pinned, keyWidth, ctrlLatched, false, dictation, onShortcut) }
                 }

@@ -1,12 +1,12 @@
 package dev.local.ghostterm.link
 
+import android.os.SystemClock
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.layout.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
@@ -15,16 +15,18 @@ import androidx.lifecycle.compose.LifecycleStartEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import dev.local.ghostterm.core.SessionId
 import dev.local.ghostterm.core.input.PasteCapabilities
+import dev.local.ghostterm.reader.Reading
+import dev.local.ghostterm.reader.SavedPage
+import dev.local.ghostterm.reader.writes
 import dev.local.ghostterm.ui.input.rememberPasteController
-import dev.local.ghostterm.ui.TerminalMenuAction
-import android.os.SystemClock
-import dev.local.ghostterm.terminalGraph
-import dev.local.ghostterm.ui.FocusTerminal
-import dev.local.ghostterm.ui.SessionNavigation
-import dev.local.ghostterm.ui.TerminalPane
 import dev.local.ghostterm.ui.input.terminalIo
-import dev.local.ghostterm.ui.workspace.WorkspaceNavigation
+import dev.local.ghostterm.ui.terminal.LocalTerminalServices
+import dev.local.ghostterm.ui.terminal.SessionNavigation
+import dev.local.ghostterm.ui.terminal.TerminalMenuAction
+import dev.local.ghostterm.ui.terminal.TerminalPane
+import dev.local.ghostterm.ui.workspace.FocusTerminal
 import dev.local.ghostterm.ui.workspace.Workspace
+import dev.local.ghostterm.ui.workspace.WorkspaceNavigation
 import dev.local.ghostterm.ui.workspace.WorkspaceWindow
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
@@ -90,12 +92,7 @@ private fun LinkedAttachment(
         if (reading == null) saveBeforeDetach(session, vault, remote.id, title)
         if (access.biometric) session.close()
     }
-    DisposableEffect(session) {
-        vault.begin(remote.id)
-        if (available) session.start(access, host, remote, create && attempt == 0)
-        else session.offline()
-        onDispose { session.close() }
-    }
+    val pendingCreate = rememberPendingCreate(session, access, host, remote, create, vault)
     val currentCopy by rememberUpdatedState(reading)
     fun leave(destination: () -> Unit) {
         if (reading == null) saveBeforeDetach(session, vault, remote.id, title)
@@ -114,7 +111,7 @@ private fun LinkedAttachment(
         onLive = { if (!pinned) previous = null }, onRetry = { retry(manual = false) })
     val ready = inputReady(status, available, slow)
     val holding = pinned || session.keepReading || (live && page != null)
-    RememberShortcut(status, holding, vault, remote) { show(null) }
+    if (!pendingCreate) RememberShortcut(status, holding, vault, remote) { show(null) }
     BackHandler(onBack = detach)
     val message = when {
         !available && (!live || slow) -> "Offline · waiting for network"
@@ -128,13 +125,13 @@ private fun LinkedAttachment(
     val stayOnScreen = recovering && !pinned && !session.keepReading
     if (stayOnScreen && reading != null) SaveRecoveryCopy(vault, reading)
     val scope = rememberCoroutineScope()
-    val graph = LocalContext.current.terminalGraph
+    val services = LocalTerminalServices.current
     LinkedWorkspace(
-        attachment, vault, state, fullscreen, hosts, remotes, onPruned,
+        attachment, vault, state, fullscreen, hosts, remotes, online = available,
         detach = detach, local = { destination -> leave { workspace.show(destination); local() } },
         readHistory = { privateMode ->
             scope.launch(terminalIo) {
-                graph.feedback.perform {
+                services.feedback.perform {
                     if (privateMode) vault.privateMode(remote.id, true)
                     session.freezeHistory()
                 }
@@ -142,7 +139,11 @@ private fun LinkedAttachment(
         },
         show = { next -> if (next.remote.id == remote.id) show(next) else leave { show(next) } },
     ) { navigation, sessions ->
-        if (reading != null && !stayOnScreen) {
+        val reader = reading.takeUnless { stayOnScreen }
+        if (navigation.shouldCheckShortcuts(available, reading = reader != null)) {
+            CheckShortcuts(hosts, remotes.filterNot { it.id == remote.id }, vault, onPruned)
+        }
+        if (reader != null) {
             fun returnLive() {
                 pinned = false
                 previous = null
@@ -150,7 +151,7 @@ private fun LinkedAttachment(
                 session.history.dismiss()
                 keyboard = true
             }
-            Reading(reading, state.fontSize, message, { if (live) returnLive() else detach() },
+            Reading(reader, state.fontSize, message, { if (live) returnLive() else detach() },
                 if (!available || busy) null else ({
                     when {
                         live && unread -> returnLive()
@@ -158,7 +159,7 @@ private fun LinkedAttachment(
                         live -> returnLive()
                         else -> { retry(manual = true); pinned = false }
                     }
-                }), sessions = navigation.drawerButton, vault = vault, newOutput = live && unread, onRead = { if (!live) pinned = true })
+                }), sessions = navigation.drawerButton, store = vault, newOutput = live && unread, onRead = { if (!live) pinned = true })
         } else if (!live && !stayOnScreen) {
             Column(Modifier.safeDrawingPadding().padding(20.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 Row {
@@ -184,6 +185,24 @@ private fun LinkedAttachment(
             }
         }
     }
+}
+
+@Composable
+private fun rememberPendingCreate(
+    session: RemoteTerminal, access: LinkAccess, host: Host, remote: Remote, create: Boolean, vault: Vault,
+): Boolean {
+    // A skipped offline attempt sends nothing. After dispatch a lost acknowledgement
+    // is ambiguous, so every subsequent retry must attach to the same ID.
+    var pendingCreate by remember { mutableStateOf(create) }
+    DisposableEffect(session) {
+        vault.begin(remote.id)
+        if (access.observeRoute().value != null) {
+            session.start(access, host, remote, pendingCreate)
+            pendingCreate = false
+        } else session.offline()
+        onDispose { session.close() }
+    }
+    return pendingCreate
 }
 
 @Composable
@@ -239,7 +258,7 @@ private fun SaveRecoveryCopy(vault: Vault, saved: SavedPage) {
 
 @Composable
 private fun RememberShortcut(status: LinkStatus, holding: Boolean, vault: Vault, remote: Remote, onEnd: () -> Unit) {
-    val feedback = LocalContext.current.terminalGraph.feedback
+    val feedback = LocalTerminalServices.current.feedback
     LaunchedEffect(status, holding) {
         when {
             status == LinkStatus.Live || status.retry -> feedback.perform("Couldn’t save this shell for next time.") {
@@ -271,9 +290,9 @@ private fun LiveScreen(
     paused: String?, reconnect: (() -> Unit)?, detach: () -> Unit,
     keyboard: Boolean, keyboardRequested: () -> Unit,
 ) {
-    val graph = LocalContext.current.terminalGraph
+    val services = LocalTerminalServices.current
     val state by workspace.observe().collectAsStateWithLifecycle()
-    val config by graph.config.observe().collectAsStateWithLifecycle()
+    val config by services.config.observe().collectAsStateWithLifecycle()
     val debug = config.config.linkDebug
     val previewing by key(session) { session.typing().observeEnabled().collectAsStateWithLifecycle() }
     val preview by key(session) { session.typing().observePaint().collectAsStateWithLifecycle() }
@@ -311,7 +330,7 @@ private fun LiveScreen(
             displayFrame = { frame -> preview?.takeIf { it.base === frame }?.display ?: frame },
             debugAction = TerminalMenuAction(if (debug) "Hide connection details" else "Show connection details") {
                 scope.launch(terminalIo) {
-                    graph.feedback.perform { graph.config.set("link.debug", (!debug).toString()) }
+                    services.feedback.perform { services.config.set("link.debug", (!debug).toString()) }
                 }
             },
             statusBar = { ConnectionBar(session, debug, attempts, recovery) },
@@ -322,10 +341,5 @@ private fun LiveScreen(
         onPaste = window.clip,
         onOpenLink = window.openInBrowser,
         onSystemBars = window.systemBars,
-        feedback = graph.feedback,
-        dictationEngines = graph.dictationEngines,
-        dictationStore = graph.dictationStore,
-        recorder = graph.recorder,
-        config = graph.config,
     )
 }

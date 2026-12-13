@@ -4,13 +4,13 @@ import android.net.ConnectivityManager
 import android.net.Network
 import androidx.compose.runtime.*
 import androidx.compose.ui.platform.LocalContext
-import dev.local.ghostterm.link.Reading
-import dev.local.ghostterm.link.SavedPage
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import dev.local.ghostterm.core.LocalHistory
 import dev.local.ghostterm.core.ReadingPage
 import dev.local.ghostterm.core.SessionInfo
 import dev.local.ghostterm.core.TerminalSession
+import dev.local.ghostterm.reader.Reading
+import dev.local.ghostterm.reader.SavedPage
 import dev.local.ghostterm.ui.input.terminalIo
 import kotlinx.coroutines.channels.awaitClose
 import kotlinx.coroutines.flow.callbackFlow

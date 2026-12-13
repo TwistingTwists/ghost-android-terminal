@@ -10,15 +10,13 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.input.pointer.pointerInput
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import dev.local.ghostterm.terminalGraph
-import dev.local.ghostterm.ui.DictationSettings
-import dev.local.ghostterm.ui.FeedbackBanner
-import dev.local.ghostterm.ui.TerminalConfigScreen
+import dev.local.ghostterm.ui.components.DictationSettings
+import dev.local.ghostterm.ui.components.FeedbackBanner
+import dev.local.ghostterm.ui.terminal.LocalTerminalServices
 import kotlinx.coroutines.launch
 
 private val DrawerColumnWidth = 300.dp
@@ -26,19 +24,26 @@ internal val PermanentDrawerWidth = 600.dp
 
 internal class WorkspaceNavigation(
     val fullscreen: Boolean,
-    val setFullscreen: (Boolean) -> Unit,
+    private val changeFullscreen: (Boolean) -> Unit,
     private val permanent: Boolean,
-    val covered: Boolean,
+    private val drawerOpen: Boolean,
+    private val tab: WorkspaceTab,
     val openDrawer: () -> Unit,
-    val show: (WorkspaceTab) -> Unit,
+    private val navigate: (WorkspaceTab) -> Unit,
 ) {
+    fun setFullscreen(enabled: Boolean) = changeFullscreen(enabled)
+    fun show(tab: WorkspaceTab) = navigate(tab)
+    fun sessionsVisible(reading: Boolean) =
+        tab == WorkspaceTab.Sessions && (drawerOpen || (permanent && !reading))
+
+    val covered get() = drawerOpen || tab != WorkspaceTab.Sessions
     val drawerButton get() = openDrawer.takeUnless { permanent }
 }
 
 @Composable
 internal fun WorkspaceScaffold(
     title: String,
-    create: () -> Unit,
+    create: (() -> Unit)?,
     rows: @Composable (dismiss: () -> Unit) -> Unit,
     management: @Composable (WorkspaceTab) -> Unit,
     fullscreen: Boolean,
@@ -82,7 +87,9 @@ internal fun WorkspaceScaffold(
                 },
             ) {
                 Box(Modifier.fillMaxSize()) {
-                    content(WorkspaceNavigation(fullscreen, setFullscreen, permanent, visible || tab != WorkspaceTab.Sessions, open, show))
+                    content(WorkspaceNavigation(
+                        fullscreen, setFullscreen, permanent, visible, tab, open, show,
+                    ))
                     if (!permanent && !visible) EdgeSwipe(open)
                 }
                 BackHandler(enabled = visible, onBack = close)
@@ -98,22 +105,22 @@ private fun WorkspaceSettings(
     tab: WorkspaceTab, management: @Composable (WorkspaceTab) -> Unit, back: () -> Unit,
 ) {
     if (tab == WorkspaceTab.Sessions) return
-    val graph = LocalContext.current.terminalGraph
+    val services = LocalTerminalServices.current
     if (tab == WorkspaceTab.Dictation) {
-        DictationSettings(graph.dictationStore, graph.dictationEngines, back)
+        DictationSettings(services.dictationStore, services.dictationEngines, back)
         return
     }
     Dialog(onDismissRequest = back, properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)) {
         if (tab == WorkspaceTab.Config) {
-            val config by graph.config.observe().collectAsStateWithLifecycle()
-            TerminalConfigScreen(graph.config, config, back)
+            val config by services.config.observe().collectAsStateWithLifecycle()
+            TerminalConfigScreen(services.config, config, back)
         } else Surface(Modifier.fillMaxSize()) {
             Column(Modifier.safeDrawingPadding().imePadding()) {
                 Row(Modifier.fillMaxWidth().padding(horizontal = 8.dp), verticalAlignment = Alignment.CenterVertically) {
                     TextButton(onClick = back) { Text("‹ Terminal") }
                     Text(tab.name, style = MaterialTheme.typography.titleLarge, modifier = Modifier.padding(start = 8.dp))
                 }
-                FeedbackBanner(graph.feedback)
+                FeedbackBanner(services.feedback)
                 management(tab)
             }
         }
@@ -124,7 +131,9 @@ private fun WorkspaceSettings(
 private fun BoxScope.EdgeSwipe(onOpen: () -> Unit) {
     val open by rememberUpdatedState(onOpen)
     Box(
-        Modifier.align(Alignment.CenterStart).fillMaxHeight().width(14.dp).systemGestureExclusion()
+        // Android caps exclusion at 200 dp per edge. Keep hit testing inside the same
+        // centered band so Back owns the rest of the edge even on tall displays.
+        Modifier.align(Alignment.CenterStart).width(14.dp).height(192.dp).systemGestureExclusion()
             .pointerInput(Unit) {
                 var travelled = 0f
                 detectHorizontalDragGestures(

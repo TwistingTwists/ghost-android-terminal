@@ -11,15 +11,18 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.google.zxing.DecodeHintType
 import com.google.zxing.client.android.Intents
 import com.journeyapps.barcodescanner.ScanOptions
+import dev.local.ghostterm.reader.Reading
+import dev.local.ghostterm.reader.SavedPage
 import dev.local.ghostterm.ui.input.terminalIo
 import dev.local.ghostterm.ui.workspace.Workspace
 import dev.local.ghostterm.ui.workspace.WorkspaceWindow
-import java.util.UUID
 import java.text.DateFormat
 import java.util.Date
+import java.util.UUID
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
@@ -35,7 +38,8 @@ internal fun Hub(
     if (recordingDialog) RecordingDialog(window, null) { recordingDialog = false }
     var restoring by remember { mutableStateOf(false) }
     val vault = Library.vault(LocalContext.current)
-    val online = dev.local.ghostterm.ui.workspace.rememberNetworkAvailable()
+    val route by access.observeRoute().collectAsStateWithLifecycle()
+    val online = route != null
     var pairing by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(false) }
     var reading by remember { mutableStateOf<SavedPage?>(null) }
     var attach by remember { mutableStateOf<Attach?>(null) }
@@ -88,7 +92,7 @@ internal fun Hub(
             if (!available || remote == null || host == null) null else ({
                 reading = null
                 attach = Attach(host, remote, false, page)
-            }))
+            }), store = vault)
         return
     }
     if (pairing) {
@@ -163,7 +167,7 @@ internal fun Hub(
 private fun HostCard(host: Host, online: Boolean, sessions: List<Remote>, connect: (Remote, Boolean) -> Unit,
     recover: (Remote) -> Unit, forget: () -> Unit, end: (Remote) -> Unit, remove: (Remote) -> Unit) {
     var creating by remember(host.id) { mutableStateOf(false) }
-    if (creating) NewShellDialog(host, sessions.size, { creating = false }) { remote ->
+    if (creating) NewShellDialog(host, sessions.size, online, { creating = false }) { remote ->
         creating = false
         connect(remote, true)
     }
@@ -197,7 +201,8 @@ private fun HostCard(host: Host, online: Boolean, sessions: List<Remote>, connec
 }
 
 @Composable
-internal fun NewShellDialog(host: Host, count: Int, dismiss: () -> Unit, start: (Remote) -> Unit) {
+internal fun NewShellDialog(host: Host, count: Int, online: Boolean, dismiss: () -> Unit, start: (Remote) -> Unit) {
+    val route = CurrentAccess.current.observeRoute()
     var name by remember(host.id) { mutableStateOf("Shell ${count + 1}") }
     var privateHistory by remember(host.id) { mutableStateOf(false) }
     AlertDialog(onDismissRequest = dismiss,
@@ -212,8 +217,8 @@ internal fun NewShellDialog(host: Host, count: Int, dismiss: () -> Unit, start: 
                 }
             }
         },
-        confirmButton = { TextButton(enabled = name.isNotBlank(), onClick = {
-            start(Remote(UUID.randomUUID().toString(), name.trim(), host.id, privateHistory))
+        confirmButton = { TextButton(enabled = online && name.isNotBlank(), onClick = {
+            if (route.value != null) start(Remote(UUID.randomUUID().toString(), name.trim(), host.id, privateHistory))
         }) { Text("Start shell") } },
         dismissButton = { TextButton(onClick = dismiss) { Text("Cancel") } })
 }

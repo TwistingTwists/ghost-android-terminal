@@ -5,6 +5,8 @@ import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
 import android.util.AtomicFile
 import dev.local.ghostterm.core.ReadingPage
+import dev.local.ghostterm.reader.HistoryStore
+import dev.local.ghostterm.reader.SavedPage
 import java.io.File
 import java.security.KeyStore
 import java.security.SecureRandom
@@ -15,7 +17,6 @@ import javax.crypto.spec.GCMParameterSpec
 import org.json.JSONArray
 import org.json.JSONObject
 
-internal data class SavedPage(val id: String, val title: String, val time: Long, val page: ReadingPage)
 internal data class Host(val id: String, val label: String, val ticket: String)
 internal data class Remote(val id: String, val label: String, val host: String, val privateHistory: Boolean = false)
 
@@ -25,7 +26,7 @@ internal object LinkNative {
 }
 
 /** Only rendered text is eligible for history. The identity and address book use separate keys. */
-internal class Vault(private val dir: File) {
+internal class Vault(private val dir: File) : HistoryStore {
     constructor(context: Context) : this(File(context.noBackupFilesDir, "ghost-link"))
     init { dir.mkdirs() }
     private val privateIds = mutableSetOf<String>()
@@ -176,21 +177,21 @@ internal class Vault(private val dir: File) {
         }.toList()
     }
 
-    @Synchronized fun privateMode(id: String, enabled: Boolean) {
+    @Synchronized override fun privateMode(id: String, enabled: Boolean) {
         if (enabled) file("page-$id").delete()
         book().optJSONObject(id)?.let { update(id, it.put("private", enabled)) }
         if (enabled) {
             privateIds.add(id)
         } else privateIds.remove(id)
     }
-    @Synchronized fun isPrivate(id: String) = id in privateIds
+    @Synchronized override fun isPrivate(id: String) = id in privateIds
     @Synchronized fun deletePage(id: String) {
         file("page-$id").delete()
         deleted.add(id)
     }
-    @Synchronized fun begin(id: String) { deleted.remove(id) }
+    @Synchronized override fun begin(id: String) { deleted.remove(id) }
 
-    @Synchronized fun save(id: String, title: String, page: ReadingPage, captured: Long) {
+    @Synchronized override fun save(id: String, title: String, page: ReadingPage, captured: Long) {
         if (id in privateIds || id in deleted) return
         val obj = JSONObject().put("title", title).put("time", captured).put("row", page.row)
             .put("pixels", page.offset).put("lines", JSONArray(page.lines))

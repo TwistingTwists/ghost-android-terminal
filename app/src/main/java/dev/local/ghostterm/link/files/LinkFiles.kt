@@ -4,6 +4,7 @@ import android.content.ContentResolver
 import android.net.Uri
 import android.os.ParcelFileDescriptor
 import android.provider.OpenableColumns
+import dev.local.ghostterm.ui.input.terminalIo
 import java.io.DataInputStream
 import java.io.File
 import java.io.IOException
@@ -78,7 +79,7 @@ internal class LinkFiles(private val access: LinkAccess, private val host: Host,
         check(tmp.renameTo(manifest))
     }
 
-    suspend fun transfer(offer: FileOffer, progress: (Long) -> Unit) = withContext(Dispatchers.IO) {
+    suspend fun transfer(offer: FileOffer, progress: (Long) -> Unit) = withContext(terminalIo) {
         if (pending() == null) {
             if (!offer.sending) {
                 check(!received.exists() || received.delete())

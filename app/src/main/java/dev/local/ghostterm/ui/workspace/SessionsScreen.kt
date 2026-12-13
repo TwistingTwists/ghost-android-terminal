@@ -47,7 +47,7 @@ internal fun SessionsScreen(state: WorkspaceState, actions: Workspace, openDrawe
             }
             SectionLabel("Remote access")
             WorkspaceAction(WorkspaceIcon.Link, "Ghost Link & saved history", highlighted = true,
-                onClick = dev.local.ghostterm.link.OpenLibrary.current)
+                onClick = OpenLibrary.current)
             for (guest in Environment.entries.filter { it != Environment.Android && state.distro(it).isReady }) {
                 WorkspaceAction(WorkspaceIcon.Control, "Start ${guest.label} SSH server", "Port ${GuestPorts.ssh(guest)}") {
                     actions.openSsh(guest)

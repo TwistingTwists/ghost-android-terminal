@@ -3,7 +3,7 @@ package dev.local.ghostterm.ui.workspace
 import dev.local.ghostterm.core.Environment
 import dev.local.ghostterm.core.SessionId
 import dev.local.ghostterm.core.SessionInfo
-import dev.local.ghostterm.ui.RowStatus
+import dev.local.ghostterm.ui.components.RowStatus
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test

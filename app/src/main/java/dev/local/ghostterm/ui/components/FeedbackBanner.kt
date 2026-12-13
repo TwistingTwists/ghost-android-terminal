@@ -1,4 +1,4 @@
-package dev.local.ghostterm.ui
+package dev.local.ghostterm.ui.components
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Row

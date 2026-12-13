@@ -8,6 +8,7 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
+import dev.local.ghostterm.ui.input.terminalIo
 import kotlinx.coroutines.*
 
 internal class FilePicker {
@@ -55,7 +56,7 @@ internal fun HostFiles(host: Host) {
         transferring = transfer
         job = scope.launch {
             try {
-                withContext(Dispatchers.IO) { task() }
+                withContext(terminalIo) { task() }
             } catch (cancelled: CancellationException) {
                 message = "Paused. Resume when ready."
                 throw cancelled

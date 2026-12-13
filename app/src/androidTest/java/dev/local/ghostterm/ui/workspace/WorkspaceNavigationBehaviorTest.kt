@@ -1,6 +1,8 @@
 package dev.local.ghostterm.ui.workspace
 
+import android.os.ParcelFileDescriptor
 import android.view.KeyEvent
+import android.view.View
 import android.view.inputmethod.EditorInfo
 import androidx.activity.ComponentActivity
 import androidx.compose.foundation.layout.Box
@@ -23,33 +25,38 @@ import dev.local.ghostterm.core.SessionId
 import dev.local.ghostterm.core.SessionInfo
 import dev.local.ghostterm.core.Sessions
 import dev.local.ghostterm.core.TerminalSession
+import dev.local.ghostterm.launcher.terminalGraph
 import dev.local.ghostterm.link.*
-import dev.local.ghostterm.terminalGraph
-import dev.local.ghostterm.ui.TerminalView
+import dev.local.ghostterm.reader.LocalHistoryStore
+import dev.local.ghostterm.reader.ReaderStateKey
+import dev.local.ghostterm.reader.SavedPage
+import dev.local.ghostterm.ui.terminal.LocalTerminalServices
+import dev.local.ghostterm.ui.terminal.TerminalView
 import java.io.File
 import java.util.UUID
 import kotlinx.coroutines.flow.MutableStateFlow
 import org.junit.After
 import org.junit.Assert.*
 import org.junit.Assume.assumeNotNull
+import org.junit.Assume.assumeTrue
 import org.junit.Rule
 import org.junit.Test
 
-class WorkspaceNavigationBehaviorTest {
+internal abstract class WorkspaceNavigationFixture {
     @get:Rule val ui = createAndroidComposeRule<ComponentActivity>()
-    private val context = InstrumentationRegistry.getInstrumentation().targetContext
+    protected val context = InstrumentationRegistry.getInstrumentation().targetContext
     private val graph get() = context.terminalGraph
     private val window = WorkspaceWindow({ _, _, _ -> }, { null }, {}, { _, _ -> }, {}, {})
     private val dir by lazy { File(context.cacheDir, UUID.randomUUID().toString()) }
-    private val vault by lazy { Vault(dir) }
-    private var access: LinkAccess? = null
+    protected val vault by lazy { Vault(dir) }
+    protected var access: LinkAccess? = null
     private var localId: SessionId? = null
     private var mounted by mutableStateOf(true)
-    private var exits = 0
-    private var localDestination: WorkspaceTab? = null
-    private val width = mutableStateOf(380.dp)
-    private val host = Host("offline", "Laptop", "unused")
-    private val remote = Remote("saved", "Work", host.id)
+    protected var exits = 0
+    protected var localDestination: WorkspaceTab? = null
+    protected val width = mutableStateOf(380.dp)
+    protected val host = Host("offline", "Laptop", "unused")
+    protected val remote = Remote("saved", "Work", host.id)
 
     @After fun release() {
         ui.runOnUiThread { mounted = false }
@@ -63,11 +70,15 @@ class WorkspaceNavigationBehaviorTest {
         val workspace = ui.runOnUiThread {
             Workspace(sessions, graph.distros, graph.control, graph.phoneStorage, graph.feedback, {}, {}, ui.activity.lifecycle, null)
         }
-        ui.setContent { if (mounted) Box(Modifier.requiredWidth(width.value)) { content(workspace) } }
+        ui.setContent {
+            CompositionLocalProvider(LocalHistoryStore provides vault, LocalTerminalServices provides graph) {
+                if (mounted) Box(Modifier.requiredWidth(width.value)) { content(workspace) }
+            }
+        }
     }
 
     /** An isolated empty session store: this phone has no local shells to fall back on. */
-    private class EmptySessions : Sessions {
+    protected class EmptySessions : Sessions {
         override val list = MutableStateFlow<List<SessionInfo>>(emptyList())
         val opened = mutableListOf<Environment>()
         val closed = mutableListOf<SessionId>()
@@ -82,31 +93,30 @@ class WorkspaceNavigationBehaviorTest {
         override fun close(id: SessionId) { closed += id }
     }
 
-    private fun local() {
+    protected fun local() {
         localId = graph.sessions.open(Environment.Android, title = "Phone")
         val app = graph
         render { workspace ->
             WorkspaceScreen(workspace, window, app.feedback) { state, session, navigation ->
-                TerminalScreen(state, session, workspace, window, app.feedback, app.dictationEngines,
-                    app.dictationStore, app.recorder, app.config, navigation)
+                TerminalScreen(state, session, workspace, window, navigation)
             }
         }
     }
 
-    private fun linked(
+    protected fun linked(
         attachment: Attach = Attach(host, remote, false, null),
-        online: Boolean = false,
+        hosts: List<Host> = listOf(attachment.host),
         sessions: Sessions = EmptySessions(),
     ) {
         val owner = LinkAccess(vault.secret())
         access = owner
-        if (!online) owner.updateRoute(null)
+        owner.updateRoute(null)
         owner.recorder.start()
         render(sessions) { workspace ->
             CompositionLocalProvider(CurrentAccess provides owner) {
                 var current by remember { mutableStateOf(attachment) }
                 val shells = remember { mutableStateListOf(attachment.remote) }
-                LinkedScreen(current, window, workspace, vault, listOf(attachment.host), shells,
+                LinkedScreen(current, window, workspace, vault, hosts, shells,
                     local = { localDestination = workspace.observe().value.tab; exits++ }, onPruned = {}) { next ->
                     if (next == null) exits++ else {
                         if (next.create) shells.add(next.remote)
@@ -117,20 +127,75 @@ class WorkspaceNavigationBehaviorTest {
         }
     }
 
-    private fun back() {
+    protected fun back() {
         ui.waitForIdle()
         InstrumentationRegistry.getInstrumentation().sendKeyDownUpSync(KeyEvent.KEYCODE_BACK)
         ui.waitForIdle()
     }
 
-    private fun button(name: String) = ui.onNodeWithContentDescription(name)
-    private fun text(name: String) = ui.onNodeWithText(name)
-    private fun choose(name: String) = text(name).performScrollTo().performClick()
-    private fun badge() = button("Sessions, 1").performClick()
-    private fun drawer() = button("Dismiss switcher")
-    private fun terminal() = ui.runOnUiThread { ui.activity.window.decorView.allViews.filterIsInstance<TerminalView>().single() }
-    private fun swipe(start: Float) {
+    protected fun button(name: String) = ui.onNodeWithContentDescription(name)
+    protected fun text(name: String) = ui.onNodeWithText(name)
+    protected fun choose(name: String) = text(name).performScrollTo().performClick()
+    protected fun badge() = button("Sessions, 1").performClick()
+    protected fun drawer() = button("Dismiss switcher")
+    protected fun terminal() = ui.runOnUiThread { ui.activity.window.decorView.allViews.filterIsInstance<TerminalView>().single() }
+    protected fun swipe(start: Float) {
         ui.onRoot().performTouchInput { swipe(Offset(start, centerY), Offset(right - 5f, centerY)) }
+    }
+}
+
+internal class WorkspaceNavigationBehaviorTest : WorkspaceNavigationFixture() {
+    // A forced 380 dp viewport can start *inside* the system gesture area or miss it entirely.
+    private fun usePhoneWidth() {
+        val metrics = context.resources.displayMetrics
+        width.value = (metrics.widthPixels / metrics.density).dp
+        assumeTrue("Requires a phone with a modal drawer", width.value < PermanentDrawerWidth)
+    }
+
+    private fun systemSwipe(offsetDp: Int) {
+        ui.waitForIdle()
+        val automation = InstrumentationRegistry.getInstrumentation().uiAutomation
+        val (end, y) = ui.runOnUiThread {
+            val content = requireNotNull(ui.activity.findViewById<View>(android.R.id.content))
+            val origin = IntArray(2)
+            content.getLocationOnScreen(origin)
+            val center = origin[1] + content.height / 2
+            content.width * 2 / 3 to center + (offsetDp * context.resources.displayMetrics.density).toInt()
+        }
+        val command = "input swipe 5 $y $end $y 340"
+        ParcelFileDescriptor.AutoCloseInputStream(automation.executeShellCommand(command)).use { it.readBytes() }
+    }
+
+    private fun checkSystemSwipes() {
+        for (offset in listOf(-64, 0, 64)) {
+            systemSwipe(offset)
+            drawer().assertIsDisplayed()
+            drawer().performClick()
+            drawer().assertDoesNotExist()
+            assertEquals(0, exits)
+        }
+    }
+
+    @Test fun systemEdgeSwipesOpenLocalDrawer() {
+        usePhoneWidth()
+        local()
+        button("Fullscreen").performClick()
+        val view = terminal()
+        ui.runOnIdle { view.hideKeyboard() }
+        ui.waitUntil(5000) { ui.runOnUiThread {
+            androidx.core.view.ViewCompat.getRootWindowInsets(view)?.isVisible(WindowInsetsCompat.Type.ime()) == false
+        } }
+        checkSystemSwipes()
+        button("Open sidebar").assertIsDisplayed()
+        systemSwipe(-144)
+        drawer().assertDoesNotExist()
+    }
+
+    @Test fun systemEdgeSwipesOpenLinkedDrawer() {
+        usePhoneWidth()
+        linked()
+        checkSystemSwipes()
+        text("Offline · waiting for network").assertExists()
     }
 
     @Test fun badgeAndNameOpenTheSameSessions() {
@@ -191,7 +256,7 @@ class WorkspaceNavigationBehaviorTest {
     @Test fun fullscreenStillHasSettings() {
         local()
         button("Fullscreen").performClick()
-        swipe(4f)
+        button("Open sidebar").assertIsDisplayed().performClick()
         choose("Terminal config")
         text("Reload").assertIsDisplayed()
         back()
@@ -214,6 +279,9 @@ class WorkspaceNavigationBehaviorTest {
         vault.resume(remote.id, true)
         linked(requireNotNull(vault.restore(listOf(host), listOf(remote), listOf(saved))))
         text("line 60").assertIsDisplayed()
+        fun reader() = ui.onNode(SemanticsMatcher.keyIsDefined(ReaderStateKey)).fetchSemanticsNode().config[ReaderStateKey]
+        val original = reader()
+        assertSame(page, original.page)
 
         // A real drag, so the anchor is no longer the restored line.
         ui.onNode(hasScrollAction()).performTouchInput { swipeUp(durationMillis = 400L) }
@@ -231,6 +299,7 @@ class WorkspaceNavigationBehaviorTest {
         text("Reload").assertIsDisplayed()
         back()
         text("line 60").assertDoesNotExist()
+        assertSame("Settings must keep the reader mounted", original, reader())
         assertEquals(position, linePosition(), 1f)
         assertEquals("Settings must not move the scrolled line", row, page.row)
         assertEquals("Settings must not drop the scrolled offset", offset, page.offset)
@@ -240,6 +309,7 @@ class WorkspaceNavigationBehaviorTest {
         text("Sessions").assertDoesNotExist()
         ui.runOnIdle { width.value = 599.dp }
         text("Sessions").assertExists()
+        assertSame("Changing drawer layout must keep the reader mounted", original, reader())
         assertEquals(0, exits)
     }
 
@@ -315,7 +385,7 @@ class WorkspaceNavigationBehaviorTest {
 
     @Test fun offlineWithNoLocalShellsCanManageThePhone() {
         val shells = EmptySessions()
-        linked(sessions = shells)
+        linked(sessions = shells, hosts = listOf(host, Host("other", "Desktop", "unused")))
         text("Offline · waiting for network").assertExists()
         val recorder = requireNotNull(access).recorder
         fun report() = recorder.report()
@@ -330,6 +400,9 @@ class WorkspaceNavigationBehaviorTest {
             val scheduled = retries()
             text("Sessions").performClick()
             text("Attached").assertExists()
+            val actions = ui.onAllNodesWithText("+ New").assertCountEquals(2)
+            actions[0].assertIsNotEnabled()
+            actions[1].assertIsNotEnabled()
             choose(destination)
             when (destination) {
                 "Dictation settings" -> text("Done").performClick()
@@ -373,7 +446,10 @@ class WorkspaceNavigationBehaviorTest {
         val shell = Remote(UUID.randomUUID().toString(), "Live shell", target.id, privateHistory = true)
         vault.remember(target)
         vault.remember(shell)
-        linked(Attach(target, shell, true, null), online = true)
+        linked(Attach(target, shell, true, null))
+        text("Offline · waiting for network").assertExists()
+        val owner = requireNotNull(access)
+        ui.runOnIdle { owner.updateRoute(0L) }
         ui.waitUntil(25_000) { ui.onAllNodesWithContentDescription("Sessions, 1").fetchSemanticsNodes().isNotEmpty() }
         val view = terminal()
         fun pid(label: String): String {
@@ -400,7 +476,7 @@ class WorkspaceNavigationBehaviorTest {
         assertSame(view, terminal())
         assertEquals(original, pid("AFTER"))
         button("Fullscreen").performClick()
-        swipe(4f)
+        button("Open sidebar").assertIsDisplayed().performClick()
         choose("Terminal config")
         text("Reload").assertIsDisplayed()
         back()
@@ -423,7 +499,14 @@ class WorkspaceNavigationBehaviorTest {
         button("Fullscreen").performClick()
         swipe(4f)
         text("+ New").performClick()
-        text("Start shell").performClick()
+        text("Start shell").assertIsEnabled()
+        ui.runOnIdle { owner.updateRoute(null) }
+        text("Start shell").assertIsNotEnabled().performClick()
+        text("New remote shell").assertExists()
+        assertEquals(listOf(shell.id), vault.remotes().map { it.id })
+        assertEquals(1, Regex("Creating").findAll(owner.recorder.report()).count())
+        ui.runOnIdle { owner.updateRoute(0L) }
+        text("Start shell").assertIsEnabled().performClick()
         fun awaitLive(count: Int) {
             ui.waitUntil(25_000) { requireNotNull(access).recorder.report().lines().count { " Live" in it } >= count }
             ui.waitForIdle()
@@ -432,6 +515,7 @@ class WorkspaceNavigationBehaviorTest {
             text("Exit fullscreen").assertExists()
         }
         awaitLive(3)
+        assertEquals(2, Regex("Creating").findAll(owner.recorder.report()).count())
         text("Live shell").performClick()
         awaitLive(4)
         choose("Exit fullscreen")

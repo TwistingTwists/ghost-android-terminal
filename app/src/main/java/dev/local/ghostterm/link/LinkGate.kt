@@ -14,7 +14,9 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.LifecycleStartEffect
 import com.journeyapps.barcodescanner.ScanContract
+import dev.local.ghostterm.reader.LocalHistoryStore
 import dev.local.ghostterm.ui.input.terminalIo
+import dev.local.ghostterm.ui.workspace.OpenLibrary
 import dev.local.ghostterm.ui.workspace.Workspace
 import dev.local.ghostterm.ui.workspace.WorkspaceWindow
 import kotlinx.coroutines.CancellationException
@@ -27,7 +29,7 @@ internal fun GhostLibrary(window: WorkspaceWindow, workspace: Workspace, content
     val vault = Library.vault(LocalContext.current)
     var show by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(vault.hasResume()) }
     if (!show) {
-        CompositionLocalProvider(OpenLibrary provides { show = true }, content = content)
+        CompositionLocalProvider(LocalHistoryStore provides vault, OpenLibrary provides { show = true }, content = content)
         return
     }
     val dismiss = {

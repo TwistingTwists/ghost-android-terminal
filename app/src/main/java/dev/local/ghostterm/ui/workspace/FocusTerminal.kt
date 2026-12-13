@@ -1,4 +1,4 @@
-package dev.local.ghostterm.ui
+package dev.local.ghostterm.ui.workspace
 
 import android.content.ClipData
 import android.net.Uri
@@ -17,33 +17,40 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.keepScreenOn
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import dev.local.ghostterm.config.ConfigStore
 import dev.local.ghostterm.core.Feedback
-import dev.local.ghostterm.core.SelectionEdit
 import dev.local.ghostterm.core.KeyModifiers
+import dev.local.ghostterm.core.SelectionEdit
 import dev.local.ghostterm.core.TerminalInput
 import dev.local.ghostterm.core.TerminalKey
 import dev.local.ghostterm.core.TerminalSession
-import dev.local.ghostterm.core.input.PasteController
-import dev.local.ghostterm.core.input.OrderedTerminal
 import dev.local.ghostterm.core.config.effectiveBar
 import dev.local.ghostterm.core.dictation.DictationState
-import dev.local.ghostterm.core.dictation.Recorder
-import dev.local.ghostterm.runtime.dictation.DictationEngines
-import dev.local.ghostterm.runtime.DictationStore
-import dev.local.ghostterm.ui.input.rememberTerminalPaste
+import dev.local.ghostterm.core.input.OrderedTerminal
+import dev.local.ghostterm.core.input.PasteController
+import dev.local.ghostterm.ui.components.FeedbackBanner
 import dev.local.ghostterm.ui.input.PasteIndicator
+import dev.local.ghostterm.ui.input.rememberTerminalPaste
 import dev.local.ghostterm.ui.shortcuts.TerminalShortcut
 import dev.local.ghostterm.ui.shortcuts.TerminalShortcutBar
 import dev.local.ghostterm.ui.shortcuts.barModel
-import dev.local.ghostterm.ui.workspace.WorkspaceNavigation
-import dev.local.ghostterm.ui.workspace.WorkspaceTab
-import dev.local.ghostterm.ui.workspace.SessionOverlayBanner
-import dev.local.ghostterm.ui.workspace.sessionOverlay
+import dev.local.ghostterm.ui.terminal.DictationButton
+import dev.local.ghostterm.ui.terminal.DictationSubtitle
+import dev.local.ghostterm.ui.terminal.LocalTerminalServices
+import dev.local.ghostterm.ui.terminal.SessionNavigation
+import dev.local.ghostterm.ui.terminal.TerminalMenuAction
+import dev.local.ghostterm.ui.terminal.TerminalPane
+import dev.local.ghostterm.ui.terminal.TerminalSelectionHeader
+import dev.local.ghostterm.ui.terminal.TerminalSessionHeader
+import dev.local.ghostterm.ui.terminal.TerminalView
+import dev.local.ghostterm.ui.terminal.rememberTerminalDictation
+import dev.local.ghostterm.ui.terminal.tapShowsKeyboard
+import dev.local.ghostterm.ui.terminal.terminalDictationAction
 import java.text.DateFormat
 import java.util.Date
 import kotlinx.coroutines.flow.first
@@ -61,26 +68,23 @@ internal fun FocusTerminal(
     workspace: WorkspaceNavigation,
     navigation: SessionNavigation,
     onClose: () -> Unit,
-    onNewSession: () -> Unit,
+    onNewSession: (() -> Unit)?,
     onCopy: (String) -> Unit,
     onPaste: () -> ClipData?,
     onOpenLink: (Uri) -> Unit,
     onSystemBars: (fullscreen: Boolean, reader: Boolean) -> Unit,
-    feedback: Feedback,
-    dictationEngines: DictationEngines,
-    dictationStore: DictationStore,
-    recorder: Recorder,
-    config: ConfigStore,
 ) {
+    val services = LocalTerminalServices.current
+    val feedback = services.feedback
     val ordered = remember(session, pasteController) { OrderedTerminal(session, pasteController) }
     val frame by session.frame.collectAsStateWithLifecycle()
     val notice = info.local?.let(::sessionOverlay)
     val keyboardHeight = WindowInsets.ime.getBottom(LocalDensity.current)
     val keyboardVisible = keyboardHeight > 0
     val liveKeyboardHeight by rememberUpdatedState(keyboardHeight)
-    val dictation = rememberTerminalDictation(ordered, dictationEngines, dictationStore, recorder)
+    val dictation = rememberTerminalDictation(ordered, services.dictationEngines, services.dictationStore, services.recorder)
     val dictationState by dictation.state.collectAsStateWithLifecycle()
-    val configState by config.observe().collectAsStateWithLifecycle()
+    val configState by services.config.observe().collectAsStateWithLifecycle()
     val input = remember(ordered) { TerminalInput(ordered) }
     val ctrl by input.ctrlLatched.collectAsStateWithLifecycle()
     val paste = rememberTerminalPaste(pasteController)
@@ -186,7 +190,7 @@ internal fun FocusTerminal(
     }
 
     val onDictation = if (snapshot == null) {
-        terminalDictationAction(dictation, dictationEngines, dictationState)
+        terminalDictationAction(dictation, services.dictationEngines, dictationState)
     } else null
     val keepScreen = if (dictationState is DictationState.Recording) Modifier.keepScreenOn() else Modifier
     Box(Modifier.fillMaxSize().then(keepScreen)) {
@@ -298,6 +302,7 @@ internal fun FocusTerminal(
                     }
                 },
                 modifier = railInsets,
+                sidebar = if (immersive) ({ SidebarButton(workspace.openDrawer) }) else null,
                 onShortcut = { shortcut ->
                     when (shortcut) {
                         is TerminalShortcut.Key -> press(shortcut.key)
@@ -310,9 +315,8 @@ internal fun FocusTerminal(
                 },
             )
         }
-        if (immersive) {
-            Box(Modifier.align(Alignment.TopStart).displayCutoutPadding()) { FeedbackBanner(feedback) }
-        }
+        // A custom config can hide the entire shortcut bar, including its sidebar button.
+        if (immersive) FullscreenOverlay(feedback, barRows.visible, workspace.openDrawer)
         snapshot?.let { captured ->
             Surface(Modifier.fillMaxSize(), color = Color(0xfff8f7f3), contentColor = Color(0xff222b34)) {
                 Column(Modifier.safeDrawingPadding().padding(horizontal = 16.dp, vertical = 10.dp)) {
@@ -336,6 +340,22 @@ internal fun FocusTerminal(
             }
         }
     }
+}
+
+@Composable
+private fun BoxScope.FullscreenOverlay(feedback: Feedback, barVisible: Boolean, open: () -> Unit) {
+    Row(Modifier.align(Alignment.TopStart).displayCutoutPadding()) {
+        if (!barVisible) SidebarButton(open)
+        FeedbackBanner(feedback)
+    }
+}
+
+@Composable
+private fun SidebarButton(open: () -> Unit) {
+    FilledTonalIconButton(
+        onClick = open,
+        modifier = Modifier.size(48.dp).semantics { contentDescription = "Open sidebar" },
+    ) { WorkspaceGlyph(WorkspaceIcon.Menu) }
 }
 
 /** Hardware focus and soft keyboard visibility are independent. Capture focus before disabling it. */
