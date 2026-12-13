@@ -55,17 +55,29 @@ internal data class WorkspaceState(
     val pendingRename get() = rename?.takeIf { session(it.id) != null }
     val pendingClose get() = session(confirmClose)
     val running get() = sessions.drawerRunning(current?.id)
-    val exited get() = sessions.drawerExited(current?.id)
     val count get() = sessions.size
 
     fun neighbor(delta: Int): SessionId? {
-        val ordered = sessions.sortedWith(compareBy({ it.exitCode != null }, { it.id !in pinned }))
+        val ordered = sessions.sortedBy { it.id !in pinned }
         return ordered.getOrNull(ordered.indexOfFirst { it.id == current?.id } + delta)?.id
     }
 
     val current: SessionInfo? get() = sessions.firstOrNull { it.id == selected }
-        ?: sessions.firstOrNull { it.exitCode == null }
         ?: sessions.firstOrNull()
+
+    fun withSessions(active: List<SessionInfo>): WorkspaceState {
+        val ids = active.mapTo(mutableSetOf()) { it.id }
+        return copy(
+            sessions = active,
+            selected = selected?.takeIf { it in ids },
+            keyboardSession = keyboardSession?.takeIf { it in ids },
+            pinned = pinned.intersect(ids),
+            confirmClose = confirmClose?.takeIf { it in ids },
+            rename = rename?.takeIf { it.id in ids },
+            fullscreen = fullscreen && active.isNotEmpty(),
+            drawerOpen = drawerOpen && active.isNotEmpty(),
+        )
+    }
 
     fun distro(environment: Environment): DistroState = distros[environment] ?: DistroState.Absent
 }
@@ -119,7 +131,7 @@ internal class Workspace(
                 Triple(active, installed, token)
             }.collect { (active, installed, token) ->
                 mutableState.update {
-                    it.copy(sessions = active, drawerOpen = it.drawerOpen && active.isNotEmpty(), distros = installed, token = token, revealToken = it.revealToken && token != null)
+                    it.withSessions(active).copy(distros = installed, token = token, revealToken = it.revealToken && token != null)
                 }
             }
         }
@@ -189,10 +201,6 @@ internal class Workspace(
     /** Open the SSH listener of one guest; the command and port are the runtime's. */
     fun openSsh(environment: Environment) = openShell(environment, Mission.ServeSsh, showKeyboard = false)
 
-    /**
-     * A session that ended is replaced, not revived: the same command starts as a new session, the
-     * way opening a shell does, so the ended session keeps the frame it stopped on.
-     */
     fun reopen(info: SessionInfo, duplicate: Boolean = false) = feedback.perform("Operation failed.") {
         keepRunning()
         val title = if (duplicate) null else info.title

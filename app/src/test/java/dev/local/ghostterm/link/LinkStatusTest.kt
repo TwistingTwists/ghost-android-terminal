@@ -4,6 +4,14 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class LinkStatusTest {
+    @Test fun onlyAValidDiscoveryReplyCanConfirmMissingShells() {
+        assertEquals(emptyList<String>(), runningIds(""))
+        assertEquals(listOf("a", "b-c_2"), runningIds("a\nb-c_2"))
+        for (bad in listOf("\n", "bad id", "a\n\nb", "a".repeat(65), (1..25).joinToString("\n"))) {
+            assertThrows(IllegalArgumentException::class.java) { runningIds(bad) }
+        }
+    }
+
     @Test fun permanentFailuresStopRetrying() {
         for (detail in listOf("Host response: Device not authorized", "Device access revoked",
             "Session already attached", "Session unavailable", "Session ended",

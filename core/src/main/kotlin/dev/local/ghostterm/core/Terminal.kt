@@ -47,8 +47,8 @@ data class Frame(
  *
  * A session outlives the process behind it. While [disconnected] the child is gone but the engine
  * still holds the last frame, so the session stays open and takes no input: [attempt] counts the
- * reconnect tries and [lastError] says why the link went down, when that is known. A session whose
- * child left and will not be started again records its [exitCode] instead.
+ * reconnect tries and [lastError] says why the link went down, when that is known. The store removes a session
+ * on final exit. The control API retains its nullable [exitCode] field for compatibility.
  *
  * [command] is what the session runs, kept so a respawn — or a restore after the app is gone — runs
  * the same thing without asking the mission again.

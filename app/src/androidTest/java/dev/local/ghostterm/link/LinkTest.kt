@@ -14,6 +14,29 @@ import org.junit.Test
 class LinkTest {
     private val context = InstrumentationRegistry.getInstrumentation().targetContext
 
+    @Test fun automaticCleanupKeepsHistoryOtherHostsAndNewShells() {
+        val dir = File(context.cacheDir, UUID.randomUUID().toString())
+        try {
+            val vault = Vault(dir)
+            val host = Host("host", "Mac", "ticket")
+            val stale = Remote("gone", "old", host.id)
+            val other = Remote("other", "another host", "linux")
+            val fresh = Remote("fresh", "new", host.id)
+            vault.remember(host)
+            vault.remember(stale)
+            vault.remember(other)
+            vault.save(stale.id, stale.label, ReadingPage(listOf("kept"), 0), 1L)
+            val checked = listOf(stale, other.copy(host = host.id))
+            vault.remember(fresh)
+            assertTrue(vault.removeShortcuts(checked))
+            assertFalse(vault.removeShortcuts(checked))
+            val reopened = Vault(dir)
+            assertEquals(setOf(other, fresh), reopened.remotes().toSet())
+            assertEquals(listOf(host), reopened.hosts())
+            assertEquals(stale.id, reopened.pages().single().id)
+        } finally { dir.deleteRecursively() }
+    }
+
     @Test fun encryptedRestoreAndPrivateMode() {
         val id = UUID.randomUUID().toString()
         val page = ReadingPage(listOf("secret-marker", "second"), 0)
@@ -123,6 +146,18 @@ class LinkTest {
                 waitFor(terminal, "SAME-$pid")
                 android.util.Log.i("LinkTest", "Restored $pid, 96x32")
             }
+            val dir = File(context.cacheDir, UUID.randomUUID().toString())
+            try {
+                val shortcuts = Vault(dir)
+                val old = remote.copy(id = UUID.randomUUID().toString())
+                shortcuts.remember(old)
+                shortcuts.remember(remote)
+                LinkAccess(key.copyOf()).use { access ->
+                    assertTrue(pruneShortcuts(shortcuts, access, host, shortcuts.remotes()))
+                    assertEquals(listOf(remote), shortcuts.remotes())
+                    assertFalse(pruneShortcuts(shortcuts, access, host, shortcuts.remotes()))
+                }
+            } finally { dir.deleteRecursively() }
             val cycles = args.getString("cycles")?.toInt() ?: 0
             if (cycles > 0) {
                 LinkAccess(key.copyOf()).use { access ->

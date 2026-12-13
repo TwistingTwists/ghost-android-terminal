@@ -135,6 +135,21 @@ internal class Vault(private val dir: File) {
         update(remote.id, item.put("label", remote.label))
     }
 
+    // Apply only the shortcuts checked before the network call. A new shell may have
+    // been saved in the meantime. Reading copies have their own retention policy.
+    @Synchronized fun removeShortcuts(stale: List<Remote>): Boolean {
+        if (stale.isEmpty()) return false
+        val entries = book()
+        var changed = false
+        for (remote in stale) {
+            if (entries.optJSONObject(remote.id)?.optString("host") != remote.host) continue
+            entries.remove(remote.id)
+            changed = true
+        }
+        if (changed) write("book", entries.toString().encodeToByteArray())
+        return changed
+    }
+
     @Synchronized fun forget(id: String) {
         val entries = book()
         entries.keys().asSequence().toList().filter { it == id || entries.getJSONObject(it).optString("host") == id }

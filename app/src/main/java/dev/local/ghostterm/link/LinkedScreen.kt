@@ -31,7 +31,7 @@ import kotlinx.coroutines.withContext
 @Composable
 internal fun LinkedScreen(
     attachment: Attach, window: WorkspaceWindow, workspace: Workspace,
-    hosts: List<Host>, remotes: List<Remote>, show: (Attach?) -> Unit,
+    hosts: List<Host>, remotes: List<Remote>, onPruned: () -> Unit, show: (Attach?) -> Unit,
 ) {
     val (host, remote, create, cached) = attachment
     val vault = Library.vault(LocalContext.current)
@@ -107,6 +107,12 @@ internal fun LinkedScreen(
             live || status.retry -> feedback.perform("Couldn’t save this shell for next time.") {
                 withContext(terminalIo) { vault.resume(remote.id, holding) }
             }
+            status == LinkStatus.Ended || status == LinkStatus.Unavailable -> {
+                feedback.perform("Couldn’t remove the ended shell.") {
+                    withContext(terminalIo) { vault.removeShortcuts(listOf(remote)) }
+                }
+                show(null)
+            }
             !busy -> vault.resume(null)
         }
     }
@@ -149,7 +155,7 @@ internal fun LinkedScreen(
         LiveScreen(session, attachment, window, workspace, hosts, remotes, attempt, recovery, { next ->
             if (next?.remote?.id != remote.id) saveBeforeDetach(session, vault, remote.id, title)
             show(next)
-        }, keyboard) { keyboard = false }
+        }, onPruned, keyboard) { keyboard = false }
     }
 }
 
@@ -165,7 +171,7 @@ private fun saveBeforeDetach(session: RemoteTerminal, vault: Vault, id: String, 
 private fun LiveScreen(
     session: RemoteTerminal, attachment: Attach, window: WorkspaceWindow, workspace: Workspace,
     hosts: List<Host>, remotes: List<Remote>, attempts: Int, recovery: Long, show: (Attach?) -> Unit,
-    keyboard: Boolean, keyboardRequested: () -> Unit,
+    onPruned: () -> Unit, keyboard: Boolean, keyboardRequested: () -> Unit,
 ) {
     val (host, remote) = attachment
 
@@ -245,9 +251,12 @@ private fun LiveScreen(
         )
         if (!drawer) EdgeSwipe(open)
     }
-    if (drawer) RemoteSwitcher(hosts, remotes, remote, ::switch,
-        create = { drawer = false; creating = it }, detach = { show(null) },
-        dismiss = { drawer = false })
+    if (drawer) {
+        CheckShortcuts(hosts, remotes.filterNot { it.id == remote.id }, onPruned)
+        RemoteSwitcher(hosts, remotes, remote, ::switch,
+            create = { drawer = false; creating = it }, detach = { show(null) },
+            dismiss = { drawer = false })
+    }
     if (editing) RenameRemote(remote, { editing = false }) { renamed ->
         editing = false
         change {

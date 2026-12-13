@@ -10,11 +10,6 @@ import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
-/**
- * A child leaving is not a session ending. A supervised command keeps its session, its engine and
- * its last frame, and takes no input until its supervisor has it running again; only the user's own
- * close tears it down.
- */
 class SessionStoreTest {
     @Test
     fun defaultNamesSkipRenamedSessionsAndReuseFreeNumbers() {
@@ -192,8 +187,6 @@ class SessionStoreTest {
 
     @Test
     fun aTransportThatReportsTheFarEndClosedEndsTheSession() {
-        // A transport can say the far end closed the session (ssh: the remote program's status).
-        // That ends the session and keeps its last frame; it is not a rung of the retry ladder.
         val id = store.open(
             Environment.Alpine,
             Mission.LoginShell,
@@ -207,16 +200,11 @@ class SessionStoreTest {
 
         shell.exit(0)
 
-        val session = store.list.value.single()
-        assertEquals(0, session.exitCode)
-        assertFalse(session.disconnected)
-        assertFalse(session.connected)
+        assertTrue(store.list.value.isEmpty())
+        assertTrue(shell.closed)
+        assertThrows(NoSuchElementException::class.java) { store.attach(id) }
         assertFalse(timers.fire())
         assertEquals(0, shell.restarts)
-
-        // A session that ended takes no input, and nothing is replayed into a new one.
-        store.attach(id).send("whoami\r".toByteArray())
-        assertTrue(shell.sent.isEmpty())
     }
 
     @Test
@@ -263,42 +251,40 @@ class SessionStoreTest {
     }
 
     @Test
-    fun theLoginShellEndsWhenItsChildLeaves() {
-        // `exit` in a phone shell is the user asking for the session to end. Respawning it would
-        // hand them a prompt they just closed, so the session ends and keeps its last frame.
-        store.open(Environment.Alpine, Mission.LoginShell)
-        val shell = shells.opened.single()
-
-        shell.exit(0)
-
-        val session = store.list.value.single()
-        assertEquals(0, session.exitCode)
-        assertFalse(session.disconnected)
+    fun finalExitsReleaseSlotsAndLeaveOtherShellsRunning() {
+        val live = store.open(Environment.Alpine, Mission.LoginShell)
+        repeat(30) { i ->
+            val id = store.open(Environment.Alpine, Mission.LoginShell)
+            val child = shells.opened.last()
+            val attached = store.attach(id)
+            child.exit(if (i % 2 == 0) 0 else 137)
+            attached.send("late".toByteArray())
+            assertTrue(child.sent.isEmpty())
+            assertTrue(child.closed)
+            assertThrows(NoSuchElementException::class.java) { store.attach(id) }
+            assertEquals(live, store.list.value.single().id)
+        }
+        assertFalse(shells.opened.first().closed)
         assertFalse(timers.fire())
-        assertEquals(0, shell.restarts)
     }
 
     @Test
-    fun theOneShotMissionsEndRatherThanDisconnect() {
-        // The mission shells print and exit by design, so their child leaving is the end of the
-        // session and its exit code stays part of the record.
-        store.open(Environment.Alpine, Mission.ServeSsh)
-        val shell = shells.opened.single()
-
-        shell.exit(0)
-
-        val session = store.list.value.single()
-        assertEquals(0, session.exitCode)
-        assertFalse(session.disconnected)
-        assertFalse(session.connected)
-        assertFalse(timers.fire())
-        assertEquals(0, shell.restarts)
+    fun onlyExplicitCloseDiscardsSavedHistoryAndLateExitsAreHarmless() {
+        val discarded = mutableListOf<SessionId>()
+        val sessions = SessionStore(shells, onExplicitClose = { discarded.add(it) })
+        val ended = sessions.open(Environment.Alpine, Mission.ServeSsh)
+        shells.opened.first().exit(0)
+        sessions.close(ended)
+        val closed = sessions.open(Environment.Alpine, Mission.LoginShell)
+        sessions.close(closed)
+        shells.opened.last().exit(137)
+        assertEquals(listOf(closed), discarded)
+        assertTrue(sessions.list.value.isEmpty())
+        assertTrue(shells.opened.all { it.closed })
     }
 
     @Test
     fun aSessionTheFarEndClosedTakesNoMoreInput() {
-        // The host closing a transport's session leaves it the way a one-shot leaves: the frame
-        // stays and there is nothing to type at. Losing a keystroke is the point.
         val id = store.open(
             Environment.Alpine,
             Mission.LoginShell,
@@ -318,10 +304,7 @@ class SessionStoreTest {
         session.paste("y")
 
         assertEquals(listOf("uptime\r"), shell.sent)
-        val ended = store.list.value.single()
-        assertEquals(Supervisor.ENDED_STATUS, ended.exitCode)
-        assertFalse(ended.disconnected)
-        assertFalse(ended.connected)
+        assertTrue(store.list.value.isEmpty())
         assertFalse(timers.fire())
     }
 

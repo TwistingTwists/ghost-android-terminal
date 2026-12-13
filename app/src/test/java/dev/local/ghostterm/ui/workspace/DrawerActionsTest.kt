@@ -2,6 +2,8 @@ package dev.local.ghostterm.ui.workspace
 
 import dev.local.ghostterm.core.DistroState
 import dev.local.ghostterm.core.Environment
+import dev.local.ghostterm.core.SessionId
+import dev.local.ghostterm.core.SessionInfo
 import org.junit.Assert.assertEquals
 import org.junit.Test
 
@@ -27,6 +29,26 @@ class DrawerActionsTest {
         openAfterSetup = emptySet(),
         openedOnLaunch = true,
     )
+
+    @Test
+    fun removingTheSelectedShellClearsItsUiAndFallsBackToTheSurvivor() {
+        val dead = SessionInfo(SessionId("dead"), Environment.Android, "dead")
+        val live = SessionInfo(SessionId("live"), Environment.Android, "live")
+        val before = state().copy(
+            sessions = listOf(dead, live), selected = dead.id, keyboardSession = dead.id,
+            pinned = setOf(dead.id, live.id), confirmClose = dead.id, rename = RenameSession(dead.id, "edit"),
+            fullscreen = true, drawerOpen = true,
+        )
+        val after = before.withSessions(listOf(live))
+        assertEquals(live, after.current)
+        assertEquals(1, after.count)
+        assertEquals(setOf(live.id), after.pinned)
+        assertEquals(null, after.confirmClose)
+        assertEquals(null, after.rename)
+        assertEquals(null, after.keyboardSession)
+        assertEquals(true, after.fullscreen)
+        assertEquals(state(), after.withSessions(emptyList()))
+    }
 
     private fun labels(vararg states: Pair<Environment, DistroState>): List<String> {
         val snapshot = state(*states)

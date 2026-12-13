@@ -72,7 +72,7 @@ internal fun Hub(
     if (restoring) return
     attach?.let { a ->
         key(a.remote.id) {
-            LinkedScreen(a, window, workspace, hosts, remotes) { next ->
+            LinkedScreen(a, window, workspace, hosts, remotes, onPruned = { epoch++ }) { next ->
                 if (next == null) vault.resume(null)
                 attach = next
                 epoch++
@@ -95,6 +95,7 @@ internal fun Hub(
         PairHost(vault, invitation, consumed, scan) { pairing = false; epoch++ }
         return
     }
+    if (online) CheckShortcuts(hosts, remotes) { epoch++ }
     confirm?.let { (question, act) ->
         AlertDialog(onDismissRequest = { confirm = null }, title = { Text(question) },
             confirmButton = { TextButton(onClick = { confirm = null; act() }) { Text("Confirm", color = MaterialTheme.colorScheme.error) } },

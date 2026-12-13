@@ -26,7 +26,6 @@ internal data class DrawerSession(
     val name: String,
     val detail: String,
     val status: RowStatus,
-    val statusText: String?,
 )
 
 /** A drawer action: a new shell for one environment, or a mode switch. */
@@ -40,7 +39,6 @@ private const val MIN_TARGET_DP = 48
 @Composable
 internal fun SessionDrawer(
     running: List<DrawerSession>,
-    exited: List<DrawerSession>,
     actions: Workspace,
     state: WorkspaceState,
     modes: List<DrawerAction>,
@@ -61,7 +59,7 @@ internal fun SessionDrawer(
     ) {
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
             Text(
-                "Sessions · ${running.size + exited.size}",
+                "Sessions · ${running.size}",
                 style = MaterialTheme.typography.titleMedium,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
@@ -79,20 +77,9 @@ internal fun SessionDrawer(
 
         notice?.let { Notice(it) }
 
-        val groups = listOf(running, exited)
-        groups.forEachIndexed { index, rows ->
-            if (rows.isNotEmpty()) {
-                if (index == 1) DrawerHeading("Exited")
-                rows.sortedBy { it.id !in state.pinned }.forEach { row ->
-                    key(row.id) {
-                        SessionItem(row, state, actions, onSelect, onDismiss)
-                    }
-                }
-            }
-        }
-        if (exited.any { it.id !in state.pinned }) {
-            TextButton(onClick = actions.sessionActions()::closeExited) {
-                Text(if (exited.any { it.id in state.pinned }) "Close unpinned exited sessions" else "Close exited sessions")
+        running.sortedBy { it.id !in state.pinned }.forEach { row ->
+            key(row.id) {
+                SessionItem(row, state, actions, onSelect, onDismiss)
             }
         }
         HorizontalDivider(Modifier.padding(vertical = 10.dp), color = MaterialTheme.colorScheme.surfaceVariant)
@@ -120,7 +107,7 @@ private fun SessionItem(
         value = null
         if (info.connected) value = actions.sessionActions().foreground(row.id)
     }
-    val detail = listOfNotNull(row.statusText ?: row.status.label(), context?.program, context?.directory,
+    val detail = listOfNotNull(row.status.label(), context?.program, context?.directory,
         info.environment.label.takeIf { !row.name.startsWith(it) }).joinToString(" · ")
     Box {
         Row(Modifier.fillMaxWidth().animateContentSize().heightIn(min = 64.dp)
@@ -208,16 +195,4 @@ private fun Notice(notice: DrawerNotice) {
             }
         }
     }
-}
-
-@Composable
-private fun DrawerHeading(text: String, modifier: Modifier = Modifier) {
-    Text(
-        text,
-        modifier.fillMaxWidth(),
-        style = MaterialTheme.typography.labelLarge,
-        color = MaterialTheme.colorScheme.onSurfaceVariant,
-        maxLines = 1,
-        overflow = TextOverflow.Ellipsis,
-    )
 }

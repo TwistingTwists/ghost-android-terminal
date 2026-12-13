@@ -12,7 +12,7 @@ import kotlinx.coroutines.flow.update
  *
  * A session owns one [SessionCommand], chosen when it opens and kept for its whole life: the child
  * that runs first and every child that runs after it read that one value. A `oneShot` command's
- * exit ends the session and records its code; a `supervised` command's exit is a drop, and the
+ * exit removes the session; a `supervised` command's exit is a drop, and the
  * session's supervisor runs the command again while the frame and the gate hold — unless the
  * command reports the far end closed the session, which ends it the same way a one-shot's does.
  */
@@ -20,7 +20,7 @@ class SessionStore(
     private val launcher: Shells,
     private val timers: Scheduler = ThreadTimers(),
     private val scope: CoroutineScope = CoroutineScope(Dispatchers.Default),
-    private val onRemove: (SessionId) -> Unit = {},
+    private val onExplicitClose: (SessionId) -> Unit = {},
 ) : Sessions {
     /** One open session: the command it runs, the shell behind it, and the gate in front of it. */
     private class Open(
@@ -59,7 +59,7 @@ class SessionStore(
             list + SessionInfo(id, environment, label, command = chosen)
         }
         try {
-            session.supervisor?.start() ?: shell.start { code -> exited(id, code) }
+            session.supervisor?.start() ?: shell.start { remove(id) }
         } catch (failure: Exception) {
             close(id)
             throw failure
@@ -79,6 +79,10 @@ class SessionStore(
 
     /** What the supervisor sees, as the drawer and the control API see it. */
     private fun report(id: SessionId, state: Supervision) {
+        if (state.exitCode != null) {
+            remove(id)
+            return
+        }
         items.update { list ->
             list.map {
                 if (it.id != id) it
@@ -86,15 +90,9 @@ class SessionStore(
                     disconnected = state.disconnected,
                     attempt = state.attempt,
                     lastError = state.lastError,
-                    exitCode = state.exitCode ?: it.exitCode,
                 )
             }
         }
-    }
-
-    /** A one-shot mission's child left: the session is over, and its exit code is the record of it. */
-    private fun exited(id: SessionId, code: Int) {
-        items.update { list -> list.map { if (it.id == id) it.copy(exitCode = code) else it } }
     }
 
     override fun attach(id: SessionId): TerminalSession = synchronized(lock) {
@@ -108,14 +106,18 @@ class SessionStore(
         items.update { list -> list.map { if (it.id == id) it.copy(title = name) else it } }
     }
 
-    /** The user's own close: the session goes, and nothing starts it again. */
     override fun close(id: SessionId) {
-        val session = synchronized(lock) { sessions.remove(id) ?: return }
+        if (remove(id)) onExplicitClose(id)
+    }
+
+    // A final exit releases the same resources as Close, but keeps any saved reading copy.
+    private fun remove(id: SessionId): Boolean {
+        val session = synchronized(lock) { sessions.remove(id) ?: return false }
         items.update { list -> list.filterNot { it.id == id } }
         session.supervisor?.stop()
         session.gate.close()
         session.shell.close()
-        onRemove(id)
+        return true
     }
 
     private fun sessionTitle(title: String): String = title.trim().also {

@@ -117,6 +117,8 @@ To move SSH into the background, stop any foreground SSH listener first. Run `gh
 
 ## Terminal workspace
 
+When a shell exits or is killed, Ghost Terminal removes it from the drawer and frees its slot, even if it was pinned. Reconnecting sessions keep their place. Any saved reading copies remain in **Saved history**.
+
 Tap the session name, or swipe in from the left edge, to open the sessions drawer. It switches between running shells, starts a new one, opens SSH, and reaches distro management and programmatic control. Above 600 dp the drawer stays open beside the terminal instead of covering it. In fullscreen the same drawer is the way to switch sessions or exit fullscreen without leaving the terminal.
 
 Tap a web link to open it in your phone’s browser. Ctrl-click still works with a mouse. Other taps go to terminal apps such as Herdr when they enable mouse input. Long-press a printed URL to select it across wrapped rows and copy it as one string.
@@ -153,7 +155,7 @@ Paste the token at the silent `read` prompt, then press Enter. Use the ID return
 | Method | Fields |
 | --- | --- |
 | `ping` | None. Returns the protocol version. |
-| `session.list` | None. Each session reports the `command` it runs (`argv`, `environment`, `mode`), `exitCode`, and `disconnected`, `attempt` and `lastError` while its link is down. |
+| `session.list` | None. Lists open sessions, including reconnecting ones. Each reports `command` (`argv`, `environment`, `mode`), `exitCode` (null), `disconnected`, `attempt` and `lastError`. A final exit removes the ID. |
 | `session.open` | `environment` (`android`, `alpine`, `ubuntu`), optional `title`, `columns`, `rows` |
 | `session.rename` | `id`, `title` |
 | `session.send`, `session.paste` | `id`, `text`. Send a carriage return with `"\r"` to submit a command. |

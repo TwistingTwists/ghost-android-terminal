@@ -25,6 +25,13 @@ struct Access {
 }
 type State = Arc<Mutex<Access>>;
 
+impl Access {
+    fn prune_ended(&mut self) {
+        self.sessions
+            .retain(|_, shell| !shell.ended.load(Ordering::Acquire));
+    }
+}
+
 fn local(state: &mut Access, req: &Request, ticket: &str) -> Result<String> {
     match req {
         Request::Invite => {
@@ -52,6 +59,7 @@ fn local(state: &mut Access, req: &Request, ticket: &str) -> Result<String> {
             Ok("Revoked".into())
         }
         Request::List => {
+            state.prune_ended();
             let mut text = String::new();
             if let Some((peer, at, tx)) = &state.pending
                 && tx.receiver_count() > 0
@@ -79,6 +87,7 @@ fn reserve(state: &mut Access, owner: &str, req: &Request) -> Result<Option<Arc<
     };
     ensure!(valid_id(id), "Invalid session ID");
     if let Request::Create(_) = req {
+        state.prune_ended();
         ensure!(!state.sessions.contains_key(id), "Session ID already used");
         ensure!(state.sessions.len() < 24, "Session limit reached");
         let shell = Arc::new(Session::open(owner.to_owned())?);
@@ -263,7 +272,7 @@ async fn main() -> Result<()> {
     loop {
         tokio::select! {
             _=tokio::signal::ctrl_c()=>break,
-            _=cleanup.tick()=>state.lock().unwrap().sessions.retain(|_,s|!s.ended.load(Ordering::Acquire)),
+            _=cleanup.tick()=>state.lock().unwrap().prune_ended(),
             stream=listener.accept()=>{
                 let (r,w)=stream?.0.into_split();
                 tokio::spawn(run(state.clone(),"local".into(),ticket.clone(),Box::new(r),Box::new(w)));
@@ -378,6 +387,21 @@ mod tests {
             session.terminate()?;
         }
         Ok(())
+    }
+
+    #[tokio::test]
+    async fn list_and_create_reclaim_exits_before_the_cleanup_tick() -> Result<()> {
+        let state = test_state();
+        let mut s = state.lock().unwrap();
+        let create = Request::Create("task".into());
+        let live = reserve(&mut s, "local", &Request::Create("live".into()))?.unwrap();
+        reserve(&mut s, "local", &create)?.unwrap().terminate()?;
+        let list = local(&mut s, &Request::List, "")?;
+        assert!(list.contains("session live "));
+        assert!(!list.contains("session task "));
+        reserve(&mut s, "local", &create)?.unwrap().terminate()?;
+        reserve(&mut s, "local", &create)?.unwrap().terminate()?;
+        live.terminate()
     }
 
     #[tokio::test]

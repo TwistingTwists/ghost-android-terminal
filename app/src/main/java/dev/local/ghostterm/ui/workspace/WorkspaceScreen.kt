@@ -121,7 +121,6 @@ private fun DrawerPane(
 ) {
     SessionDrawer(
         running = state.running,
-        exited = state.exited,
         actions = actions,
         state = state,
         modes = listOf(

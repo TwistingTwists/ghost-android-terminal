@@ -66,6 +66,8 @@ The host keeps the most recent 1 MiB of PTY output per running shell in RAM. An 
 
 A fresh attachment, alternate-screen program, incompatible geometry or expired cursor triggers a full screen. For ordinary shells the host can also restore up to 2,000 rows of unformatted scrollback, capped at 1 MiB. A warning indicates possible truncation. History lives as long as the shell. **Private** controls saved reading copies on the phone. It does not disable the host’s in-memory buffer.
 
+Ghost Link checks saved shortcuts when you open the host list or switcher and every 30 seconds while the list stays visible. It removes shortcuts for shells the host confirms are gone. Saved reading copies keep their normal expiry. If the host is unreachable or lacks discovery support, its shortcuts stay until an attachment confirms a shell has ended.
+
 Use **Find running shells** on a host card to list running shells owned by this phone. **Save shortcut** restores a missing shortcut with private history enabled. Labels are local, so a recovered shortcut starts with a shortened ID. The desktop administrator can still use `ghostctl list`.
 
 **Terminal options → Show connection details** adds an expandable strip under the header. It shows the selected Iroh path, RTT and transfer counts for this connection. Expand for local output offset, sampled host offset, last sync, retry count and recovery duration. The host sample can trail the local offset between heartbeats. Hide it from the same menu. The switch writes `[link]` / `debug` in `terminal.toml`.

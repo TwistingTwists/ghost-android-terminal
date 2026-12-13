@@ -34,25 +34,14 @@ internal class SessionActions(
 
     fun requestClose(id: SessionId) {
         val info = sessions.list.value.find { it.id == id } ?: return
-        if (info.exitCode != null) return close(id)
         scope.launch {
             val program = foreground(id)?.program
             if (info.canCloseDirectly(program)) close(id)
-            else mutableState.update { it.copy(confirmClose = id) }
+            else mutableState.update { if (it.session(id) != null) it.copy(confirmClose = id) else it }
         }
-    }
-
-    fun closeExited() {
-        mutableState.value.sessions.filter { it.exitCode != null && it.id !in mutableState.value.pinned }
-            .forEach { close(it.id) }
     }
 
     fun close(id: SessionId) {
-        val active = mutableState.value.current?.id == id
-        mutableState.update { it.copy(pinned = it.pinned - id, confirmClose = null) }
         sessions.close(id)
-        if (active && sessions.list.value.isEmpty()) {
-            mutableState.update { it.copy(fullscreen = false, drawerOpen = false) }
-        }
     }
 }

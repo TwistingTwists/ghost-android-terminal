@@ -49,7 +49,7 @@ internal class TerminalGraph(context: Context) {
     private val shells = LocalShells(context, { distroRoot(distroDirectory, it) }, phoneStorage)
     private val localDistros = DistroStore(distroDirectory, scope, guestBootstrap(shells), Os::chmod)
     val distros: Distros = localDistros
-    val sessions: Sessions = SessionStore(shells, onRemove = { id ->
+    val sessions: Sessions = SessionStore(shells, onExplicitClose = { id ->
         dev.local.ghostterm.link.Library.vault(context).deletePage(id.value)
     })
     val control = ControlServer(sessions, distros, config, localDistros::installArchive)

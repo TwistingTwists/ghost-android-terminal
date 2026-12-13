@@ -6,6 +6,7 @@ IDs, and notes. This file is only the index; write the entry before you release 
 <!-- changelog:index:start -->
 | Version | Released | Code | Notes |
 | --- | --- | --- | --- |
+| [0.23.10](changelog/0.23.10.md) | 2026-12-13 | 45 | Exited and killed shells now disappear from the switcher automatically. |
 | [0.23.9](changelog/0.23.9.md) | 2026-12-13 | 44 | Ghost Link catches up on missed output after a disconnect. |
 | [0.23.8](changelog/0.23.8.md) | 2026-12-13 | 43 | Ghost Link reconnects to the same running shell after a network interruption. |
 | [0.23.7](changelog/0.23.7.md) | 2026-12-13 | 42 | Ghost Link shells now use the same header and shortcut bar as Alpine. |

@@ -5,17 +5,66 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.repeatOnLifecycle
 import dev.local.ghostterm.ui.input.terminalIo
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
-/** Query only on demand. Removing a shortcut must not recreate it on the next visit. */
+private val shellId = Regex("[a-zA-Z0-9_-]{1,64}")
+
+internal fun runningIds(reply: String): List<String> {
+    if (reply.isEmpty()) return emptyList()
+    val ids = reply.lines()
+    require(ids.size <= 24 && ids.all { it.matches(shellId) })
+    return ids.distinct()
+}
+
+// The host may be unreachable or too old to support discovery. Only a valid
+// response for this phone can confirm that a previously saved shell is gone.
+internal suspend fun pruneShortcuts(vault: Vault, access: LinkAccess, host: Host, saved: List<Remote>): Boolean {
+    val snapshot = saved.filter { it.host == host.id }
+    if (snapshot.isEmpty()) return false
+    val live = withContext(terminalIo) {
+        runCatching { runningIds(access.call(host.ticket, "discover", "")) }.getOrNull()
+    } ?: return false
+    val stale = snapshot.filterNot { it.id in live }
+    if (stale.isEmpty()) return false
+    return withContext(terminalIo) {
+        runCatching { vault.removeShortcuts(stale) }.getOrDefault(false)
+    }
+}
+
+/** Check only while the user is looking at a shell list. Recovery remains opt-in. */
+@Composable
+internal fun CheckShortcuts(hosts: List<Host>, remotes: List<Remote>, onPruned: () -> Unit) {
+    val access = CurrentAccess.current
+    val vault = Library.vault(LocalContext.current)
+    val owner = LocalLifecycleOwner.current
+    for (host in hosts) key(host.id) {
+        val saved by rememberUpdatedState(remotes)
+        if (saved.any { it.host == host.id }) LaunchedEffect(owner, host, access) {
+            owner.lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
+                while (isActive) {
+                    if (pruneShortcuts(vault, access, host, saved)) onPruned()
+                    delay(30_000)
+                }
+            }
+        }
+    }
+}
+
+/** Only an explicit Save shortcut can add a discovered shell. */
 @Composable
 internal fun Discovery(host: Host, online: Boolean, saved: List<Remote>, recover: (Remote) -> Unit) {
     val access = CurrentAccess.current
     val scope = rememberCoroutineScope()
     var loading by remember(host.id) { mutableStateOf(false) }
-    var found by remember(host.id) { mutableStateOf<List<String>?>(null) }
+    var found by remember(host.id, saved) { mutableStateOf<List<String>?>(null) }
     var error by remember(host.id) { mutableStateOf("") }
     Row(verticalAlignment = Alignment.CenterVertically) {
         TextButton(enabled = online && !loading, onClick = {
@@ -25,9 +74,7 @@ internal fun Discovery(host: Host, online: Boolean, saved: List<Remote>, recover
             scope.launch {
                 try {
                     val reply = withContext(terminalIo) { access.call(host.ticket, "discover", "") }
-                    val ids = reply.lines().filter { it.isNotEmpty() }.distinct()
-                    require(ids.size <= 24 && ids.all { it.matches(Regex("[a-zA-Z0-9_-]{1,64}")) })
-                    found = ids
+                    found = runningIds(reply)
                 } catch (failure: java.io.IOException) {
                     error = if ("unknown variant" in failure.message.orEmpty()) "Update ghostd to find shells."
                         else LinkStatus.failure(failure.message.orEmpty()).message

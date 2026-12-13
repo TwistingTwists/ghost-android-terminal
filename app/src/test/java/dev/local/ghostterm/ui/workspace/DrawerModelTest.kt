@@ -5,7 +5,6 @@ import dev.local.ghostterm.core.SessionId
 import dev.local.ghostterm.core.SessionInfo
 import dev.local.ghostterm.ui.RowStatus
 import org.junit.Assert.assertEquals
-import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -14,7 +13,6 @@ class DrawerModelTest {
     fun closeProtectsBusyUnknownAndReconnectingSessions() {
         val live = session("build")
         assertTrue(live.canCloseDirectly("zsh"))
-        assertTrue(live.copy(exitCode = 0).canCloseDirectly(null))
         assertTrue(!live.canCloseDirectly("codex"))
         assertTrue(!live.canCloseDirectly(null))
         assertTrue(!live.copy(disconnected = true).canCloseDirectly("sh"))
@@ -43,11 +41,10 @@ class DrawerModelTest {
     }
 
     @Test
-    fun splitsExitedShellsOutOfTheRunningList() {
+    fun omitsExitedShellsFromTheDrawer() {
         val sessions = listOf(session("live"), session("dead", exitCode = 0), session("live2"))
 
         assertEquals(listOf("live", "live2"), sessions.drawerRunning(null).map { it.name })
-        assertEquals(listOf("dead"), sessions.drawerExited(null).map { it.name })
     }
 
     @Test
@@ -59,20 +56,7 @@ class DrawerModelTest {
         val row = down.drawerRow(null)
 
         assertEquals(RowStatus.Reconnecting, row.status)
-        assertNull(row.statusText)
         assertEquals(listOf("build"), listOf(down).drawerRunning(null).map { it.name })
-        assertTrue(listOf(down).drawerExited(null).isEmpty())
-    }
-
-    @Test
-    fun spellsTheExitCodeOnceInTheStatusWord() {
-        // "Exited (0) · Alpine · This phone" is the row; the code belongs to the status word, not
-        // to the detail line, or the row says "Exited" twice.
-        val row = session("dead", exitCode = 0).drawerRow(null)
-
-        assertEquals(RowStatus.Exited, row.status)
-        assertEquals("Exited (0)", row.statusText)
-        assertEquals("Alpine · This phone", row.detail)
     }
 
     @Test
@@ -86,21 +70,5 @@ class DrawerModelTest {
         val renamed = SessionInfo(SessionId("x"), Environment.Alpine, "build")
 
         assertEquals("Alpine · This phone", renamed.drawerRow(null).detail)
-    }
-
-    @Test
-    fun leavesTheStatusWordToTheRowForALiveShell() {
-        assertNull(session("live").drawerRow(null).statusText)
-    }
-
-    @Test
-    fun keepsEverySessionExactlyOnce() {
-        // Nothing may be dropped or duplicated when the two groups are read back together.
-        val sessions = listOf(session("a"), session("b", exitCode = 1), session("c"))
-
-        val listed = sessions.drawerRunning(null) + sessions.drawerExited(null)
-
-        assertEquals(sessions.size, listed.size)
-        assertEquals(sessions.map { it.id }.toSet(), listed.map { it.id }.toSet())
     }
 }
