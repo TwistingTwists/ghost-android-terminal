@@ -6,6 +6,7 @@ IDs, and notes. This file is only the index; write the entry before you release 
 <!-- changelog:index:start -->
 | Version | Released | Code | Notes |
 | --- | --- | --- | --- |
+| [0.23.21](changelog/0.23.21.md) | 2026-12-14 | 55 | Open a new Alpine or Ubuntu session and run `ghost-tools list --json` to discov… |
 | [0.23.20](changelog/0.23.20.md) | 2026-12-14 | 54 | Share a screenshot to Ghost Terminal, switch to the right shell and tap Paste i… |
 | [0.23.19](changelog/0.23.19.md) | 2026-12-13 | 53 | Open the sidebar in fullscreen with the new button or swipe in from the middle… |
 | [0.23.18](changelog/0.23.18.md) | 2026-12-13 | 52 | Open Files on a paired host to send or receive a file up to 256 MiB. |
