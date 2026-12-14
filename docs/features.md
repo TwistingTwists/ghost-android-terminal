@@ -25,6 +25,7 @@ Use the `GT-` ID when referring to a feature in a plan, changelog entry, or comm
 | GT-17 | [Configurable terminal shortcut bar](config.md) | Available |
 | GT-18 | [Shared Zsh settings in every guest](#gt-18-shared-zsh-settings) | Available |
 | GT-19 | [Guest CLI for config validation and dictation normalization](agent-tools.md) | Implemented |
+| GT-20 | [Preview a host’s localhost service on Android](ghost-link-preview.md) | Proposed |
 
 The [product requirements](../PRD.md) describe the terminal features and roadmap. The [changelog](../CHANGELOG.md) indexes shipped versions, with one entry per version in [`changelog/`](../changelog/).
 

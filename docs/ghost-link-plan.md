@@ -25,3 +25,7 @@ The phone persists rendered text, title, capture time, row and pixel offset in a
 Since this snapshot, automatic reconnect, incremental sync and shell discovery have shipped. See the [current release priorities](ship-next.md).
 
 The API 35 ARM64 emulator and Apple Silicon host exercised the direct probe, real pairing, resize, live input, detach, full refresh, and reattachment to the original shell PID. An airplane-mode test recovered the same visible line after a forced app stop. Host tests cover unauthorized access, expired or reused invitations, revocation, writer ownership and an idle alternate screen with wide characters. Physical phone, Linux runtime, forced relay, network handover and battery tests remain separate. Automatic reconnect, revision deltas, remote session enumeration and tmux or Herdr integration are later milestones.
+
+## Proposed follow-up
+
+[GT-20 · Preview a host’s localhost service on Android](ghost-link-preview.md) covers private browser access over the paired Iroh connection.
