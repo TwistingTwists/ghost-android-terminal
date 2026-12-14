@@ -6,6 +6,7 @@ license = "Apache-2.0"
 publish = false
 
 [dependencies]
+base64 = "0.22"
 anyhow = "1"
 futures-util = { version = "0.3", default-features = false }
 tokio.workspace = true
@@ -16,3 +17,12 @@ crate-type = ["cdylib"]
 
 [dev-dependencies]
 tokio = { workspace = true, features = ["test-util"] }
+
+[dependencies.hyper]
+version = "1"
+features = ["http1", "client", "server"]
+[dependencies.hyper-util]
+version = "0.1"
+features = ["tokio"]
+[dependencies.http-body-util]
+version = "0.1"

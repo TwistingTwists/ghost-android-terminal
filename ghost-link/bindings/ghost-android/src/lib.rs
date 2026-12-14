@@ -1,6 +1,7 @@
 mod client;
 mod files_io;
 mod health;
+mod preview;
 use anyhow::{Context, Result, ensure};
 use client::Client;
 use futures_util::StreamExt;
@@ -137,6 +138,15 @@ async fn run(
         (id, None)
     };
     let node = client.node(key, addr).await?;
+    if op == "preview" {
+        let mut channel = socket(ctrl)?;
+        let (mut cancel, mut ready) = channel.split();
+        return tokio::select! {
+            biased;
+            _=cancel.read_u8()=>Ok(String::new()),
+            result=preview::run(node,addr,id,&mut ready)=>result,
+        };
+    }
     if op.starts_with("file-") {
         return files_io::run(node, addr, op, id, data, ctrl, &client.activity).await;
     }

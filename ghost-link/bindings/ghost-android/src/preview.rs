@@ -1,0 +1,420 @@
+//! Bind one authenticated HTTP origin to one port-approved Iroh connection.
+use anyhow::{Context, Result, ensure};
+use ghost_link::{
+    response,
+    transport::{Link, Node},
+};
+use http_body_util::{BodyExt, Full, combinators::BoxBody};
+use hyper::{
+    Request, Response,
+    body::{Bytes, Incoming},
+    header::*,
+    service::service_fn,
+};
+use hyper_util::rt::{TokioIo, TokioTimer};
+use std::{
+    convert::Infallible,
+    net::{Ipv4Addr, Ipv6Addr},
+    sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    },
+    time::Duration,
+};
+use tokio::{
+    io::{AsyncReadExt, AsyncWrite, AsyncWriteExt, copy_bidirectional, join},
+    net::{TcpListener, TcpStream},
+    time::timeout,
+};
+
+type Reply = Response<BoxBody<Bytes, hyper::Error>>;
+fn reply(status: u16, text: &'static str) -> Reply {
+    Response::builder()
+        .status(status)
+        .header(CACHE_CONTROL, "no-store")
+        .body(
+            Full::new(Bytes::from_static(text.as_bytes()))
+                .map_err(|never| match never {})
+                .boxed(),
+        )
+        .unwrap()
+}
+
+struct Session {
+    host: String,
+    upstream: String,
+    password: String,
+    authorization: String,
+    attempts: AtomicUsize,
+    target: HeaderValue,
+}
+
+impl Session {
+    fn new(local: u16, remote: u16, path: &str) -> Result<Self> {
+        ensure!(
+            path.starts_with('/') && !path.starts_with("//") && !path.contains('\\'),
+            "Invalid preview path"
+        );
+        let label = ghost_link::random_key()?[..16]
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect::<String>();
+        let host = format!("{label}.localhost:{local}");
+        use base64::{Engine, engine::general_purpose::STANDARD};
+        let password = format!(
+            "{:08}",
+            u32::from_be_bytes(ghost_link::random_key()?[..4].try_into()?) % 100_000_000
+        );
+        let authorization = format!("Basic {}", STANDARD.encode(format!("ghost:{password}")));
+        Ok(Self {
+            target: format!("http://{host}{path}").parse()?,
+            host,
+            upstream: format!("localhost:{remote}"),
+            password,
+            authorization,
+            attempts: AtomicUsize::new(0),
+        })
+    }
+
+    fn redirect(&self, url: &str) -> Option<String> {
+        let rest = url
+            .strip_prefix("http://")
+            .or_else(|| url.strip_prefix("//"))?;
+        let end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
+        let authority = &rest[..end];
+        if authority != self.upstream
+            && authority != self.upstream.replace("localhost", "127.0.0.1")
+            && !(self.upstream == "localhost:80" && matches!(authority, "localhost" | "127.0.0.1"))
+        {
+            return None;
+        }
+        Some(format!("http://{}{}", self.host, &rest[end..]))
+    }
+
+    fn authorize<B>(&self, req: &mut Request<B>) -> Result<Option<Reply>> {
+        ensure!(
+            req.headers()
+                .get(HOST)
+                .is_some_and(|h| h == self.host.as_str())
+                && req.headers().get_all(HOST).iter().count() == 1
+        );
+        ensure!(
+            req.uri().authority().is_none()
+                && req.uri().scheme().is_none()
+                && req.method() != hyper::Method::CONNECT
+        );
+        let h = req.headers_mut();
+        if let Some(site) = h.get("sec-fetch-site") {
+            ensure!(site == "none" || site == "same-origin");
+        }
+        ensure!(self.attempts.load(Ordering::Relaxed) < 8);
+        let auth = h.remove(AUTHORIZATION);
+        if !auth
+            .as_ref()
+            .is_some_and(|v| v == self.authorization.as_str())
+        {
+            if auth.is_some() {
+                self.attempts.fetch_add(1, Ordering::Relaxed);
+            }
+            let mut res = reply(401, "Sign in with ghost and the code in Ghost Link.");
+            res.headers_mut().insert(
+                WWW_AUTHENTICATE,
+                HeaderValue::from_static("Basic realm=\"Ghost Link\""),
+            );
+            return Ok(Some(res));
+        }
+        h.remove(PROXY_AUTHORIZATION);
+        if h.contains_key(UPGRADE) {
+            ensure!(
+                h.get(UPGRADE)
+                    .is_some_and(|v| v.as_bytes().eq_ignore_ascii_case(b"websocket"))
+                    && h.contains_key(ORIGIN)
+            );
+        }
+        if let Some(origin) = h.get(ORIGIN) {
+            ensure!(
+                origin == format!("http://{}", self.host).as_str()
+                    && h.get_all(ORIGIN).iter().count() == 1
+            );
+            h.insert(ORIGIN, format!("http://{}", self.upstream).parse()?);
+        }
+        h.remove(REFERER);
+        h.insert(HOST, self.upstream.parse()?);
+        Ok(None)
+    }
+}
+
+async fn listeners(port: u16) -> Result<(TcpListener, TcpListener)> {
+    for candidate in [port, 0, 0, 0] {
+        if (candidate == 0 || candidate >= 1024)
+            && let Ok(v4) = TcpListener::bind((Ipv4Addr::LOCALHOST, candidate)).await
+            && let Ok(v6) = TcpListener::bind((Ipv6Addr::LOCALHOST, v4.local_addr()?.port())).await
+        {
+            return Ok((v4, v6));
+        }
+    }
+    anyhow::bail!("No available loopback port")
+}
+
+pub async fn run(
+    node: &Node,
+    addr: &str,
+    args: &str,
+    ready: &mut (impl AsyncWrite + Unpin),
+) -> Result<String> {
+    let (port, path) = args.split_once('/').context("Missing port")?;
+    let port = port.parse::<u16>()?;
+    ensure!(port > 0);
+    let link = Arc::new(
+        timeout(Duration::from_secs(12), node.preview(addr))
+            .await
+            .context("Host unreachable")?
+            .context("Cannot connect. Check the host and update ghostd")?,
+    );
+    let (mut control, _keep, seconds) = timeout(Duration::from_secs(10), async {
+        let (mut r, mut w) = link.outgoing().await?;
+        w.write_u16(port).await?;
+        let seconds = response(&mut r).await?.parse::<u64>()?;
+        Ok::<_, anyhow::Error>((r, w, seconds))
+    })
+    .await
+    .context("Host did not respond")??;
+    let (listener, v6) = listeners(port)
+        .await
+        .context("Cannot bind both phone loopback addresses")?;
+    let session = Arc::new(Session::new(
+        listener.local_addr()?.port(),
+        port,
+        &format!("/{path}"),
+    )?);
+    ready
+        .write_all(
+            format!(
+                "{seconds} {} {}\n",
+                session.password,
+                session.target.to_str()?
+            )
+            .as_bytes(),
+        )
+        .await?;
+    use futures_util::{StreamExt, stream::FuturesUnordered};
+    let mut tasks = FuturesUnordered::new();
+    loop {
+        tokio::select! {
+            biased;
+            _=control.read_u8()=>anyhow::bail!("Preview ended. Check the connection or renew the host grant."),
+            Some(_)=tasks.next(),if !tasks.is_empty()=>{},
+            incoming=async {tokio::select!{a=listener.accept()=>a,b=v6.accept()=>b}},if tasks.len()<32=>{
+                let (tcp,_)=incoming?;
+                tasks.push(browser(tcp,session.clone(),link.clone()));
+            }
+        }
+    }
+}
+
+// One HTTP transaction per downstream socket. Keep the driver and any upgraded
+// WebSocket in this task so dropping the preview also drops every live socket.
+async fn browser(tcp: TcpStream, session: Arc<Session>, link: Arc<Link>) -> Result<()> {
+    let target = session.clone();
+    let (tx, mut rx) = tokio::sync::mpsc::channel(1);
+    let service = service_fn(move |mut req: Request<Incoming>| {
+        let session = session.clone();
+        let tx = tx.clone();
+        async move {
+            let res = match session.authorize(&mut req) {
+                Err(_) => reply(403, "Preview access denied"),
+                Ok(Some(res)) => res,
+                Ok(None) => {
+                    let (send, receive) = tokio::sync::oneshot::channel();
+                    tx.send((req, send)).await.ok();
+                    receive
+                        .await
+                        .unwrap_or_else(|_| reply(502, "Host port unavailable"))
+                }
+            };
+            Ok::<_, Infallible>(res)
+        }
+    });
+    let server = hyper::server::conn::http1::Builder::new()
+        .keep_alive(false)
+        .timer(TokioTimer::new())
+        .header_read_timeout(Duration::from_secs(10))
+        .serve_connection(TokioIo::new(tcp), service)
+        .with_upgrades();
+    tokio::pin!(server);
+    let (mut req, send) = tokio::select! {
+        result=&mut server=>return Ok(result?),
+        Some(pair)=rx.recv()=>pair,
+    };
+    let client = async {
+        let (mut r, mut w) = link.outgoing().await?;
+        w.write_u8(1).await?;
+        response(&mut r).await?;
+        let (mut sender, driver) =
+            hyper::client::conn::http1::handshake(TokioIo::new(join(r, w))).await?;
+        let mut driver = Box::pin(driver.with_upgrades());
+        let upgrade = hyper::upgrade::on(&mut req);
+        let response = sender.send_request(req);
+        tokio::pin!(response);
+        let (mut res, driver) = tokio::select! {
+            result=&mut response=>(result?,Some(driver)),
+            result=&mut driver=>{result?;(response.await?,None)}
+        };
+        if let Some(location) = res.headers().get(LOCATION).and_then(|h| h.to_str().ok())
+            && let Some(url) = target.redirect(location)
+        {
+            res.headers_mut().insert(LOCATION, url.parse()?);
+        }
+        res.headers_mut().remove(WWW_AUTHENTICATE);
+        let switching = res.status() == 101;
+        let remote = hyper::upgrade::on(&mut res);
+        res.headers_mut()
+            .insert(REFERRER_POLICY, HeaderValue::from_static("no-referrer"));
+        ensure!(send.send(res.map(BodyExt::boxed)).is_ok());
+        Ok::<_, anyhow::Error>((driver, switching, upgrade, remote))
+    };
+    let start = Box::pin(timeout(Duration::from_secs(60), client));
+    let mut start = start;
+    let result = tokio::select! {
+        result=&mut server=>return Ok(result?),
+        result=&mut start=>result,
+    };
+    drop(start);
+    match result {
+        Ok(Ok((mut driver, true, inbound, outbound))) => {
+            if let Some(driver) = driver.as_mut() {
+                tokio::try_join!(server.as_mut(), driver.as_mut())?;
+            } else {
+                server.await?;
+            }
+            let (a, b) = tokio::try_join!(inbound, outbound)?;
+            copy_bidirectional(&mut TokioIo::new(a), &mut TokioIo::new(b)).await?;
+        }
+        Ok(Ok((Some(mut driver), false, _, _))) => tokio::select! {
+            result=&mut server=>result?,
+            _=&mut driver=>server.await?,
+        },
+        _ => server.await?,
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tokio::io::{AsyncBufReadExt, BufReader};
+
+    #[test]
+    fn restrict_browser_origin_and_credentials() -> Result<()> {
+        let s = Session::new(55000, 6078, "/a?x=1#b")?;
+        let request = || Request::builder().uri("/").header(HOST, &s.host);
+        let mut bare = request().body(())?;
+        assert_eq!(s.authorize(&mut bare)?.unwrap().status(), 401);
+        let auth = || request().header(AUTHORIZATION, &s.authorization);
+        let mut foreign = auth().header(ORIGIN, "https://other.invalid").body(())?;
+        assert!(s.authorize(&mut foreign).is_err());
+        let mut ws = auth().header(UPGRADE, "websocket").body(())?;
+        assert!(s.authorize(&mut ws).is_err());
+        let mut valid = auth()
+            .header(ORIGIN, format!("http://{}", s.host))
+            .body(())?;
+        assert!(s.authorize(&mut valid)?.is_none());
+        assert_eq!(valid.headers()[HOST], "localhost:6078");
+        assert_eq!(valid.headers()[ORIGIN], "http://localhost:6078");
+        assert!(!valid.headers().contains_key(AUTHORIZATION));
+        assert_eq!(
+            s.redirect("http://127.0.0.1:6078/a?x=1#b").unwrap(),
+            s.target
+        );
+        assert!(s.redirect("//localhost:60780/a").is_none());
+        for _ in 0..8 {
+            let mut bad = request().header(AUTHORIZATION, "Basic bogus").body(())?;
+            assert_eq!(s.authorize(&mut bad)?.unwrap().status(), 401);
+        }
+        assert!(s.authorize(&mut auth().body(())?).is_err());
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn http_and_websocket_over_iroh() -> Result<()> {
+        timeout(Duration::from_secs(12), exchange()).await?
+    }
+    async fn exchange() -> Result<()> {
+        let mac = Node::bind(&[3; 32], true).await?;
+        let phone = Node::bind(&[4; 32], true).await?;
+        let ticket = mac.loopback_ticket()?;
+        let server = async {
+            let link = mac.accept().await?;
+            for upgrade in [false, true] {
+                let (mut r, mut w) = link.incoming().await?;
+                ensure!(r.read_u8().await? == 1);
+                ghost_link::write(&mut w, ghost_link::OK, b"").await?;
+                let mut r = BufReader::new(r);
+                let mut head = String::new();
+                while !head.ends_with("\r\n\r\n") {
+                    ensure!(r.read_line(&mut head).await? > 0);
+                }
+                ensure!(!head.to_lowercase().contains("authorization"));
+                if upgrade {
+                    w.write_all(b"HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\nUpgrade: websocket\r\n\r\n").await?;
+                    let mut frame = [0; 8];
+                    r.read_exact(&mut frame).await?;
+                    ensure!(frame == [0x81, 0x82, 1, 2, 3, 4, b'h' ^ 1, b'i' ^ 2]);
+                    w.write_all(&[0x81, 2, b'h', b'i']).await?;
+                    let _ = r.read_u8().await;
+                    w.shutdown().await?;
+                    link.closed().await;
+                } else {
+                    w.write_all(
+                        b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok",
+                    )
+                    .await?;
+                    w.shutdown().await?;
+                }
+            }
+            Ok::<_, anyhow::Error>(())
+        };
+        let client = async {
+            let link = Arc::new(phone.preview(&ticket).await?);
+            let (v4, _v6) = listeners(0).await?;
+            let addr = v4.local_addr()?;
+            let s = Arc::new(Session::new(addr.port(), 6078, "/")?);
+            for upgrade in [false, true] {
+                let mut socket = BufReader::new(TcpStream::connect(addr).await?);
+                let proxy = browser(v4.accept().await?.0, s.clone(), link.clone());
+                let s = s.clone();
+                let request = async move {
+                    let extra = if upgrade {
+                        "Connection: Upgrade\r\nUpgrade: websocket\r\n"
+                    } else {
+                        ""
+                    };
+                    socket.write_all(format!("GET / HTTP/1.1\r\nHost: {}\r\nAuthorization: {}\r\nOrigin: http://{}\r\n{extra}\r\n",s.host,s.authorization,s.host).as_bytes()).await?;
+                    let mut head = String::new();
+                    while !head.ends_with("\r\n\r\n") {
+                        ensure!(socket.read_line(&mut head).await? > 0);
+                    }
+                    if upgrade {
+                        ensure!(head.contains("101 Switching"), "{head}");
+                        socket
+                            .write_all(&[0x81, 0x82, 1, 2, 3, 4, b'h' ^ 1, b'i' ^ 2])
+                            .await?;
+                        let mut frame = [0; 4];
+                        socket.read_exact(&mut frame).await?;
+                        ensure!(frame == [0x81, 2, b'h', b'i']);
+                    } else {
+                        ensure!(head.contains("200 OK"), "{head}");
+                        let mut bytes = [0; 2];
+                        socket.read_exact(&mut bytes).await?;
+                        ensure!(&bytes == b"ok");
+                    }
+                    Ok::<_, anyhow::Error>(())
+                };
+                tokio::try_join!(request, proxy)?;
+            }
+            Ok::<_, anyhow::Error>(())
+        };
+        tokio::try_join!(client, server)?;
+        Ok(())
+    }
+}

@@ -103,6 +103,10 @@ pub(super) async fn serve(state: &State, link: &Link) -> Result<()> {
             return Ok(());
         }
     };
+    ensure!(
+        stop.has_changed().is_ok() && until > Instant::now(),
+        "Grant expired"
+    );
     let seconds = until.saturating_duration_since(Instant::now()).as_secs();
     write(&mut output, OK, seconds.to_string().as_bytes()).await?;
     let mut tasks = JoinSet::new();
