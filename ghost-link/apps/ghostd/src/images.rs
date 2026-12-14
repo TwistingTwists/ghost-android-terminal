@@ -278,6 +278,7 @@ mod tests {
             dir: root.join("devices"),
             invite: None,
             pending: None,
+            previews: Default::default(),
             sessions: HashMap::new(),
             trusted: HashMap::from([("phone".into(), watch::channel(true).0)]),
         };
@@ -382,6 +383,7 @@ mod tests {
             dir,
             invite: None,
             pending: None,
+            previews: Default::default(),
             sessions: HashMap::new(),
             trusted: HashMap::from([
                 ("phone".into(), watch::channel(true).0),

@@ -59,6 +59,11 @@ pub enum Request {
     Invite,
     Approve(String),
     Revoke(String),
+    Preview {
+        port: u16,
+        peer: Option<String>,
+    },
+    StopPreview(u16),
     List,
     Discover,
     Upload(upload::Offer),

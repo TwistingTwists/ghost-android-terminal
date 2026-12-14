@@ -1,5 +1,6 @@
 mod files;
 mod images;
+mod preview;
 mod session;
 use anyhow::{Context, Result, ensure};
 use ghost_link::{transport::Node, *};
@@ -19,6 +20,7 @@ use tokio::{
 };
 
 struct Access {
+    previews: HashMap<u16, preview::Grant>,
     dir: PathBuf,
     trusted: HashMap<String, watch::Sender<bool>>,
     invite: Option<(String, Instant)>,
@@ -64,6 +66,7 @@ fn local(state: &mut Access, req: &Request, ticket: &str) -> Result<String> {
                 .join(peer);
             fs::remove_file(state.dir.join(peer))?;
             state.trusted.remove(peer);
+            state.previews.retain(|_, grant| &grant.peer != peer);
             // Re-pairing must not silently re-offer a previously shared file.
             for name in ["offer.json", "outgoing"] {
                 if let Err(e) = fs::remove_file(root.join(name))
@@ -74,9 +77,17 @@ fn local(state: &mut Access, req: &Request, ticket: &str) -> Result<String> {
             }
             Ok("Revoked".into())
         }
+        Request::Preview { port, peer } => preview::grant(state, *port, peer.as_deref()),
+        Request::StopPreview(port) => {
+            state
+                .previews
+                .remove(port)
+                .context("No preview on this port")?;
+            Ok("Preview stopped".into())
+        }
         Request::List => {
             state.prune_ended();
-            let mut text = String::new();
+            let mut text = preview::list(state);
             if let Some((peer, at, tx)) = &state.pending
                 && tx.receiver_count() > 0
                 && at.elapsed() < Duration::from_secs(90)
@@ -154,7 +165,12 @@ async fn handle(
     }
     if matches!(
         req,
-        Request::Invite | Request::List | Request::Approve(_) | Request::Revoke(_)
+        Request::Preview { .. }
+            | Request::StopPreview(_)
+            | Request::Invite
+            | Request::List
+            | Request::Approve(_)
+            | Request::Revoke(_)
     ) {
         ensure!(peer == "local", "Local control only");
         let msg = local(&mut state.lock().unwrap(), &req, ticket)?;
@@ -308,6 +324,7 @@ async fn main() -> Result<()> {
         trusted,
         invite: None,
         pending: None,
+        previews: Default::default(),
         sessions: HashMap::new(),
     }));
     let cap = Arc::new(Semaphore::new(48));
@@ -331,7 +348,7 @@ async fn main() -> Result<()> {
                 let Ok(permit)=cap.clone().try_acquire_owned() else{link.close();continue};
                 let s=state.clone();
                 tokio::spawn(async move{
-                    let _permit=permit;
+                    let _permit=permit; if link.is_preview(){let _=preview::serve(&s,&link).await; link.close(); return;}
                     if let Ok(Ok((r,w)))=timeout(Duration::from_secs(8),link.incoming()).await {
                         run(s,link.peer(),String::new(),r,w).await;
                         let _=timeout(Duration::from_secs(2),link.closed()).await;
@@ -357,6 +374,7 @@ mod tests {
             invite: None,
             pending: None,
             trusted: HashMap::new(),
+            previews: Default::default(),
             sessions: HashMap::new(),
         }))
     }

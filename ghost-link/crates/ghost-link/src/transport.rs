@@ -8,6 +8,7 @@ use iroh::{
 };
 use std::time::Duration;
 
+const FORWARD: &[u8] = b"ghost/forward/1";
 pub struct Node(Endpoint);
 pub struct Link(Connection);
 pub fn identity(key: &[u8; 32]) -> String {
@@ -52,10 +53,21 @@ impl Node {
         };
         let ep = builder
             .secret_key(SecretKey::from_bytes(key))
-            .alpns(vec![ALPN.to_vec()])
+            .alpns(vec![ALPN.to_vec(), FORWARD.to_vec()])
             .bind()
             .await?;
         Ok(Self(ep))
+    }
+    pub fn loopback_ticket(&self) -> Result<String> {
+        let port = self
+            .0
+            .bound_sockets()
+            .into_iter()
+            .find(|a| a.is_ipv4() && a.ip().is_loopback())
+            .context("No loopback listener")?
+            .port();
+        let addr = EndpointAddr::new(self.0.id()).with_ip_addr(([127, 0, 0, 1], port).into());
+        Ok(B64.encode(serde_json::to_vec(&addr)?))
     }
     pub async fn ticket(&self, emulator: bool) -> Result<String> {
         let addr = if emulator {
@@ -125,9 +137,15 @@ impl Node {
     }
 
     pub async fn dial(&self, ticket: &str) -> Result<Link> {
+        self.connect(ticket, ALPN).await
+    }
+    pub async fn preview(&self, ticket: &str) -> Result<Link> {
+        self.connect(ticket, FORWARD).await
+    }
+    async fn connect(&self, ticket: &str, protocol: &[u8]) -> Result<Link> {
         let addr = decode(ticket)?;
         let id = addr.id;
-        let conn = self.0.connect(addr, ALPN).await?;
+        let conn = self.0.connect(addr, protocol).await?;
         ensure!(conn.remote_id() == id, "host identity changed");
         Ok(Link(conn))
     }
@@ -136,6 +154,9 @@ impl Node {
     }
 }
 impl Link {
+    pub fn is_preview(&self) -> bool {
+        self.0.alpn() == FORWARD
+    }
     pub fn path_events(&self) -> iroh::endpoint::PathEventStream {
         self.0.path_events()
     }

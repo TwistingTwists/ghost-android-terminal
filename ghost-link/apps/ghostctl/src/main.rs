@@ -78,12 +78,20 @@ async fn run() -> Result<()> {
         Some("invite" | "pair") => Request::Invite,
         Some("approve") => Request::Approve(id()?),
         Some("revoke") => Request::Revoke(id()?),
+        Some("preview") => {
+            ensure!(args.len() <= 3, "ghostctl preview PORT [DEVICE]");
+            Request::Preview {
+                port: id()?.parse()?,
+                peer: args.get(2).cloned(),
+            }
+        }
+        Some("stop-preview") => Request::StopPreview(id()?.parse()?),
         Some("list") => Request::List,
         Some("new") => Request::Create(id()?),
         Some("attach") => Request::Attach(id()?),
         Some("terminate") => Request::Terminate(id()?),
         _ => anyhow::bail!(
-            "ghostctl offer DEVICE FILE | pair [--text] | invite [--text] | list | approve DEVICE | revoke DEVICE | new ID | attach ID | terminate ID"
+            "ghostctl preview PORT [DEVICE] | stop-preview PORT | offer DEVICE FILE | pair [--text] | invite [--text] | list | approve DEVICE | revoke DEVICE | new ID | attach ID | terminate ID"
         ),
     };
     let (msg, input, out) = control(&req).await?;
