@@ -223,11 +223,18 @@ def test_validate_exit_codes_and_lines():
             check("7: " in result.stdout, f"validate prints the line number: {result.stdout!r}")
             check("1 error(s), 1 warning(s)" in result.stdout, f"validate counts both: {result.stdout!r}")
 
-    only_warnings = FakeControl({"ok": True, "result": config_result(problems[:1])})
+    warning_result = config_result(problems[:1])
+    warning_result["active"] = {"status": "retained"}
+    only_warnings = FakeControl({"ok": True, "result": warning_result})
     with tempfile.TemporaryDirectory() as directory:
         home = Path(directory)
         try:
+            plain = run(home, ["validate"], credentials(only_warnings))
+            check(plain.returncode == 0 and "app is using this file" not in plain.stdout,
+                  "a valid file on disk may not be active yet")
             result = run(home, ["validate", "--json"], credentials(only_warnings))
+            check(json.loads(result.stdout)["result"]["active"]["status"] == "retained",
+                  "validation preserves separate activation metadata")
         finally:
             only_warnings.close()
         check(result.returncode == 0, f"a warning is not an error: {result.returncode}")
@@ -392,6 +399,40 @@ def test_the_bootstrap_checks_what_the_app_installs():
     check(os.access(HELPER, os.X_OK), "the helper is committed executable")
 
 
+def test_normalize_stdin():
+    if not HAS_JQ:
+        return
+    cli = HELPER.with_name("ghost-tools")
+    server = FakeControl({"ok": True, "result": {"text": "draft"}})
+
+    def normalize(**kwargs):
+        return subprocess.run(
+            [str(cli), "run", "dictation.normalize", "--stdin", "--json"],
+            env={"PATH": os.environ["PATH"], **credentials(server)},
+            capture_output=True, text=True, timeout=15, **kwargs,
+        )
+
+    try:
+        directory = os.open(ROOT, os.O_RDONLY)
+        try:
+            result = normalize(stdin=directory)
+        finally:
+            os.close(directory)
+        check(result.returncode == 2 and not result.stdout and "stdin" in result.stderr,
+              "an unreadable stdin must fail before contacting Control")
+        for text in ("x" * 8193, "x" * 32769, "🐚" * 4096 + "a", "界" * 8193):
+            result = normalize(input=text)
+            check(result.returncode == 2 and not result.stdout and "8192 UTF-16" in result.stderr
+                  and "jq:" not in result.stderr, "oversized drafts consistently fail as usage errors")
+        check(not server.requests, "invalid stdin never reaches Control")
+        for text in ("", "draft\n\n", "a\0b", "x" * 8192, "🐚" * 4096, "界" * 8192):
+            result = normalize(input=text)
+            check(result.returncode == 0 and server.requests[-1]["text"] == text,
+                  "valid drafts reach Control exactly, including trailing newlines and Unicode")
+    finally:
+        server.close()
+
+
 def test_ghost_tools():
     cli = HELPER.with_name("ghost-tools")
 
@@ -429,13 +470,14 @@ def test_ghost_tools():
             check(server.requests[-1]["text"] == "[", "file contents reach the validator")
         server.reply = {"ok": True, "result": config_result()}
         result = invoke("run", "config.validate", server=server)
-        check(result.returncode == 0 and "text" not in server.requests[-1], "validate active config")
+        check(result.returncode == 0 and "text" not in server.requests[-1], "validate the current file")
     finally:
         server.close()
 
 
 def main():
     for test in (
+        test_normalize_stdin,
         test_ghost_tools,
         test_path_needs_no_app,
         test_show_reports_what_the_app_resolved,

@@ -74,7 +74,7 @@ Both guests source one Zsh configuration at `~/.config/ghost-terminal/shared/gho
 ## Use Android tools from the shell
 
 Open a new Alpine or Ubuntu session and run `ghost-tools list --json`. The
-[guest CLI](docs/agent-tools.md) checks staged or live terminal settings and
+[guest CLI](docs/agent-tools.md) checks staged TOML or the file on disk and
 applies the phone’s personal dictation aliases to text. Discovery works offline.
 Running either tool uses Control. Normalization also needs **Allow dictation normalization**.
 

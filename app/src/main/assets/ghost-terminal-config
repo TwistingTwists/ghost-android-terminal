@@ -29,8 +29,8 @@ Report on the Ghost Terminal terminal.toml in this shell.
   ghost-terminal-config validate FILE   Check a staged candidate before you mv it.
   ghost-terminal-config --json ...      Print the control API result as one JSON line.
 
-`show` and `validate` read the app's resolved configuration, so an edit is only
-reported once the app has reloaded it. They need Ghost Terminal running with
+`show` reports the active settings. `validate` reads terminal.toml on disk,
+even before a reload. Both need Ghost Terminal running with
 Terminal options -> Control enabled, and the token it shows:
 
   export GHOSTTERM_TOKEN=<token>
@@ -158,8 +158,21 @@ case "$mode" in
     normalize)
         method=dictation.normalize
         command -v jq >/dev/null 2>&1 || fail 3 'normalization needs jq'
-        text_json=$(head -c 32769 | jq -Rs 'if utf8bytelength > 32768 then error("input too long") else . end') ||
-            fail 2 'expected at most 8192 UTF-16 units'
+        # Alpine ash supports pipefail. Ubuntu's dash needs bash to catch reader failures.
+        if ! (set -o pipefail) 2>/dev/null; then
+            command -v bash >/dev/null 2>&1 || fail 3 'normalization needs a shell with pipefail'
+            if [ "$json" = 1 ]; then exec bash "$0" normalize --json; fi
+            exec bash "$0" normalize
+        fi
+        # A UTF-16 unit takes at most three UTF-8 bytes. Read one extra byte to
+        # detect overflow. Keep the raw input in the pipe so NULs and final newlines survive.
+        text_json=$(
+            set -o pipefail
+            dd bs=1 count=24577 2>/dev/null | jq -Rs '
+                if (length + ([explode[] | select(. > 65535)] | length)) > 8192
+                then null else . end'
+        ) || fail 2 'could not read draft from stdin'
+        [ "$text_json" != null ] || fail 2 'expected at most 8192 UTF-16 units'
         ;;
 esac
 if ! response=$(request "$method" "$text_json") || [ -z "$response" ]; then
@@ -250,7 +263,7 @@ if [ "$errors" -gt 0 ]; then
         printf '%s error(s), %s warning(s). The app would reject this file; do not move it into place.\n' \
             "$errors" "$warnings"
     else
-        printf '%s error(s), %s warning(s). The app is using the settings it last accepted; fix these lines and save again.\n' \
+        printf '%s error(s), %s warning(s). Fix these lines and save again.\n' \
             "$errors" "$warnings"
     fi
     exit 1
@@ -258,6 +271,6 @@ fi
 if [ -n "$candidate" ]; then
     printf '0 errors, %s warning(s). This candidate would be accepted.\n' "$warnings"
 else
-    printf '0 errors, %s warning(s). The app is using this file.\n' "$warnings"
+    printf '0 errors, %s warning(s).\n' "$warnings"
 fi
 exit 0

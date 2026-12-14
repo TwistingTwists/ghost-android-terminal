@@ -11,11 +11,12 @@ watches the file and the bar changes without a restart.
 ```sh
 ghost-terminal-config path              # the file, usually ~/.config/ghost-terminal/app/terminal.toml
 ghost-terminal-config show              # what the app is using right now
-ghost-terminal-config validate          # warnings and errors for the live file
+ghost-terminal-config validate          # warnings and errors for the file on disk
 ghost-terminal-config validate FILE     # check a staged candidate before mv
 ```
 
-`show` and `validate` ask the running app, so they report exactly what the bar uses. They need
+`show` reports the settings the bar uses. `validate` checks the current file on disk,
+which may have changed since the last reload. Both need
 **Terminal options → Control → Enable control**; copy the token once per shell and run
 `export GHOSTTERM_TOKEN=<token>`. The helper never stores the token, and disabling control revokes
 it. Without control they exit 3 and say so. `path` always works.
@@ -141,7 +142,7 @@ Read one resolved value back from the app:
 ghost-terminal-config --json show | jq '.result.config.bar.fullscreen'
 ```
 
-`show` and `validate` also report the active status: `terminal.toml` when the file is accepted,
+The JSON from `show` and `validate` also reports the active status: `terminal.toml` when the file is accepted,
 `last accepted settings` when the edited file was rejected, or `built-in defaults` when nothing has
 been accepted.
 

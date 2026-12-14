@@ -19,10 +19,10 @@ ghost-tools run dictation.normalize --text 'cube control get pods'
 ghost-tools run dictation.normalize --stdin --json < draft.txt
 ```
 
-- **config.validate** uses the existing [config helper](../app/src/main/assets/ghost-terminal-config) and the app's TOML parser. Omit the file to inspect the last reload. A candidate leaves active settings and history alone. JSON contains `.result.valid` and `.result.problems` with line numbers and severity.
+- **config.validate** uses the existing [config helper](../app/src/main/assets/ghost-terminal-config) and the app's TOML parser. Omit the file to read `terminal.toml` from disk, or validate defaults if it is missing. The file may differ from the running settings. Check `.result.active` for activation status and `ghost-terminal-config show` for the settings in use. A candidate leaves active settings and history alone. JSON contains `.result.valid` and `.result.problems` with line numbers and severity.
 - **dictation.normalize** requires **Control → Allow dictation normalization** for the current token. The switch defaults to off and resets when Control stops. Anyone with the grant can infer personal aliases. Text defaults to stdin. The app applies the same single-line formatting and phrase replacements as the review draft. With “cube control” mapped to “kubectl”, the example prints `kubectl get pods`. JSON contains `.result.text`. Treat it as data. The tool never inserts text, records audio or saves corrections.
 
-Normalization accepts up to 8192 UTF-16 units per call. Both normalization and staged config validation use jq, installed by guest setup. Exit 0 means success, 1 means invalid TOML, 2 means incorrect usage, and 3 means the tool could not complete the request. Errors go to stderr.
+Normalization accepts up to 8192 UTF-16 units per call. Both normalization and staged config validation use jq, installed by guest setup. Exit 0 means success, 1 means invalid TOML, 2 means incorrect usage, oversized input or a failed stdin read, and 3 means the tool could not complete the request. Errors go to stderr.
 
 ## Deferred design for file transcription
 

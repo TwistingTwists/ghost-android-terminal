@@ -13,6 +13,8 @@ ghost-tools run config.validate ./candidate.toml --json
 ghost-tools run dictation.normalize --stdin --json < draft.txt
 ```
 
+Without a file, validation reads terminal.toml on disk. Active settings can differ.
+Use `ghost-terminal-config show` to inspect them.
 Read `.result.valid` and `.result.problems` for validation, or `.result.text`
 for normalization. Exit 1 means rejected TOML, 2 means usage error, and 3
 means unavailable or denied. For normalization the user must enable

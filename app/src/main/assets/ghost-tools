@@ -14,7 +14,7 @@ Exit 0 success, 1 invalid config, 2 usage, 3 unavailable or denied.
 HELP
 }
 bad() { usage >&2; exit 2; }
-config='{"name":"config.validate","usage":"ghost-tools run config.validate [FILE] [--json]","description":"Check a staged TOML file or the live configuration without applying changes.","requires":["Control","GHOSTTERM_TOKEN","jq for FILE"],"result":["valid","problems","active","path"]}'
+config='{"name":"config.validate","usage":"ghost-tools run config.validate [FILE] [--json]","description":"Check a staged TOML file or read terminal.toml on disk without applying changes. Active settings may differ.","requires":["Control","GHOSTTERM_TOKEN","jq for FILE"],"result":["valid","problems","active","path"]}'
 normalize='{"name":"dictation.normalize","usage":"ghost-tools run dictation.normalize [--text TEXT | --stdin] [--json]","description":"Apply personal aliases and single-line draft formatting to stdin or supplied text. Maximum 8192 UTF-16 units.","requires":["Control","GHOSTTERM_TOKEN","Allow dictation normalization","jq"],"result":["text"]}'
 action=${1:---help}
 [ "$#" -eq 0 ] || shift
@@ -22,7 +22,7 @@ case "$action" in
     --help|-h) usage; exit 0 ;;
     list)
         case "$#:${1:-}" in
-            0:) printf '%s\n' 'config.validate       Check live or staged terminal TOML' 'dictation.normalize   Apply personal aliases to supplied text' ;;
+            0:) printf '%s\n' 'config.validate       Check terminal.toml on disk or a staged file' 'dictation.normalize   Apply personal aliases to supplied text' ;;
             1:--json) printf '[%s,%s]\n' "$config" "$normalize" ;;
             *) bad ;;
         esac
