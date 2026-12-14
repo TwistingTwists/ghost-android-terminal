@@ -191,6 +191,8 @@ private fun HostCard(host: Host, online: Boolean, sessions: List<Remote>, connec
             }
             Discovery(host, online, sessions, recover)
             HostFiles(host)
+            val preview = CurrentPreview.current
+            TextButton(enabled = online, onClick = { preview.request(host) }) { Text("Preview port") }
             Row {
                 TextButton(enabled = online, onClick = { creating = true }) { Text("+ New shell") }
                 Spacer(Modifier.weight(1f))

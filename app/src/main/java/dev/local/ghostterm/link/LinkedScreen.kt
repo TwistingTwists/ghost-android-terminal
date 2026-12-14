@@ -180,7 +180,7 @@ private fun LinkedAttachment(
                 else -> "Reconnecting…"
             }
             Box(Modifier.fillMaxSize()) {
-                LiveScreen(session, remote, title, window, workspace, navigation, sessions, attempt, recovery, tools, paused,
+                LiveScreen(session, host, remote, title, window, workspace, navigation, sessions, attempt, recovery, tools, paused,
                     if (available && !busy) ({ retry(manual = true) }) else null, detach, keyboard) { keyboard = false }
                 RecoveryTools(tools, session, ready, if (navigation.fullscreen) paused else null)
             }
@@ -286,7 +286,7 @@ private fun saveBeforeDetach(session: RemoteTerminal, vault: Vault, id: String, 
 
 @Composable
 private fun LiveScreen(
-    session: RemoteTerminal, remote: Remote, destination: String, window: WorkspaceWindow, workspace: Workspace,
+    session: RemoteTerminal, host: Host, remote: Remote, destination: String, window: WorkspaceWindow, workspace: Workspace,
     navigation: WorkspaceNavigation, sessions: SessionNavigation, attempts: Int, recovery: Long, tools: LinkTools,
     paused: String?, reconnect: (() -> Unit)?, detach: () -> Unit,
     keyboard: Boolean, keyboardRequested: () -> Unit,
@@ -294,6 +294,7 @@ private fun LiveScreen(
     val services = LocalTerminalServices.current
     val state by workspace.observe().collectAsStateWithLifecycle()
     val config by services.config.observe().collectAsStateWithLifecycle()
+    val ports = CurrentPreview.current
     val debug = config.config.linkDebug
     val previewing by key(session) { session.typing().observeEnabled().collectAsStateWithLifecycle() }
     val preview by key(session) { session.typing().observePaint().collectAsStateWithLifecycle() }
@@ -321,6 +322,7 @@ private fun LiveScreen(
             context = paused ?: sessions.context,
             linkActions = listOfNotNull(
                 reconnect?.let { TerminalMenuAction("Reconnect", it) },
+                TerminalMenuAction("Preview port") { ports.request(host) },
                 TerminalMenuAction("Connection recorder") { recordingDialog = true },
                 TerminalMenuAction("Draft command") { tools.editing = true },
                 TerminalMenuAction(if (previewing) "Disable typing preview" else "Enable typing preview") {
@@ -340,7 +342,7 @@ private fun LiveScreen(
         onNewSession = sessions.add,
         onCopy = { window.copy("Terminal", it, true) },
         onPaste = window.clip,
-        onOpenLink = window.openInBrowser,
+        onOpenLink = { uri -> if (!ports.intercept(host, uri)) window.openInBrowser(uri) },
         onSystemBars = window.systemBars,
     )
 }
