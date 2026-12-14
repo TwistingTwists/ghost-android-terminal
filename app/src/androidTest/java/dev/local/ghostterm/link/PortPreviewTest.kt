@@ -44,7 +44,7 @@ class PortPreviewTest {
                 check(line != null) { "Preview failed: ${task.get()}" }
                 val (_, pin, url) = line.split(" ", limit = 3)
                 val target = Uri.parse(url)
-                assertEquals("/test?q=x#frag", url.substringAfter(target.authority!!))
+                assertEquals("/test?q=x#frag", url.substringAfter(requireNotNull(target.authority)))
                 val auth = Base64.encodeToString("ghost:$pin".toByteArray(), Base64.NO_WRAP)
                 fun fetch(header: String) = Socket("127.0.0.1", target.port).use { socket ->
                     socket.soTimeout = 8000
