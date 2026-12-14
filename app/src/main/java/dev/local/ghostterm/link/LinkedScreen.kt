@@ -322,7 +322,7 @@ private fun LiveScreen(
             context = paused ?: sessions.context,
             linkActions = listOfNotNull(
                 reconnect?.let { TerminalMenuAction("Reconnect", it) },
-                TerminalMenuAction("Preview port") { ports.request(host) },
+                TerminalMenuAction(if (ports.hidden) "Manage preview" else "Preview port") { ports.request(host) },
                 TerminalMenuAction("Connection recorder") { recordingDialog = true },
                 TerminalMenuAction("Draft command") { tools.editing = true },
                 TerminalMenuAction(if (previewing) "Disable typing preview" else "Enable typing preview") {

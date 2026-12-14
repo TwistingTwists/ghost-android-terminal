@@ -23,12 +23,18 @@ internal class PreviewController {
     var current by mutableStateOf<PreviewRequest?>(null)
         private set
 
-    fun request(host: Host) { current = PreviewRequest(host, "", "/") }
-    fun close() { current = null }
+    var hidden by mutableStateOf(false)
+    fun request(host: Host) {
+        hidden = false
+        if (current == null) current = PreviewRequest(host, "", "/")
+    }
+    fun close() { current = null; hidden = false }
 
     fun intercept(host: Host, uri: Uri): Boolean {
         if (!uri.scheme.equals("http", true) || uri.userInfo != null ||
             uri.host?.lowercase() !in setOf("localhost", "127.0.0.1", "[::1]")) return false
+        hidden = false
+        if (current != null) return true
         val path = buildString {
             append(uri.encodedPath?.ifEmpty { "/" } ?: "/")
             uri.encodedQuery?.let { append('?').append(it) }
@@ -57,10 +63,12 @@ internal fun PreviewDialog(controller: PreviewController, access: LinkAccess, op
             running = false
             browser = null
             status = message
+            controller.hidden = false
         }
     }
+    if (controller.hidden) return
     AlertDialog(
-        onDismissRequest = controller::close,
+        onDismissRequest = { if (running) controller.hidden = true else controller.close() },
         title = { Text("Preview on ${request.host.label}") },
         text = {
             Column {
@@ -69,7 +77,7 @@ internal fun PreviewDialog(controller: PreviewController, access: LinkAccess, op
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
                     onValueChange = { port = it.filter(Char::isDigit).take(5); status = "" })
                 if (!running) {
-                    Text("Allow this HTTP server for 30 minutes in a host shell, then open in Chrome.")
+                    Text("Run this in a host shell to allow the port for 30 minutes. Only preview trusted HTTP apps.")
                     if (valid) SelectionContainer { Text("ghostctl preview $port") }
                     if (access.biometric) Text("Use split screen. Biometric lock stops previews when Ghost leaves the screen.")
                 }
@@ -88,7 +96,10 @@ internal fun PreviewDialog(controller: PreviewController, access: LinkAccess, op
             }
             else TextButton(enabled = valid, onClick = { running = true; status = "Connecting…" }) { Text("Start preview") }
         },
-        dismissButton = { TextButton(onClick = controller::close) { Text(if (running) "Stop preview" else "Cancel") } },
+        dismissButton = {
+            if (running) TextButton(onClick = { controller.hidden = true }) { Text("Hide") }
+            TextButton(onClick = controller::close) { Text(if (running) "Stop preview" else "Cancel") }
+        },
     )
 }
 

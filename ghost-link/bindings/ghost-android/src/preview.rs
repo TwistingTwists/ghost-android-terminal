@@ -103,12 +103,31 @@ impl Session {
                 && req.uri().scheme().is_none()
                 && req.method() != hyper::Method::CONNECT
         );
+        let navigate = req.method() == hyper::Method::GET
+            && req
+                .headers()
+                .get("sec-fetch-mode")
+                .is_some_and(|v| v == "navigate")
+            && req
+                .headers()
+                .get("sec-fetch-dest")
+                .is_some_and(|v| v == "document")
+            && !req.headers().contains_key(REFERER);
         let h = req.headers_mut();
         if let Some(site) = h.get("sec-fetch-site") {
-            ensure!(site == "none" || site == "same-origin");
+            ensure!(site == "none" || site == "same-origin" || navigate);
         }
         ensure!(self.attempts.load(Ordering::Relaxed) < 8);
         let auth = h.remove(AUTHORIZATION);
+        if auth
+            .as_ref()
+            .is_some_and(|v| !v.as_bytes().starts_with(b"Basic "))
+        {
+            return Ok(Some(reply(
+                403,
+                "Apps with their own Authorization header are unsupported.",
+            )));
+        }
         if !auth
             .as_ref()
             .is_some_and(|v| v == self.authorization.as_str())
@@ -273,8 +292,7 @@ async fn browser(tcp: TcpStream, session: Arc<Session>, link: Arc<Link>) -> Resu
         ensure!(send.send(res.map(BodyExt::boxed)).is_ok());
         Ok::<_, anyhow::Error>((driver, switching, upgrade, remote))
     };
-    let start = Box::pin(timeout(Duration::from_secs(60), client));
-    let mut start = start;
+    let mut start = Box::pin(timeout(Duration::from_secs(60), client));
     let result = tokio::select! {
         result=&mut server=>return Ok(result?),
         result=&mut start=>result,

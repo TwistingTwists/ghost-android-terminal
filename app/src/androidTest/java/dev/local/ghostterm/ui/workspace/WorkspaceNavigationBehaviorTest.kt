@@ -113,7 +113,7 @@ internal abstract class WorkspaceNavigationFixture {
         owner.updateRoute(null)
         owner.recorder.start()
         render(sessions) { workspace ->
-            CompositionLocalProvider(CurrentAccess provides owner) {
+            CompositionLocalProvider(CurrentAccess provides owner, CurrentPreview provides remember(owner) { PreviewController() }) {
                 var current by remember { mutableStateOf(attachment) }
                 val shells = remember { mutableStateListOf(attachment.remote) }
                 LinkedScreen(current, window, workspace, vault, hosts, shells,

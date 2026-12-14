@@ -34,6 +34,7 @@ internal fun Hub(
     invitation: String?, consumed: () -> Unit, scan: () -> Unit, lock: @Composable () -> Unit,
 ) {
     val access = CurrentAccess.current
+    val ports = CurrentPreview.current
     var recordingDialog by remember { mutableStateOf(false) }
     if (recordingDialog) RecordingDialog(window, null) { recordingDialog = false }
     var restoring by remember { mutableStateOf(false) }
@@ -133,6 +134,7 @@ internal fun Hub(
                     }
                 },
                 forget = { confirm = "Forget this host and its saved copies? Remote shells keep running." to {
+                    if (ports.current?.host?.id == host.id) ports.close()
                     change { vault.forget(host.id) }
                 } },
                 end = { remote -> confirm = "Terminate ${remote.label} on ${host.label}?" to {
@@ -192,7 +194,9 @@ private fun HostCard(host: Host, online: Boolean, sessions: List<Remote>, connec
             Discovery(host, online, sessions, recover)
             HostFiles(host)
             val preview = CurrentPreview.current
-            TextButton(enabled = online, onClick = { preview.request(host) }) { Text("Preview port") }
+            TextButton(enabled = online || preview.hidden, onClick = { preview.request(host) }) {
+                Text(if (preview.hidden) "Manage preview" else "Preview port")
+            }
             Row {
                 TextButton(enabled = online, onClick = { creating = true }) { Text("+ New shell") }
                 Spacer(Modifier.weight(1f))
