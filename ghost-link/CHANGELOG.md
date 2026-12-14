@@ -1,5 +1,9 @@
 # Ghost Link host releases
 
+## 0.23.22 · 2026-12-14
+
+- Grant one paired phone a temporary HTTP preview with `ghostctl preview PORT [DEVICE_ID]`. Review grants with `ghostctl list` and close active connections with `ghostctl stop-preview PORT`.
+
 ## 0.23.20 · 2026-12-14
 
 - Resume interrupted image uploads to the same shell by pasting the same image. Check the saved prefix and reuse verified files on retry.
