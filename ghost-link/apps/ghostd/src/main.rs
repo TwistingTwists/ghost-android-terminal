@@ -328,6 +328,7 @@ async fn main() -> Result<()> {
         sessions: HashMap::new(),
     }));
     let cap = Arc::new(Semaphore::new(48));
+    let previews = Arc::new(Semaphore::new(4));
     eprintln!(
         "Host {}. Run ghostctl invite to pair.",
         transport::identity(&key)
@@ -345,10 +346,16 @@ async fn main() -> Result<()> {
             result=&mut accepting=>{
                 accepting = Box::pin(ep.accept());
                 let link=match result {Ok(link)=>link, Err(e)=>{eprintln!("Handshake failed: {e:#}");continue;}};
-                let Ok(permit)=cap.clone().try_acquire_owned() else{link.close();continue};
+                let pool = if link.is_preview() { &previews } else { &cap };
+                let Ok(permit)=pool.clone().try_acquire_owned() else{link.close();continue};
                 let s=state.clone();
                 tokio::spawn(async move{
-                    let _permit=permit; if link.is_preview(){let _=preview::serve(&s,&link).await; link.close(); return;}
+                    let _permit=permit;
+                    if link.is_preview() {
+                        let _ = preview::serve(&s,&link).await;
+                        link.close();
+                        return;
+                    }
                     if let Ok(Ok((r,w)))=timeout(Duration::from_secs(8),link.incoming()).await {
                         run(s,link.peer(),String::new(),r,w).await;
                         let _=timeout(Duration::from_secs(2),link.closed()).await;
