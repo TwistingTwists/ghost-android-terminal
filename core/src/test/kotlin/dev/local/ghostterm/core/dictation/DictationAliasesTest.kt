@@ -19,6 +19,14 @@ class DictationAliasesTest {
     }
 
     @Test
+    fun externalTextUsesTheReviewDraftRules() {
+        val aliases = listOf(DictationAlias("cube control", "kubectl"))
+        assertEquals("kubectl get pods", normalizeDictation("  Cube\nCONTROL\tget pods\u001b ", aliases))
+        assertEquals("cube controller", normalizeDictation("cube controller", aliases))
+        assertEquals("", normalizeDictation("  \n", emptyList()))
+    }
+
+    @Test
     fun draftAndAliasTextRemainSingleLine() {
         assertEquals("printf hello world", "printf\r\nhello\tworld\u001b".dictationSingleLine())
         assertEquals("cube control", spokenPhrase("  Cube\tCONTROL\n"))

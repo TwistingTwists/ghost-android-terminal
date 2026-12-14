@@ -54,7 +54,7 @@ internal class TerminalGraph(context: Context) : TerminalServices {
     val sessions: Sessions = SessionStore(shells, onExplicitClose = { id ->
         Library.vault(context).deletePage(id.value)
     })
-    val control = ControlServer(sessions, distros, config, localDistros::installArchive)
+    val control = ControlServer(sessions, distros, config, localDistros::installArchive) { dictationStore.readAliases() }
     val backgroundServices = shells.backgroundServices().values
     val presence = ForegroundPresence(
         scope, sessions, distros, control,

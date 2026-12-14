@@ -71,6 +71,13 @@ Open the sessions drawer (≡) and choose **SSH** for Alpine or **Ubuntu SSH** f
 
 Both guests source one Zsh configuration at `~/.config/ghost-terminal/shared/ghost-shell.zsh`. It holds the prompt, completion, fzf bindings, mise activation, the `SHELL` fix, and the Git aliases. Edit it in either guest and the next prompt in both uses the change; a guest can add its own settings in `~/.config/ghost-terminal/local.zsh`.
 
+## Use Android tools from the shell
+
+Open a new Alpine or Ubuntu session and run `ghost-tools list --json`. The
+[guest CLI](docs/agent-tools.md) checks staged or live terminal settings and
+applies the phone’s personal dictation aliases to text. Discovery works offline.
+Running either tool uses Control. Normalization also needs **Allow dictation normalization**.
+
 ## Search the demo catalog with PiG
 
 1. In Ghost Terminal, open the sessions drawer (≡) → **Control → Android bridge**.

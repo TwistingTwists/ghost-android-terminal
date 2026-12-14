@@ -120,6 +120,7 @@ guard:
 # have run. The instrumentation suite itself needs a device and is `just check-device`.
 check: _require
     ./tools/check-release
+    python3 tools/test_terminal_config_helper.py
     ./gradlew :core:test :app:testDebugUnitTest --console=plain
     ./gradlew :app:assembleDebugAndroidTest --console=plain
     {{ deslop }} --lang kotlin

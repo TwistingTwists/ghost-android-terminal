@@ -20,6 +20,7 @@ class PresenceTest {
         val waits = Channel<CompletableDeferred<Unit>>(Channel.UNLIMITED)
         val control = object : Control {
             override val token = MutableStateFlow<String?>(null)
+            override var allowNormalization = false
             override fun enable() { token.value = "active" }
             override fun disable() { token.value = null }
         }

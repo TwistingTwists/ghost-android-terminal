@@ -10,6 +10,9 @@ private const val WORD_CHARACTER = "[\\p{L}\\p{M}\\p{N}_]"
 fun spokenPhrase(text: String): String =
     text.dictationSingleLine().trim().replace(phraseSpace, " ").lowercase(Locale.ROOT)
 
+fun normalizeDictation(text: String, aliases: List<DictationAlias>): String =
+    applyDictationAliases(text.dictationSingleLine().trim(), aliases)
+
 internal fun applyDictationAliases(text: String, aliases: List<DictationAlias>): String {
     if (aliases.isEmpty()) return text
     val replacements = aliases.associate { it.phrase to it.replacement }

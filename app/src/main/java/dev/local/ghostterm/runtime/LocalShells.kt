@@ -183,6 +183,7 @@ private class PRootCommand(
     private val assets: AssetStaging,
 ) {
     private val helper by lazy { assets.file("ghost-terminal-config", executable = true) }
+    private val agentSkill by lazy { assets.file("ghost-tools-skill.md") }
     private val skill by lazy { assets.file("terminal-config-skill.md") }
 
     /** The shared Zsh settings, written once so a guest edit is never overwritten. */
@@ -193,7 +194,8 @@ private class PRootCommand(
     /** The config, the helper and the shared shell settings every PRoot distro gets. */
     private val guestTools by lazy {
         check(shellConfiguration.isFile) { "Could not stage the shared shell configuration." }
-        guestConfigMounts(configDirectory = configDirectory, helper = helper, dotfiles = dotfiles)
+        guestConfigMounts(configDirectory = configDirectory, helper = helper, dotfiles = dotfiles) +
+            Mount(assets.file("ghost-tools", executable = true).path, "/usr/local/bin/ghost-tools")
     }
 
     fun launch(
@@ -209,6 +211,7 @@ private class PRootCommand(
         if (environment == Environment.Alpine) GuestTools.restoreAlpineStartup(root, configDirectory)
         GuestTools.ensureShellStartup(root)
         GuestTools.installSkill(root, skill)
+        GuestTools.installSkill(root, agentSkill, "ghost-tools")
         val proot = File(libraryDir, "libproot.so")
         val loader = File(libraryDir, "libproot-loader.so")
         check(proot.canExecute() && loader.canExecute()) { "The APK is missing the PRoot runtime." }

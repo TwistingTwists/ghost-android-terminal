@@ -113,11 +113,11 @@ internal object GuestTools {
     }
 
     /**
-     * Writes [skill] into the distro at [SKILL] when the copy there is missing or stale, so an
+     * Writes [skill] into the named guest skill directory when the copy there is missing or stale, so an
      * upgraded APK replaces the instructions with the ones it shipped. Returns whether it wrote.
      */
-    fun installSkill(root: File, skill: File): Boolean {
-        val target = File(root, SKILL_RELATIVE)
+    fun installSkill(root: File, skill: File, name: String = "terminal-config"): Boolean {
+        val target = File(root, "root/.agents/skills/$name/SKILL.md")
         val text = skill.readText()
         if (target.isFile && target.readText() == text) return false
         val directory = target.parentFile ?: return false

@@ -48,6 +48,7 @@ internal data class WorkspaceState(
     val choosing: Boolean = false,
     val rename: RenameSession? = null,
     val revealToken: Boolean = false,
+    val allowNormalization: Boolean = false,
 ) {
     fun session(id: SessionId?) = sessions.find { it.id == id }
 
@@ -106,6 +107,7 @@ internal class Workspace(
         sessions = sessions.list.value,
         distros = distros.states.value,
         token = control.token.value,
+        allowNormalization = control.allowNormalization,
         tab = WorkspaceTab.entries.firstOrNull { it.name == saved?.getString("tab") } ?: WorkspaceTab.Sessions,
         selected = saved?.getString("session")?.let(::SessionId),
         keyboardSession = saved?.getString("keyboard")?.let(::SessionId),
@@ -128,7 +130,10 @@ internal class Workspace(
                 Triple(active, installed, token)
             }.collect { (active, installed, token) ->
                 mutableState.update {
-                    it.withSessions(active).copy(distros = installed, token = token, revealToken = it.revealToken && token != null)
+                    it.withSessions(active).copy(
+                        distros = installed, token = token, revealToken = it.revealToken && token != null,
+                        allowNormalization = control.allowNormalization,
+                    )
                 }
             }
         }
@@ -334,6 +339,11 @@ internal class Workspace(
     fun enableControl() = feedback.perform("Operation failed.") {
         keepRunning()
         control.enable()
+    }
+
+    fun setNormalization(enabled: Boolean) {
+        control.allowNormalization = enabled
+        mutableState.update { it.copy(allowNormalization = control.allowNormalization) }
     }
 
     fun disableControl() {

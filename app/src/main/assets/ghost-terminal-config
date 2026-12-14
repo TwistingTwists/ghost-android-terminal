@@ -61,7 +61,7 @@ unavailable() {
 Ghost Terminal must be running with Terminal options -> Control enabled.
 Copy the access token from that screen, then run:
   export GHOSTTERM_TOKEN=<token>
-The file is still editable without control; only show and validate need the app.
+The file is still editable without control.
 MESSAGE
     exit 3
 }
@@ -71,7 +71,7 @@ json=0
 candidate=
 while [ "$#" -gt 0 ]; do
     case "$1" in
-        path|show|validate)
+        path|show|validate|normalize)
             [ -z "$mode" ] || { usage >&2; exit 2; }
             mode=$1
             shift
@@ -152,9 +152,27 @@ if [ -n "$candidate" ]; then
         fail 3 "could not read \"$candidate\" as UTF-8 text"
 fi
 
-if [ "$mode" = show ]; then method=config.get; else method=config.validate; fi
+case "$mode" in
+    show) method=config.get ;;
+    validate) method=config.validate ;;
+    normalize)
+        method=dictation.normalize
+        command -v jq >/dev/null 2>&1 || fail 3 'normalization needs jq'
+        text_json=$(head -c 32769 | jq -Rs 'if utf8bytelength > 32768 then error("input too long") else . end') ||
+            fail 2 'expected at most 8192 UTF-16 units'
+        ;;
+esac
 if ! response=$(request "$method" "$text_json") || [ -z "$response" ]; then
     unavailable "the app did not answer on 127.0.0.1:$port."
+fi
+
+if [ "$mode" = normalize ]; then
+    if ! printf '%s' "$response" | jq -e '.ok == true and (.result.text | type == "string")' >/dev/null; then
+        message=$(printf '%s' "$response" | jq -r '.error // "Invalid response"' 2>/dev/null) || message='Invalid response'
+        fail 3 "$message"
+    fi
+    if [ "$json" = 1 ]; then printf '%s\n' "$response"; else printf '%s' "$response" | jq -r '.result.text'; fi
+    exit 0
 fi
 
 compact=$(printf '%s' "$response" | tr -d ' \t\r\n')

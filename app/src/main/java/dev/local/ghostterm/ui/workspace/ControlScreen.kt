@@ -15,6 +15,8 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -52,6 +54,18 @@ internal fun ControlScreen(state: WorkspaceState, actions: Workspace, window: Wo
                 revealed = state.revealToken,
                 onToggleReveal = actions::toggleTokenReveal,
                 onCopy = { window.copy("Terminal API token", token, true) },
+            )
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text("Allow dictation normalization", Modifier.weight(1f))
+                Switch(
+                    checked = state.allowNormalization,
+                    onCheckedChange = actions::setNormalization,
+                    modifier = Modifier.semantics { contentDescription = "Allow dictation normalization" },
+                )
+            }
+            Text(
+                "Token holders can apply your personal aliases to supplied text until you turn this off or disable control.",
+                style = MaterialTheme.typography.bodySmall,
             )
             SectionLabel("Connect over ADB")
             AdbForwardCard(

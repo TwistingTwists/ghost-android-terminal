@@ -120,3 +120,5 @@ fi
 
 printf '\nNew Ghost Terminal %s sessions start Zsh from the shared config. For this session, run: exec zsh -l\n' \
     "$distro_name"
+
+printf "Discover native tools with ghost-tools list --json.\n"

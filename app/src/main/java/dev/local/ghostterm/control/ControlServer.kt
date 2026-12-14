@@ -24,6 +24,8 @@ import dev.local.ghostterm.core.config.ConfigSeverity
 import dev.local.ghostterm.core.config.CustomKey
 import dev.local.ghostterm.core.config.TerminalConfig
 import dev.local.ghostterm.core.config.configName
+import dev.local.ghostterm.core.dictation.DictationAlias
+import dev.local.ghostterm.core.dictation.normalizeDictation
 import java.io.ByteArrayOutputStream
 import java.io.InputStream
 import java.net.InetAddress
@@ -42,14 +44,20 @@ internal class ControlServer(
     private val distros: Distros,
     private val config: ConfigStore,
     private val installArchive: (Environment) -> Unit,
+    private val aliases: () -> List<DictationAlias>,
 ) : Control {
     private data class Listener(val socket: ServerSocket, val token: String) {
         var client: Socket? = null
+        var normalization = false
     }
 
     private val state = MutableStateFlow<String?>(null)
     override val token = state.asStateFlow()
     private var active: Listener? = null
+
+    override var allowNormalization: Boolean
+        get() = synchronized(this) { active?.normalization == true }
+        set(value) = synchronized(this) { active?.normalization = value }
 
     @Synchronized
     override fun enable() {
@@ -92,7 +100,9 @@ internal class ControlServer(
             val request = JSONObject(client.getInputStream().buffered().readLineBounded())
             val provided = request.optString("token").toByteArray()
             require(MessageDigest.isEqual(listener.token.toByteArray(), provided)) { "Unauthorized." }
-            val result = synchronized(this) {
+            val result = if (request.optString("method") == "dictation.normalize") {
+                normalize(request, listener)
+            } else synchronized(this) {
                 check(active === listener) { "Control has been disabled." }
                 dispatch(request)
             }
@@ -101,6 +111,19 @@ internal class ControlServer(
             JSONObject().put("ok", false).put("error", failure.message ?: "Request failed.")
         }
         client.getOutputStream().write((reply.toString() + "\n").toByteArray())
+    }
+
+    // SQLite and regex work run on the control thread without holding the UI's disable lock.
+    private fun normalize(request: JSONObject, listener: Listener): JSONObject {
+        fun checkGrant() = synchronized(this) {
+            check(active === listener && listener.normalization) { "In Control, turn on “Allow dictation normalization”." }
+        }
+        checkGrant()
+        val text = request.opt("text")
+        require(text is String && text.length <= 8192) { "Expected a string up to 8192 UTF-16 units." }
+        val draft = normalizeDictation(text, aliases())
+        checkGrant()
+        return JSONObject().put("text", draft)
     }
 
     private fun dispatch(request: JSONObject): Any {

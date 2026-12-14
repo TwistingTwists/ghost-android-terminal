@@ -137,6 +137,11 @@ class GuestToolsTest {
             assertEquals("# one\n", installed.readText())
             assertFalse("an unchanged skill is not rewritten", GuestTools.installSkill(root, skill))
 
+            val tools = File(source, "ghost-tools-skill.md").apply { writeText("# tools\n") }
+            assertTrue(GuestTools.installSkill(root, tools, "ghost-tools"))
+            assertEquals("# tools\n", File(root, "root/.agents/skills/ghost-tools/SKILL.md").readText())
+            assertEquals("# one\n", installed.readText())
+
             skill.writeText("# two\n")
             assertTrue("an upgraded APK replaces the skill", GuestTools.installSkill(root, skill))
             assertEquals("# two\n", installed.readText())

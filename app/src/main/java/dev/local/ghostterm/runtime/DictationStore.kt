@@ -164,13 +164,14 @@ internal class DictationStore(
         for (name in files) File(audioDirectory, name).delete()
     }
 
-    override suspend fun aliases(): List<DictationAlias> = withContext(Dispatchers.IO) {
+    override suspend fun aliases(): List<DictationAlias> = withContext(Dispatchers.IO) { readAliases() }
+
+    fun readAliases(): List<DictationAlias> =
         database.readableDatabase.rawQuery("SELECT phrase, replacement FROM aliases ORDER BY phrase", null).use { rows ->
             buildList {
                 while (rows.moveToNext()) add(DictationAlias(rows.getString(0), rows.getString(1)))
             }
         }
-    }
 
     suspend fun saveAlias(original: String?, phrase: String, replacement: String): Unit = withContext(Dispatchers.IO) {
         val spoken = spokenPhrase(phrase)

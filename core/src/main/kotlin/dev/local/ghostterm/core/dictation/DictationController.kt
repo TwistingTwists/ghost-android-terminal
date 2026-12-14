@@ -141,7 +141,7 @@ class DictationController(
                     DictationState.Failure.NoSpeech
                 } else {
                     val shown = try {
-                        applyDictationAliases(text, corrections.aliases())
+                        normalizeDictation(heard, corrections.aliases())
                     } catch (cancelled: CancellationException) {
                         throw cancelled
                     } catch (_: Exception) {

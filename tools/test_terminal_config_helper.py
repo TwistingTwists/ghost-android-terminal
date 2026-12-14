@@ -392,8 +392,51 @@ def test_the_bootstrap_checks_what_the_app_installs():
     check(os.access(HELPER, os.X_OK), "the helper is committed executable")
 
 
+def test_ghost_tools():
+    cli = HELPER.with_name("ghost-tools")
+
+    def invoke(*args, server=None, stdin=""):
+        env = {"PATH": os.environ["PATH"]}
+        if server:
+            env.update(credentials(server))
+        return subprocess.run([str(cli), *args], input=stdin, capture_output=True, text=True, env=env, timeout=15)
+
+    descriptors = json.loads(invoke("list", "--json").stdout)
+    check([d["name"] for d in descriptors] == ["config.validate", "dictation.normalize"], "offline tool catalog")
+    for item in descriptors:
+        check(json.loads(invoke("describe", item["name"], "--json").stdout) == item, "describe matches list")
+    check(invoke("run", "session.send").returncode == 2, "reject unlisted commands")
+    check(invoke("run", "dictation.normalize").returncode == 3, "missing token")
+    if not HAS_JQ:
+        return
+    server = FakeControl({"ok": True, "result": {"text": "kubectl $HOME"}})
+    try:
+        text = 'cube "control"\n$HOME 🐚'
+        result = invoke("run", "dictation.normalize", "--stdin", "--json", stdin=text, server=server)
+        check(json.loads(result.stdout) == server.reply, "normalization JSON output")
+        check(server.requests == [{"method": "dictation.normalize", "token": TOKEN, "text": text}], "exact draft input")
+        result = invoke("run", "dictation.normalize", "--text", "--json", server=server)
+        check(result.stdout == "kubectl $HOME\n" and server.requests[-1]["text"] == "--json", "literal argument")
+        server.reply = {"ok": False, "error": "Grant required"}
+        result = invoke("run", "dictation.normalize", server=server)
+        check(result.returncode == 3 and not result.stdout and "Grant required" in result.stderr, "denied")
+        server.reply = {"ok": True, "result": config_result(valid=False)}
+        with tempfile.TemporaryDirectory() as home:
+            candidate = Path(home) / "new config.toml"
+            candidate.write_text("[")
+            result = invoke("run", "config.validate", str(candidate), "--json", server=server)
+            check(result.returncode == 1 and not json.loads(result.stdout)["result"]["valid"], "invalid staged TOML")
+            check(server.requests[-1]["text"] == "[", "file contents reach the validator")
+        server.reply = {"ok": True, "result": config_result()}
+        result = invoke("run", "config.validate", server=server)
+        check(result.returncode == 0 and "text" not in server.requests[-1], "validate active config")
+    finally:
+        server.close()
+
+
 def main():
     for test in (
+        test_ghost_tools,
         test_path_needs_no_app,
         test_show_reports_what_the_app_resolved,
         test_show_ignores_the_file_beside_it,

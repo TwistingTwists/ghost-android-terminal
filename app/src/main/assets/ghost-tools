@@ -1,0 +1,72 @@
+#!/bin/sh
+# Guest entry point. Only the two listed operations are accepted.
+set -eu
+usage() {
+    cat <<'HELP'
+ghost-tools list [--json]
+ghost-tools describe TOOL [--json]
+ghost-tools run config.validate [FILE] [--json]
+ghost-tools run dictation.normalize [--text TEXT | --stdin] [--json]
+
+Enable Control and set GHOSTTERM_TOKEN to run tools. Normalization also
+requires Allow dictation normalization. Without --text it reads stdin.
+Exit 0 success, 1 invalid config, 2 usage, 3 unavailable or denied.
+HELP
+}
+bad() { usage >&2; exit 2; }
+config='{"name":"config.validate","usage":"ghost-tools run config.validate [FILE] [--json]","description":"Check a staged TOML file or the live configuration without applying changes.","requires":["Control","GHOSTTERM_TOKEN","jq for FILE"],"result":["valid","problems","active","path"]}'
+normalize='{"name":"dictation.normalize","usage":"ghost-tools run dictation.normalize [--text TEXT | --stdin] [--json]","description":"Apply personal aliases and single-line draft formatting to stdin or supplied text. Maximum 8192 UTF-16 units.","requires":["Control","GHOSTTERM_TOKEN","Allow dictation normalization","jq"],"result":["text"]}'
+action=${1:---help}
+[ "$#" -eq 0 ] || shift
+case "$action" in
+    --help|-h) usage; exit 0 ;;
+    list)
+        case "$#:${1:-}" in
+            0:) printf '%s\n' 'config.validate       Check live or staged terminal TOML' 'dictation.normalize   Apply personal aliases to supplied text' ;;
+            1:--json) printf '[%s,%s]\n' "$config" "$normalize" ;;
+            *) bad ;;
+        esac
+        exit 0 ;;
+    describe|run) [ "$#" -gt 0 ] || bad; tool=$1; shift ;;
+    *) bad ;;
+esac
+case "$tool" in
+    config.validate) descriptor=$config ;;
+    dictation.normalize) descriptor=$normalize ;;
+    *) bad ;;
+esac
+if [ "$action" = describe ]; then
+    case "$#:${1:-}" in 0:|1:--json) printf '%s\n' "$descriptor" ;; *) bad ;; esac
+    exit 0
+fi
+
+json=
+source=
+value=
+while [ "$#" -gt 0 ]; do
+    case "$1" in
+        --json) json=--json ;;
+        --stdin) [ "$tool" = dictation.normalize ] && [ -z "$source" ] || bad; source=stdin ;;
+        --text)
+            [ "$tool" = dictation.normalize ] && [ -z "$source" ] && [ "$#" -ge 2 ] || bad
+            source=text; shift; value=$1 ;;
+        -*) bad ;;
+        *)
+            [ "$tool" = config.validate ] && [ -z "$source" ] && [ -n "$1" ] || bad
+            source=file; value=$1 ;;
+    esac
+    shift
+done
+helper=$(dirname "$0")/ghost-terminal-config
+if [ "$tool" = config.validate ]; then
+    if [ "$source" = file ]; then
+        case "$value" in /*) ;; *) value=./$value ;; esac
+        exec "$helper" validate "$value" $json
+    fi
+    exec "$helper" validate $json
+fi
+if [ "$source" = text ]; then
+    printf '%s' "$value" | "$helper" normalize $json
+else
+    exec "$helper" normalize $json
+fi
