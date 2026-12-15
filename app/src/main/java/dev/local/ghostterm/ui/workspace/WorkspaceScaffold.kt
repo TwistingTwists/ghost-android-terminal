@@ -77,16 +77,14 @@ internal fun WorkspaceScaffold(
                 drawerState = drawer,
                 gesturesEnabled = visible,
                 drawerContent = {
-                    if (!permanent) {
-                        ModalDrawerSheet(
-                            drawerState = drawer,
-                            modifier = Modifier.width(width),
-                            drawerContainerColor = MaterialTheme.colorScheme.surfaceContainerLow,
-                            windowInsets = WindowInsets.safeDrawing,
-                        ) {
-                            if (visible) SessionDrawer(title, create, rows,
-                                if (fullscreen) ({ setFullscreen(false) }) else null, show, dismissible = true, onDismiss = close)
-                        }
+                    ModalDrawerSheet(
+                        drawerState = drawer,
+                        modifier = Modifier.width(width),
+                        drawerContainerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+                        windowInsets = WindowInsets.safeDrawing,
+                    ) {
+                        if (visible) SessionDrawer(title, create, rows,
+                            if (fullscreen) ({ setFullscreen(false) }) else null, show, dismissible = true, onDismiss = close)
                     }
                 },
             ) {

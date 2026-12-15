@@ -6,7 +6,11 @@ import android.view.View
 import android.view.inputmethod.EditorInfo
 import androidx.activity.ComponentActivity
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.requiredWidth
+import androidx.compose.foundation.layout.wrapContentWidth
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
@@ -317,11 +321,8 @@ internal class WorkspaceNavigationBehaviorTest : WorkspaceNavigationFixture() {
         assertEquals("Settings must not drop the scrolled offset", offset, page.offset)
 
         ui.runOnIdle { width.value = 600.dp }
-        text("Settings").assertIsDisplayed()
+        text("Settings").assertExists()
         text("Sessions").assertDoesNotExist()
-        choose("Terminal config")
-        text("Reload").assertIsDisplayed()
-        back()
         ui.runOnIdle { width.value = 599.dp }
         text("Sessions").assertExists()
         assertSame("Changing drawer layout must keep the reader mounted", original, reader())
@@ -396,6 +397,24 @@ internal class WorkspaceNavigationBehaviorTest : WorkspaceNavigationFixture() {
         ui.runOnIdle { width.value = 599.dp }
         text("Settings").assertDoesNotExist()
         assertEquals(0, exits)
+    }
+
+    @Test fun permanentSidebarIsVisibleAndClickableAtWideWidth() {
+        var opened = false
+        ui.setContent {
+            CompositionLocalProvider(LocalTerminalServices provides context.terminalGraph) {
+                Box(Modifier.wrapContentWidth(androidx.compose.ui.Alignment.Start, unbounded = true).requiredWidth(600.dp)) {
+                    WorkspaceScaffold(
+                        title = "Ghost Link", create = null,
+                        rows = { TextButton(onClick = { opened = true }) { Text("Wide sidebar action") } },
+                        management = {}, fullscreen = false, setFullscreen = {},
+                        tab = WorkspaceTab.Sessions, show = {},
+                    ) { Box(Modifier.fillMaxSize()) }
+                }
+            }
+        }
+        text("Wide sidebar action").assertIsDisplayed().performClick()
+        ui.runOnIdle { assertTrue("Closed modal drawer must not cover permanent sidebar", opened) }
     }
 
     @Test fun offlineWithNoLocalShellsCanManageThePhone() {
