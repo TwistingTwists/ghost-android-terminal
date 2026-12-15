@@ -6,6 +6,7 @@ IDs, and notes. This file is only the index; write the entry before you release 
 <!-- changelog:index:start -->
 | Version | Released | Code | Notes |
 | --- | --- | --- | --- |
+| [0.23.28](changelog/0.23.28.md) | 2026-12-15 | 62 | Landscape layout fixes. |
 | [0.23.27](changelog/0.23.27.md) | 2026-12-15 | 61 | Hardened terminal lifecycles. |
 | [0.23.26](changelog/0.23.26.md) | 2026-12-15 | 60 | Session continuity. |
 | [0.23.25](changelog/0.23.25.md) | 2026-12-15 | 59 | Keep the same Ghost Link connection and retry timer when Android rebuilds the t… |
