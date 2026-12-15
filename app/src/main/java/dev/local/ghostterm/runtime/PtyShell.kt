@@ -24,9 +24,25 @@ import kotlin.concurrent.thread
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 
-private data class RepaintBoundary(val time: Long, val flags: Int)
+internal data class RepaintBoundary(val time: Long, val flags: Int)
 
-/** A running pump owns cleanup until it reports exit. Only an exited child can restart. */
+/**
+ * Child process and pump ownership for [PtyShell].
+ *
+ * ```
+ *   Created --[start()]--> Running --[finish()]--> Exited --[restart()]--> Spawning
+ *      |                      |                      |                        |
+ *   [stop()]               [stop()]               [stop()]                 [stop()]
+ *      |                      v                      |                        |
+ *      |                   Stopping --[finish()]-----+------------------------+
+ *      |                                             v                        |
+ *      +---------------------------------------> Destroyed <------------------+
+ *                                                    ^
+ *   Spawning --[spawn ok]--> Created   Spawning --[spawn failed]--> Exited
+ * ```
+ *
+ * A running pump owns cleanup until it reports exit. Only an exited child can restart.
+ */
 internal enum class PtyPhase {
     Created, Running, Exited, Spawning, Stopping, Destroyed;
 
@@ -52,6 +68,60 @@ internal enum class PtyPhase {
     }
 }
 
+/**
+ * Frame publish and repaint reveal gate for [PtyShell].
+ *
+ * ```
+ *   Live --[hold()]--> Held
+ *    |                   |
+ *    +---[arm()]---------+---> Revealing(reveal, boundary, fromRestart, held)
+ *                                 |
+ *             [settle(ok, alive)]-+-[settle(timeout or dead)]
+ *                     |                        |
+ *                     v                        v
+ *                Live(verdict)        held ? Held(verdict) : Live(verdict)
+ * ```
+ */
+internal sealed interface FrameGate {
+    val verdict: Readiness?
+    val holding: Boolean
+
+    data class Live(override val verdict: Readiness? = null) : FrameGate {
+        override val holding: Boolean get() = false
+    }
+
+    data class Held(override val verdict: Readiness? = null) : FrameGate {
+        override val holding: Boolean get() = true
+    }
+
+    data class Revealing(
+        val reveal: Reveal,
+        val boundary: RepaintBoundary,
+        val fromRestart: Boolean,
+        override val holding: Boolean,
+    ) : FrameGate {
+        override val verdict: Readiness? get() = null
+    }
+
+    fun hold(): FrameGate = when (this) {
+        is Live -> Held(verdict)
+        is Held -> this
+        is Revealing -> if (holding) this else copy(holding = true)
+    }
+
+    fun arm(reveal: Reveal, boundary: RepaintBoundary, fromRestart: Boolean): Revealing =
+        Revealing(reveal, boundary, fromRestart, holding)
+
+    fun claimRestart(): FrameGate =
+        if (this is Revealing && fromRestart) copy(fromRestart = false) else this
+
+    fun settle(result: Readiness, childAlive: Boolean): Pair<FrameGate, Boolean> {
+        val publish = result != Readiness.Timeout && childAlive
+        val next = if (publish || !holding) Live(result) else Held(result)
+        return next to publish
+    }
+}
+
 internal class PtyShell private constructor(
     private val command: SessionCommand,
     private var fd: Int,
@@ -63,15 +133,9 @@ internal class PtyShell private constructor(
     @Volatile private var phase = PtyPhase.Created
     private val stopping get() = phase == PtyPhase.Stopping || phase == PtyPhase.Destroyed
     private val exited get() = phase == PtyPhase.Exited || phase == PtyPhase.Spawning
-    @Volatile private var revealing: Reveal? = null
-    @Volatile private var revealed: Readiness? = null
+    @Volatile private var gate: FrameGate = FrameGate.Live()
     private val revealSignal = Object()
-    /** When the armed reveal started waiting, and what the native boundary reported for it. */
-    private var repaint = RepaintBoundary(0L, 0)
-    /** A restart armed this child's boundary, so a later [resync] waits instead of doing it again. */
-    private var restartArmed = false
-    /** The supervisor's verdict that the session is down: nothing is drawn while it holds. */
-    @Volatile private var holding = false
+    private val holding get() = gate.holding
     /** Bumped by every publish, so a caller can count the updates a repaint caused. */
     @Volatile override var frames = 0L
         private set
@@ -151,7 +215,7 @@ internal class PtyShell private constructor(
                             // waiting reveal is woken a few milliseconds at a time.
                             val waiting = synchronized(lock) {
                                 settle(System.nanoTime())
-                                revealing != null
+                                gate is FrameGate.Revealing
                             }
                             if (waiting) Thread.sleep(4)
                             continue
@@ -165,12 +229,16 @@ internal class PtyShell private constructor(
                         Thread.sleep(16)
                     }
                 } finally {
-                    synchronized(lock) {
+                    val (childFd, childPid, forced) = synchronized(lock) {
+                        val currentFd = fd
+                        val currentPid = pid
                         phase = phase.finish()
-                        if (phase == PtyPhase.Destroyed) destroyEngine()
+                        val destroyed = phase == PtyPhase.Destroyed
+                        if (destroyed) destroyEngine()
+                        Triple(currentFd, currentPid, destroyed)
                     }
                     synchronized(revealSignal) { revealSignal.notifyAll() }
-                    onExit(Native.reap(fd, pid, stopping))
+                    onExit(Native.reap(childFd, childPid, forced))
                 }
             }
             phase = running
@@ -200,6 +268,7 @@ internal class PtyShell private constructor(
                 if (old == PtyPhase.Created) Native.reap(fd, pid, true)
             }
         }
+        synchronized(revealSignal) { revealSignal.notifyAll() }
     }
 
     /**
@@ -237,8 +306,7 @@ internal class PtyShell private constructor(
             // pump polls a descriptor whose child is gone, and the boundary has to be behind it
             // so the repaint it forces is asked of the child that is actually connected.
             Native.attach(handle, newFd)
-            armBoundary()
-            restartArmed = true
+            armBoundary(fromRestart = true)
         }
         start(onExit)
     }
@@ -278,7 +346,7 @@ internal class PtyShell private constructor(
      */
     override fun hold() = synchronized(lock) {
         if (!holding) history.freeze()
-        holding = true
+        gate = gate.hold()
     }
 
     override fun resync(): Resync {
@@ -287,17 +355,23 @@ internal class PtyShell private constructor(
             // A restart armed the boundary before its child's first byte and started a reveal for
             // it: that reveal is this call's answer. Every other call — a live session asking for
             // a repaint, or a retry after one timed out — arms its own.
-            if (!restartArmed && revealing == null) armBoundary()
-            restartArmed = false
-            repaint
+            val active = when (val current = gate) {
+                is FrameGate.Revealing -> {
+                    gate = current.claimRestart()
+                    current
+                }
+                else -> armBoundary(fromRestart = false)
+            }
+            active.boundary
         }
         val counters = await(armed)
+        val verdict = synchronized(lock) { gate.verdict } ?: Readiness.Timeout
         return Resync(
             state = ParserState.entries.getOrElse(boundary shr Native.StateShift and 0xff) { ParserState.Ground },
             cancelled = boundary and Native.Cancelled != 0,
             softReset = boundary and Native.ResetModes != 0,
             jiggled = boundary and Native.Repainted != 0,
-            ready = revealed ?: Readiness.Timeout,
+            ready = verdict,
             waited = (System.nanoTime() - armed) / 1_000_000,
             scanned = counters[0],
             written = counters[1],
@@ -305,18 +379,17 @@ internal class PtyShell private constructor(
     }
 
     /** Called with the lock held: the reconnect boundary, and the reveal that holds the frame for it. */
-    private fun armBoundary() {
+    private fun armBoundary(fromRestart: Boolean): FrameGate.Revealing {
         val now = System.nanoTime()
-        revealing = Reveal(now)
-        revealed = null
-        repaint = RepaintBoundary(now, if (handle != 0L) Native.resync(handle) else 0)
+        val boundary = RepaintBoundary(now, if (handle != 0L) Native.resync(handle) else 0)
+        return gate.arm(Reveal(now), boundary, fromRestart).also { gate = it }
     }
 
     /** Wait for the reveal [resync] armed to publish the repainted screen, then read the counters. */
     private fun await(armedAt: Long): LongArray {
         val deadline = armedAt + RESYNC_TIMEOUT_MS * 1_000_000L + 250_000_000L
         synchronized(revealSignal) {
-            while (revealing != null && !stopping && !exited) {
+            while (gate is FrameGate.Revealing && !stopping && !exited) {
                 val left = (deadline - System.nanoTime()) / 1_000_000
                 if (left <= 0) break
                 revealSignal.wait(left)
@@ -382,28 +455,25 @@ internal class PtyShell private constructor(
     private fun drew(arrived: Boolean) {
         val now = System.nanoTime()
         val events = Native.events(handle)
-        val reveal = revealing
-        if (reveal == null) {
+        val active = gate as? FrameGate.Revealing
+        if (active == null) {
             if (!holding) publish()
             return
         }
-        reveal.observed(now, arrived, events and Native.Prompt != 0)
+        active.reveal.observed(now, arrived, events and Native.Prompt != 0)
         settle(now)
     }
 
     /** End the reveal if it can end, and publish what it was holding — once. */
     private fun settle(now: Long) {
-        val reveal = revealing ?: return
-        val verdict = reveal.decision(now) ?: return
-        revealing = null
-        revealed = verdict
+        val active = gate as? FrameGate.Revealing ?: return
+        val verdict = active.reveal.decision(now) ?: return
+        val (next, shouldPublish) = active.settle(verdict, childAlive = !exited)
+        gate = next
         // A repaint counts only for a child that is still there. A respawn whose connect fails
         // writes its own error into the pty and exits; that text, and a repaint that never
         // finished, must not be drawn over the last clean frame — the caller retries instead.
-        if (verdict != Readiness.Timeout && !exited) {
-            holding = false
-            publish()
-        }
+        if (shouldPublish) publish()
         synchronized(revealSignal) { revealSignal.notifyAll() }
     }
 }
