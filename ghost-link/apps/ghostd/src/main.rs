@@ -157,7 +157,7 @@ async fn handle(
             let (tx, rx) = watch::channel(false);
             s.pending = Some((peer.into(), Instant::now(), tx));
             eprintln!(
-                "Compare the phone ID before approving. Full shell access as your user.\nghostctl approve {peer}"
+                "Compare the device ID before approving. Full shell access as your user.\nghostctl approve {peer}"
             );
             rx
         };

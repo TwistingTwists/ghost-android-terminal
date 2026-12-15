@@ -26,7 +26,7 @@ async fn control(req: &Request) -> Result<(String, Reader, Writer)> {
     Ok((response(&mut input).await?, input, out))
 }
 
-async fn confirm_phone() -> Result<()> {
+async fn confirm_device() -> Result<()> {
     let pending = async {
         loop {
             let (list, _, _) = control(&Request::List).await?;
@@ -39,9 +39,9 @@ async fn confirm_phone() -> Result<()> {
     let id = tokio::time::timeout(Duration::from_secs(121), pending)
         .await
         .context("No request received. Run ghostctl pair again.")??;
-    eprintln!("Phone ID: {id}");
+    eprintln!("Device ID: {id}");
     eprintln!(
-        "Compare the full ID with ‘This phone’. Type yes within 90 seconds to grant full shell access as your user."
+        "Compare the full ID with the requesting device. Type yes within 90 seconds to grant full shell access as your user."
     );
     let mut answer = String::new();
     std::io::stdin().read_line(&mut answer)?;
@@ -99,7 +99,7 @@ async fn run() -> Result<()> {
         } else {
             print_qr(&msg)?;
         }
-        return if pair { confirm_phone().await } else { Ok(()) };
+        return if pair { confirm_device().await } else { Ok(()) };
     }
     if !matches!(req, Request::Create(_) | Request::Attach(_)) {
         println!("{msg}");
