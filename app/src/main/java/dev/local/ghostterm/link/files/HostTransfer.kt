@@ -6,40 +6,58 @@ import androidx.compose.runtime.*
 import dev.local.ghostterm.ui.input.terminalIo
 import kotlinx.coroutines.*
 
+internal sealed class TransferState(val message: String, val file: FileOffer? = null) {
+    sealed class Working(message: String, file: FileOffer? = null) : TransferState(message, file)
+    data object Checking : Working("Checking host…")
+    data object Preparing : Working("Preparing file…")
+    data object Exporting : Working("Saving on phone…")
+    data object Discarding : Working("Discarding…")
+    data class Copying(val item: FileOffer, val bytes: Long = 0) :
+        Working(if (item.sending) "Sending…" else "Receiving…", item)
+
+    sealed class Resting(message: String, file: FileOffer? = null) : TransferState(message, file)
+    class Idle(message: String = "No incoming file. Send up to 256 MiB.") : Resting(message)
+    class Offered(item: FileOffer) : Resting(if (item.sending) "Send to the host inbox?" else "Receive this file?", item)
+    class Paused(item: FileOffer) : Resting("Paused. Resume when ready.", item)
+    class Verified(item: FileOffer) : Resting("Verified. Choose where to save.", item) {
+        init { require(!item.sending) }
+    }
+    class Failed(message: String, val retry: Resting) : TransferState(message, retry.file)
+
+    fun available(): Resting? = when (this) {
+        is Resting -> this
+        is Failed -> retry
+        is Working -> null
+    }
+
+    fun start(): Copying? = when (val current = available()) {
+        is Offered, is Paused -> Copying(checkNotNull(current.file))
+        else -> null
+    }
+}
+
 /** Serialize changes to one host's partial file, independent of the picker and dialog. */
 internal class HostTransfer(
     private val scope: CoroutineScope, app: Application, access: LinkAccess, host: Host,
 ) {
     private val files = LinkFiles(access, host, java.io.File(app.noBackupFilesDir, "ghost-link"))
     private val resolver = app.contentResolver
-    var offer by mutableStateOf<FileOffer?>(null)
+    private var job: Job? = null
+    var state by mutableStateOf<TransferState>(TransferState.Idle())
         private set
-    private var job by mutableStateOf<Job?>(null)
-        private set
-    var message by mutableStateOf("Checking host…")
-        private set
-    var ready by mutableStateOf(false)
-        private set
-    var enabled by mutableStateOf(false)
-        private set
-    var bytes by mutableLongStateOf(0L)
-        private set
-    var transferring by mutableStateOf(false)
-        private set
-    val busy get() = job != null
 
-    private fun runTask(transfer: Boolean = false, task: suspend () -> Unit) {
-        if (job != null) return
-        transferring = transfer
+    private fun runTask(next: TransferState.Working, task: suspend () -> TransferState.Resting) {
+        val prior = state.available() ?: return
+        state = next
         job = scope.launch {
             try {
-                withContext(terminalIo) { task() }
+                state = withContext(terminalIo) { task() }
             } catch (cancelled: CancellationException) {
-                message = "Paused. Resume when ready."
+                state = if (next is TransferState.Copying) TransferState.Paused(next.item) else prior
                 throw cancelled
             } catch (error: Exception) {
                 val detail = error.message.orEmpty()
-                message = when {
+                val message = when {
                     "unknown variant" in detail -> "Update ghostd to use Files."
                     "256 MiB" in detail -> "Choose a file up to 256 MiB."
                     "Partial file" in detail -> "File differs. Discard the partial copy and try again."
@@ -47,66 +65,52 @@ internal class HostTransfer(
                     "full" in detail || "space" in detail -> "Free space on the receiving device."
                     else -> "Interrupted. Check the host and retry."
                 }
+                state = TransferState.Failed(message, prior)
             } finally {
-                transferring = false
                 job = null
             }
         }
     }
 
     fun refresh(source: Uri?, destination: Uri?) {
-        runTask {
+        val next = when {
+            destination != null -> TransferState.Exporting
+            source != null -> TransferState.Preparing
+            else -> TransferState.Checking
+        }
+        runTask(next) {
             val pending = files.pending()
             when {
-                destination != null && pending?.sending == false -> {
+                destination != null && pending != null && files.ready(pending) -> {
                     files.export(resolver, destination)
-                    offer = null
-                    ready = false
-                    message = "Saved on phone."
+                    TransferState.Idle("Saved on phone.")
                 }
-                source != null && pending == null -> {
-                    message = "Preparing file…"
-                    offer = files.prepare(resolver, source)
-                    message = "Send to the host inbox?"
-                }
-                pending != null -> {
-                    offer = pending
-                    ready = files.ready(pending)
-                    message = if (ready) "Verified. Choose where to save." else "Resume this transfer?"
-                }
-                else -> {
-                    offer = files.offered()
-                    enabled = true
-                    message = if (offer == null) "No incoming file. Send up to 256 MiB." else "Receive this file?"
-                }
+                pending != null && files.ready(pending) -> TransferState.Verified(pending)
+                pending != null -> TransferState.Paused(pending)
+                source != null -> TransferState.Offered(files.prepare(resolver, source))
+                else -> files.offered()?.let { TransferState.Offered(it) } ?: TransferState.Idle()
             }
         }
     }
 
-
-    fun pause() { job?.cancel() }
+    fun pause() { if (state is TransferState.Copying) job?.cancel() }
+    fun cancel() { job?.cancel() }
     suspend fun stop() { job?.cancelAndJoin() }
 
     fun transfer() {
-        val file = offer ?: return
-        runTask(transfer = true) {
-            bytes = 0
-            message = if (file.sending) "Sending…" else "Receiving…"
-            files.transfer(file) { bytes = it }
-            ready = !file.sending
-            if (file.sending) offer = null
-            message = if (file.sending) "Saved in host inbox." else "Verified. Choose where to save."
+        val next = state.start() ?: return
+        runTask(next) {
+            val file = next.item
+            files.transfer(file) { state = next.copy(bytes = it) }
+            if (file.sending) TransferState.Idle("Saved in host inbox.") else TransferState.Verified(file)
         }
     }
 
     fun discard() {
-        val file = offer ?: return
-        runTask {
+        val file = state.available()?.file ?: return
+        runTask(TransferState.Discarding) {
             files.discard(file)
-            ready = false
-            offer = null
-            enabled = true
-            message = "Choose a file to send."
+            TransferState.Idle("Choose a file to send.")
         }
     }
 }

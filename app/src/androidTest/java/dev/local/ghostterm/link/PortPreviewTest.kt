@@ -25,6 +25,39 @@ class PortPreviewTest {
         assertNull(controller.current)
     }
 
+    @Test fun closedPreviewIgnoresLateCallbacks() = kotlinx.coroutines.runBlocking {
+        lateinit var ready: (Long, String, Uri) -> Unit
+        lateinit var ended: (String) -> Unit
+        var starts = 0
+        var stops = 0
+        val controller = PreviewController { _, _, _, publish, stop ->
+            starts++
+            ready = publish
+            ended = stop
+            AutoCloseable { stops++ }
+        }
+        val host = Host("host", "Test", "ticket")
+        LinkAccess(ByteArray(32)).use { access ->
+            controller.request(host)
+            controller.hide()
+            assertFalse(controller.hidden)
+            controller.start(this, access, "0")
+            assertFalse(controller.running)
+            repeat(2) { controller.start(this, access, "6078") }
+            assertEquals(1, starts)
+            val uri = Uri.parse("http://localhost:6078/")
+            ready(10, "code", uri)
+            assertEquals(uri, controller.browserUrl())
+            controller.close()
+            controller.request(host)
+            ready(15, "stale", uri)
+            ended("expired")
+            assertNull(controller.browserUrl())
+            assertEquals("", controller.status)
+            assertEquals(1, stops)
+        }
+    }
+
     @Test fun pairedPreview() {
         val invite = InstrumentationRegistry.getArguments().getString("previewInvite")
         assumeTrue(invite != null)

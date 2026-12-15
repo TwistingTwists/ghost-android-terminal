@@ -1,55 +1,65 @@
 package dev.local.ghostterm.link
 
-/** An attach call lasts as long as its reader, including silent periods. */
+/** Only the last reader starts the idle timer. Locking releases even an active handle. */
 internal class LinkLifetime(
     private val open: () -> Long,
     private val release: (Long) -> Unit,
     private val schedule: (Runnable, Long) -> Unit,
     private val cancel: (Runnable) -> Unit,
 ) : AutoCloseable {
-    private var owner: Long? = null
-    private var users = 0
-    private var pending: Runnable? = null
-    private var closed = false
+    private sealed interface Lease {
+        data object Dormant : Lease
+        data object Closed : Lease
+        sealed interface Open : Lease { val handle: Long }
+        data class Active(override val handle: Long, val readers: Int) : Open
+        data class Idle(override val handle: Long, val timer: Runnable) : Open
+    }
+
+    private var lease: Lease = Lease.Dormant
 
     fun <T> useConnection(block: (Long) -> T): T {
         val handle = synchronized(this) {
-            check(!closed)
-            pending?.let(cancel)
-            pending = null
-            val current = owner ?: open().also { owner = it }
-            users++
-            current
+            val next = when (val current = lease) {
+                Lease.Closed -> error("Connection closed")
+                Lease.Dormant -> Lease.Active(open(), 1)
+                is Lease.Active -> current.copy(readers = current.readers + 1)
+                is Lease.Idle -> {
+                    cancel(current.timer)
+                    Lease.Active(current.handle, 1)
+                }
+            }
+            lease = next
+            next.handle
         }
         return try { block(handle) } finally { finished() }
     }
 
     @Synchronized fun ifOpen(block: (Long) -> Unit) {
-        owner?.let(block)
+        (lease as? Lease.Open)?.let { block(it.handle) }
     }
 
     @Synchronized private fun finished() {
-        users--
-        if (users != 0 || closed) return
-        val timer = object : Runnable {
-            override fun run() = expire(this)
+        val current = lease as? Lease.Active ?: return
+        if (current.readers > 1) {
+            lease = current.copy(readers = current.readers - 1)
+            return
         }
-        pending = timer
+        val timer = object : Runnable { override fun run() = expire(this) }
+        lease = Lease.Idle(current.handle, timer)
         schedule(timer, 120_000L)
     }
 
     @Synchronized private fun expire(timer: Runnable) {
-        if (pending !== timer) return
-        pending = null
-        owner?.let(release)
-        owner = null
+        val idle = lease as? Lease.Idle ?: return
+        if (idle.timer !== timer) return
+        lease = Lease.Dormant
+        release(idle.handle)
     }
 
     @Synchronized override fun close() {
-        closed = true
-        pending?.let(cancel)
-        pending = null
-        owner?.let(release)
-        owner = null
+        val old = lease
+        lease = Lease.Closed
+        if (old is Lease.Idle) cancel(old.timer)
+        if (old is Lease.Open) release(old.handle)
     }
 }

@@ -19,20 +19,20 @@ internal class LinkConnection(
     private val recorder = access.recorder
     fun bind(services: TerminalServices, images: GhostLinkImageStore?) = work.bind(session, images, services)
     private val resume = ResumeScreen()
-    private val backoff = LinkRetry()
+    private val schedule = RetrySchedule(SystemClock::elapsedRealtime)
     private val foreground = MutableStateFlow(false)
     private var monitor: Job? = null
-    private var droppedAt = 0L
-    private var closed = false
-    var pendingCreate by mutableStateOf(initial.create)
-        private set
+    private var shell by mutableStateOf(if (initial.create) ShellPhase.New else ShellPhase.AttachOnly)
+    val pendingCreate get() = shell == ShellPhase.New
+    private val closed get() = shell == ShellPhase.Closed
     var attempt by mutableIntStateOf(0)
         private set
     var recovery by mutableLongStateOf(0L)
         private set
-    private var previous by mutableStateOf(initial.cached)
-    var pinned by mutableStateOf(initial.reading)
-        private set
+    private var reader by mutableStateOf<ReaderMode>(
+        if (initial.reading) ReaderMode.Holding(initial.cached) else ReaderMode.Following(initial.cached),
+    )
+    val pinned get() = reader is ReaderMode.Holding
     var session by mutableStateOf(RemoteTerminal(resume, null, cache))
         private set
 
@@ -45,6 +45,7 @@ internal class LinkConnection(
     }
 
     fun reading(): SavedPage? {
+        val previous = reader.copy
         if (pinned && previous != null) return previous
         val (host, remote) = attachment
         return session.history.observe().value?.let {
@@ -52,11 +53,10 @@ internal class LinkConnection(
         } ?: previous.takeUnless { session.observe().value == LinkStatus.Live }
     }
 
-    fun pin() { pinned = true }
+    fun pin() { reader = ReaderMode.Holding(reader.copy) }
 
     fun returnLive() {
-        pinned = false
-        previous = null
+        reader = ReaderMode.Following()
         session.scroll(0)
         session.history.dismiss()
     }
@@ -73,17 +73,11 @@ internal class LinkConnection(
         val terminal = session
         // Only an offline skip can preserve create. A lost response may mean the shell already exists.
         if (access.observeRoute().value == null) terminal.offline() else {
-            terminal.start(access, host, remote, pendingCreate)
-            pendingCreate = false
+            shell = shell.dispatch()
+            terminal.start(access, host, remote, shell == ShellPhase.Dispatched)
         }
         monitor = scope.launch(start = CoroutineStart.LAZY) {
             launch { terminal.observeScroll().collect { if (it) pin() } }
-            launch {
-                combine(terminal.observe(), terminal.observeSlow()) { status, slow -> status to slow }
-                    .collect { (status, slow) ->
-                        if (status == LinkStatus.Live) backoff.healthChanged(SystemClock.elapsedRealtime(), slow)
-                    }
-            }
             launch {
                 combine(terminal.observe(), access.observeRoute(), terminal.observeSlow()) { status, route, slow ->
                     inputReady(status, route != null, slow)
@@ -92,18 +86,28 @@ internal class LinkConnection(
                 }
             }
             terminal.observe().collectLatest { status ->
-                val now = SystemClock.elapsedRealtime()
-                if (status == LinkStatus.Live) {
-                    if (droppedAt != 0L) recovery = now - droppedAt
-                    droppedAt = 0L
-                    if (!pinned) previous = null
-                } else if (status.retry) {
-                    if (droppedAt == 0L) droppedAt = now
-                    val wait = if (status == LinkStatus.Offline) 0L else backoff.disconnected(now)
-                    recorder.retry(wait)
-                    delay(wait)
-                    combine(foreground, access.observeRoute()) { visible, route -> visible && route != null }.first { it }
-                    if (session === terminal) reconnect()
+                shell = shell.observe(status)
+                when {
+                    status == LinkStatus.Live -> {
+                        reader = reader.live()
+                        terminal.observeSlow().collect { slow ->
+                            schedule.live(slow)
+                            recovery = schedule.recoveryMs
+                        }
+                    }
+                    status.retry -> {
+                        recorder.retry(schedule.failed(status))
+                        while (true) {
+                            val remaining = schedule.remaining()
+                            if (remaining == 0L) break
+                            delay(remaining)
+                        }
+                        combine(foreground, access.observeRoute()) { visible, route ->
+                            schedule.claim(visible, route != null)
+                        }.first { it }
+                        if (session === terminal) reconnect()
+                    }
+                    status != LinkStatus.Connecting -> schedule.stop()
                 }
             }
         }
@@ -111,10 +115,10 @@ internal class LinkConnection(
     }
 
     fun retry(resumeLive: Boolean = false) {
-        if (closed) return
+        if (closed || shell == ShellPhase.Ended) return
         recorder.event(LinkEvent.ManualRetry)
         reconnect()
-        if (resumeLive) pinned = false
+        if (resumeLive) reader = ReaderMode.Following(reader.copy)
     }
 
     private fun reconnect() {
@@ -123,8 +127,7 @@ internal class LinkConnection(
         val old = session
         if (old.observe().value == LinkStatus.Live) old.offline()
         val frame = old.frame.value.takeIf { it.rows.isNotEmpty() }
-        previous = reading()
-        pinned = pinned || old.keepReading
+        reader = reader.interrupted(reading(), old.keepReading)
         work.resetInput()
         old.close()
         session = RemoteTerminal(resume, frame, cache)
@@ -134,7 +137,8 @@ internal class LinkConnection(
 
     override fun close() {
         if (closed) return
-        closed = true
+        schedule.stop()
+        shell = ShellPhase.Closed
         monitor?.cancel()
         work.resetInput()
         session.close()

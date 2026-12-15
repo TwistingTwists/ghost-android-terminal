@@ -19,7 +19,16 @@ class LinkRetentionTest {
         ActivityScenario.launch(ComponentActivity::class.java).use { scenario ->
             scenario.onActivity {
                 val links = ViewModelProvider(it)[LinkWorkspace::class.java]
-                links.unlock(LinkAccess(ByteArray(32)).apply { updateRoute(null) })
+                links.request(LockAction.Disable)
+                assertEquals(AccessState.Locked, links.identity)
+                links.request(LockAction.Open)
+                val expired = requireNotNull(links.identity as? AccessState.Authorizing)
+                links.background()
+                links.request(LockAction.Open)
+                links.unlock(expired, LinkAccess(ByteArray(32)))
+                assertNull(links.access)
+                val current = requireNotNull(links.identity as? AccessState.Authorizing)
+                links.unlock(current, LinkAccess(ByteArray(32)).apply { updateRoute(null) })
                 links.select(request)
                 first = requireNotNull(links.connection)
                 terminal = first.session
@@ -43,6 +52,11 @@ class LinkRetentionTest {
                 assertNull(links.connection)
                 assertNotNull(links.access)
                 links.lock()
+                assertNull(links.access)
+                links.request(LockAction.Open)
+                val request = requireNotNull(links.identity as? AccessState.Authorizing)
+                links.unlock(request, LinkAccess(ByteArray(32), biometric = true))
+                links.background()
                 assertNull(links.access)
                 first.retry()
                 assertEquals(0, first.attempt)

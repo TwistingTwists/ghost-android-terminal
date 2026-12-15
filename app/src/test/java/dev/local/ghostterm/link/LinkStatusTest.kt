@@ -6,6 +6,31 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class LinkStatusTest {
+    @Test fun onlyAnUnsentCreateCanCreate() {
+        val sent = ShellPhase.New.observe(LinkStatus.Offline).dispatch()
+        assertEquals(ShellPhase.Dispatched, sent)
+        assertEquals(ShellPhase.AttachOnly, sent.observe(LinkStatus.Interrupted).dispatch())
+        assertEquals(ShellPhase.AttachOnly, sent.dispatch())
+        assertEquals(ShellPhase.Attached, sent.observe(LinkStatus.Live))
+        assertThrows(IllegalStateException::class.java) { sent.observe(LinkStatus.Ended).dispatch() }
+        assertThrows(IllegalStateException::class.java) { ShellPhase.Closed.dispatch() }
+    }
+
+    @Test fun aReconnectCannotUnpinScrollback() {
+        val following = ReaderMode.Following()
+        assertEquals(following, following.interrupted(null, false).live())
+        val held = following.interrupted(null, true)
+        assertTrue(held is ReaderMode.Holding)
+        assertEquals(held, held.interrupted(null, false).live())
+    }
+
+    @Test fun parserRequiresSnapshotBeforeLiveOutput() {
+        val progress = LinkProgress(null)
+        assertThrows(IllegalStateException::class.java) { progress.replayed() }
+        assertThrows(IllegalStateException::class.java) { progress.advance(1) }
+        assertThrows(IllegalArgumentException::class.java) { progress.prepare(99, byteArrayOf()) }
+    }
+
     @Test fun discoveryFollowsTheVisibleShellList() {
         fun screen(wide: Boolean, open: Boolean = false, tab: WorkspaceTab = WorkspaceTab.Sessions) =
             WorkspaceNavigation(false, {}, wide, open, tab, {}, {})
@@ -31,6 +56,31 @@ class LinkStatusTest {
             "Session limit reached", "Session ID already used", "host identity changed")) {
             assertFalse(detail, LinkStatus.failure(detail).retry)
         }
+    }
+
+    @Test fun retryNeedsOneElapsedDeadlineAndBothGates() {
+        var clock = 0L
+        val schedule = RetrySchedule { clock }
+        assertFalse(schedule.claim(true, true))
+        assertEquals(0L, schedule.failed(LinkStatus.Interrupted))
+        assertTrue(schedule.claim(true, true))
+        assertFalse(schedule.claim(true, true))
+        assertEquals(1000L, schedule.failed(LinkStatus.Unreachable))
+        clock = 999
+        assertEquals(1L, schedule.remaining())
+        assertFalse(schedule.claim(true, true))
+        clock++
+        assertFalse(schedule.claim(false, true))
+        assertFalse(schedule.claim(true, false))
+        assertTrue(schedule.claim(true, true))
+        schedule.live(false)
+        assertEquals(1000L, schedule.recoveryMs)
+        schedule.live(true)
+        assertEquals(RecoveryPhase.Degraded, schedule.phase)
+        schedule.failed(LinkStatus.Offline)
+        schedule.stop()
+        assertFalse(schedule.claim(true, true))
+        assertThrows(IllegalArgumentException::class.java) { schedule.failed(LinkStatus.Denied) }
     }
 
     @Test fun transportFailuresBackOff() {

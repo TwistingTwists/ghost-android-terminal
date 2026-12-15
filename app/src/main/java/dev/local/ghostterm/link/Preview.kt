@@ -21,55 +21,58 @@ internal val CurrentPreview = staticCompositionLocalOf<PreviewController> { erro
 
 internal data class PreviewRequest(val host: Host, val port: String, val path: String)
 
-internal class PreviewController {
-    var current by mutableStateOf<PreviewRequest?>(null)
-        private set
+private sealed class PreviewState(val request: PreviewRequest?, val message: String = "") {
+    data object Closed : PreviewState(null)
+    class Configuring(request: PreviewRequest) : PreviewState(request)
+    class Connecting(request: PreviewRequest) : PreviewState(request, "Connecting…")
+    class Serving(val attempt: Connecting, val url: Uri, message: String) : PreviewState(attempt.request, message)
+    class Stopped(request: PreviewRequest, message: String) : PreviewState(request, message)
+}
 
+internal typealias PreviewOpener = (
+    CoroutineScope, LinkAccess, PreviewRequest, (Long, String, Uri) -> Unit, (String) -> Unit,
+) -> AutoCloseable
+
+internal class PreviewController(private val open: PreviewOpener = ::openPreview) {
+    private var state by mutableStateOf<PreviewState>(PreviewState.Closed)
+    private var transport: AutoCloseable? = null
+    val current get() = state.request
+    val running get() = state is PreviewState.Connecting || state is PreviewState.Serving
+    val status get() = state.message
     var hidden by mutableStateOf(false)
         private set
-    fun hide() { hidden = true }
-    fun browserUrl() = browser
+
+    fun hide() { if (running) hidden = true }
+    fun browserUrl() = (state as? PreviewState.Serving)?.url
     fun request(host: Host) {
         hidden = false
-        if (current == null) current = PreviewRequest(host, "", "/")
+        if (current == null) state = PreviewState.Configuring(PreviewRequest(host, "", "/"))
     }
-    private var transport: AutoCloseable? = null
-    var selectedPort by mutableStateOf<String?>(null)
-        private set
-    var running by mutableStateOf(false)
-        private set
-    private var browser by mutableStateOf<Uri?>(null)
-    var status by mutableStateOf("")
-        private set
 
     fun close() {
+        state = PreviewState.Closed
+        hidden = false
         transport?.close()
         transport = null
-        current = null
-        selectedPort = null
-        running = false
-        hidden = false
-        browser = null
-        status = ""
     }
 
     fun start(scope: CoroutineScope, access: LinkAccess, port: String) {
-        val request = current ?: return
-        if (running) return
-        running = true
-        status = "Connecting…"
-        selectedPort = port
-        transport = openPreview(scope, access, request.copy(port = port), { seconds, code, uri ->
+        val request = current?.copy(port = port) ?: return
+        if (running || port.toIntOrNull() !in 1..65535) return
+        val attempt = PreviewState.Connecting(request)
+        state = attempt
+        transport = open(scope, access, request, ready@{ seconds, code, uri ->
+            if (state !== attempt) return@ready
             val until = java.text.DateFormat.getTimeInstance(java.text.DateFormat.SHORT)
                 .format(java.util.Date(System.currentTimeMillis() + seconds * 1000))
-            status = "Phone port ${uri.port} · until $until\nUsername: ghost\nPassword: $code\nUse this code only for this preview. Don’t save it."
-            browser = uri
+            val description = "Phone port ${uri.port} · until $until\nUsername: ghost\nPassword: $code\nUse this code only for this preview. Don’t save it."
+            state = PreviewState.Serving(attempt, uri, description)
         }) { message ->
-            transport = null
-            running = false
-            browser = null
-            status = message
-            hidden = false
+            if (state === attempt || (state as? PreviewState.Serving)?.attempt === attempt) {
+                transport = null
+                state = PreviewState.Stopped(request, message)
+                hidden = false
+            }
         }
     }
 
@@ -83,7 +86,7 @@ internal class PreviewController {
             uri.encodedQuery?.let { append('?').append(it) }
             uri.encodedFragment?.let { append('#').append(it) }
         }
-        current = PreviewRequest(host, uri.port.takeIf { it > 0 }?.toString() ?: "80", path)
+        state = PreviewState.Configuring(PreviewRequest(host, uri.port.takeIf { it > 0 }?.toString() ?: "80", path))
         return true
     }
 }
@@ -93,7 +96,7 @@ internal fun PreviewDialog(controller: PreviewController, access: LinkAccess, op
     val context = androidx.compose.ui.platform.LocalContext.current
     val links = CurrentLinks.current
     val request = controller.current ?: return
-    var port by remember(request) { mutableStateOf(controller.selectedPort ?: request.port) }
+    var port by remember(request) { mutableStateOf(request.port) }
     val running = controller.running
     val status = controller.status
     val valid = port.toIntOrNull()?.let { it in 1..65535 } == true

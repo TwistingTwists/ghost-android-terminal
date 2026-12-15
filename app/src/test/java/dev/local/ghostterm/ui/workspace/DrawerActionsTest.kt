@@ -12,6 +12,15 @@ import org.junit.Test
  * one SSH listener per ready guest, with Ubuntu getting the second connection action.
  */
 class DrawerActionsTest {
+    @Test fun nestedSettingsPreserveTheOriginalKeyboardIntent() {
+        val closed = KeyboardPhase.Ready.cover(false)
+        assertEquals(KeyboardPhase.Ready, closed.restore())
+        val covered = KeyboardPhase.Ready.cover(true).cover(false)
+        assertEquals(KeyboardPhase.Suppressed, covered)
+        assertEquals(KeyboardPhase.Restoring, covered.restore())
+        assertEquals(KeyboardPhase.Suppressed, covered.restore().cover(false))
+    }
+
     private fun state(vararg states: Pair<Environment, DistroState>) = WorkspaceState(
         sessions = emptyList(),
         distros = states.toMap(),

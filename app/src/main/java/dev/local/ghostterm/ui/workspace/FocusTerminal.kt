@@ -187,19 +187,27 @@ internal fun FocusTerminal(
     }
 }
 
+internal enum class KeyboardPhase {
+    Ready, Suppressed, Restoring, RestoringReader;
+
+    fun cover(visible: Boolean): KeyboardPhase =
+        if (visible || this != Ready) Suppressed else Ready
+
+    fun restore() = if (this == Suppressed) Restoring else this
+}
+
 private class TerminalViewport(
-    snapshot: MutableState<String?>, takenAt: MutableState<String>, readerHeight: MutableIntState, ime: MutableState<Boolean>,
+    snapshot: MutableState<String?>, takenAt: MutableState<String>, readerHeight: MutableIntState, ime: MutableState<KeyboardPhase>,
 ) {
     private var snapshot by snapshot
     private var takenAt by takenAt
     private var readerKeyboardHeight by readerHeight
-    private var restoreIme by ime
+    private var keyboard by ime
     val reading get() = snapshot != null
-    val gridReady get() = !restoringKeyboard && !restoreIme
+    val gridReady get() = keyboard == KeyboardPhase.Ready
     private var view by mutableStateOf<TerminalView?>(null)
     private var selecting by mutableStateOf(false)
     private var menuKeyboardHeight by mutableIntStateOf(0)
-    private var restoringKeyboard by mutableStateOf(false)
 
     fun createView(context: android.content.Context) = TerminalView(context).also { view = it }
 
@@ -237,25 +245,21 @@ private class TerminalViewport(
         DisposableEffect(session) {
             onDispose { session.selectCell(0, 0, SelectionEdit.Clear) }
         }
-        LaunchedEffect(restoringKeyboard) {
-            if (restoringKeyboard) {
-                view?.performClick()
-                withTimeoutOrNull(900) { snapshotFlow { liveKeyboardHeight }.first { it >= readerKeyboardHeight } }
-                restoringKeyboard = false
-                view?.reportGrid()
-            }
-        }
         LaunchedEffect(workspace.covered, view, showKeyboardOnOpen, reading) {
             val terminal = view ?: return@LaunchedEffect
             if (workspace.covered) {
-                restoreIme = restoreIme || (!reading && liveKeyboardHeight > 0)
+                keyboard = keyboard.cover(!reading && liveKeyboardHeight > 0)
                 terminal.hideKeyboard()
-            } else if (interactive && (restoreIme || showKeyboardOnOpen)) {
-                terminal.requestKeyboardOnWindowFocus()
+            } else if (interactive) {
+                keyboard = keyboard.restore()
+                val reader = keyboard == KeyboardPhase.RestoringReader
+                if (reader) terminal.performClick()
+                else if (!gridReady || showKeyboardOnOpen) terminal.requestKeyboardOnWindowFocus()
                 if (showKeyboardOnOpen) onKeyboardRequested()
-                if (restoreIme) {
-                    withTimeoutOrNull(900) { snapshotFlow { liveKeyboardHeight }.first { it > 0 } }
-                    restoreIme = false
+                if (!gridReady) {
+                    val minimum = if (reader) readerKeyboardHeight else 1
+                    withTimeoutOrNull(900) { snapshotFlow { liveKeyboardHeight }.first { it >= minimum } }
+                    keyboard = KeyboardPhase.Ready
                     // The final size change can arrive while resize delivery is suspended.
                     terminal.reportGrid()
                 }
@@ -286,7 +290,7 @@ private class TerminalViewport(
     }
 
     private fun closeReader() {
-        restoringKeyboard = readerKeyboardHeight > 0
+        keyboard = if (readerKeyboardHeight > 0) KeyboardPhase.RestoringReader else KeyboardPhase.Ready
         snapshot = null
     }
 
@@ -298,7 +302,7 @@ private class TerminalViewport(
     ) {
         val keyboardHeight = WindowInsets.ime.getBottom(LocalDensity.current)
         fun settings(tab: WorkspaceTab) {
-            restoreIme = menuKeyboardHeight > 0
+            keyboard = keyboard.cover(menuKeyboardHeight > 0)
             workspace.show(tab)
         }
         if (selecting) {
@@ -342,7 +346,7 @@ private fun rememberViewport(
     val snapshot = rememberSaveable { mutableStateOf<String?>(null) }
     val takenAt = rememberSaveable { mutableStateOf("") }
     val readerHeight = rememberSaveable { mutableIntStateOf(0) }
-    val restore = rememberSaveable { mutableStateOf(false) }
+    val restore = rememberSaveable { mutableStateOf(KeyboardPhase.Ready) }
     val pane = remember { TerminalViewport(snapshot, takenAt, readerHeight, restore) }
     pane.Bind(session, workspace, showKeyboardOnOpen, onKeyboardRequested, onSystemBars)
     return pane

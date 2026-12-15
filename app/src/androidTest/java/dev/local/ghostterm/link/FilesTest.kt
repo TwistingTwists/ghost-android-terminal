@@ -8,6 +8,18 @@ import org.junit.Assume.assumeTrue
 import org.junit.Test
 
 class FilesTest {
+    @Test fun onlyOffersAndPausedCopiesCanTransfer() {
+        val hash = "a".repeat(64)
+        val file = FileOffer("""{"name":"sample","size":4,"hash":"$hash"}""", false)
+        assertNull(TransferState.Idle().start())
+        val copying = requireNotNull(TransferState.Offered(file).start())
+        assertNull(copying.start())
+        assertNull(TransferState.Verified(file).start())
+        assertNull(TransferState.Failed("retry export", TransferState.Verified(file)).start())
+        assertEquals(copying, TransferState.Paused(file).start())
+        assertTrue(runCatching { TransferState.Verified(file.copy(sending = true)) }.isFailure)
+    }
+
     @Test fun pairedResume() = runBlocking {
         val invite = InstrumentationRegistry.getArguments().getString("filesInvite")
         assumeTrue(invite != null)
