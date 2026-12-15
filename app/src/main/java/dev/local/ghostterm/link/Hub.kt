@@ -28,6 +28,14 @@ import kotlinx.coroutines.withContext
 
 internal data class Attach(val host: Host, val remote: Remote, val create: Boolean, val cached: SavedPage?, val reading: Boolean = false)
 
+private data class HubSnapshot(
+    val hosts: List<Host>,
+    val remotes: List<Remote>,
+    val pages: List<SavedPage>,
+    val restored: Attach?,
+    val error: String?,
+)
+
 @Composable
 internal fun Hub(
     window: WorkspaceWindow, workspace: Workspace, dismiss: () -> Unit,
@@ -59,17 +67,27 @@ internal fun Hub(
     }
     LaunchedEffect(invitation) { if (invitation != null) pairing = true }
     LaunchedEffect(epoch) {
-        restoring = epoch == 0 && links.connection == null && vault.hasResume()
-        val restored = withContext(terminalIo) {
-            pages = vault.pages()
+        val shouldRestore = epoch == 0 && links.connection == null && vault.hasResume()
+        restoring = shouldRestore
+        val currentHosts = hosts
+        val currentRemotes = remotes
+        val loaded = withContext(terminalIo) {
+            val savedPages = vault.pages()
             runCatching {
-                hosts = vault.hosts()
-                remotes = vault.remotes()
-                if (restoring) vault.restore(hosts, remotes, pages) else null
-            }.onFailure { error = "Can’t unlock saved hosts on this device." }.getOrNull()
+                val savedHosts = vault.hosts()
+                val savedRemotes = vault.remotes()
+                val attach = if (shouldRestore) vault.restore(savedHosts, savedRemotes, savedPages) else null
+                HubSnapshot(savedHosts, savedRemotes, savedPages, attach, null)
+            }.getOrElse {
+                HubSnapshot(currentHosts, currentRemotes, savedPages, null, "Can’t unlock saved hosts on this device.")
+            }
         }
-        if (restoring && links.connection == null) {
-            if (restored == null) vault.resume(null) else links.select(restored)
+        pages = loaded.pages
+        hosts = loaded.hosts
+        remotes = loaded.remotes
+        loaded.error?.let { error = it }
+        if (shouldRestore && links.connection == null) {
+            if (loaded.restored == null) vault.resume(null) else links.select(loaded.restored)
         }
         restoring = false
     }

@@ -22,6 +22,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LifecycleEventEffect
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import dev.local.ghostterm.core.ReadingPage
 import dev.local.ghostterm.ui.input.terminalIo
 import kotlinx.coroutines.*
@@ -47,12 +48,13 @@ internal fun Reading(
     val list = rememberLazyListState(page.row, page.offset)
     val reader = remember(page, list) { ReaderState(page, list) }
     var privateMode by remember(saved.id) { mutableStateOf(store.isPrivate(saved.id)) }
-    var failed by remember(saved.id) { mutableStateOf(false) }
+    val failed = remember(saved.id) { MutableStateFlow(false) }
+    val saveFailed by failed.collectAsStateWithLifecycle()
     fun checkpoint() {
         if (privateMode) return
         reader.updateAnchor()
         writes.launch {
-            failed = runCatching { store.save(saved.id, saved.title, page, saved.time) }.isFailure
+            failed.value = runCatching { store.save(saved.id, saved.title, page, saved.time) }.isFailure
         }
     }
     LaunchedEffect(page) {
@@ -90,16 +92,16 @@ internal fun Reading(
             }
         }
         HorizontalDivider()
-        if (failed) Text("Couldn’t save this copy", color = MaterialTheme.colorScheme.error)
+        if (saveFailed) Text("Couldn’t save this copy", color = MaterialTheme.colorScheme.error)
         Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp), verticalAlignment = Alignment.CenterVertically) {
             TextButton(onClick = {
                 runCatching { store.privateMode(saved.id, !privateMode) }
                     .onSuccess {
                         privateMode = !privateMode
-                        failed = false
+                        failed.value = false
                         if (!privateMode) checkpoint()
                     }
-                    .onFailure { failed = true }
+                    .onFailure { failed.value = true }
             }) { Text(if (privateMode) "Private · save?" else "Make private") }
             Spacer(Modifier.weight(1f))
             if (refresh != null && newOutput) FilledTonalButton(onClick = refresh) { Text("New output ↓") }
