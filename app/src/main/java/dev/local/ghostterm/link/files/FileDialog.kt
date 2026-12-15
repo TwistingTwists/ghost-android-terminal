@@ -39,10 +39,17 @@ internal fun HostFiles(host: Host) {
     TextButton(onClick = { picker.peer = host.id }) { Text("Files") }
     if (picker.peer != host.id) return
     val task = CurrentLinks.current.transfer(host)
-    LaunchedEffect(task, picker.source, picker.destination) {
-        task.refresh(picker.source, picker.destination)
-        picker.source = null
-        picker.destination = null
+    LaunchedEffect(task) {
+        if (picker.source == null && picker.destination == null) task.refresh(null, null)
+    }
+    val resting = task.state !is TransferState.Working
+    LaunchedEffect(task, resting, picker.source, picker.destination) {
+        if ((picker.source != null || picker.destination != null) && resting &&
+            task.refresh(picker.source, picker.destination)
+        ) {
+            picker.source = null
+            picker.destination = null
+        }
     }
     val state = task.state
     val offer = state.file

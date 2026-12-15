@@ -6,14 +6,43 @@ import androidx.compose.runtime.*
 import dev.local.ghostterm.ui.input.terminalIo
 import kotlinx.coroutines.*
 
+/**
+ * File transfer lifecycle for one paired host.
+ *
+ * ```
+ *   Idle <--[discard / send done / export done]---------+
+ *    |                                                  |
+ *    +--[refresh(src)]--> Preparing --> Offered ----+   |
+ *    +--[refresh()]-----> Checking ---> Offered     |   |
+ *                             |            |        |   |
+ *                             |       [transfer()]  |   |
+ *                             v            v        |   |
+ *                          Paused <----> Copying    |   |
+ *                             ^   [pause / fail]    |   |
+ *                             |            |        |   |
+ *                             |     [receive ok]    |   |
+ *                             |            v        |   |
+ *                             |        Verified     |   |
+ *                             |            |        |   |
+ *                             |     [refresh(dest)] |   |
+ *                             |            v        |   |
+ *                             |        Exporting ---+---+
+ *
+ *   [any Working error] --> Failed(message, interrupted(prior))
+ * ```
+ */
 internal sealed class TransferState(val message: String, val file: FileOffer? = null) {
-    sealed class Working(message: String, file: FileOffer? = null) : TransferState(message, file)
+    sealed class Working(message: String, file: FileOffer? = null) : TransferState(message, file) {
+        open fun interrupted(prior: Resting): Resting = prior
+    }
     data object Checking : Working("Checking host…")
     data object Preparing : Working("Preparing file…")
     data object Exporting : Working("Saving on phone…")
     data object Discarding : Working("Discarding…")
     data class Copying(val item: FileOffer, val bytes: Long = 0) :
-        Working(if (item.sending) "Sending…" else "Receiving…", item)
+        Working(if (item.sending) "Sending…" else "Receiving…", item) {
+        override fun interrupted(prior: Resting): Resting = Paused(item)
+    }
 
     sealed class Resting(message: String, file: FileOffer? = null) : TransferState(message, file)
     class Idle(message: String = "No incoming file. Send up to 256 MiB.") : Resting(message)
@@ -46,14 +75,14 @@ internal class HostTransfer(
     var state by mutableStateOf<TransferState>(TransferState.Idle())
         private set
 
-    private fun runTask(next: TransferState.Working, task: suspend () -> TransferState.Resting) {
-        val prior = state.available() ?: return
+    private fun runTask(next: TransferState.Working, task: suspend () -> TransferState.Resting): Boolean {
+        val prior = state.available() ?: return false
         state = next
         job = scope.launch {
             try {
                 state = withContext(terminalIo) { task() }
             } catch (cancelled: CancellationException) {
-                state = if (next is TransferState.Copying) TransferState.Paused(next.item) else prior
+                state = next.interrupted(prior)
                 throw cancelled
             } catch (error: Exception) {
                 val detail = error.message.orEmpty()
@@ -65,20 +94,21 @@ internal class HostTransfer(
                     "full" in detail || "space" in detail -> "Free space on the receiving device."
                     else -> "Interrupted. Check the host and retry."
                 }
-                state = TransferState.Failed(message, prior)
+                state = TransferState.Failed(message, next.interrupted(prior))
             } finally {
                 job = null
             }
         }
+        return true
     }
 
-    fun refresh(source: Uri?, destination: Uri?) {
+    fun refresh(source: Uri?, destination: Uri?): Boolean {
         val next = when {
             destination != null -> TransferState.Exporting
             source != null -> TransferState.Preparing
             else -> TransferState.Checking
         }
-        runTask(next) {
+        return runTask(next) {
             val pending = files.pending()
             when {
                 destination != null && pending != null && files.ready(pending) -> {
@@ -101,7 +131,14 @@ internal class HostTransfer(
         val next = state.start() ?: return
         runTask(next) {
             val file = next.item
-            files.transfer(file) { state = next.copy(bytes = it) }
+            files.transfer(file) { bytes ->
+                scope.launch {
+                    val current = state
+                    if (current is TransferState.Copying && current.item == file) {
+                        state = current.copy(bytes = bytes)
+                    }
+                }
+            }
             if (file.sending) TransferState.Idle("Saved in host inbox.") else TransferState.Verified(file)
         }
     }
