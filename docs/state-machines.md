@@ -25,6 +25,8 @@ Application / ViewModel owners (survive Activity & Compose recreation)
 |   +-- LinkLifetime.Lease    Dormant -> Active(1..N) -> Idle(timer) -> Closed
 |   +-- RouteChanges.State    Online(handle) <-> Offline -> Closed
 |   +-- PairingState          Editing -> Requesting -> Complete | Failed -> Closed
+|   +-- DiscoveryState        Idle -> Loading -> Found(ids) | Failed
+|   +-- DraftState            Empty -> Editing(text) -> Ready(text) -> Empty
 |   +-- PreviewState          Closed -> Configuring -> Connecting -> Serving -> Stopped
 |   +-- TransferState         Idle -> Preparing/Checking -> Offered -> Copying <-> Paused
 |   |                                                                  -> Verified -> Exporting
@@ -44,6 +46,8 @@ Application / ViewModel owners (survive Activity & Compose recreation)
     +-- KeyboardPhase         Ready -> Suppressed(Reader) -> Restoring(Reader) -> Ready
     +-- TerminalFocus.Phase   Idle <-> Captured
     +-- OperationState        Idle -> Running -> Idle | Failed
+    +-- DictationDialog       Overview <-> EditAlias | ConfirmClear
+    +-- LibraryState          Browsing(deleteFailed) <-> ConfirmDelete(file)
 ```
 
 ## Isolation rules
@@ -76,5 +80,9 @@ Application / ViewModel owners (survive Activity & Compose recreation)
 | `PreviewState` | `PreviewController` | `app/src/main/java/dev/local/ghostterm/link/Preview.kt` |
 | `LinkLifetime.Lease` | `LinkLifetime` | `app/src/main/java/dev/local/ghostterm/link/recovery/LinkLifetime.kt` |
 | `PairingState` | `Pairing` | `app/src/main/java/dev/local/ghostterm/link/recovery/Pairing.kt` |
+| `DiscoveryState` | `DiscoveryController` | `app/src/main/java/dev/local/ghostterm/link/Discovery.kt` |
+| `DraftState` | `LinkTools` | `app/src/main/java/dev/local/ghostterm/link/recovery/RecoveryTools.kt` |
 | `RouteChanges.RouteState` | `RouteChanges` | `app/src/main/java/dev/local/ghostterm/link/recovery/RouteChanges.kt` |
 | `OperationState` | `SettingsOperation` | `app/src/main/java/dev/local/ghostterm/ui/components/SettingsOperation.kt` |
+| `DictationDialog` | `DictationSettings` | `app/src/main/java/dev/local/ghostterm/ui/components/DictationSettings.kt` |
+| `LibraryState` | `ImageLibrary` | `app/src/main/java/dev/local/ghostterm/ui/input/ImageLibrary.kt` |

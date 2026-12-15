@@ -11,10 +11,48 @@ import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 
+/**
+ * Local command draft lifecycle for one attached remote shell.
+ *
+ * ```
+ *   Empty --[open()]--> Editing(text) --[dismiss() w/ text]--> Ready(text)
+ *     ^                    |     ^                                 |
+ *     +--[clear()]---------+     +------------[open()]-------------+
+ *     +--[dismiss() empty]-+
+ * ```
+ */
+internal sealed interface DraftState {
+    val text: String get() = ""
+    data object Empty : DraftState
+    data class Editing(override val text: String) : DraftState
+    data class Ready(override val text: String) : DraftState
+}
+
 /** Scoped to one shell. Drafts never enter saved state, history or a retry queue. */
 internal class LinkTools {
-    var editing by mutableStateOf(false)
-    var draft by mutableStateOf("")
+    var state by mutableStateOf<DraftState>(DraftState.Empty)
+        private set
+
+    fun open() {
+        when (val current = state) {
+            DraftState.Empty -> state = DraftState.Editing("")
+            is DraftState.Ready -> state = DraftState.Editing(current.text)
+            is DraftState.Editing -> Unit
+        }
+    }
+
+    fun edit(value: String) {
+        if (state is DraftState.Editing && (value.isEmpty() || validDraft(value))) {
+            state = DraftState.Editing(value)
+        }
+    }
+
+    fun dismiss() {
+        val editing = state as? DraftState.Editing ?: return
+        state = if (editing.text.isEmpty()) DraftState.Empty else DraftState.Ready(editing.text)
+    }
+
+    fun clear() { state = DraftState.Empty }
 }
 
 internal fun validDraft(text: String) = text.isNotEmpty() && text.length <= 4096 &&
@@ -24,9 +62,11 @@ internal fun validDraft(text: String) = text.isNotEmpty() && text.length <= 4096
 internal fun BoxScope.RecoveryTools(
     tools: LinkTools, session: RemoteTerminal, ready: Boolean, fullscreenStatus: String?,
 ) {
+    val current = tools.state
+    val hasDraft = current.text.isNotEmpty()
     // Normal mode already has a status line. Never cover the terminal with
     // recovery actions. A draft is the user's explicit request.
-    if (tools.draft.isNotEmpty() || fullscreenStatus != null) {
+    if (hasDraft || fullscreenStatus != null) {
         Surface(
             modifier = Modifier.align(Alignment.TopEnd)
                 .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Top + WindowInsetsSides.End))
@@ -34,23 +74,23 @@ internal fun BoxScope.RecoveryTools(
             color = MaterialTheme.colorScheme.surfaceContainerHighest,
             shape = MaterialTheme.shapes.small,
         ) {
-            if (tools.draft.isNotEmpty()) {
-                TextButton(onClick = { tools.editing = true }) { Text(fullscreenStatus ?: "Draft ready") }
+            if (hasDraft) {
+                TextButton(onClick = tools::open) { Text(fullscreenStatus ?: "Draft ready") }
             } else {
                 Text(checkNotNull(fullscreenStatus), Modifier.padding(4.dp), style = MaterialTheme.typography.labelSmall)
             }
         }
     }
-    if (!tools.editing) return
+    val editing = current as? DraftState.Editing ?: return
     val focus = remember { FocusRequester() }
     AlertDialog(
-        onDismissRequest = { tools.editing = false },
+        onDismissRequest = tools::dismiss,
         title = { Text("Draft command") },
         text = {
             Column {
                 Text("Local only. Check the prompt before inserting. Press Enter in the terminal to run.")
-                OutlinedTextField(value = tools.draft,
-                    onValueChange = { if (it.isEmpty() || validDraft(it)) tools.draft = it },
+                OutlinedTextField(value = editing.text,
+                    onValueChange = tools::edit,
                     modifier = Modifier.fillMaxWidth().focusRequester(focus),
                     singleLine = true,
                     keyboardOptions = KeyboardOptions(autoCorrectEnabled = false, keyboardType = KeyboardType.Ascii),
@@ -59,15 +99,12 @@ internal fun BoxScope.RecoveryTools(
             LaunchedEffect(Unit) { focus.requestFocus() }
         },
         confirmButton = {
-            TextButton(enabled = ready && validDraft(tools.draft), onClick = {
-                if (session.insertDraft(tools.draft)) {
-                    tools.draft = ""
-                    tools.editing = false
-                }
+            TextButton(enabled = ready && validDraft(editing.text), onClick = {
+                if (session.insertDraft(editing.text)) tools.clear()
             }) { Text("Insert") }
         },
         dismissButton = {
-            TextButton(onClick = { tools.draft = ""; tools.editing = false }) { Text("Discard") }
+            TextButton(onClick = tools::clear) { Text("Discard") }
         },
     )
 }

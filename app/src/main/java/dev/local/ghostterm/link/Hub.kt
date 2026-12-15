@@ -224,7 +224,7 @@ private fun HostCard(host: Host, online: Boolean, sessions: List<Remote>, connec
                 TextButton(enabled = online && !discovery.loading, onClick = discovery.search) {
                     Text(if (discovery.loading) "Checking…" else "Find running shells")
                 }
-                if (discovery.found != null) TextButton(onClick = discovery.hide) { Text("Hide") }
+                if (discovery.hasResults) TextButton(onClick = discovery.hide) { Text("Hide") }
                 TextButton(onClick = forget) { Text("Forget host") }
             }
             DiscoveryResults(host, sessions, discovery, recover)

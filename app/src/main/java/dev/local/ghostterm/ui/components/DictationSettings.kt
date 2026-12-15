@@ -50,13 +50,27 @@ import dev.local.ghostterm.runtime.dictation.canSelectDictationEngine
 import dev.local.ghostterm.ui.input.terminalIo
 import kotlinx.coroutines.withContext
 
+/**
+ * Active dialog mode for [DictationSettings].
+ *
+ * ```
+ *   Overview --[edit/add]--> EditAlias(alias) --[close/save/delete]--> Overview
+ *      ^                                                                  |
+ *      +--------[cancel/clear]-------- ConfirmClear <----[clear]----------+
+ * ```
+ */
+private sealed interface DictationDialog {
+    data object Overview : DictationDialog
+    data class EditAlias(val alias: DictationAlias) : DictationDialog
+    data object ConfirmClear : DictationDialog
+}
+
 @Composable
 internal fun DictationSettings(store: DictationStore, engines: DictationEngines, onDismiss: () -> Unit) {
     val context = LocalContext.current.applicationContext
     val operation = settingsOperation("dictation-settings")
     var aliases by remember { mutableStateOf(emptyList<DictationAlias>()) }
-    var editing by remember { mutableStateOf<DictationAlias?>(null) }
-    var confirmClear by remember { mutableStateOf(false) }
+    var dialog by remember { mutableStateOf<DictationDialog>(DictationDialog.Overview) }
     val busy = operation.busy
     val error = operation.error
 
@@ -86,13 +100,13 @@ internal fun DictationSettings(store: DictationStore, engines: DictationEngines,
     }
 
     fun closeEditor() {
-        editing = null
+        dialog = DictationDialog.Overview
         operation.clearError()
     }
 
-    val alias = editing
-    when {
-        alias != null -> {
+    when (val current = dialog) {
+        is DictationDialog.EditAlias -> {
+            val alias = current.alias
             val isNew = alias.phrase.isEmpty()
             AliasEditor(alias, busy, error, ::closeEditor, onSave = { phrase, replacement ->
                 runAction {
@@ -110,8 +124,8 @@ internal fun DictationSettings(store: DictationStore, engines: DictationEngines,
                 }
             })
         }
-        confirmClear -> AlertDialog(
-            onDismissRequest = { if (!busy) confirmClear = false },
+        DictationDialog.ConfirmClear -> AlertDialog(
+            onDismissRequest = { if (!busy) dialog = DictationDialog.Overview },
             title = { Text("Clear dictation history?") },
             text = {
                 Column {
@@ -123,13 +137,13 @@ internal fun DictationSettings(store: DictationStore, engines: DictationEngines,
                 TextButton(enabled = !busy, onClick = {
                     runAction {
                         store.clearCorrections()
-                        confirmClear = false
+                        dialog = DictationDialog.Overview
                     }
                 }) { Text("Clear") }
             },
-            dismissButton = { TextButton(enabled = !busy, onClick = { confirmClear = false }) { Text("Cancel") } },
+            dismissButton = { TextButton(enabled = !busy, onClick = { dialog = DictationDialog.Overview }) { Text("Cancel") } },
         )
-        else -> AlertDialog(
+        DictationDialog.Overview -> AlertDialog(
             onDismissRequest = { if (!busy) onDismiss() },
             title = { Text("Dictation settings") },
             text = {
@@ -155,16 +169,16 @@ internal fun DictationSettings(store: DictationStore, engines: DictationEngines,
                         busy = busy,
                         onEdit = { item ->
                             operation.clearError()
-                            editing = item
+                            dialog = DictationDialog.EditAlias(item)
                         },
                         onAdd = {
                             operation.clearError()
-                            editing = DictationAlias("", "")
+                            dialog = DictationDialog.EditAlias(DictationAlias("", ""))
                         },
                         onExport = { export.launch("ghost-terminal-dictation.zip") },
                         onClear = {
                             operation.clearError()
-                            confirmClear = true
+                            dialog = DictationDialog.ConfirmClear
                         },
                     )
                     error?.let { Text(it, color = MaterialTheme.colorScheme.error) }

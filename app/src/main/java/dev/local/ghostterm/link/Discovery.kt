@@ -59,65 +59,83 @@ internal fun CheckShortcuts(hosts: List<Host>, remotes: List<Remote>, vault: Vau
     }
 }
 
+/**
+ * Opt-in host shell discovery lifecycle.
+ *
+ * ```
+ *   Idle --[search()]--> Loading --[ok]--> Found(ids) --[hide()]--> Idle
+ *     ^                     |                 |
+ *     |                  [error]          [search()]
+ *     |                     v                 |
+ *     +---[saved changed]-- Failed(message) --+--> Loading
+ * ```
+ */
+internal sealed interface DiscoveryState {
+    data object Idle : DiscoveryState
+    data object Loading : DiscoveryState
+    data class Found(val ids: List<String>) : DiscoveryState
+    data class Failed(val message: String) : DiscoveryState
+}
+
 internal class DiscoveryController(
-    val loading: Boolean,
-    val found: List<String>?,
-    val error: String,
+    val state: DiscoveryState,
     val search: () -> Unit,
     val hide: () -> Unit,
-)
+) {
+    val loading get() = state == DiscoveryState.Loading
+    val hasResults get() = state is DiscoveryState.Found
+}
 
 @Composable
 internal fun rememberDiscovery(host: Host, saved: List<Remote>): DiscoveryController {
     val access = CurrentAccess.current
     val scope = rememberCoroutineScope()
-    var loading by remember(host.id) { mutableStateOf(false) }
-    var found by remember(host.id, saved) { mutableStateOf<List<String>?>(null) }
-    var error by remember(host.id) { mutableStateOf("") }
+    var state by remember(host.id, saved) { mutableStateOf<DiscoveryState>(DiscoveryState.Idle) }
     return DiscoveryController(
-        loading = loading,
-        found = found,
-        error = error,
+        state = state,
         search = {
-            if (!loading) {
-                loading = true
-                found = null
-                error = ""
+            if (state != DiscoveryState.Loading) {
+                state = DiscoveryState.Loading
                 scope.launch {
-                    try {
+                    state = try {
                         val reply = withContext(terminalIo) { access.call(host.ticket, "discover", "") }
-                        found = runningIds(reply)
+                        DiscoveryState.Found(runningIds(reply))
                     } catch (failure: java.io.IOException) {
-                        error = if ("unknown variant" in failure.message.orEmpty()) "Update ghostd to find shells."
+                        val message = if ("unknown variant" in failure.message.orEmpty()) "Update ghostd to find shells."
                             else LinkStatus.failure(failure.message.orEmpty()).message
+                        DiscoveryState.Failed(message)
                     } catch (_: IllegalArgumentException) {
-                        error = "Invalid shell list"
-                    } finally { loading = false }
+                        DiscoveryState.Failed("Invalid shell list")
+                    }
                 }
             }
         },
-        hide = { found = null },
+        hide = { if (state is DiscoveryState.Found) state = DiscoveryState.Idle },
     )
 }
 
 /** Only an explicit Save shortcut can add a discovered shell. */
 @Composable
 internal fun DiscoveryResults(host: Host, saved: List<Remote>, discovery: DiscoveryController, recover: (Remote) -> Unit) {
-    if (discovery.error.isNotEmpty()) Text(discovery.error, color = MaterialTheme.colorScheme.error)
-    discovery.found?.let { ids ->
-        if (ids.isEmpty()) Text("No running shells for this phone.")
-        ids.forEach { id ->
-            val known = saved.find { it.id == id }
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Text(known?.label ?: "Shell · ${id.take(8)}", Modifier.weight(1f))
-                if (known != null) Text("Saved", style = MaterialTheme.typography.labelMedium)
-                else TextButton(onClick = { recover(Remote(id, "Shell · ${id.take(8)}", host.id, privateHistory = true)) }) {
-                    Text("Save shortcut")
+    when (val current = discovery.state) {
+        DiscoveryState.Idle, DiscoveryState.Loading -> Unit
+        is DiscoveryState.Failed -> Text(current.message, color = MaterialTheme.colorScheme.error)
+        is DiscoveryState.Found -> {
+            val ids = current.ids
+            if (ids.isEmpty()) Text("No running shells for this phone.")
+            ids.forEach { id ->
+                val known = saved.find { it.id == id }
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(known?.label ?: "Shell · ${id.take(8)}", Modifier.weight(1f))
+                    if (known != null) Text("Saved", style = MaterialTheme.typography.labelMedium)
+                    else TextButton(onClick = { recover(Remote(id, "Shell · ${id.take(8)}", host.id, privateHistory = true)) }) {
+                        Text("Save shortcut")
+                    }
                 }
             }
-        }
-        if (ids.any { id -> saved.none { it.id == id } }) {
-            Text("Recovered shortcuts start with private history.", style = MaterialTheme.typography.bodySmall)
+            if (ids.any { id -> saved.none { it.id == id } }) {
+                Text("Recovered shortcuts start with private history.", style = MaterialTheme.typography.bodySmall)
+            }
         }
     }
 }

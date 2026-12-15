@@ -12,13 +12,27 @@ import java.io.File
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
+/**
+ * Saved-image deletion confirmation and error state.
+ *
+ * ```
+ *   Browsing(deleteFailed=false) --[select(file)]--> ConfirmDelete(file)
+ *      ^                                                  |         |
+ *      +-------------[cancel / delete ok]-----------------+         |
+ *      +-------------[delete failed -> deleteFailed=true]-----------+
+ * ```
+ */
+private sealed interface LibraryState {
+    data class Browsing(val deleteFailed: Boolean = false) : LibraryState
+    data class ConfirmDelete(val file: File) : LibraryState
+}
+
 @Composable
 internal fun ImageLibrary(close: () -> Unit) {
     val folder = File(LocalContext.current.filesDir, "pasted-images")
     val scope = rememberCoroutineScope()
     var revision by remember { mutableIntStateOf(0) }
-    var selected by remember { mutableStateOf<File?>(null) }
-    var failed by remember { mutableStateOf(false) }
+    var state by remember { mutableStateOf<LibraryState>(LibraryState.Browsing()) }
     val files by produceState<List<Pair<File, Long>>?>(null, revision) {
         value = withContext(terminalIo) {
             folder.listFiles().orEmpty().filter {
@@ -32,26 +46,28 @@ internal fun ImageLibrary(close: () -> Unit) {
             Text("On this phone · " + (files?.let { "${it.size} ${if (it.size == 1) "file" else "files"} · ${it.sumOf { row -> row.second }} bytes" } ?: "Loading…"))
             Text("Linked images stay on the host, even in private shells. Run ghostd images there to see usage and ghostd images --remove NAME to delete a file.",
                 style = MaterialTheme.typography.bodySmall)
-            if (failed) Text("Could not delete the image.")
+            if ((state as? LibraryState.Browsing)?.deleteFailed == true) Text("Could not delete the image.")
             LazyColumn(Modifier.heightIn(max = 320.dp)) {
                 items(files.orEmpty(), key = { it.first.name }) { (file, size) ->
                     Row {
                         Text("${file.name}\n$size bytes", Modifier.weight(1f), style = MaterialTheme.typography.bodySmall)
-                        TextButton({ selected = file }) { Text("Delete") }
+                        TextButton({ state = LibraryState.ConfirmDelete(file) }) { Text("Delete") }
                     }
                 }
             }
         }
     }, confirmButton = { TextButton(close) { Text("Done") } })
-    selected?.let { file ->
-        AlertDialog(onDismissRequest = { selected = null }, title = { Text("Delete ${file.name}?") },
+    (state as? LibraryState.ConfirmDelete)?.let { confirm ->
+        val file = confirm.file
+        AlertDialog(onDismissRequest = { state = LibraryState.Browsing() }, title = { Text("Delete ${file.name}?") },
             text = { Text("Commands using this path will lose access.") },
-            dismissButton = { TextButton({ selected = null }) { Text("Cancel") } },
+            dismissButton = { TextButton({ state = LibraryState.Browsing() }) { Text("Cancel") } },
             confirmButton = {
                 TextButton({
-                    selected = null
+                    state = LibraryState.Browsing()
                     scope.launch {
-                        failed = !withContext(terminalIo) { file.delete() }
+                        val failed = !withContext(terminalIo) { file.delete() }
+                        state = LibraryState.Browsing(deleteFailed = failed)
                         revision++
                     }
                 }) { Text("Delete") }

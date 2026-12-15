@@ -183,4 +183,25 @@ class LinkStatusTest {
         assertSame(PairingState.Closed, PairingState.Closed.edit("ignored"))
         assertNull(PairingState.Closed.start())
     }
+
+    @Test fun linkDraftTransitionsPreserveOnlyValidNonEmptyText() {
+        val tools = LinkTools()
+        assertEquals(DraftState.Empty, tools.state)
+        tools.edit("ignored while closed")
+        assertEquals(DraftState.Empty, tools.state)
+        tools.open()
+        assertEquals(DraftState.Editing(""), tools.state)
+        tools.dismiss()
+        assertEquals(DraftState.Empty, tools.state)
+        tools.open()
+        tools.edit("ls -la")
+        tools.edit("bad\u0007bell")
+        assertEquals(DraftState.Editing("ls -la"), tools.state)
+        tools.dismiss()
+        assertEquals(DraftState.Ready("ls -la"), tools.state)
+        tools.open()
+        assertEquals(DraftState.Editing("ls -la"), tools.state)
+        tools.clear()
+        assertEquals(DraftState.Empty, tools.state)
+    }
 }
