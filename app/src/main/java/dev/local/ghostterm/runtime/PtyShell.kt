@@ -26,6 +26,32 @@ import kotlinx.coroutines.flow.asStateFlow
 
 private data class RepaintBoundary(val time: Long, val flags: Int)
 
+/** A running pump owns cleanup until it reports exit. Only an exited child can restart. */
+internal enum class PtyPhase {
+    Created, Running, Exited, Spawning, Stopping, Destroyed;
+
+    fun start(): PtyPhase {
+        check(this == Created) { "Cannot start a $this terminal" }
+        return Running
+    }
+
+    fun restart(): PtyPhase {
+        check(this == Exited) { "This session has ended." }
+        return Spawning
+    }
+
+    fun finish() = when (this) {
+        Running -> Exited
+        Stopping -> Destroyed
+        else -> error("No pump to finish")
+    }
+
+    fun stop() = when (this) {
+        Running, Stopping -> Stopping
+        else -> Destroyed
+    }
+}
+
 internal class PtyShell private constructor(
     private val command: SessionCommand,
     private var fd: Int,
@@ -34,9 +60,9 @@ internal class PtyShell private constructor(
     private var grid: Grid,
 ) : Shell {
     private val lock = Any()
-    @Volatile private var stopping = false
-    private var started = false
-    private var exited = false
+    @Volatile private var phase = PtyPhase.Created
+    private val stopping get() = phase == PtyPhase.Stopping || phase == PtyPhase.Destroyed
+    private val exited get() = phase == PtyPhase.Exited || phase == PtyPhase.Spawning
     @Volatile private var revealing: Reveal? = null
     @Volatile private var revealed: Readiness? = null
     private val revealSignal = Object()
@@ -112,8 +138,7 @@ internal class PtyShell private constructor(
      */
     override fun start(onExit: (Int) -> Unit) {
         synchronized(lock) {
-            check(!started)
-            check(!stopping) { "This session has ended." }
+            val running = phase.start()
             if (!holding) publish()
             thread(name = "terminal-$pid", isDaemon = true) {
                 try {
@@ -141,14 +166,14 @@ internal class PtyShell private constructor(
                     }
                 } finally {
                     synchronized(lock) {
-                        exited = true
-                        if (stopping) destroyEngine()
+                        phase = phase.finish()
+                        if (phase == PtyPhase.Destroyed) destroyEngine()
                     }
                     synchronized(revealSignal) { revealSignal.notifyAll() }
                     onExit(Native.reap(fd, pid, stopping))
                 }
             }
-            started = true
+            phase = running
         }
     }
 
@@ -167,11 +192,12 @@ internal class PtyShell private constructor(
     }
 
     override fun close() {
-        stopping = true
         synchronized(lock) {
-            if ((!started || exited) && handle != 0L) {
+            val old = phase
+            phase = old.stop()
+            if (phase == PtyPhase.Destroyed && handle != 0L) {
                 destroyEngine()
-                if (!started) Native.reap(fd, pid, true)
+                if (old == PtyPhase.Created) Native.reap(fd, pid, true)
             }
         }
     }
@@ -189,8 +215,16 @@ internal class PtyShell private constructor(
      * scanner decides whether there is anything to cancel, so a clean cut writes nothing.
      */
     override fun restart(onExit: (Int) -> Unit) {
-        synchronized(lock) { check(started && exited && !stopping) { "This session has ended." } }
-        val (newFd, newPid) = spawn(command, grid)
+        val size = synchronized(lock) {
+            phase = phase.restart()
+            grid
+        }
+        val (newFd, newPid) = try {
+            spawn(command, size)
+        } catch (failure: Exception) {
+            synchronized(lock) { if (phase == PtyPhase.Spawning) phase = PtyPhase.Exited }
+            throw failure
+        }
         synchronized(lock) {
             if (stopping) {
                 Native.reap(newFd, newPid, true)
@@ -198,8 +232,7 @@ internal class PtyShell private constructor(
             }
             fd = newFd
             pid = newPid
-            exited = false
-            started = false
+            phase = PtyPhase.Created
             // The engine is the thing that survives: it has to be given the new pty before its
             // pump polls a descriptor whose child is gone, and the boundary has to be behind it
             // so the repaint it forces is asked of the child that is actually connected.
