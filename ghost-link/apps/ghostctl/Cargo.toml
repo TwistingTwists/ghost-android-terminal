@@ -11,3 +11,4 @@ tokio.workspace = true
 ghost-link = { path = "../../crates/ghost-link", features = ["iroh"] }
 qrcode = { version = "0.14", default-features = false }
 crossterm = "0.29"
+ghost-tty = {path = "../../crates/ghost-tty"}

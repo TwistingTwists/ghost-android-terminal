@@ -1,5 +1,5 @@
 [workspace]
-members = ["crates/ghost-link", "apps/ghostd", "apps/ghostctl", "bindings/ghost-android", "experiments/iroh-smoke", "experiments/iroh-smoke/android"]
+members = ["crates/ghost-link", "crates/ghost-tty", "apps/ghostd", "apps/ghostctl", "bindings/ghost-android", "experiments/iroh-smoke", "experiments/iroh-smoke/android"]
 resolver = "3"
 
 [workspace.dependencies]

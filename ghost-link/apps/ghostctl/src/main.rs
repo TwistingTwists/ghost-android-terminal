@@ -2,15 +2,6 @@ mod offer;
 use anyhow::{Context, Result, ensure};
 use ghost_link::*;
 use std::{io::IsTerminal, time::Duration};
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
-struct Raw(bool);
-impl Drop for Raw {
-    fn drop(&mut self) {
-        if self.0 {
-            let _ = crossterm::terminal::disable_raw_mode();
-        }
-    }
-}
 
 fn main() -> Result<()> {
     if matches!(std::env::args().nth(1).as_deref(), Some("--version" | "-V")) {
@@ -114,7 +105,11 @@ async fn run() -> Result<()> {
         println!("{msg}");
         return Ok(());
     }
-    attach(input, out).await
+    ensure!(
+        ghost_tty::attach(input, out, false).await? == ghost_tty::Exit::Finished,
+        "Session interrupted"
+    );
+    Ok(())
 }
 
 fn print_qr(msg: &str) -> Result<()> {
@@ -139,63 +134,4 @@ fn print_qr(msg: &str) -> Result<()> {
         eprintln!("{qr}");
     }
     Ok(())
-}
-
-async fn attach(mut input: Reader, mut out: Writer) -> Result<()> {
-    let tty = crossterm::terminal::enable_raw_mode().is_ok();
-    let _raw = Raw(tty);
-    let display = async {
-        let mut output = tokio::io::stdout();
-        loop {
-            let (kind, b) = read(&mut input).await?;
-            match kind {
-                DATA => output.write_all(&b).await?,
-                SNAPSHOT => {
-                    ensure!(b.len() >= 4);
-                    output.write_all(&b[4..]).await?
-                }
-                DETACH => break,
-                PONG => continue,
-                _ => anyhow::bail!("Session interrupted"),
-            }
-            output.flush().await?;
-        }
-        Ok::<(), anyhow::Error>(())
-    };
-    let keys = async {
-        let mut stdin = tokio::io::stdin();
-        let mut heartbeat = tokio::time::interval(Duration::from_secs(8));
-        let mut winch =
-            tokio::signal::unix::signal(tokio::signal::unix::SignalKind::window_change())?;
-        let mut buf = [0; 8192];
-        let mut resized = true;
-        loop {
-            if resized {
-                if let Ok((cols, rows)) = crossterm::terminal::size() {
-                    write(
-                        &mut out,
-                        RESIZE,
-                        &[
-                            cols.clamp(2, 300).to_be_bytes(),
-                            rows.clamp(2, 150).to_be_bytes(),
-                        ]
-                        .concat(),
-                    )
-                    .await?;
-                }
-                resized = false;
-            }
-            tokio::select! {
-                _=heartbeat.tick()=>write(&mut out,PING,&[]).await?,
-                _=winch.recv()=>resized=true,
-                n=stdin.read(&mut buf)=>{
-                    let n=n?;
-                    if n==0||buf[..n].contains(&29){write(&mut out,DETACH,&[]).await?;break;}
-                    write(&mut out,DATA,&buf[..n]).await?;
-                }
-            }
-        }
-        Ok::<(), anyhow::Error>(())
-    };
-    tokio::select! {r=keys=>r,r=display=>r}
 }

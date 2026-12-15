@@ -1,0 +1,13 @@
+[package]
+name = "ghost-tty"
+edition = "2024"
+version = "0.1.0"
+license = "Apache-2.0"
+publish = false
+
+[dependencies]
+anyhow = "1"
+tokio.workspace = true
+ghost-link = {path = "../ghost-link"}
+rustix = {version="1", features=["termios", "fs"]}
+crossterm = "0.29"

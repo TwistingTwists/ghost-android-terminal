@@ -901,12 +901,24 @@ dependencies = [
 ]
 
 [[package]]
+name = "ghost-tty"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "crossterm",
+ "ghost-link",
+ "rustix",
+ "tokio",
+]
+
+[[package]]
 name = "ghostctl"
 version = "0.23.22"
 dependencies = [
  "anyhow",
  "crossterm",
  "ghost-link",
+ "ghost-tty",
  "qrcode",
  "tokio",
 ]
