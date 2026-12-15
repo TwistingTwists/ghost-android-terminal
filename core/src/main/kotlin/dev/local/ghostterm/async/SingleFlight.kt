@@ -5,7 +5,6 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
-import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.isActive
@@ -30,7 +29,7 @@ import kotlinx.coroutines.withContext
  */
 class SingleFlight(
     private val scope: CoroutineScope,
-    private val io: CoroutineDispatcher = Dispatchers.IO,
+    private val io: CoroutineDispatcher? = null,
 ) : AutoCloseable {
     private sealed interface State {
         data object Idle : State
@@ -62,7 +61,8 @@ class SingleFlight(
         }
 
         /** Execute blocking I/O work on [io] and return to [scope]'s dispatcher. */
-        suspend fun <T> io(block: suspend () -> T): T = withContext(io) { block() }
+        suspend fun <T> io(block: suspend () -> T): T =
+            withContext(checkNotNull(io) { "SingleFlight requires an io dispatcher for io {}" }) { block() }
     }
 
     /**
@@ -139,12 +139,15 @@ class SingleFlight(
             created
         }
 
+        var started = false
         try {
             onStart()
-        } catch (error: Throwable) {
-            releaseToIdle()
-            job.cancel()
-            throw error
+            started = true
+        } finally {
+            if (!started) {
+                releaseToIdle()
+                job.cancel()
+            }
         }
 
         job.invokeOnCompletion { cause ->
