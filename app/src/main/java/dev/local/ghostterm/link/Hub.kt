@@ -2,8 +2,6 @@ package dev.local.ghostterm.link
 
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -306,7 +304,7 @@ private fun PairHost(vault: Vault, invitation: String?, consumed: () -> Unit, sc
         value = withContext(terminalIo) { runCatching { access.call("", "device", "", -1, -1) }.getOrDefault("") }
     }
     BackHandler { if (!waiting) done() }
-    Column(Modifier.fillMaxSize().edgeToEdgeScroll(ime = true).padding(20.dp),
+    Column(Modifier.fillMaxSize().edgeToEdgeScroll().padding(20.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp)) {
         TextButton(onClick = done, enabled = !waiting) { Text("‹ Ghost Link") }
         Text("Pair a host", style = MaterialTheme.typography.headlineMedium)
