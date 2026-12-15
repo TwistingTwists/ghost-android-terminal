@@ -68,7 +68,7 @@ internal class LinkWorkspace(app: Application) : AndroidViewModel(app) {
         endPairing()
         preview.close()
         select(null)
-        transfers.values.forEach { it.pause() }
+        transfers.values.forEach { it.cancel() }
         transfers.clear()
         socket.setUnlockedAccess(null)
         active.close()
