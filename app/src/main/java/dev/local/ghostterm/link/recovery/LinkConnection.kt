@@ -13,13 +13,14 @@ import kotlinx.coroutines.flow.*
 internal class LinkConnection(
     private val scope: CoroutineScope, private val access: LinkAccess, private val vault: Vault,
     private val cache: File, initial: Attach, private val work: SessionWork,
+    clock: () -> Long = SystemClock::elapsedRealtime,
 ) : AutoCloseable {
     var attachment by mutableStateOf(initial)
         private set
     private val recorder = access.recorder
     fun bind(services: TerminalServices, images: GhostLinkImageStore?) = work.bind(session, images, services)
     private val resume = ResumeScreen()
-    private val schedule = RetrySchedule(SystemClock::elapsedRealtime)
+    private val schedule = RetrySchedule(clock)
     private val foreground = MutableStateFlow(false)
     private var monitor: Job? = null
     private var shell by mutableStateOf(if (initial.create) ShellPhase.New else ShellPhase.AttachOnly)
@@ -117,19 +118,20 @@ internal class LinkConnection(
     fun retry(resumeLive: Boolean = false) {
         if (closed || shell == ShellPhase.Ended) return
         recorder.event(LinkEvent.ManualRetry)
-        reconnect()
-        if (resumeLive) reader = ReaderMode.Following(reader.copy)
+        reconnect(resumeLive)
     }
 
-    private fun reconnect() {
+    private fun reconnect(resumeLive: Boolean = false) {
         if (closed) return
         monitor?.cancel()
         val old = session
         if (old.observe().value == LinkStatus.Live) old.offline()
         val frame = old.frame.value.takeIf { it.rows.isNotEmpty() }
-        reader = reader.interrupted(reading(), old.keepReading)
+        val saved = reading()
+        reader = if (resumeLive) ReaderMode.Following(saved) else reader.interrupted(saved, old.keepReading)
         work.resetInput()
         old.close()
+        schedule.connecting()
         session = RemoteTerminal(resume, frame, cache)
         attempt++
         start()

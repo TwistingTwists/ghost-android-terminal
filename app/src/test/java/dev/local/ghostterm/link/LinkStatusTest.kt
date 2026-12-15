@@ -22,6 +22,20 @@ class LinkStatusTest {
         val held = following.interrupted(null, true)
         assertTrue(held is ReaderMode.Holding)
         assertEquals(held, held.interrupted(null, false).live())
+
+        val copy = dev.local.ghostterm.reader.SavedPage("id", "Shell", 1L, dev.local.ghostterm.core.ReadingPage(listOf("hi"), 0))
+        val recovering = resolveLinkedView(LinkStatus.Interrupted, true, false, false, 1, false, false, true, false, copy)
+        assertTrue(recovering is LinkedView.Live)
+        assertEquals(copy, (recovering as LinkedView.Live).recoveryCopy)
+        val disconnectedWhileReading = resolveLinkedView(LinkStatus.Interrupted, true, false, false, 1, true, false, true, false, copy)
+        assertTrue(disconnectedWhileReading is LinkedView.Reading)
+        assertFalse((disconnectedWhileReading as LinkedView.Reading).live)
+        val reconnectedUnread = resolveLinkedView(LinkStatus.Live, true, false, true, 1, true, false, true, false, copy)
+        assertTrue(reconnectedUnread is LinkedView.Reading)
+        assertTrue((reconnectedUnread as LinkedView.Reading).newOutput)
+        val ended = resolveLinkedView(LinkStatus.Ended, true, false, false, 1, false, false, false, false, null)
+        assertTrue(ended is LinkedView.Disconnected)
+        assertFalse((ended as LinkedView.Disconnected).canRetry)
     }
 
     @Test fun parserRequiresSnapshotBeforeLiveOutput() {
@@ -103,8 +117,15 @@ class LinkStatusTest {
         schedule.live(true)
         assertEquals(RecoveryPhase.Degraded, schedule.phase)
         schedule.failed(LinkStatus.Offline)
+        schedule.connecting()
+        assertTrue(schedule.phase is RecoveryPhase.Connecting)
+        assertEquals(1000L, schedule.phase.since)
         schedule.stop()
         assertFalse(schedule.claim(true, true))
+        schedule.live(false)
+        schedule.connecting()
+        assertEquals(RecoveryPhase.Stopped, schedule.phase)
+        assertThrows(IllegalStateException::class.java) { schedule.failed(LinkStatus.Offline) }
         assertThrows(IllegalArgumentException::class.java) { schedule.failed(LinkStatus.Denied) }
     }
 

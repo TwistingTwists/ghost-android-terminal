@@ -62,9 +62,20 @@ private fun LinkedAttachment(
     val page by key(session) { session.history.observe().collectAsStateWithLifecycle() }
     val title by rememberUpdatedState("${remote.label} · ${host.label}")
     var keyboard by remember { mutableStateOf(true) }
-    val live = status == LinkStatus.Live
     val busy = status == LinkStatus.Connecting
     val reading = remember(connection, session, page, status, pinned, title) { connection.reading() }
+    val view = resolveLinkedView(
+        status = status,
+        available = available,
+        slow = slow,
+        unread = unread,
+        attempt = attempt,
+        pinned = pinned,
+        keepReading = session.keepReading,
+        hasFrame = session.frame.value.rows.isNotEmpty(),
+        hasLivePage = page != null,
+        reading = reading,
+    )
     LifecycleStartEffect(connection) {
         connection.visible(true)
         onStopOrDispose { connection.visible(false) }
@@ -77,21 +88,9 @@ private fun LinkedAttachment(
         destination()
     }
     val detach = { leave { show(null) } }
-    val ready = inputReady(status, available, slow)
-    val holding = pinned || session.keepReading || (live && page != null)
-    if (!connection.pendingCreate) RememberShortcut(status, holding, vault, remote) { show(null) }
+    if (!connection.pendingCreate) RememberShortcut(status, view.holding, vault, remote) { show(null) }
     BackHandler(onBack = detach)
-    val message = when {
-        !available && (!live || slow) -> "Offline · waiting for network"
-        live && pinned -> "Reconnected · reading saved copy"
-        live -> "Local history"
-        busy && attempt > 0 -> "Reconnecting…"
-        status.retry -> "Reconnecting…"
-        else -> status.message
-    }
-    val recovering = !live && (status.retry || busy) && session.frame.value.rows.isNotEmpty()
-    val stayOnScreen = recovering && !pinned && !session.keepReading
-    if (stayOnScreen && reading != null) SaveRecoveryCopy(vault, reading)
+    (view as? LinkedView.Live)?.recoveryCopy?.let { SaveRecoveryCopy(vault, it) }
     val scope = rememberCoroutineScope()
     val services = LocalTerminalServices.current
     LinkedWorkspace(
@@ -107,46 +106,44 @@ private fun LinkedAttachment(
         },
         show = { next -> if (next.remote.id == remote.id) show(next) else leave { show(next) } },
     ) { navigation, sessions ->
-        val reader = reading.takeUnless { stayOnScreen }
-        if (navigation.shouldCheckShortcuts(available, reading = reader != null)) {
+        if (navigation.shouldCheckShortcuts(available, reading = view is LinkedView.Reading)) {
             CheckShortcuts(hosts, remotes.filterNot { it.id == remote.id }, vault, onPruned)
         }
-        if (reader != null) {
-            fun returnLive() {
-                connection.returnLive()
-                keyboard = true
-            }
-            Reading(reader, state.fontSize, message, { if (live) returnLive() else detach() },
-                if (!available || busy) null else ({
-                    when {
-                        live && unread -> returnLive()
-                        live && page != null -> session.history.refresh()
-                        live -> returnLive()
-                        else -> { connection.retry(resumeLive = true) }
-                    }
-                }), sessions = navigation.drawerButton, store = vault, newOutput = live && unread, onRead = { if (!live) connection.pin() })
-        } else if (!live && !stayOnScreen) {
-            Column(Modifier.safeDrawingPadding().padding(20.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                Row {
-                    TextButton(onClick = detach) { Text("‹ Ghost Link") }
-                    navigation.drawerButton?.let { open -> TextButton(onClick = open) { Text("Sessions") } }
+        when (view) {
+            is LinkedView.Reading -> {
+                fun returnLive() {
+                    connection.returnLive()
+                    keyboard = true
                 }
-                Text(title, style = MaterialTheme.typography.titleLarge)
-                Text(message)
-                if (!busy && available && status != LinkStatus.Ended) Button(onClick = { connection.retry() }) { Text("Retry now") }
+                Reading(view.page, state.fontSize, view.message, { if (view.live) returnLive() else detach() },
+                    if (!available || busy) null else ({
+                        when {
+                            view.newOutput -> returnLive()
+                            view.live && view.hasLivePage -> session.history.refresh()
+                            view.live -> returnLive()
+                            else -> { connection.retry(resumeLive = true) }
+                        }
+                    }), sessions = navigation.drawerButton, store = vault, newOutput = view.newOutput, onRead = { if (!view.live) connection.pin() })
             }
-        } else {
-            val keyboardVisible by rememberUpdatedState(WindowInsets.ime.getBottom(LocalDensity.current) > 0)
-            DisposableEffect(Unit) { onDispose { keyboard = keyboardVisible } }
-            val paused = when {
-                ready -> null
-                !available -> "Offline · input paused"
-                else -> "Reconnecting…"
+            is LinkedView.Disconnected -> {
+                Column(Modifier.safeDrawingPadding().padding(20.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    Row {
+                        TextButton(onClick = detach) { Text("‹ Ghost Link") }
+                        navigation.drawerButton?.let { open -> TextButton(onClick = open) { Text("Sessions") } }
+                    }
+                    Text(title, style = MaterialTheme.typography.titleLarge)
+                    Text(view.message)
+                    if (view.canRetry) Button(onClick = { connection.retry() }) { Text("Retry now") }
+                }
             }
-            Box(Modifier.fillMaxSize()) {
-                LiveScreen(connection, title, window, workspace, navigation, sessions, tools, paused,
-                    if (available && !busy) ({ connection.retry() }) else null, detach, keyboard) { keyboard = false }
-                RecoveryTools(tools, session, ready, if (navigation.fullscreen) paused else null)
+            is LinkedView.Live -> {
+                val keyboardVisible by rememberUpdatedState(WindowInsets.ime.getBottom(LocalDensity.current) > 0)
+                DisposableEffect(Unit) { onDispose { keyboard = keyboardVisible } }
+                Box(Modifier.fillMaxSize()) {
+                    LiveScreen(connection, title, window, workspace, navigation, sessions, tools, view.paused,
+                        if (available && !busy) ({ connection.retry() }) else null, detach, keyboard) { keyboard = false }
+                    RecoveryTools(tools, session, view.paused == null, if (navigation.fullscreen) view.paused else null)
+                }
             }
         }
     }
