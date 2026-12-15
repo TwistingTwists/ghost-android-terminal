@@ -31,5 +31,5 @@ WRAPPER
     key=${target//-/_}
     upper=$(printf '%s' "$key" | tr '[:lower:]' '[:upper:]')
     env "ZIG_TARGET=$arch-linux-musl" "CC_$key=$cc" "AR_$key=$ar" "CARGO_TARGET_${upper}_LINKER=$linker" \
-        cargo build --locked --release --target "$target" -p ghostd -p ghostctl
+        cargo build --locked --release --target "$target" -p ghostd -p ghostctl -p ghost
 done

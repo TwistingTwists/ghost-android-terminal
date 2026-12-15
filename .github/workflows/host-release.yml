@@ -20,7 +20,7 @@ jobs:
         run: |
           set -eu
           version=${GITHUB_REF_NAME#ghost-link-v}
-          for cmd in ghostd ghostctl; do grep -Fx "version = \"$version\"" apps/$cmd/Cargo.toml; done
+          for cmd in ghostd ghostctl ghost; do grep -Fx "version = \"$version\"" apps/$cmd/Cargo.toml; done
           cargo test --locked --workspace
           bash apps/ghostd/test-upgrade.sh
           mkdir release
@@ -31,8 +31,8 @@ jobs:
             cp target/"$GITHUB_REF_NAME"/{*.tar.gz,install.sh} release/
           else
             test "$(uname -m)" = arm64
-            cargo build --locked --release -p ghostd -p ghostctl
-            COPYFILE_DISABLE=1 tar czf "release/ghost-link-$version-macos-arm64.tar.gz" LICENSE README.md CHANGELOG.md -C target/release ghostctl ghostd
+            cargo build --locked --release -p ghostd -p ghostctl -p ghost
+            COPYFILE_DISABLE=1 tar czf "release/ghost-link-$version-macos-arm64.tar.gz" LICENSE README.md CHANGELOG.md -C target/release ghostctl ghostd ghost
           fi
       - uses: actions/upload-artifact@v4
         with:

@@ -5,13 +5,14 @@ cd "$(dirname "$0")/.."
 target=${CARGO_TARGET_DIR:-$PWD/target}
 version=$(sed -n 's/^version = "\(.*\)"/\1/p' apps/ghostd/Cargo.toml)
 grep -Fxq "version = \"$version\"" apps/ghostctl/Cargo.toml
+grep -Fxq "version = \"$version\"" apps/ghost/Cargo.toml
 out="$target/ghost-link-v$version"
 mkdir -p "$out"
 export COPYFILE_DISABLE=1
 for arch in x86_64 aarch64; do
     dir="$target/$arch-unknown-linux-musl/release"
     tar --format=ustar -czf "$out/ghost-link-$version-linux-$arch.tar.gz" LICENSE README.md CHANGELOG.md \
-        -C "$dir" ghostctl ghostd
+        -C "$dir" ghostctl ghostd ghost
 done
 digest() { shasum -a 256 "$out/ghost-link-$version-linux-$1.tar.gz" | cut -d' ' -f1; }
 sed -e "s/@VERSION@/$version/g" \

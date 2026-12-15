@@ -17,6 +17,8 @@ grep -q FAILED /tmp/bad.log
 test ! -e "$HOME/.local/bin/ghostd"
 sh install.sh --no-service --from .
 export PATH="$HOME/.local/bin:$PATH"
+test "$(ghost --version)" = "ghost $VERSION"
+test -z "$(ghost ls)"
 ghostd --emulator &
 daemon=$!
 trap 'kill -INT "$daemon"' EXIT

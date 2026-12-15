@@ -43,8 +43,8 @@ install_ghost_link() {
             -p "$name" -O "$tmp/archive.tar.gz"
     fi
     (cd "$tmp" && printf '%s  archive.tar.gz\n' "$digest" | sha256sum -c -)
-    tar -xzf "$tmp/archive.tar.gz" -C "$tmp" ghostd ghostctl
-    for cmd in ghostd ghostctl; do
+    tar -xzf "$tmp/archive.tar.gz" -C "$tmp" ghostd ghostctl ghost
+    for cmd in ghostd ghostctl ghost; do
         chmod 755 "$tmp/$cmd"
         [ "$("$tmp/$cmd" --version)" = "$cmd $version" ] || fail "Unexpected $cmd version"
     done
@@ -69,7 +69,7 @@ UNIT
                 fail "Refusing to replace $2. Review and move it aside first."
         fi
     }
-    for cmd in ghostd ghostctl; do
+    for cmd in ghostd ghostctl ghost; do
         check_destination "$tmp/$cmd" "$bin/$cmd"
     done
     if [ "$service" = yes ]; then
@@ -78,7 +78,7 @@ UNIT
             fail 'Another ghostd.service already exists.'
         fi
     fi
-    for cmd in ghostd ghostctl; do
+    for cmd in ghostd ghostctl ghost; do
         [ -f "$bin/$cmd" ] || mv "$tmp/$cmd" "$bin/$cmd"
     done
     echo "Installed Ghost Link $version ($arch) in $bin"
