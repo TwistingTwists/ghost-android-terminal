@@ -3,8 +3,9 @@ package dev.local.ghostterm.link
 import android.app.Application
 import android.net.Uri
 import androidx.compose.runtime.*
+import dev.local.ghostterm.async.SingleFlight
 import dev.local.ghostterm.ui.input.terminalIo
-import kotlinx.coroutines.*
+import kotlinx.coroutines.CoroutineScope
 
 /**
  * File transfer lifecycle for one paired host.
@@ -67,24 +68,23 @@ internal sealed class TransferState(val message: String, val file: FileOffer? = 
 
 /** Serialize changes to one host's partial file, independent of the picker and dialog. */
 internal class HostTransfer(
-    private val scope: CoroutineScope, app: Application, access: LinkAccess, host: Host,
+    scope: CoroutineScope, app: Application, access: LinkAccess, host: Host,
 ) {
     private val files = LinkFiles(access, host, java.io.File(app.noBackupFilesDir, "ghost-link"))
     private val resolver = app.contentResolver
-    private var job: Job? = null
+    private val runner = SingleFlight(scope, terminalIo)
     var state by mutableStateOf<TransferState>(TransferState.Idle())
         private set
 
-    private fun runTask(next: TransferState.Working, task: suspend () -> TransferState.Resting): Boolean {
+    private fun runTask(
+        next: TransferState.Working,
+        task: suspend SingleFlight.Attempt.() -> TransferState.Resting,
+    ): Boolean {
         val prior = state.available() ?: return false
-        state = next
-        job = scope.launch {
-            try {
-                state = withContext(terminalIo) { task() }
-            } catch (cancelled: CancellationException) {
-                state = next.interrupted(prior)
-                throw cancelled
-            } catch (error: Exception) {
+        return runner.launch(
+            onStart = { state = next },
+            onCancel = { state = next.interrupted(prior) },
+            onError = { error ->
                 val detail = error.message.orEmpty()
                 val message = when {
                     "unknown variant" in detail -> "Update ghostd to use Files."
@@ -95,11 +95,11 @@ internal class HostTransfer(
                     else -> "Interrupted. Check the host and retry."
                 }
                 state = TransferState.Failed(message, next.interrupted(prior))
-            } finally {
-                job = null
-            }
+            },
+        ) {
+            val result = io { task() }
+            if (isCurrent) state = result
         }
-        return true
     }
 
     fun refresh(source: Uri?, destination: Uri?): Boolean {
@@ -123,16 +123,16 @@ internal class HostTransfer(
         }
     }
 
-    fun pause() { if (state is TransferState.Copying) job?.cancel() }
-    fun cancel() { job?.cancel() }
-    suspend fun stop() { job?.cancelAndJoin() }
+    fun pause() { if (state is TransferState.Copying) runner.cancel() }
+    fun cancel() { runner.cancel() }
+    suspend fun stop() { runner.stop() }
 
     fun transfer() {
         val next = state.start() ?: return
         runTask(next) {
             val file = next.item
             files.transfer(file) { bytes ->
-                scope.launch {
+                commit {
                     val current = state
                     if (current is TransferState.Copying && current.item == file) {
                         state = current.copy(bytes = bytes)

@@ -16,6 +16,7 @@ import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import dev.local.ghostterm.async.SingleFlight
 import dev.local.ghostterm.core.input.*
 import java.io.File
 import kotlinx.coroutines.*
@@ -68,6 +69,7 @@ internal class SharedImages(app: Application) : AndroidViewModel(app) {
         }
     }
 
+    private val staging = SingleFlight(viewModelScope, terminalIo)
     private var state by mutableStateOf<ShareState>(ShareState.Empty)
     val pending get() = state.current()?.image
     val replacement get() = (state as? ShareState.Replacing)?.incoming
@@ -91,21 +93,25 @@ internal class SharedImages(app: Application) : AndroidViewModel(app) {
             return
         }
         val previous = state.current()
-        state = ShareState.Staging(previous)
-        viewModelScope.launch {
-            var staged: Attachment? = null
-            try {
-                val image = withContext(terminalIo) { stage(getApplication(), uri) }
-                staged = image
-                ensureActive()
-                state = if (previous == null) ShareState.Pending(image) else ShareState.Replacing(previous, image)
-            } catch (cancelled: CancellationException) {
+        var staged: Attachment? = null
+        staging.launch(
+            onStart = { state = ShareState.Staging(previous) },
+            onCancel = {
                 staged?.file?.delete()
-                throw cancelled
-            } catch (_: Exception) {
-                message = "Cannot open this image. Share a readable image up to 64 MiB."
-            } finally {
                 if (state is ShareState.Staging) state = previous ?: ShareState.Empty
+            },
+            onError = {
+                message = "Cannot open this image. Share a readable image up to 64 MiB."
+                if (state is ShareState.Staging) state = previous ?: ShareState.Empty
+            },
+        ) {
+            val image = io { stage(getApplication(), uri) }
+            staged = image
+            currentCoroutineContext().ensureActive()
+            if (isCurrent) {
+                state = if (previous == null) ShareState.Pending(image) else ShareState.Replacing(previous, image)
+            } else {
+                image.file.delete()
             }
         }
     }
@@ -149,6 +155,7 @@ internal class SharedImages(app: Application) : AndroidViewModel(app) {
     }
 
     override fun onCleared() {
+        staging.close()
         pending?.file?.delete()
         replacement?.file?.delete()
         state = ShareState.Empty

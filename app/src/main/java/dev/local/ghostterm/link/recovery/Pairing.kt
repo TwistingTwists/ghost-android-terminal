@@ -1,8 +1,11 @@
 package dev.local.ghostterm.link
 
 import androidx.compose.runtime.*
+import dev.local.ghostterm.async.SingleFlight
 import dev.local.ghostterm.ui.input.terminalIo
-import kotlinx.coroutines.*
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 
 /**
  * Host pairing approval lifecycle (one in-memory invitation per unlock).
@@ -40,10 +43,10 @@ internal sealed interface PairingState {
 
 /** Keep the invitation in memory only and allow one outstanding approval per unlock. */
 internal class Pairing(
-    private val scope: CoroutineScope, private val access: LinkAccess, private val vault: Vault,
+    scope: CoroutineScope, private val access: LinkAccess, private val vault: Vault,
 ) : AutoCloseable {
+    private val runner = SingleFlight(scope, terminalIo)
     private var state by mutableStateOf<PairingState>(PairingState.Editing())
-    private var job: Job? = null
     val code get() = state.code
     val error get() = state.error
     val complete get() = state == PairingState.Complete
@@ -55,29 +58,22 @@ internal class Pairing(
 
     fun pair(host: Host, token: String) {
         val request = state.start() ?: return
-        state = request
-        job = scope.launch {
-            try {
-                withContext(terminalIo) {
-                    access.call(host.ticket, "pair", token, -1, -1)
-                    ensureActive()
-                    vault.remember(host)
-                }
-                if (state === request) state = PairingState.Complete
-            } catch (cancelled: CancellationException) {
-                if (state === request) state = PairingState.Editing(request.code)
-                throw cancelled
-            } catch (failure: Exception) {
-                if (state === request) state = PairingState.Failed(request.code, failure.message ?: "Could not pair")
-            } finally {
-                job = null
+        runner.launch(
+            onStart = { state = request },
+            onCancel = { state = PairingState.Editing(request.code) },
+            onError = { state = PairingState.Failed(request.code, it.message ?: "Could not pair") },
+        ) {
+            io {
+                access.call(host.ticket, "pair", token, -1, -1)
+                currentCoroutineContext().ensureActive()
+                vault.remember(host)
             }
+            if (isCurrent) state = PairingState.Complete
         }
     }
 
     override fun close() {
         state = PairingState.Closed
-        job?.cancel()
-        job = null
+        runner.close()
     }
 }

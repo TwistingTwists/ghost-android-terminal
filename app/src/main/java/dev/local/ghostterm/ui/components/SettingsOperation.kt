@@ -6,8 +6,8 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.ViewModelStoreOwner
 import androidx.lifecycle.viewModelScope
-import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.launch
+import dev.local.ghostterm.async.SingleFlight
+import dev.local.ghostterm.ui.input.terminalIo
 
 /**
  * Confirmed settings operation lifecycle retained across navigation.
@@ -30,6 +30,7 @@ internal sealed interface OperationState {
 
 /** Retain a single confirmed operation and its result across settings navigation. */
 internal class SettingsOperation : ViewModel() {
+    private val runner = SingleFlight(viewModelScope, terminalIo)
     private var state by mutableStateOf<OperationState>(OperationState.Idle)
     val busy get() = state == OperationState.Running
     val error get() = (state as? OperationState.Failed)?.message
@@ -37,20 +38,17 @@ internal class SettingsOperation : ViewModel() {
     fun clearError() { state = state.clear() }
 
     fun run(fallback: String, action: suspend () -> Unit) {
-        if (state == OperationState.Running) return
-        state = OperationState.Running
-        viewModelScope.launch {
-            try {
-                action()
-                state = OperationState.Idle
-            } catch (cancelled: CancellationException) {
-                state = OperationState.Idle
-                throw cancelled
-            } catch (failure: Exception) {
-                state = OperationState.Failed(failure.message ?: fallback)
-            }
+        runner.launch(
+            onStart = { state = OperationState.Running },
+            onCancel = { state = OperationState.Idle },
+            onError = { state = OperationState.Failed(it.message ?: fallback) },
+        ) {
+            action()
+            if (isCurrent) state = OperationState.Idle
         }
     }
+
+    override fun onCleared() = runner.close()
 }
 
 @Composable
