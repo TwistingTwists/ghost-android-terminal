@@ -1,0 +1,80 @@
+# Terminal Lifecycle State Machines
+
+Ghost Terminal isolates each stateful lifecycle in its own sealed type or enum
+instead of combining unrelated flags into one god-enum or scattering booleans
+across Compose screens. Every machine carries its own ASCII transition diagram
+in source KDoc.
+
+## System overview
+
+```text
+Application / ViewModel owners (survive Activity & Compose recreation)
+|
++-- Local runtime
+|   +-- PtyShell
+|   |   +-- PtyPhase          Created -> Running -> Exited <-> Spawning -> Destroyed
+|   |   +-- FrameGate         Live <-> Held -> Revealing -> Live | Held
+|   +-- Supervisor.Phase      (core) process supervision backoff
+|   +-- ParserState           (core) escape sequence boundary scanner
+|   +-- DictationState        (core) audio capture & transcription draft
+|   +-- DistroState           (core) Linux guest installation
+|   +-- PasteState            (core) FIFO text/image paste pipeline
+|
++-- Ghost Link (LinkWorkspace)
+|   +-- AccessState           Locked -> Authorizing -> Unlocked | Failed | Invalidated
+|   +-- LinkLifetime.Lease    Dormant -> Active(1..N) -> Idle(timer) -> Closed
+|   +-- RouteChanges.State    Online(handle) <-> Offline -> Closed
+|   +-- PairingState          Editing -> Requesting -> Complete | Failed -> Closed
+|   +-- PreviewState          Closed -> Configuring -> Connecting -> Serving -> Stopped
+|   +-- TransferState         Idle -> Preparing/Checking -> Offered -> Copying <-> Paused
+|   |                                                                  -> Verified -> Exporting
+|   +-- LinkConnection
+|       +-- ShellPhase        New -> Dispatched -> Attached -> AttachOnly -> Ended | Closed
+|       +-- RecoveryPhase     Connecting -> Healthy <-> Degraded
+|       |                                -> Backoff -> WaitingForForeground/Route -> Retrying
+|       |                                -> Stopped
+|       +-- ReaderMode        Following <-> Holding
+|       +-- LinkedView        Live | Reading(live, newOutput) | Disconnected
+|       +-- ResumeScreen.Slot Empty <-> Holding(engine, cursor)
+|       +-- ScreenSync        Awaiting -> Replaying(prior) -> Live -> Frozen
+|
++-- Disposable UI & input boundary
+    +-- InputOwner            Unbound -> Suspended(bound) <-> Focused(bound) -> Closed
+    +-- ShareState            Empty -> Staging -> Pending <-> Replacing -> Pasting
+    +-- KeyboardPhase         Ready -> Suppressed(Reader) -> Restoring(Reader) -> Ready
+    +-- TerminalFocus.Phase   Idle <-> Captured
+    +-- OperationState        Idle -> Running -> Idle | Failed
+```
+
+## Isolation rules
+
+1. **State owns its payload.** Transient handles, timers, active `PasteController`
+   bindings, outage timestamps (`since`), and preview visibility (`hidden`) live
+   inside the state variants where they are valid—not in sibling nullable fields.
+2. **Terminal states stay terminal.** `Closed`, `Stopped`, `Destroyed`, and
+   `Ended` reject or ignore late callbacks, retries, and stale async completions.
+3. **Attempt identity guards async replies.** `AccessState.Authorizing`,
+   `ShareState.Pasting`, `PreviewState.Running.attempt`, `PairingState.Requesting`,
+   and `LinkLifetime.Lease.Idle.timer` ignore callbacks from superseded attempts.
+4. **Failure rolls back cleanly.** `ScreenSync.Replaying` restores `prior` on
+   replay failure; `TransferState.Copying` transitions to `Paused` on both
+   cancellation and I/O failure; `PtyShell` snapshots `(fd, pid, forced)` under
+   lock before releasing it to reap.
+
+## Index
+
+| Machine | Owner | File |
+|---|---|---|
+| `PtyPhase`, `FrameGate` | `PtyShell` | `app/src/main/java/dev/local/ghostterm/runtime/PtyShell.kt` |
+| `ShellPhase`, `RecoveryPhase`, `ReaderMode`, `LinkedView` | `LinkConnection` / `LinkedScreen` | `app/src/main/java/dev/local/ghostterm/link/recovery/RecoveryState.kt` |
+| `ScreenSync`, `ResumeScreen.Slot` | `LinkProgress` / `ResumeScreen` | `app/src/main/java/dev/local/ghostterm/link/LinkSync.kt` |
+| `InputOwner` | `InputFocus` / `SessionWork` | `app/src/main/java/dev/local/ghostterm/ui/terminal/SessionWork.kt` |
+| `TransferState` | `HostTransfer` | `app/src/main/java/dev/local/ghostterm/link/files/HostTransfer.kt` |
+| `KeyboardPhase`, `TerminalFocus.Phase` | `TerminalViewport` / `FocusTerminal` | `app/src/main/java/dev/local/ghostterm/ui/workspace/FocusTerminal.kt` |
+| `AccessState` | `LinkWorkspace` / `LinkGate` | `app/src/main/java/dev/local/ghostterm/link/recovery/LinkWorkspace.kt` |
+| `ShareState` | `SharedImages` | `app/src/main/java/dev/local/ghostterm/ui/input/SharedImages.kt` |
+| `PreviewState` | `PreviewController` | `app/src/main/java/dev/local/ghostterm/link/Preview.kt` |
+| `LinkLifetime.Lease` | `LinkLifetime` | `app/src/main/java/dev/local/ghostterm/link/recovery/LinkLifetime.kt` |
+| `PairingState` | `Pairing` | `app/src/main/java/dev/local/ghostterm/link/recovery/Pairing.kt` |
+| `RouteChanges.RouteState` | `RouteChanges` | `app/src/main/java/dev/local/ghostterm/link/recovery/RouteChanges.kt` |
+| `OperationState` | `SettingsOperation` | `app/src/main/java/dev/local/ghostterm/ui/components/SettingsOperation.kt` |
