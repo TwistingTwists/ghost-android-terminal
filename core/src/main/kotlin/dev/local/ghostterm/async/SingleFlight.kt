@@ -1,11 +1,14 @@
 package dev.local.ghostterm.async
 
+import java.util.concurrent.atomic.AtomicBoolean
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
@@ -22,27 +25,37 @@ import kotlinx.coroutines.withContext
  * - [Attempt.commit] runs on [scope]'s dispatcher and silently drops updates once the attempt
  *   is cancelled, finished, or closed.
  * - [Attempt.io] runs blocking work on [io] and resumes on [scope]'s dispatcher.
+ * - [onSuccess], [onCancel], and [onError] are suppressed once [close] is called;
+ *   [onFinish] always runs once for every admitted attempt (useful for resource cleanup).
  */
 class SingleFlight(
     private val scope: CoroutineScope,
-    private val io: CoroutineDispatcher,
+    private val io: CoroutineDispatcher = Dispatchers.IO,
 ) : AutoCloseable {
     private sealed interface State {
         data object Idle : State
-        data class Active(val token: Any, val job: Job) : State
+        data class Active(val token: Any, val job: Job, val cancelled: Boolean = false) : State
         data object Closed : State
     }
 
+    private enum class Outcome { Complete, Cancelled, Closed }
+
+    private val lock = Any()
     private var state: State = State.Idle
 
-    val active: Boolean get() = state is State.Active
-    val closed: Boolean get() = state == State.Closed
+    val active: Boolean get() = synchronized(lock) { state is State.Active }
+    val closed: Boolean get() = synchronized(lock) { state == State.Closed }
 
     inner class Attempt internal constructor(private val token: Any) {
-        val isCurrent: Boolean get() = (state as? State.Active)?.token === token
+        val isCurrent: Boolean
+            get() = synchronized(lock) {
+                val current = state as? State.Active
+                current != null && current.token === token && !current.cancelled
+            }
 
         /** Run [block] on [scope]'s dispatcher only while this attempt is still current. */
         fun commit(block: () -> Unit) {
+            if (!isCurrent) return
             scope.launch {
                 if (isCurrent) block()
             }
@@ -53,49 +66,123 @@ class SingleFlight(
     }
 
     /**
-     * Admit one attempt if idle. Returns `false` when already active or closed.
+     * Admit one attempt if idle and [scope] is active. Returns `false` otherwise.
      *
      * [onStart] runs synchronously on the caller's thread before [task] starts.
-     * [onCancel] and [onError] run only while this attempt is still current (never after [close]).
+     * [onSuccess] and [onError] run only while this attempt is still current.
+     * [onCancel] runs when cancelled while not [closed].
+     * [onFinish] always runs once when an admitted attempt ends, even after [close].
      */
-    fun launch(
+    fun <T> launch(
         onStart: () -> Unit = {},
+        onSuccess: (T) -> Unit = {},
         onCancel: () -> Unit = {},
         onError: (Exception) -> Unit = {},
-        task: suspend Attempt.() -> Unit,
+        onFinish: () -> Unit = {},
+        task: suspend Attempt.() -> T,
     ): Boolean {
-        if (state != State.Idle) return false
         val token = Any()
         val attempt = Attempt(token)
-        onStart()
-        val job = scope.launch(start = CoroutineStart.LAZY) {
-            try {
-                attempt.task()
-            } catch (cancelled: CancellationException) {
-                if (attempt.isCurrent) onCancel()
-                throw cancelled
-            } catch (error: Exception) {
-                if (attempt.isCurrent) onError(error)
-            } finally {
-                if ((state as? State.Active)?.token === token) state = State.Idle
+        val bodyEntered = AtomicBoolean(false)
+        val finished = AtomicBoolean(false)
+
+        fun releaseToIdle(): Boolean = synchronized(lock) {
+            val current = state as? State.Active
+            if (current != null && current.token === token) {
+                state = State.Idle
+                true
+            } else {
+                false
             }
         }
-        state = State.Active(token, job)
+
+        fun resolveOutcome(): Outcome = synchronized(lock) {
+            val current = state as? State.Active
+            when {
+                current == null || current.token !== token -> Outcome.Closed
+                current.cancelled -> Outcome.Cancelled
+                else -> Outcome.Complete
+            }
+        }
+
+        fun completeFinish() {
+            if (finished.compareAndSet(false, true)) onFinish()
+        }
+
+        val job: Job = synchronized(lock) {
+            if (state != State.Idle || !scope.isActive) return false
+            val created = scope.launch(start = CoroutineStart.LAZY) {
+                bodyEntered.set(true)
+                try {
+                    val result = attempt.task()
+                    when (resolveOutcome()) {
+                        Outcome.Complete -> onSuccess(result)
+                        Outcome.Cancelled -> onCancel()
+                        Outcome.Closed -> Unit
+                    }
+                } catch (cancelled: CancellationException) {
+                    val shouldCancel = synchronized(lock) { (state as? State.Active)?.token === token }
+                    if (shouldCancel) onCancel()
+                    throw cancelled
+                } catch (error: Exception) {
+                    when (resolveOutcome()) {
+                        Outcome.Complete -> onError(error)
+                        Outcome.Cancelled -> onCancel()
+                        Outcome.Closed -> Unit
+                    }
+                } finally {
+                    releaseToIdle()
+                    completeFinish()
+                }
+            }
+            state = State.Active(token, created)
+            created
+        }
+
+        try {
+            onStart()
+        } catch (error: Throwable) {
+            releaseToIdle()
+            job.cancel()
+            throw error
+        }
+
+        job.invokeOnCompletion { cause ->
+            val wasActive = releaseToIdle()
+            if (!bodyEntered.get()) {
+                if (wasActive && cause is CancellationException) onCancel()
+                completeFinish()
+            }
+        }
+
         job.start()
         return true
     }
 
     fun cancel() {
-        (state as? State.Active)?.job?.cancel()
+        val job = synchronized(lock) {
+            val current = state as? State.Active ?: return
+            state = current.copy(cancelled = true)
+            current.job
+        }
+        job.cancel()
     }
 
     suspend fun stop() {
-        (state as? State.Active)?.job?.cancelAndJoin()
+        val job = synchronized(lock) {
+            val current = state as? State.Active ?: return
+            state = current.copy(cancelled = true)
+            current.job
+        }
+        job.cancelAndJoin()
     }
 
     override fun close() {
-        val running = state as? State.Active
-        state = State.Closed
-        running?.job?.cancel()
+        val job = synchronized(lock) {
+            val current = state as? State.Active
+            state = State.Closed
+            current?.job
+        }
+        job?.cancel()
     }
 }

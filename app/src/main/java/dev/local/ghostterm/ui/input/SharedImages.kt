@@ -19,6 +19,7 @@ import androidx.lifecycle.viewModelScope
 import dev.local.ghostterm.async.SingleFlight
 import dev.local.ghostterm.core.input.*
 import java.io.File
+import java.util.concurrent.atomic.AtomicReference
 import kotlinx.coroutines.*
 
 internal val LocalSharedImages = staticCompositionLocalOf<SharedImages?> { null }
@@ -93,26 +94,25 @@ internal class SharedImages(app: Application) : AndroidViewModel(app) {
             return
         }
         val previous = state.current()
-        var staged: Attachment? = null
+        val created = AtomicReference<File?>(null)
         staging.launch(
             onStart = { state = ShareState.Staging(previous) },
+            onSuccess = { image ->
+                created.set(null)
+                state = if (previous == null) ShareState.Pending(image) else ShareState.Replacing(previous, image)
+            },
             onCancel = {
-                staged?.file?.delete()
                 if (state is ShareState.Staging) state = previous ?: ShareState.Empty
             },
             onError = {
                 message = "Cannot open this image. Share a readable image up to 64 MiB."
                 if (state is ShareState.Staging) state = previous ?: ShareState.Empty
             },
+            onFinish = {
+                created.getAndSet(null)?.delete()
+            },
         ) {
-            val image = io { stage(getApplication(), uri) }
-            staged = image
-            currentCoroutineContext().ensureActive()
-            if (isCurrent) {
-                state = if (previous == null) ShareState.Pending(image) else ShareState.Replacing(previous, image)
-            } else {
-                image.file.delete()
-            }
+            io { stage(getApplication(), uri) { created.set(it) } }
         }
     }
 
@@ -162,12 +162,13 @@ internal class SharedImages(app: Application) : AndroidViewModel(app) {
     }
 }
 
-private suspend fun stage(app: Application, uri: Uri): Attachment {
+private suspend fun stage(app: Application, uri: Uri, onCreated: (File) -> Unit): Attachment {
     val resolver = app.contentResolver
     val mime = resolver.getType(uri) ?: "image/*"
     require(mime.startsWith("image/"))
     val ext = MimeTypeMap.getSingleton().getExtensionFromMimeType(mime) ?: "img"
     val file = File.createTempFile("share-", ".$ext", app.cacheDir)
+    onCreated(file)
     try {
         requireNotNull(resolver.openInputStream(uri)).use { input ->
             file.outputStream().use { output ->

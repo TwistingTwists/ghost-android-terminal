@@ -83,6 +83,7 @@ internal class HostTransfer(
         val prior = state.available() ?: return false
         return runner.launch(
             onStart = { state = next },
+            onSuccess = { state = it },
             onCancel = { state = next.interrupted(prior) },
             onError = { error ->
                 val detail = error.message.orEmpty()
@@ -97,8 +98,7 @@ internal class HostTransfer(
                 state = TransferState.Failed(message, next.interrupted(prior))
             },
         ) {
-            val result = io { task() }
-            if (isCurrent) state = result
+            io { task() }
         }
     }
 

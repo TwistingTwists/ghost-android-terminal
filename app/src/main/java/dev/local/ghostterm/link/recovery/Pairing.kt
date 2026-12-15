@@ -60,6 +60,7 @@ internal class Pairing(
         val request = state.start() ?: return
         runner.launch(
             onStart = { state = request },
+            onSuccess = { state = PairingState.Complete },
             onCancel = { state = PairingState.Editing(request.code) },
             onError = { state = PairingState.Failed(request.code, it.message ?: "Could not pair") },
         ) {
@@ -68,7 +69,6 @@ internal class Pairing(
                 currentCoroutineContext().ensureActive()
                 vault.remember(host)
             }
-            if (isCurrent) state = PairingState.Complete
         }
     }
 
