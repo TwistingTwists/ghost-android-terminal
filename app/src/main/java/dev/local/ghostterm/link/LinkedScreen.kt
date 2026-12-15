@@ -15,7 +15,8 @@ import androidx.lifecycle.compose.LifecycleEventEffect
 import androidx.lifecycle.compose.LifecycleStartEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import dev.local.ghostterm.core.SessionId
-import dev.local.ghostterm.reader.Reading
+import dev.local.ghostterm.reader.Reader
+import dev.local.ghostterm.reader.ReaderSource
 import dev.local.ghostterm.reader.SavedPage
 import dev.local.ghostterm.reader.writes
 import dev.local.ghostterm.ui.components.edgeToEdgeScroll
@@ -118,15 +119,26 @@ private fun LinkedAttachment(
                     connection.returnLive()
                     keyboard = true
                 }
-                Reading(view.page, state.fontSize, view.message, { if (view.live) returnLive() else detach() },
-                    if (!available || busy) null else ({
-                        when {
-                            view.newOutput -> returnLive()
-                            view.live && view.hasLivePage -> session.history.refresh()
-                            view.live -> returnLive()
-                            else -> { connection.retry(resumeLive = true) }
-                        }
-                    }), sessions = navigation.drawerButton, store = vault, newOutput = view.newOutput, onRead = { if (!view.live) connection.pin() })
+                Reader(
+                    source = ReaderSource.SavedHistory(
+                        saved = view.page,
+                        status = view.message,
+                        store = vault,
+                        refresh = if (!available || busy) null else ({
+                            when {
+                                view.newOutput -> returnLive()
+                                view.live && view.hasLivePage -> session.history.refresh()
+                                view.live -> returnLive()
+                                else -> { connection.retry(resumeLive = true) }
+                            }
+                        }),
+                        sessions = navigation.drawerButton,
+                        onRead = { if (!view.live) connection.pin() },
+                        newOutput = view.newOutput,
+                    ),
+                    font = state.fontSize,
+                    back = { if (view.live) returnLive() else detach() },
+                )
             }
             is LinkedView.Disconnected -> {
                 Column(Modifier.fillMaxSize().edgeToEdgeScroll().padding(20.dp),

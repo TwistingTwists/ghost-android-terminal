@@ -4,11 +4,7 @@ import android.content.ClipData
 import android.net.Uri
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.text.selection.SelectionContainer
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -19,7 +15,6 @@ import androidx.compose.ui.keepScreenOn
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -31,6 +26,8 @@ import dev.local.ghostterm.core.TerminalKey
 import dev.local.ghostterm.core.TerminalSession
 import dev.local.ghostterm.core.config.effectiveBar
 import dev.local.ghostterm.core.dictation.DictationState
+import dev.local.ghostterm.reader.Reader
+import dev.local.ghostterm.reader.ReaderSource
 import dev.local.ghostterm.ui.components.FeedbackBanner
 import dev.local.ghostterm.ui.input.SharedImageBar
 import dev.local.ghostterm.ui.input.ImageLibrary
@@ -183,7 +180,7 @@ internal fun FocusTerminal(
         }
         // A custom config can hide the entire shortcut bar, including its sidebar button.
         if (immersive) FullscreenOverlay(feedback, barRows.visible, workspace.openDrawer)
-        pane.Reader(info.title, feedback, onCopy)
+        pane.Reader(info.title, fontSize, feedback, onCopy)
     }
 }
 
@@ -247,8 +244,14 @@ private class TerminalViewport(
     }
 
     @Composable
-    fun Reader(title: String, feedback: Feedback, onCopy: (String) -> Unit) {
-        snapshot?.let { ReaderSnapshot(it, title, takenAt, feedback, ::closeReader, onCopy) }
+    fun Reader(title: String, fontSize: Float, feedback: Feedback, onCopy: (String) -> Unit) {
+        snapshot?.let { captured ->
+            Reader(
+                source = ReaderSource.Snapshot(title, captured, takenAt, onCopy) { FeedbackBanner(feedback) },
+                font = fontSize,
+                back = ::closeReader,
+            )
+        }
     }
 
     @Composable
@@ -260,8 +263,8 @@ private class TerminalViewport(
         val fullscreen = workspace.fullscreen
         val interactive = !workspace.covered && !reading
         val immersive = fullscreen && !reading
-        DisposableEffect(immersive, workspace.covered, reading) {
-            onSystemBars(immersive && !workspace.covered, reading && !workspace.covered)
+        DisposableEffect(immersive, workspace.covered) {
+            onSystemBars(immersive && !workspace.covered, false)
             onDispose { onSystemBars(false, false) }
         }
         DisposableEffect(session) {
@@ -453,33 +456,6 @@ private class TerminalFocus {
         if (interactive && phase == Phase.Captured) {
             phase = Phase.Idle
             view.requestFocus()
-        }
-    }
-}
-
-@Composable
-private fun ReaderSnapshot(
-    captured: String, title: String, takenAt: String, feedback: Feedback,
-    closeReader: () -> Unit, onCopy: (String) -> Unit,
-) {
-    Surface(Modifier.fillMaxSize(), color = Color(0xfff8f7f3), contentColor = Color(0xff222b34)) {
-        Column(Modifier.safeDrawingPadding().padding(horizontal = 16.dp, vertical = 10.dp)) {
-            FeedbackBanner(feedback)
-            val actions = ButtonDefaults.textButtonColors(contentColor = Color(0xff254e42))
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                TextButton(onClick = closeReader, colors = actions) { Text("‹ Back to live") }
-                TextButton(onClick = { onCopy(captured) }, colors = actions) { Text("Copy") }
-            }
-            Text(title, style = MaterialTheme.typography.headlineSmall)
-            Text("Snapshot · $takenAt", color = Color(0xff53645b), style = MaterialTheme.typography.bodySmall)
-            HorizontalDivider(Modifier.padding(top = 16.dp, bottom = 12.dp), color = Color(0xffd9dfd9))
-            Box(Modifier.fillMaxWidth().weight(1f).verticalScroll(rememberScrollState())
-                .horizontalScroll(rememberScrollState())) {
-                SelectionContainer {
-                    Text(captured, fontFamily = FontFamily.Monospace, softWrap = false,
-                        style = MaterialTheme.typography.bodyMedium)
-                }
-            }
         }
     }
 }

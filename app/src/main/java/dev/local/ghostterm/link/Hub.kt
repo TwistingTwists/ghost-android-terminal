@@ -15,7 +15,8 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.google.zxing.DecodeHintType
 import com.google.zxing.client.android.Intents
 import com.journeyapps.barcodescanner.ScanOptions
-import dev.local.ghostterm.reader.Reading
+import dev.local.ghostterm.reader.Reader
+import dev.local.ghostterm.reader.ReaderSource
 import dev.local.ghostterm.reader.SavedPage
 import dev.local.ghostterm.ui.components.edgeToEdgeScroll
 import dev.local.ghostterm.ui.input.terminalIo
@@ -106,11 +107,19 @@ internal fun Hub(
         val remote = remotes.find { it.id == page.id }
         val host = hosts.find { it.id == remote?.host }
         val available = online
-        Reading(page, 13f, if (available) "Saved copy" else "Offline", { reading = null; epoch++ },
-            if (!available || remote == null || host == null) null else ({
-                reading = null
-                links.select(Attach(host, remote, false, page))
-            }), store = vault)
+        Reader(
+            source = ReaderSource.SavedHistory(
+                saved = page,
+                status = if (available) "Saved copy" else "Offline",
+                store = vault,
+                refresh = if (!available || remote == null || host == null) null else ({
+                    reading = null
+                    links.select(Attach(host, remote, false, page))
+                }),
+            ),
+            font = 13f,
+            back = { reading = null; epoch++ },
+        )
         return
     }
     if (pairing) {
@@ -167,20 +176,27 @@ internal fun Hub(
         TextButton(onClick = { recordingDialog = true }) { Text("Connection recorder") }
         lock()
         HorizontalDivider()
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Text("Saved history", style = MaterialTheme.typography.titleLarge, modifier = Modifier.weight(1f))
-            if (pages.isNotEmpty()) TextButton(onClick = {
-                confirm = "Clear all saved terminal history?" to { change { vault.clear() } }
-            }) { Text("Clear all") }
-        }
-        Text("Encrypted here · removed after 7 days without use · 32 MB total", style = MaterialTheme.typography.bodySmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant)
-        if (pages.isEmpty()) Text("Open Local history in a terminal to save a reading copy.")
-        pages.forEach { page ->
-            ListItem(headlineContent = { Text(page.title, maxLines = 1, overflow = TextOverflow.Ellipsis) },
-                supportingContent = { Text(DateFormat.getDateTimeInstance(DateFormat.SHORT, DateFormat.SHORT).format(Date(page.time))) },
-                trailingContent = { TextButton(onClick = { reading = page }) { Text("Read") } })
-        }
+        SavedHistorySection(
+            pages = pages,
+            onClear = { confirm = "Clear all saved terminal history?" to { change { vault.clear() } } },
+            onRead = { reading = it },
+        )
+    }
+}
+
+@Composable
+private fun SavedHistorySection(pages: List<SavedPage>, onClear: () -> Unit, onRead: (SavedPage) -> Unit) {
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        Text("Saved history", style = MaterialTheme.typography.titleLarge, modifier = Modifier.weight(1f))
+        if (pages.isNotEmpty()) TextButton(onClick = onClear) { Text("Clear all") }
+    }
+    Text("Encrypted here · removed after 7 days without use · 32 MB total", style = MaterialTheme.typography.bodySmall,
+        color = MaterialTheme.colorScheme.onSurfaceVariant)
+    if (pages.isEmpty()) Text("Open Local history in a terminal to save a reading copy.")
+    pages.forEach { page ->
+        ListItem(headlineContent = { Text(page.title, maxLines = 1, overflow = TextOverflow.Ellipsis) },
+            supportingContent = { Text(DateFormat.getDateTimeInstance(DateFormat.SHORT, DateFormat.SHORT).format(Date(page.time))) },
+            trailingContent = { TextButton(onClick = { onRead(page) }) { Text("Read") } })
     }
 }
 

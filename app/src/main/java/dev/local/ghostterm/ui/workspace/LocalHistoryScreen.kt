@@ -9,7 +9,9 @@ import dev.local.ghostterm.core.LocalHistory
 import dev.local.ghostterm.core.ReadingPage
 import dev.local.ghostterm.core.SessionInfo
 import dev.local.ghostterm.core.TerminalSession
-import dev.local.ghostterm.reader.Reading
+import dev.local.ghostterm.reader.LocalHistoryStore
+import dev.local.ghostterm.reader.Reader
+import dev.local.ghostterm.reader.ReaderSource
 import dev.local.ghostterm.reader.SavedPage
 import dev.local.ghostterm.ui.input.terminalIo
 import kotlinx.coroutines.channels.awaitClose
@@ -79,6 +81,15 @@ private fun HistoryPage(
         failed -> "Waiting for terminal"
         else -> "Local history"
     }
-    Reading(saved, fontSize, status, history::dismiss,
-        if (info.connected && available) ({ failed = !history.refresh() }) else null, onSessions)
+    Reader(
+        source = ReaderSource.SavedHistory(
+            saved = saved,
+            status = status,
+            store = LocalHistoryStore.current,
+            refresh = if (info.connected && available) ({ failed = !history.refresh() }) else null,
+            sessions = onSessions,
+        ),
+        font = fontSize,
+        back = history::dismiss,
+    )
 }
