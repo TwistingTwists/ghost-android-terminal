@@ -5,7 +5,7 @@ use ghost_link::*;
 use rustix::termios::{QueueSelector, tcflush};
 use std::{
     io::{IsTerminal, Read},
-    os::unix::fs::OpenOptionsExt,
+    os::unix::{ffi::OsStrExt, fs::OpenOptionsExt},
     time::Duration,
 };
 use tokio::io::{AsyncReadExt, AsyncWriteExt, unix::AsyncFd};
@@ -46,12 +46,15 @@ impl Keyboard {
 pub async fn attach(mut input: Reader, mut out: Writer, resuming: bool) -> Result<Exit> {
     let interactive = std::io::stdin().is_terminal();
     let mut keyboard = if interactive {
+        // macOS kqueue needs the actual terminal device, not /dev/tty.
+        let path = rustix::termios::ttyname(std::io::stdin(), Vec::new())?;
         let tty = std::fs::OpenOptions::new()
             .read(true)
             .custom_flags(rustix::fs::OFlags::NONBLOCK.bits() as i32)
-            .open("/dev/tty")?;
+            .open(std::ffi::OsStr::from_bytes(path.as_bytes()))?;
         // SAFETY: AsyncFd exclusively owns this File until drop. No descriptor replacement.
-        let fd = unsafe { AsyncFd::register(tty) }?;
+        let fd = unsafe { AsyncFd::register_with_interest(tty, tokio::io::Interest::READABLE) }
+            .context("Register tty")?;
         if resuming {
             tcflush(fd.get_ref(), QueueSelector::IFlush)?;
         }
@@ -95,7 +98,10 @@ pub async fn attach(mut input: Reader, mut out: Writer, resuming: bool) -> Resul
         let mut resized = true;
         loop {
             if resized {
-                if let Ok((cols, rows)) = crossterm::terminal::size() {
+                if let Ok((cols, rows)) = crossterm::terminal::size()
+                    && cols > 0
+                    && rows > 0
+                {
                     let size = [
                         cols.clamp(2, 300).to_be_bytes(),
                         rows.clamp(2, 150).to_be_bytes(),

@@ -1,0 +1,16 @@
+[package]
+name = "ghost"
+edition = "2024"
+version = "0.23.23"
+license = "Apache-2.0"
+publish = false
+
+[dependencies]
+anyhow = "1"
+tokio.workspace = true
+ghost-link = {path = "../../crates/ghost-link", features = ["iroh"]}
+ghost-tty = {path = "../../crates/ghost-tty"}
+crossterm = "0.29"
+
+[dev-dependencies]
+tempfile = "3"
