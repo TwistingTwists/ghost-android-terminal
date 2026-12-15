@@ -71,8 +71,8 @@ internal fun SessionDrawer(
 ) {
     Column(
         Modifier.fillMaxWidth()
-            .then(if (dismissible) Modifier else Modifier.systemBarsPadding())
             .verticalScroll(rememberScrollState())
+            .then(if (dismissible) Modifier else Modifier.windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Vertical + WindowInsetsSides.Start)))
             .padding(start = 12.dp, end = 12.dp, top = 10.dp, bottom = 16.dp),
         verticalArrangement = Arrangement.spacedBy(4.dp),
     ) {

@@ -317,8 +317,11 @@ internal class WorkspaceNavigationBehaviorTest : WorkspaceNavigationFixture() {
         assertEquals("Settings must not drop the scrolled offset", offset, page.offset)
 
         ui.runOnIdle { width.value = 600.dp }
-        text("Settings").assertExists()
+        text("Settings").assertIsDisplayed()
         text("Sessions").assertDoesNotExist()
+        choose("Terminal config")
+        text("Reload").assertIsDisplayed()
+        back()
         ui.runOnIdle { width.value = 599.dp }
         text("Sessions").assertExists()
         assertSame("Changing drawer layout must keep the reader mounted", original, reader())

@@ -9,6 +9,7 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
@@ -71,18 +72,21 @@ internal fun WorkspaceScaffold(
                 VerticalDivider(color = MaterialTheme.colorScheme.surfaceVariant)
             }
             ModalNavigationDrawer(
-                modifier = Modifier.weight(1f),
+                modifier = Modifier.weight(1f).clipToBounds()
+                    .then(if (permanent) Modifier.consumeWindowInsets(WindowInsets.safeDrawing.only(WindowInsetsSides.Start)) else Modifier),
                 drawerState = drawer,
                 gesturesEnabled = visible,
                 drawerContent = {
-                    ModalDrawerSheet(
-                        drawerState = drawer,
-                        modifier = Modifier.width(width),
-                        drawerContainerColor = MaterialTheme.colorScheme.surfaceContainerLow,
-                        windowInsets = WindowInsets.safeDrawing,
-                    ) {
-                        if (visible) SessionDrawer(title, create, rows,
-                            if (fullscreen) ({ setFullscreen(false) }) else null, show, dismissible = true, onDismiss = close)
+                    if (!permanent) {
+                        ModalDrawerSheet(
+                            drawerState = drawer,
+                            modifier = Modifier.width(width),
+                            drawerContainerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+                            windowInsets = WindowInsets.safeDrawing,
+                        ) {
+                            if (visible) SessionDrawer(title, create, rows,
+                                if (fullscreen) ({ setFullscreen(false) }) else null, show, dismissible = true, onDismiss = close)
+                        }
                     }
                 },
             ) {
