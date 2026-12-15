@@ -22,33 +22,32 @@ internal data class SyncHeader(val flags: Int, val offset: Long, val generation:
 
 /** A single owner transfers the live parser between connection attempts for one shell. */
 internal class ResumeScreen : AutoCloseable {
-    private var handle = 0L
-    private var cursor: SyncHeader? = null
+    private data class Parked(val engine: Long, val cursor: SyncHeader)
+    private var parked: Parked? = null
 
     @Synchronized fun park(engine: Long, current: SyncHeader) {
         close()
         Native.attach(engine, -1)
-        handle = engine
-        cursor = current
+        parked = Parked(engine, current)
     }
 
     @Synchronized fun request(id: String): String {
-        val c = cursor ?: return id
+        val c = parked?.cursor ?: return id
         return "$id:${c.generation}:${c.offset}:${c.grid.columns}:${c.grid.rows}"
     }
 
     @Synchronized fun take(next: SyncHeader, length: Int): Long {
-        val c = checkNotNull(cursor)
+        val saved = checkNotNull(parked)
+        val c = saved.cursor
         require(next.generation == c.generation && next.offset - c.offset == length.toLong())
         require(next.grid.columns == c.grid.columns && next.grid.rows == c.grid.rows)
-        cursor = null
-        return handle.also { handle = 0 }
+        parked = null
+        return saved.engine
     }
 
     @Synchronized override fun close() {
-        if (handle != 0L) Native.destroy(handle)
-        handle = 0
-        cursor = null
+        parked?.let { Native.destroy(it.engine) }
+        parked = null
     }
 }
 
@@ -71,8 +70,21 @@ internal data class LinkMetrics(
 
 internal data class IncomingScreen(val handle: Long, val grid: Grid, val payload: ByteArray)
 
+internal sealed interface ScreenSync {
+    data object Awaiting : ScreenSync
+    data class Replaying(val header: SyncHeader?) : ScreenSync
+    data class Live(val header: SyncHeader?) : ScreenSync
+    data object Frozen : ScreenSync
+}
+
 internal class LinkProgress(private val resume: ResumeScreen?) {
-    private var cursor: SyncHeader? = null
+    private var screen: ScreenSync = ScreenSync.Awaiting
+    private val cursor get() = (screen as? ScreenSync.Live)?.header
+
+    fun replayed() {
+        val replay = checkNotNull(screen as? ScreenSync.Replaying)
+        screen = ScreenSync.Live(replay.header)
+    }
     private val metrics = MutableStateFlow(LinkMetrics())
     private val unread = MutableStateFlow(false)
     private val diagnostics = metrics.asStateFlow()
@@ -86,6 +98,7 @@ internal class LinkProgress(private val resume: ResumeScreen?) {
         val current = cursor ?: return false
         if (resume == null) return false
         resume.park(handle, current.copy(grid = grid))
+        screen = ScreenSync.Frozen
         return true
     }
 
@@ -95,18 +108,21 @@ internal class LinkProgress(private val resume: ResumeScreen?) {
     }
 
     fun advance(size: Int) {
-        cursor = cursor?.let { it.copy(offset = it.offset + size) }
+        check(screen is ScreenSync.Live)
+        screen = ScreenSync.Live(cursor?.let { it.copy(offset = it.offset + size) })
         metrics.value = metrics.value.copy(local = cursor?.offset)
         unread.value = true
     }
 
     fun prepare(tag: Int, bytes: ByteArray): IncomingScreen {
+        check(screen == ScreenSync.Awaiting || screen is ScreenSync.Live)
+        require(tag == 4 || tag == 11 || tag == 12)
         if (tag == 4) {
             val header = ByteBuffer.wrap(bytes)
             val initial = Grid(header.short.toInt(), header.short.toInt())
             resume?.close()
             metrics.value = metrics.value.copy(sync = "Full screen · legacy host")
-            cursor = null
+            screen = ScreenSync.Replaying(null)
             return IncomingScreen(Native.create(-1, initial.columns, initial.rows), initial, bytes.copyOfRange(4, bytes.size))
         }
         val delta = tag == 12
@@ -116,7 +132,7 @@ internal class LinkProgress(private val resume: ResumeScreen?) {
             resume?.close()
             Native.create(-1, header.grid.columns, header.grid.rows)
         }
-        cursor = header
+        screen = ScreenSync.Replaying(header)
         val mode = if (delta) "Incremental · ${payload.size} B" else "Full screen"
         metrics.value = metrics.value.copy(sync = mode, local = header.offset, server = header.offset, gap = header.flags and 3 != 0)
         unread.value = delta && payload.isNotEmpty()

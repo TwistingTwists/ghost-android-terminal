@@ -24,6 +24,13 @@ class LinkStatusTest {
         assertEquals(held, held.interrupted(null, false).live())
     }
 
+    @Test fun parserRequiresSnapshotBeforeLiveOutput() {
+        val progress = LinkProgress(null)
+        assertThrows(IllegalStateException::class.java) { progress.replayed() }
+        assertThrows(IllegalStateException::class.java) { progress.advance(1) }
+        assertThrows(IllegalArgumentException::class.java) { progress.prepare(99, byteArrayOf()) }
+    }
+
     @Test fun discoveryFollowsTheVisibleShellList() {
         fun screen(wide: Boolean, open: Boolean = false, tab: WorkspaceTab = WorkspaceTab.Sessions) =
             WorkspaceNavigation(false, {}, wide, open, tab, {}, {})
