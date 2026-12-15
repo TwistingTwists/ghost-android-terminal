@@ -23,6 +23,22 @@ import kotlinx.coroutines.*
 internal val LocalSharedImages = staticCompositionLocalOf<SharedImages?> { null }
 internal data class Attachment(val file: File, val thumbnail: Bitmap, val size: Long)
 
+private sealed interface ShareState {
+    data object Empty : ShareState
+    data class Pending(val image: Attachment, val retry: Boolean = false) : ShareState
+    data class Staging(val previous: Pending?) : ShareState
+    data class Replacing(val previous: Pending, val incoming: Attachment) : ShareState
+    data class Pasting(val item: Pending) : ShareState
+
+    fun current(): Pending? = when (this) {
+        Empty -> null
+        is Pending -> this
+        is Staging -> previous
+        is Replacing -> previous
+        is Pasting -> item
+    }
+}
+
 internal class SharedImages(app: Application) : AndroidViewModel(app) {
     init {
         // The system may have killed the previous activity without onCleared.
@@ -35,15 +51,12 @@ internal class SharedImages(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    var pending by mutableStateOf<Attachment?>(null)
-        private set
-    var replacement by mutableStateOf<Attachment?>(null)
-        private set
+    private var state by mutableStateOf<ShareState>(ShareState.Empty)
+    val pending get() = state.current()?.image
+    val replacement get() = (state as? ShareState.Replacing)?.incoming
+    val busy get() = state is ShareState.Staging || state is ShareState.Pasting
+    val retry get() = state.current()?.retry == true
     var message by mutableStateOf<String?>(null)
-    var busy by mutableStateOf(false)
-        private set
-    var retry by mutableStateOf(false)
-        private set
 
     fun accept(intent: Intent) {
         if (intent.action != Intent.ACTION_SEND || intent.type?.startsWith("image/") != true) return
@@ -57,53 +70,64 @@ internal class SharedImages(app: Application) : AndroidViewModel(app) {
             message = "Choose an image from a content provider."
             return
         }
-        busy = true
+        val previous = state.current()
+        state = ShareState.Staging(previous)
         viewModelScope.launch {
             try {
                 val image = withContext(terminalIo) { stage(getApplication(), uri) }
-                if (pending == null) pending = image else replacement = image
+                state = if (previous == null) ShareState.Pending(image) else ShareState.Replacing(previous, image)
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (_: Exception) {
                 message = "Cannot open this image. Share a readable image up to 64 MiB."
             } finally {
-                busy = false
+                if (state is ShareState.Staging) state = previous ?: ShareState.Empty
             }
         }
     }
 
     fun replace(accept: Boolean) {
+        val choice = state as? ShareState.Replacing ?: return
         if (accept) {
-            remove()
-            pending = replacement
-        } else replacement?.file?.delete()
-        replacement = null
+            choice.previous.image.file.delete()
+            state = ShareState.Pending(choice.incoming)
+        } else {
+            choice.incoming.file.delete()
+            state = choice.previous
+        }
     }
 
     fun remove() {
-        pending?.file?.delete()
-        pending = null
-        retry = false
+        val item = state as? ShareState.Pending ?: return
+        item.image.file.delete()
+        state = ShareState.Empty
     }
 
     fun paste(controller: PasteController) {
-        val item = pending ?: return
-        if (busy || replacement != null) return
-        busy = true
-        val admitted = controller.pasteWithReceipt({ remove() }) {
+        val pending = state as? ShareState.Pending ?: return
+        val attempt = ShareState.Pasting(pending)
+        val item = pending.image
+        state = attempt
+        val admitted = controller.pasteWithReceipt({
+            if (state === attempt) {
+                item.file.delete()
+                state = ShareState.Empty
+            }
+        }) {
             PasteContent.Image {
                 ImageSource(
                     open = { OpenImage(item.file.inputStream(), item.file.extension) },
-                    release = { busy = false; retry = pending === item },
+                    release = { if (state === attempt) state = pending.copy(retry = true) },
                 )
             }
         }
-        if (!admitted) busy = false
+        if (!admitted && state === attempt) state = pending
     }
 
     override fun onCleared() {
-        remove()
+        pending?.file?.delete()
         replacement?.file?.delete()
+        state = ShareState.Empty
     }
 }
 
