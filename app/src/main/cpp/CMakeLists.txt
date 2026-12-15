@@ -27,7 +27,7 @@ set(PHONON25_SOURCES
     "${PHONON25_SRC}/json.c"
 )
 add_library(phonon25 STATIC ${PHONON25_SOURCES})
-add_library(phonon25_dotprod SHARED ${PHONON25_SOURCES} phonon_android.cpp)
+add_library(phonon25_dotprod SHARED ${PHONON25_SOURCES} phonon_android.cpp phonon_english.cpp)
 set_source_files_properties("${PHONON25_SRC}/blas.c" PROPERTIES
     COMPILE_OPTIONS "-include;${CMAKE_CURRENT_SOURCE_DIR}/phonon_android_alloc.h")
 foreach(runtime phonon25 phonon25_dotprod)
@@ -43,6 +43,7 @@ add_library(ghostterm SHARED
     bridge.cpp
     command_selection.cpp
     phonon_android.cpp
+    phonon_english.cpp
     whistle_android.cpp
     whistle_engine.cpp
 )

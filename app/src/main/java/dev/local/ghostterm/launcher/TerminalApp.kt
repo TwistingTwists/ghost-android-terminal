@@ -4,10 +4,15 @@ import android.app.Activity
 import android.app.Application
 import android.content.Context
 import android.content.Intent
+import android.database.sqlite.SQLiteDatabase
 import android.os.Bundle
 import android.system.Os
 import dev.local.ghostterm.config.ConfigStore
+import dev.local.ghostterm.config.DictationConfigStore
 import dev.local.ghostterm.control.ControlServer
+import dev.local.ghostterm.core.config.DictationConfig
+import dev.local.ghostterm.core.dictation.DictationAlias
+import dev.local.ghostterm.core.dictation.resolveDictationLanguage
 import dev.local.ghostterm.core.DistroStore
 import dev.local.ghostterm.core.Distros
 import dev.local.ghostterm.core.Feedback
@@ -23,6 +28,7 @@ import dev.local.ghostterm.runtime.DictationRecorder
 import dev.local.ghostterm.runtime.DictationStore
 import dev.local.ghostterm.runtime.LocalShells
 import dev.local.ghostterm.runtime.PhoneStorage
+import dev.local.ghostterm.runtime.dictation.DictationEngines
 import dev.local.ghostterm.runtime.dictation.newDictationEngines
 import dev.local.ghostterm.runtime.guestBootstrap
 import dev.local.ghostterm.ui.terminal.TerminalServices
@@ -30,7 +36,10 @@ import java.io.File
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.stateIn
 
 private interface TerminalGraphOwner {
     val graph: TerminalGraph
@@ -45,15 +54,32 @@ internal class TerminalGraph(context: Context) : TerminalServices {
     private val distroDirectory = File(context.filesDir, "distros")
     val phoneStorage = PhoneStorage(context)
 
-    // Created before any session can start: the canonical file must exist for the guest bind and
-    // the bar, and the config watcher owns every edit from here on.
+    // Created before any session can start: the canonical files must exist for the guest bind and
+    // the bar, and the config watchers own every edit from here on.
     override val config = ConfigStore(context, scope)
+    val dictationConfig: DictationConfigStore = DictationConfigStore(
+        context = context,
+        scope = scope,
+        seedConfig = {
+            val prefs = context.getSharedPreferences(
+                DictationEngines.PREFERENCES,
+                Context.MODE_PRIVATE,
+            )
+            val savedLang = resolveDictationLanguage(
+                prefs.getString(DictationEngines.PREFERENCE_LANGUAGE, null),
+            )
+            DictationConfig(language = savedLang, aliases = readLegacySqliteAliases(context))
+        },
+    )
     private val shells = LocalShells(context, { distroRoot(distroDirectory, it) }, phoneStorage)
     private val localDistros = DistroStore(distroDirectory, scope, guestBootstrap(shells), Os::chmod)
     val distros: Distros = localDistros
     val sessions: Sessions = SessionStore(shells, onExplicitClose = { id ->
         Library.vault(context).deletePage(id.value)
     })
+    init {
+        Library.execSocket(context)
+    }
     val control = ControlServer(sessions, distros, config, localDistros::installArchive) { dictationStore.readAliases() }
     val backgroundServices = shells.backgroundServices().values
     val presence = ForegroundPresence(
@@ -69,9 +95,37 @@ internal class TerminalGraph(context: Context) : TerminalServices {
     )
     override val feedback = Feedback()
     private val dictationAudio = File(context.noBackupFilesDir, "dictation-audio")
-    override val dictationStore by lazy { DictationStore(context, dictationAudio) }
-    override val dictationEngines by lazy { newDictationEngines(context, scope) }
+    override val dictationStore by lazy { DictationStore(context, dictationAudio, dictationConfig) }
+    override val dictationEngines by lazy {
+        val observedLanguage = dictationConfig.observe()
+            .map { it.active.language }
+            .stateIn(scope, SharingStarted.Eagerly, dictationConfig.current().language)
+        newDictationEngines(
+            context = context,
+            scope = scope,
+            readLanguageConfig = { dictationConfig.current().language.configName },
+            writeLanguageConfig = { language ->
+                if (dictationConfig.current().language != language) dictationConfig.setLanguage(language)
+            },
+            observeLanguageConfig = observedLanguage,
+        )
+    }
     override val recorder = DictationRecorder(DictationAudio(dictationAudio))
+}
+
+/** One-time read of pre-TOML SQLite aliases so upgrading users keep existing aliases in `dictation.toml`. */
+private fun readLegacySqliteAliases(context: Context): List<DictationAlias> {
+    val dbFile = context.getDatabasePath("dictation.db")
+    if (!dbFile.isFile) return emptyList()
+    return runCatching {
+        SQLiteDatabase.openDatabase(dbFile.path, null, SQLiteDatabase.OPEN_READONLY).use { db ->
+            db.rawQuery("SELECT phrase, replacement FROM aliases ORDER BY phrase", null).use { rows ->
+                buildList {
+                    while (rows.moveToNext()) add(DictationAlias(rows.getString(0), rows.getString(1)))
+                }
+            }
+        }
+    }.getOrDefault(emptyList())
 }
 
 internal class TerminalApp : Application(), TerminalGraphOwner {

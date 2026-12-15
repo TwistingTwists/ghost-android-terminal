@@ -39,15 +39,19 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import dev.local.ghostterm.core.config.describe
 import dev.local.ghostterm.core.dictation.DictationAlias
+import dev.local.ghostterm.core.dictation.DictationLanguage
 import dev.local.ghostterm.core.dictation.dictationSingleLine
 import dev.local.ghostterm.runtime.DictationStore
 import dev.local.ghostterm.runtime.ModelInstallation
 import dev.local.ghostterm.runtime.dictation.DictationEngine
 import dev.local.ghostterm.runtime.dictation.DictationEngines
 import dev.local.ghostterm.runtime.dictation.canSelectDictationEngine
+import dev.local.ghostterm.ui.input.terminalIo
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 @Composable
 internal fun DictationSettings(store: DictationStore, engines: DictationEngines, onDismiss: () -> Unit) {
@@ -83,8 +87,13 @@ internal fun DictationSettings(store: DictationStore, engines: DictationEngines,
         }
     }
 
-    LaunchedEffect(store) {
-        runAction { aliases = store.aliases() }
+    val configFlow = remember(store) { store.configState() }
+    val configState = configFlow?.collectAsStateWithLifecycle()?.value
+    LaunchedEffect(store, configFlow) {
+        if (configFlow == null) runAction { aliases = store.aliases() }
+    }
+    LaunchedEffect(configState?.active?.aliases) {
+        configState?.let { aliases = it.active.aliases }
     }
 
     val export = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/zip")) { uri ->
@@ -148,34 +157,75 @@ internal fun DictationSettings(store: DictationStore, engines: DictationEngines,
                         pickArchive.launch(arrayOf("*/*"))
                     }
                     HorizontalDivider(Modifier.padding(vertical = 8.dp))
-                    Text("Personal aliases", style = MaterialTheme.typography.titleSmall)
-                    for (item in aliases) {
-                        ListItem(
-                            headlineContent = { Text(item.phrase) },
-                            supportingContent = { Text(item.replacement) },
-                            modifier = Modifier.clickable(enabled = !busy) {
-                                error = null
-                                editing = item
+                    PhononLanguageOptions(engines, busy) { language ->
+                        runAction {
+                            withContext(terminalIo) { engines.setPhononLanguage(language) }
+                        }
+                    }
+                    HorizontalDivider(Modifier.padding(vertical = 8.dp))
+                    PersonalAliasesSection(
+                        aliases = aliases,
+                        configError = configState?.takeUnless { it.valid }
+                            ?.let { state ->
+                                (state.problems.firstOrNull { it.fatal } ?: state.problems.firstOrNull())?.describe()
+                                    ?: "dictation.toml is invalid"
                             },
-                        )
-                    }
-                    TextButton(enabled = !busy, onClick = {
-                        error = null
-                        editing = DictationAlias("", "")
-                    }) { Text("Add alias") }
-                    TextButton(enabled = !busy, onClick = { export.launch("ghost-terminal-dictation.zip") }) {
-                        Text("Export corpus")
-                    }
-                    TextButton(enabled = !busy, onClick = {
-                        error = null
-                        confirmClear = true
-                    }) { Text("Clear dictation history") }
+                        busy = busy,
+                        onEdit = { item ->
+                            error = null
+                            editing = item
+                        },
+                        onAdd = {
+                            error = null
+                            editing = DictationAlias("", "")
+                        },
+                        onExport = { export.launch("ghost-terminal-dictation.zip") },
+                        onClear = {
+                            error = null
+                            confirmClear = true
+                        },
+                    )
                     error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
                 }
             },
             confirmButton = { TextButton(enabled = !busy, onClick = onDismiss) { Text("Done") } },
         )
     }
+}
+
+@Composable
+private fun PersonalAliasesSection(
+    aliases: List<DictationAlias>,
+    configError: String?,
+    busy: Boolean,
+    onEdit: (DictationAlias) -> Unit,
+    onAdd: () -> Unit,
+    onExport: () -> Unit,
+    onClear: () -> Unit,
+) {
+    Text("Personal aliases", style = MaterialTheme.typography.titleSmall)
+    Text(
+        "Stored in ~/.config/ghost-terminal/app/dictation.toml",
+        style = MaterialTheme.typography.bodySmall,
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+    )
+    if (configError != null) {
+        Text(
+            "Invalid dictation.toml ($configError). Keeping previous active settings.",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.error,
+        )
+    }
+    for (item in aliases) {
+        ListItem(
+            headlineContent = { Text(item.phrase) },
+            supportingContent = { Text(item.replacement) },
+            modifier = Modifier.clickable(enabled = !busy) { onEdit(item) },
+        )
+    }
+    TextButton(enabled = !busy, onClick = onAdd) { Text("Add alias") }
+    TextButton(enabled = !busy, onClick = onExport) { Text("Export corpus") }
+    TextButton(enabled = !busy, onClick = onClear) { Text("Clear dictation history") }
 }
 
 @Composable
@@ -204,6 +254,73 @@ private fun EngineOptions(engines: DictationEngines, busy: Boolean, onImport: (S
                 onCancel = { engines.cancelInstall(engine.info.id) },
                 onImport = { onImport(engine.info.id) },
                 onDismissFailure = { engines.dismissFailure(engine.info.id) },
+            )
+        }
+    }
+}
+
+@Composable
+private fun PhononLanguageOptions(
+    engines: DictationEngines,
+    busy: Boolean,
+    onSelect: (DictationLanguage) -> Unit,
+) {
+    val selected by engines.phononLanguage.collectAsStateWithLifecycle()
+    Text("Phonon language", style = MaterialTheme.typography.titleSmall)
+    Text(
+        "English only blocks non-ASCII tokens during decoding.",
+        style = MaterialTheme.typography.bodySmall,
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+    )
+    Spacer(Modifier.height(4.dp))
+    Column(Modifier.selectableGroup()) {
+        LanguageOption(
+            label = "English only",
+            summary = "Prevents foreign-language drift on short or noisy takes.",
+            selected = selected == DictationLanguage.English,
+            enabled = !busy,
+            onSelect = { onSelect(DictationLanguage.English) },
+        )
+        LanguageOption(
+            label = "Auto (multilingual)",
+            summary = "Detects the spoken language automatically.",
+            selected = selected == DictationLanguage.Auto,
+            enabled = !busy,
+            onSelect = { onSelect(DictationLanguage.Auto) },
+        )
+    }
+}
+
+@Composable
+private fun LanguageOption(
+    label: String,
+    summary: String,
+    selected: Boolean,
+    enabled: Boolean,
+    onSelect: () -> Unit,
+) {
+    Row(
+        Modifier.fillMaxWidth()
+            .selectable(
+                selected = selected,
+                enabled = enabled && !selected,
+                role = Role.RadioButton,
+                onClick = onSelect,
+            )
+            .padding(vertical = 4.dp),
+        verticalAlignment = Alignment.Top,
+    ) {
+        RadioButton(
+            selected = selected,
+            onClick = null,
+            enabled = enabled || selected,
+        )
+        Column(Modifier.weight(1f).padding(start = 8.dp)) {
+            Text(label, style = MaterialTheme.typography.titleSmall)
+            Text(
+                summary,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
         }
     }

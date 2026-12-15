@@ -19,4 +19,8 @@ object GuestPorts {
         Environment.Ubuntu -> 4751
         Environment.Android -> throw IllegalArgumentException("${environment.label} has no Oxmgr daemon.")
     }
+
+    /** App-private directory publishing the per-launch `ghost-rsh` socket name, bound into guests. */
+    const val EXEC_DIR_NAME: String = "exec"
+    const val EXEC_GUEST_DIR: String = "/run/ghost-terminal-exec"
 }

@@ -918,6 +918,7 @@ dependencies = [
  "anyhow",
  "blake3",
  "ghost-link",
+ "libc",
  "portable-pty",
  "serde_json",
  "tempfile",

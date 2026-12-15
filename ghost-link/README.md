@@ -129,6 +129,19 @@ Reading copies are encrypted on the phone. They can include secrets visible in t
 
 Iroh can use direct paths or public relays. The same authorized phone can reclaim a stale connection immediately. A desktop client must detach before a phone can take over. A host restart ends PTYs. If the host address changes and becomes unreachable, issue a new invitation for the same identity.
 
+## Remote commands and `rsync` (`ghost-rsh`)
+
+Ghost Link exposes an 8-bit clean remote exec stream (`ghost/exec/1`, no PTY) over the same paired Iroh identity. Inside Alpine or Ubuntu on the phone, `/usr/local/bin/ghost-rsh` connects to Ghost Terminal's private per-launch abstract Unix socket (published at `/run/ghost-terminal-exec/socket` with kernel `SO_PEERCRED` UID enforcement):
+
+```sh
+ghost-rsh --hosts
+ghost-rsh mac 'uname -a'
+rsync -avz -e ghost-rsh mac:~/ghost-config/ ~/.config/ghost-terminal/app/
+```
+
+- `ghostd` checks peer trust before spawning `/bin/sh -c <cmd>` in its own process group under `$HOME`, and kills the entire process group immediately on disconnect or `ghostctl revoke`.
+- When biometric lock is enabled on the phone, `ghost-rsh` requires Ghost Link to be unlocked first.
+
 ## Development
 
 See the [travel and regression test plan](../docs/ghost-link-travel.md).

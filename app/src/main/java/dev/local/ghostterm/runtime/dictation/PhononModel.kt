@@ -46,7 +46,11 @@ internal interface DictationModel : Transcriber {
     fun setVisible(visible: Boolean) = Unit
 }
 
-internal class PhononModel(private val context: Context, private val scope: CoroutineScope) : DictationModel {
+internal class PhononModel(
+    private val context: Context,
+    private val scope: CoroutineScope,
+    private val englishOnly: () -> Boolean = { true },
+) : DictationModel {
     private companion object {
         const val ARCHIVE_BYTES = 183_463_606L
         const val ARCHIVE_SHA256 = "ed622ca97bc4ec044c7ba5fb69c10985b1b3897e600dbf611840d9a0692b4cfe"
@@ -222,7 +226,7 @@ internal class PhononModel(private val context: Context, private val scope: Coro
             openEngineIfNeeded()
             currentCoroutineContext().ensureActive()
             check(engine != 0L) { "Could not load Phonon 2.5." }
-            val text = Native.transcribePcm(engine, pcm, sampleRate)
+            val text = Native.transcribePcm(engine, pcm, sampleRate, englishOnly())
             checkNotNull(text) { "Phonon 2.5 could not transcribe the recording." }.decodeToString()
         }
     }

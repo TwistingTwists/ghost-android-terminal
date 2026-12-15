@@ -1,4 +1,5 @@
 mod client;
+mod exec_io;
 mod files_io;
 mod health;
 mod preview;
@@ -146,6 +147,9 @@ async fn run(
             _=cancel.read_u8()=>Ok(String::new()),
             result=preview::run(node,addr,id,&mut ready)=>result,
         };
+    }
+    if op == "exec" {
+        return exec_io::run(node, addr, id, socket(data)?).await;
     }
     if op.starts_with("file-") {
         return files_io::run(node, addr, op, id, data, ctrl, &client.activity).await;

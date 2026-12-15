@@ -33,6 +33,7 @@ internal class LocalShells(
     // live here, so editing the file in either shell changes the other.
     private val dotfiles = File(context.filesDir, "dotfiles").apply { mkdirs() }
     private val services = File(context.filesDir, "services").apply { mkdirs() }
+    private val execDirectory = File(context.filesDir, GuestPorts.EXEC_DIR_NAME).apply { mkdirs() }
     private val proot = PRootCommand(
         File(context.applicationInfo.nativeLibraryDir),
         temp,
@@ -46,6 +47,7 @@ internal class LocalShells(
         Environment.Alpine to GuestLauncher(
             Environment.Alpine, { distroRoot(Environment.Alpine) }, proot, assets,
             serviceDirectory = serviceDirectory(Environment.Alpine),
+            execDirectory = execDirectory,
             sshAddress = ::reachableAddress,
             extraMounts = {
                 phoneStorage.sharedDirectory()?.let { Mount(it.path, PhoneStorage.ALPINE_PATH) }
@@ -54,6 +56,7 @@ internal class LocalShells(
         Environment.Ubuntu to GuestLauncher(
             Environment.Ubuntu, { distroRoot(Environment.Ubuntu) }, proot, assets,
             serviceDirectory = serviceDirectory(Environment.Ubuntu),
+            execDirectory = execDirectory,
             sshAddress = ::reachableAddress,
         ),
     )
@@ -137,6 +140,7 @@ private class GuestLauncher(
     private val proot: PRootCommand,
     private val assets: AssetStaging,
     private val serviceDirectory: File,
+    private val execDirectory: File,
     private val sshAddress: () -> String?,
     private val extraMounts: (Mission) -> Mount? = { null },
 ) : EnvironmentLauncher {
@@ -152,7 +156,9 @@ private class GuestLauncher(
             tool("oxmgr-cli", "oxmgr"),
             tool("oxmgr-bin", ".ghost-oxmgr"),
             Mount(serviceDirectory.path, "/run/ghost-terminal-services"),
+            Mount(execDirectory.path, GuestPorts.EXEC_GUEST_DIR),
             tool("ghost-ssh"),
+            tool("ghost-rsh"),
             tool("ghost-android-mcp"),
         )
     }

@@ -6,7 +6,10 @@ import android.database.sqlite.SQLiteConstraintException
 import android.database.sqlite.SQLiteDatabase
 import android.database.sqlite.SQLiteOpenHelper
 import android.net.Uri
+import dev.local.ghostterm.config.DictationConfigState
+import dev.local.ghostterm.config.DictationConfigStore
 import dev.local.ghostterm.core.dictation.Corrections
+import kotlinx.coroutines.flow.StateFlow
 import dev.local.ghostterm.core.dictation.DictationAction
 import dev.local.ghostterm.core.dictation.DictationAlias
 import dev.local.ghostterm.core.dictation.DictationCorrection
@@ -40,6 +43,7 @@ internal fun recordedAudio(pcm: File?, rate: Int?): Pair<File, Int>? =
 internal class DictationStore(
     private val context: Context,
     private val audioDirectory: File,
+    private val configStore: DictationConfigStore? = null,
 ) : Corrections {
     private companion object {
         const val FEEDBACK_LIMIT = 50_000
@@ -164,9 +168,13 @@ internal class DictationStore(
         for (name in files) File(audioDirectory, name).delete()
     }
 
+    fun configState(): StateFlow<DictationConfigState>? = configStore?.observe()
+
     override suspend fun aliases(): List<DictationAlias> = withContext(Dispatchers.IO) { readAliases() }
 
-    fun readAliases(): List<DictationAlias> =
+    fun readAliases(): List<DictationAlias> = configStore?.current()?.aliases ?: readSqliteAliases()
+
+    private fun readSqliteAliases(): List<DictationAlias> =
         database.readableDatabase.rawQuery("SELECT phrase, replacement FROM aliases ORDER BY phrase", null).use { rows ->
             buildList {
                 while (rows.moveToNext()) add(DictationAlias(rows.getString(0), rows.getString(1)))
@@ -174,6 +182,10 @@ internal class DictationStore(
         }
 
     suspend fun saveAlias(original: String?, phrase: String, replacement: String): Unit = withContext(Dispatchers.IO) {
+        if (configStore != null) {
+            configStore.saveAlias(original, phrase, replacement)
+            return@withContext
+        }
         val spoken = spokenPhrase(phrase)
         val inserted = replacement.dictationSingleLine().trim()
         require(spoken.length in 1..120 && inserted.length in 1..512) {
@@ -193,6 +205,10 @@ internal class DictationStore(
     }
 
     suspend fun deleteAlias(phrase: String): Unit = withContext(Dispatchers.IO) {
+        if (configStore != null) {
+            configStore.deleteAlias(phrase)
+            return@withContext
+        }
         database.writableDatabase.delete("aliases", "phrase = ?", arrayOf(phrase))
     }
 

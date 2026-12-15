@@ -1,0 +1,218 @@
+#!/usr/bin/env python3
+"""Run a remote command or rsync over a paired Ghost Link Iroh connection.
+
+Usage:
+    ghost-rsh --hosts
+    ghost-rsh <host> <command...>
+    rsync -avz -e ghost-rsh <host>:~/path/ ./local/
+"""
+
+import json
+import os
+import select
+import socket
+import struct
+import sys
+import threading
+
+SOCKET_NAME_FILE = "/run/ghost-terminal-exec/socket"
+STDIN = 2
+STDOUT = 3
+STDERR = 4
+EXIT = 5
+ERR = 6
+MAX_CHUNK = 32 * 1024
+MAX_FRAME = 64 * 1024
+
+
+def usage() -> int:
+    sys.stderr.write(
+        "Usage: ghost-rsh [--hosts] | [-l user] <host> <command...>\n"
+        "Example: rsync -avz -e ghost-rsh mac:~/cfg/ ~/.config/ghost-terminal/app/\n"
+    )
+    return 2
+
+
+def resolve_socket_target() -> str:
+    override = os.environ.get("GHOST_EXEC_SOCKET")
+    if override:
+        return override
+    with open(SOCKET_NAME_FILE, "r", encoding="utf-8") as handle:
+        name = handle.read().strip()
+    if not name:
+        raise OSError("Ghost Terminal exec socket name is empty")
+    return "\0" + name
+
+
+def connect() -> socket.socket:
+    target = resolve_socket_target()
+    sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    sock.connect(target)
+    return sock
+
+
+def read_line(sock: socket.socket, limit: int = 65536) -> bytes:
+    buf = bytearray()
+    while len(buf) < limit:
+        chunk = sock.recv(1)
+        if not chunk:
+            break
+        if chunk == b"\n":
+            return bytes(buf)
+        buf.extend(chunk)
+    raise RuntimeError("Unexpected EOF reading bridge handshake")
+
+
+def read_exact(sock: socket.socket, n: int) -> bytes:
+    buf = bytearray()
+    while len(buf) < n:
+        chunk = sock.recv(n - len(buf))
+        if not chunk:
+            raise EOFError("Remote stream closed unexpectedly")
+        buf.extend(chunk)
+    return bytes(buf)
+
+
+def wait_fd(fd: int, readable: bool) -> None:
+    if hasattr(select, "poll"):
+        poller = select.poll()
+        poller.register(fd, select.POLLIN if readable else select.POLLOUT)
+        poller.poll()
+    elif readable:
+        select.select([fd], [], [])
+    else:
+        select.select([], [fd], [])
+
+
+def write_all(fd: int, data: bytes) -> None:
+    view = memoryview(data)
+    while view:
+        try:
+            written = os.write(fd, view)
+        except BlockingIOError:
+            wait_fd(fd, readable=False)
+            continue
+        if written <= 0:
+            raise OSError("Short write returned zero bytes")
+        view = view[written:]
+
+
+def send_frame(sock: socket.socket, kind: int, payload: bytes) -> None:
+    sock.sendall(struct.pack(">BI", kind, len(payload)) + payload)
+
+
+def recv_frame(sock: socket.socket) -> tuple[int, bytes]:
+    header = read_exact(sock, 5)
+    kind, length = struct.unpack(">BI", header)
+    if length > MAX_FRAME:
+        raise RuntimeError(f"Frame length {length} exceeds maximum {MAX_FRAME}")
+    if kind == EXIT and length != 4:
+        raise RuntimeError(f"Invalid EXIT frame length {length}")
+    payload = read_exact(sock, length) if length else b""
+    return kind, payload
+
+
+def list_hosts() -> int:
+    with connect() as sock:
+        sock.sendall(b'{"list":true}\n')
+        reply = json.loads(read_line(sock).decode("utf-8"))
+        if not reply.get("ok"):
+            sys.stderr.write(f"ghost-rsh: {reply.get('error', 'failed')}\n")
+            return 1
+        for item in reply.get("hosts", []):
+            sys.stdout.write(f"{item['label']}\t{item['id']}\n")
+        return 0
+
+
+def run_exec(host: str, command: str) -> int:
+    with connect() as sock:
+        req = json.dumps({"host": host, "cmd": command}, separators=(",", ":")).encode("utf-8") + b"\n"
+        sock.sendall(req)
+        reply = json.loads(read_line(sock).decode("utf-8"))
+        if not reply.get("ok"):
+            sys.stderr.write(f"ghost-rsh: {reply.get('error', 'connection failed')}\n")
+            return 255
+
+        stdin_fd = sys.stdin.fileno()
+        stdout_fd = sys.stdout.fileno()
+        stderr_fd = sys.stderr.fileno()
+
+        def pump_stdin() -> None:
+            try:
+                while True:
+                    wait_fd(stdin_fd, readable=True)
+                    try:
+                        data = os.read(stdin_fd, MAX_CHUNK)
+                    except BlockingIOError:
+                        continue
+                    if not data:
+                        send_frame(sock, STDIN, b"")
+                        break
+                    send_frame(sock, STDIN, data)
+            except OSError:
+                pass
+
+        # Independent thread so full pipe/socket buffers never deadlock bidirectional rsync.
+        threading.Thread(target=pump_stdin, daemon=True).start()
+
+        while True:
+            try:
+                kind, payload = recv_frame(sock)
+            except EOFError:
+                return 255
+            if kind == STDOUT:
+                if payload:
+                    write_all(stdout_fd, payload)
+            elif kind == STDERR:
+                if payload:
+                    write_all(stderr_fd, payload)
+            elif kind == EXIT:
+                return struct.unpack(">i", payload)[0]
+            elif kind == ERR:
+                sys.stderr.write(f"ghost-rsh: {payload.decode('utf-8', 'replace')}\n")
+                return 255
+            else:
+                sys.stderr.write(f"ghost-rsh: protocol error (frame {kind})\n")
+                return 255
+
+
+def main(argv: list[str]) -> int:
+    args = list(argv)
+    if args == ["--hosts"] or args == ["-L"]:
+        try:
+            return list_hosts()
+        except BrokenPipeError:
+            return 0
+        except (OSError, RuntimeError, json.JSONDecodeError) as exc:
+            sys.stderr.write(f"ghost-rsh: {exc}\n")
+            return 255
+    # Accept optional `-l user` and `--` passed by rsync/rsh callers.
+    while args:
+        if args[0] == "-l" and len(args) >= 2:
+            args = args[2:]
+        elif args[0] == "--":
+            args = args[1:]
+            break
+        else:
+            break
+    if len(args) < 2 or args[0] in ("-h", "--help"):
+        return usage()
+    host = args[0]
+    if "@" in host:
+        host = host.rsplit("@", 1)[1]
+    command = " ".join(args[1:]).strip()
+    if not host or not command:
+        return usage()
+    try:
+        return run_exec(host, command)
+    except BrokenPipeError:
+        return 141
+    except KeyboardInterrupt:
+        return 130
+    except (OSError, RuntimeError, json.JSONDecodeError) as exc:
+        sys.stderr.write(f"ghost-rsh: {exc}\n")
+        return 255
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

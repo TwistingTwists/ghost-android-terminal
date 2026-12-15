@@ -245,3 +245,23 @@ debug = true
 ```
 
 Tap the strip to expand sync and recovery details. Set `debug = false` or choose **Hide connection details** to remove it. Fullscreen hides the header and its strip.
+
+## Dictation configuration
+
+`dictation.toml` lives beside `terminal.toml` in the same bound config directory (`<filesDir>/config/dictation.toml`, mounted in Alpine and Ubuntu at `~/.config/ghost-terminal/app/dictation.toml`). Existing SQLite aliases migrate once on upgrade.
+
+```toml
+version = 1
+
+[dictation]
+# "en" locks Phonon 2.5 to English/ASCII tokens; "auto" detects language automatically.
+language = "en"
+
+[dictation.aliases]
+"turboli" = "Turbolay"
+"hyder db" = "GhostTerm"
+```
+
+- Maximum file size is `256 KiB` and up to `500` aliases.
+- Spoken phrases are normalized lowercase/single-spaced (`1..120` chars) and replacements are single-line (`1..512` chars). Duplicate normalized phrases fail validation with line numbers.
+- Like `terminal.toml`, the app watches the directory and validates every edit (from an editor, `rsync -e ghost-rsh`, or Dictation settings) before activating it. An invalid file keeps the previous active language and aliases in place.

@@ -230,7 +230,18 @@ internal class Vault(private val dir: File) : HistoryStore {
 
 internal object Library {
     @Volatile private var instance: Vault? = null
+    @Volatile private var execInstance: LinkExecSocket? = null
     fun vault(context: Context): Vault = instance ?: synchronized(this) {
         instance ?: Vault(context.applicationContext).also { instance = it }
+    }
+
+    fun execSocket(context: Context): LinkExecSocket = execInstance ?: synchronized(this) {
+        execInstance ?: run {
+            val app = context.applicationContext
+            LinkExecSocket(app, vault(app)).also { socket ->
+                socket.start()
+                execInstance = socket
+            }
+        }
     }
 }

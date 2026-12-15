@@ -1,6 +1,7 @@
 package dev.local.ghostterm.runtime.dictation
 
 import android.net.Uri
+import dev.local.ghostterm.core.dictation.DictationLanguage
 import dev.local.ghostterm.runtime.DictationModel
 import dev.local.ghostterm.runtime.ModelInstallation
 import kotlinx.coroutines.CancellationException
@@ -160,6 +161,36 @@ class DictationEnginesTest {
             model.remove()
             assertEquals(phonon, restarted.active.value.info.id)
             assertEquals(phonon, saved)
+        } finally {
+            job.cancel()
+        }
+    }
+
+    @Test
+    fun phononLanguageDefaultsToEnglishAndSurvivesRestart() {
+        val job = Job()
+        var savedLanguage: String? = null
+        fun engines() = DictationEngines(
+            listOf(DictationEngine(DictationEngineCatalog.phonon, FakeModel(phonon, true))),
+            CoroutineScope(job + Dispatchers.Unconfined),
+            readLanguage = { savedLanguage },
+            writeLanguage = { savedLanguage = it },
+        )
+        try {
+            val first = engines()
+            assertEquals(DictationLanguage.English, first.phononLanguage.value)
+            assertEquals("en", savedLanguage)
+
+            first.setPhononLanguage(DictationLanguage.Auto)
+            assertEquals(DictationLanguage.Auto, first.phononLanguage.value)
+            assertEquals("auto", savedLanguage)
+
+            val restarted = engines()
+            assertEquals(DictationLanguage.Auto, restarted.phononLanguage.value)
+
+            restarted.setPhononLanguage(DictationLanguage.English)
+            assertEquals(DictationLanguage.English, restarted.phononLanguage.value)
+            assertEquals("en", savedLanguage)
         } finally {
             job.cancel()
         }

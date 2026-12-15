@@ -26,6 +26,13 @@ Use the `GT-` ID when referring to a feature in a plan, changelog entry, or comm
 | GT-18 | [Shared Zsh settings in every guest](#gt-18-shared-zsh-settings) | Available |
 | GT-19 | [Guest CLI for config validation and dictation normalization](agent-tools.md) | Implemented |
 | GT-20 | [Preview a host’s localhost service on Android](ghost-link-preview.md) | Available |
+| GT-21 | [`ghost-rsh` remote exec over Iroh and file-backed `dictation.toml`](config.md#dictation-configuration) | Implemented |
+| GT-22 | Desktop Ghost Link CLI for macOS and Linux. Pair by invitation, save a host alias and resume a named shell with `ghost devbox`. | Proposed |
+| GT-23 | Diagnostics CLI. `ghost doctor` checks the daemon, pairing, reachability and direct or relayed path without printing secrets. | Proposed |
+| GT-24 | Two-word pairing with a short-lived, single-use code and explicit host approval. Keep QR and text invitations. | Proposed |
+| GT-25 | Generic TCP forwarding to an approved host loopback port. Keep GT-20 for authenticated Android browser previews. | Proposed |
+| GT-26 | Session-aware port forwarding. Run `ghost tunnel 6078` in a remote shell to offer the port to its attached client. Close the forward when the command exits. | Proposed |
+| GT-27 | Package the client, daemon and administration commands in one `ghost` binary per platform. | Nice to have |
 
 The [product requirements](../PRD.md) describe the terminal features and roadmap. The [changelog](../CHANGELOG.md) indexes shipped versions, with one entry per version in [`changelog/`](../changelog/).
 
@@ -33,7 +40,7 @@ The [product requirements](../PRD.md) describe the terminal features and roadmap
 
 One setup path serves Alpine and Ubuntu LTS. A new user taps **Set up** for a distro and the app installs it, runs the bundled bootstrap in the guest, and opens a shell. No separate download or existing dotfiles checkout is needed.
 
-1. [guest-prerequisites.sh](../app/src/main/assets/guest-prerequisites.sh) installs the base packages each guest needs with `apk` or `apt-get`: curl, CA certificates, Git, xz, Zsh, OpenSSH, and flock/jq where the distro has them.
+1. [guest-prerequisites.sh](../app/src/main/assets/guest-prerequisites.sh) installs the base packages each guest needs with `apk` or `apt-get`: curl, CA certificates, Git, xz, Zsh, OpenSSH, Python 3, rsync, and flock/jq where the distro has them.
 2. [mise-bootstrap.sh](../app/src/main/assets/mise-bootstrap.sh) installs one pinned mise archive: the musl build on Alpine, the glibc build on Ubuntu. It reuses an existing install and verifies `mise --version` and `mise exec -- TOOL --version`.
 3. [guest-bootstrap.sh](../app/src/main/assets/guest-bootstrap.sh) installs Herdr, PiG, and Codex through mise and pinned archives, then checks the terminal config helper, the skill, and the shell tools.
 4. Each distro writes its own completion marker after those checks pass. A rerun continues in place behind a lock and changes nothing that is already installed.

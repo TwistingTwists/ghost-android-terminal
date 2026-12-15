@@ -2,7 +2,9 @@ package dev.local.ghostterm.runtime.dictation
 
 import android.content.Context
 import android.net.Uri
+import dev.local.ghostterm.core.dictation.DictationLanguage
 import dev.local.ghostterm.core.dictation.Transcriber
+import dev.local.ghostterm.core.dictation.resolveDictationLanguage
 import dev.local.ghostterm.runtime.DictationModel
 import dev.local.ghostterm.runtime.ModelInstallation
 import dev.local.ghostterm.runtime.PhononModel
@@ -11,6 +13,7 @@ import dev.local.ghostterm.runtime.ReduxModel
 import dev.local.ghostterm.runtime.WhistleModel
 import kotlinx.coroutines.CoroutineScope
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicReference
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -62,7 +65,7 @@ internal object DictationEngineCatalog {
         id = PhononId,
         label = "Phonon 2.5",
         shortLabel = "Phonon",
-        summary = "Multilingual, detects the spoken language.",
+        summary = "Offline default. English-only or multilingual.",
         optional = false,
         downloadSize = "183 MB",
     )
@@ -113,10 +116,14 @@ internal class DictationEngines(
     private val scope: CoroutineScope,
     private val readPreference: () -> String? = { null },
     private val writePreference: (String) -> Unit = {},
+    private val readLanguage: () -> String? = { null },
+    private val writeLanguage: (String) -> Unit = {},
+    private val onLanguageApplied: (DictationLanguage) -> Unit = {},
 ) {
     internal companion object {
         const val PREFERENCES = "dictation-engines"
         const val PREFERENCE_ENGINE = "engine"
+        const val PREFERENCE_LANGUAGE = "phonon_language"
     }
 
     init {
@@ -137,11 +144,18 @@ internal class DictationEngines(
     private val activeState = MutableStateFlow(effective(readPreference()?.takeIf { it in knownIds }))
     val active: StateFlow<DictationEngine> = activeState.asStateFlow()
 
+    /** Language mode for Phonon 2.5 decoding, defaulting to English-only. */
+    private val languageState = MutableStateFlow(resolveDictationLanguage(readLanguage()))
+    val phononLanguage: StateFlow<DictationLanguage> = languageState.asStateFlow()
+
     init {
         synchronized(lock) {
             // Make the default (or a repaired saved choice) explicit on disk so a restart and the
             // device-side checks see the same value the terminal is already using.
             if (readPreference() !in knownIds) writePreference(activeState.value.info.id)
+            if (readLanguage() != languageState.value.configName) {
+                writeLanguage(languageState.value.configName)
+            }
         }
         scope.launch {
             combine(engines.map { it.model.installation }) { Unit }.collect {
@@ -183,6 +197,23 @@ internal class DictationEngines(
 
     /** Back to the shipped engine, for a failure dialog that must leave dictation working. */
     fun useDefault(): Boolean = select(DictationEngineCatalog.PhononId)
+
+    /** Sets Phonon 2.5's decoding language mode for the next dictation take. */
+    fun setPhononLanguage(language: DictationLanguage) {
+        // Persist outside `lock` so disk I/O never deadlocks with file watchers and failures leave state untouched.
+        writeLanguage(language.configName)
+        synchronized(lock) {
+            val resolved = readLanguage()?.let(::resolveDictationLanguage) ?: language
+            languageState.value = resolved
+            onLanguageApplied(resolved)
+        }
+    }
+
+    /** Applies an external language update (for example from `dictation.toml`) without rewriting disk. */
+    fun syncPhononLanguage(language: DictationLanguage) = synchronized(lock) {
+        languageState.value = language
+        onLanguageApplied(language)
+    }
 
     fun install(id: String, source: Uri? = null) = engine(id).model.install(source)
 
@@ -263,14 +294,29 @@ private class HeldTranscriber(
 }
 
 /** The production graph: available models and their saved choice in app preferences. */
-internal fun newDictationEngines(context: Context, scope: CoroutineScope): DictationEngines {
+internal fun newDictationEngines(
+    context: Context,
+    scope: CoroutineScope,
+    readLanguageConfig: (() -> String?)? = null,
+    writeLanguageConfig: ((DictationLanguage) -> Unit)? = null,
+    observeLanguageConfig: StateFlow<DictationLanguage>? = null,
+): DictationEngines {
     val preferences = context.getSharedPreferences(
         DictationEngines.PREFERENCES,
         Context.MODE_PRIVATE,
     )
-    return DictationEngines(
+    val initial = resolveDictationLanguage(
+        readLanguageConfig?.invoke() ?: preferences.getString(DictationEngines.PREFERENCE_LANGUAGE, null),
+    )
+    val language = AtomicReference(initial)
+    val engines = DictationEngines(
         engines = buildList {
-            add(DictationEngine(DictationEngineCatalog.phonon, PhononModel(context, scope)))
+            add(
+                DictationEngine(
+                    DictationEngineCatalog.phonon,
+                    PhononModel(context, scope, englishOnly = { language.get() == DictationLanguage.English }),
+                ),
+            )
             add(DictationEngine(DictationEngineCatalog.whistle, WhistleModel(context, scope)))
             if (Native.supportsPhononDotprod()) {
                 add(DictationEngine(DictationEngineCatalog.redux, ReduxModel(context, scope)))
@@ -279,5 +325,21 @@ internal fun newDictationEngines(context: Context, scope: CoroutineScope): Dicta
         scope = scope,
         readPreference = { preferences.getString(DictationEngines.PREFERENCE_ENGINE, null) },
         writePreference = { preferences.edit().putString(DictationEngines.PREFERENCE_ENGINE, it).apply() },
+        readLanguage = { readLanguageConfig?.invoke() ?: preferences.getString(DictationEngines.PREFERENCE_LANGUAGE, null) },
+        writeLanguage = { saved ->
+            val resolved = resolveDictationLanguage(saved)
+            writeLanguageConfig?.invoke(resolved)
+            preferences.edit().putString(DictationEngines.PREFERENCE_LANGUAGE, resolved.configName).apply()
+        },
+        onLanguageApplied = { resolved ->
+            language.set(resolved)
+            preferences.edit().putString(DictationEngines.PREFERENCE_LANGUAGE, resolved.configName).apply()
+        },
     )
+    if (observeLanguageConfig != null) {
+        scope.launch {
+            observeLanguageConfig.collect { engines.syncPhononLanguage(it) }
+        }
+    }
+    return engines
 }

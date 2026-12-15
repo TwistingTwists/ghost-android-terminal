@@ -1,3 +1,4 @@
+mod exec;
 mod files;
 mod images;
 mod preview;
@@ -353,6 +354,11 @@ async fn main() -> Result<()> {
                     let _permit=permit;
                     if link.is_preview() {
                         let _ = preview::serve(&s,&link).await;
+                        link.close();
+                        return;
+                    }
+                    if link.is_exec() {
+                        let _ = exec::serve(&s,&link).await;
                         link.close();
                         return;
                     }

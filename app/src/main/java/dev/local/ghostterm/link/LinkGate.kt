@@ -52,12 +52,18 @@ internal fun GhostLibrary(window: WorkspaceWindow, workspace: Workspace, content
         onStopOrDispose {
             action = null
             if (access?.biometric == true) {
+                Library.execSocket(context).setUnlockedAccess(null)
                 access?.close()
                 access = null
             }
         }
     }
-    DisposableEffect(vault) { onDispose { access?.close() } }
+    DisposableEffect(vault) {
+        onDispose {
+            Library.execSocket(context).setUnlockedAccess(null)
+            access?.close()
+        }
+    }
 
     val activity = LocalActivity.current
     DisposableEffect(activity, locked) {
@@ -82,8 +88,10 @@ internal fun GhostLibrary(window: WorkspaceWindow, workspace: Workspace, content
                     next.close()
                     return@LaunchedEffect
                 }
-                access?.close()
+                val previous = access
+                Library.execSocket(context).setUnlockedAccess(next)
                 access = next
+                previous?.close()
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (_: KeyPermanentlyInvalidatedException) {
@@ -106,6 +114,7 @@ internal fun GhostLibrary(window: WorkspaceWindow, workspace: Workspace, content
             if (error.isNotEmpty()) Text(error)
             Button(enabled = action == null, onClick = { action = LockAction.Open }) { Text("Unlock") }
             if (invalidated) ResetLink {
+                Library.execSocket(context).clearPlainAccess()
                 runCatching { vault.resetInvalidIdentity() }
                     .onSuccess { dismiss() }
                     .onFailure { error = "Couldn’t reset Ghost Link." }

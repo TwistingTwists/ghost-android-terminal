@@ -59,9 +59,9 @@ internal object Native {
     fun openPhonon(directory: String): Long =
         if (usePhononDotprod) openPhononDotprod(directory) else openPhononBaseline(directory)
 
-    fun transcribePcm(engine: Long, pcm: ShortArray, sampleRate: Int): ByteArray? =
-        if (usePhononDotprod) transcribePcmDotprod(engine, pcm, sampleRate)
-        else transcribePcmBaseline(engine, pcm, sampleRate)
+    fun transcribePcm(engine: Long, pcm: ShortArray, sampleRate: Int, englishOnly: Boolean = true): ByteArray? =
+        if (usePhononDotprod) transcribePcmDotprod(engine, pcm, sampleRate, englishOnly)
+        else transcribePcmBaseline(engine, pcm, sampleRate, englishOnly)
 
     fun closePhonon(engine: Long) {
         if (usePhononDotprod) closePhononDotprod(engine) else closePhononBaseline(engine)
@@ -70,8 +70,8 @@ internal object Native {
     external fun supportsPhononDotprod(): Boolean
     private external fun openPhononBaseline(directory: String): Long
     private external fun openPhononDotprod(directory: String): Long
-    private external fun transcribePcmBaseline(engine: Long, pcm: ShortArray, sampleRate: Int): ByteArray?
-    private external fun transcribePcmDotprod(engine: Long, pcm: ShortArray, sampleRate: Int): ByteArray?
+    private external fun transcribePcmBaseline(engine: Long, pcm: ShortArray, sampleRate: Int, englishOnly: Boolean): ByteArray?
+    private external fun transcribePcmDotprod(engine: Long, pcm: ShortArray, sampleRate: Int, englishOnly: Boolean): ByteArray?
     private external fun closePhononBaseline(engine: Long)
     private external fun closePhononDotprod(engine: Long)
 }

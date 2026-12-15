@@ -53,7 +53,11 @@ impl Node {
         };
         let ep = builder
             .secret_key(SecretKey::from_bytes(key))
-            .alpns(vec![ALPN.to_vec(), FORWARD.to_vec()])
+            .alpns(vec![
+                ALPN.to_vec(),
+                FORWARD.to_vec(),
+                crate::exec::ALPN.to_vec(),
+            ])
             .bind()
             .await?;
         Ok(Self(ep))
@@ -142,6 +146,9 @@ impl Node {
     pub async fn preview(&self, ticket: &str) -> Result<Link> {
         self.connect(ticket, FORWARD).await
     }
+    pub async fn exec(&self, ticket: &str) -> Result<Link> {
+        self.connect(ticket, crate::exec::ALPN).await
+    }
     async fn connect(&self, ticket: &str, protocol: &[u8]) -> Result<Link> {
         let addr = decode(ticket)?;
         let id = addr.id;
@@ -156,6 +163,9 @@ impl Node {
 impl Link {
     pub fn is_preview(&self) -> bool {
         self.0.alpn() == FORWARD
+    }
+    pub fn is_exec(&self) -> bool {
+        self.0.alpn() == crate::exec::ALPN
     }
     pub fn path_events(&self) -> iroh::endpoint::PathEventStream {
         self.0.path_events()
