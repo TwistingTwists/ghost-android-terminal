@@ -75,10 +75,10 @@ internal class RemoteTerminal(private val resume: ResumeScreen? = null, previous
             if (handle != 0L && initial != grid) Native.resize(next, grid.columns, grid.rows, grid.cellWidth, grid.cellHeight)
             val first = decodeTerminalFrame(checkNotNull(Native.frame(next)))
             Native.attach(next, sockets.inputFd())
-            progress.replayed()
             if (handle == 0L) grid = initial
             if (handle != 0L) Native.destroy(handle)
             handle = next
+            progress.replayed()
             preview.clear()
             latest.value = first
             frames++
@@ -90,7 +90,10 @@ internal class RemoteTerminal(private val resume: ResumeScreen? = null, previous
             if (refreshing) history.dismiss()
             refreshing = false
         } finally {
-            if (handle != next) Native.destroy(next)
+            if (handle != next) {
+                progress.abortReplay()
+                Native.destroy(next)
+            }
         }
     }
 

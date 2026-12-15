@@ -20,34 +20,51 @@ internal data class SyncHeader(val flags: Int, val offset: Long, val generation:
     }
 }
 
-/** A single owner transfers the live parser between connection attempts for one shell. */
-internal class ResumeScreen : AutoCloseable {
-    private data class Parked(val engine: Long, val cursor: SyncHeader)
-    private var parked: Parked? = null
+/**
+ * Single-owner transfer slot for a live parser between reconnect attempts of one shell.
+ *
+ * ```
+ *   Empty --[park()]--> Holding(engine, cursor) --[take()]--> Empty
+ *     ^                     |    ^
+ *     +-----[close()]-------+    +--[park() replaces prior engine]
+ * ```
+ */
+internal class ResumeScreen(
+    private val detach: (Long) -> Unit = { Native.attach(it, -1) },
+    private val destroy: (Long) -> Unit = Native::destroy,
+) : AutoCloseable {
+    private sealed interface Slot {
+        data object Empty : Slot
+        data class Holding(val engine: Long, val cursor: SyncHeader) : Slot
+    }
+
+    private var slot: Slot = Slot.Empty
 
     @Synchronized fun park(engine: Long, current: SyncHeader) {
         close()
-        Native.attach(engine, -1)
-        parked = Parked(engine, current)
+        detach(engine)
+        slot = Slot.Holding(engine, current)
     }
 
     @Synchronized fun request(id: String): String {
-        val c = parked?.cursor ?: return id
+        val held = slot as? Slot.Holding ?: return id
+        val c = held.cursor
         return "$id:${c.generation}:${c.offset}:${c.grid.columns}:${c.grid.rows}"
     }
 
     @Synchronized fun take(next: SyncHeader, length: Int): Long {
-        val saved = checkNotNull(parked)
+        val saved = checkNotNull(slot as? Slot.Holding) { "No parked screen to resume" }
         val c = saved.cursor
         require(next.generation == c.generation && next.offset - c.offset == length.toLong())
         require(next.grid.columns == c.grid.columns && next.grid.rows == c.grid.rows)
-        parked = null
+        slot = Slot.Empty
         return saved.engine
     }
 
     @Synchronized override fun close() {
-        parked?.let { Native.destroy(it.engine) }
-        parked = null
+        val held = slot as? Slot.Holding ?: return
+        slot = Slot.Empty
+        destroy(held.engine)
     }
 }
 
@@ -70,14 +87,30 @@ internal data class LinkMetrics(
 
 internal data class IncomingScreen(val handle: Long, val grid: Grid, val payload: ByteArray)
 
+/**
+ * Screen parser sync lifecycle for one [RemoteTerminal] attempt.
+ *
+ * ```
+ *   Awaiting --[prepare()]--> Replaying(header, prior) --[replayed()]--> Live(header)
+ *      ^                         |                                          |  ^   |
+ *      +----[abortReplay()]------+----[abortReplay() when prior=Live]-------+  |   |
+ *                                                                              |   |
+ *                                  [prepare() on full/delta refresh]-----------+   |
+ *                                                                                  v
+ *                                                                         [park()] -> Frozen
+ * ```
+ */
 internal sealed interface ScreenSync {
     data object Awaiting : ScreenSync
-    data class Replaying(val header: SyncHeader?) : ScreenSync
+    data class Replaying(val header: SyncHeader?, val prior: ScreenSync) : ScreenSync
     data class Live(val header: SyncHeader?) : ScreenSync
     data object Frozen : ScreenSync
 }
 
-internal class LinkProgress(private val resume: ResumeScreen?) {
+internal class LinkProgress(
+    private val resume: ResumeScreen?,
+    private val createEngine: (Int, Int) -> Long = { columns, rows -> Native.create(-1, columns, rows) },
+) {
     private var screen: ScreenSync = ScreenSync.Awaiting
     private val cursor get() = (screen as? ScreenSync.Live)?.header
 
@@ -85,6 +118,12 @@ internal class LinkProgress(private val resume: ResumeScreen?) {
         val replay = checkNotNull(screen as? ScreenSync.Replaying)
         screen = ScreenSync.Live(replay.header)
     }
+
+    fun abortReplay() {
+        val replay = screen as? ScreenSync.Replaying ?: return
+        screen = replay.prior
+    }
+
     private val metrics = MutableStateFlow(LinkMetrics())
     private val unread = MutableStateFlow(false)
     private val diagnostics = metrics.asStateFlow()
@@ -115,24 +154,25 @@ internal class LinkProgress(private val resume: ResumeScreen?) {
     }
 
     fun prepare(tag: Int, bytes: ByteArray): IncomingScreen {
-        check(screen == ScreenSync.Awaiting || screen is ScreenSync.Live)
+        val prior = screen
+        check(prior == ScreenSync.Awaiting || prior is ScreenSync.Live)
         require(tag == 4 || tag == 11 || tag == 12)
         if (tag == 4) {
             val header = ByteBuffer.wrap(bytes)
             val initial = Grid(header.short.toInt(), header.short.toInt())
             resume?.close()
             metrics.value = metrics.value.copy(sync = "Full screen · legacy host")
-            screen = ScreenSync.Replaying(null)
-            return IncomingScreen(Native.create(-1, initial.columns, initial.rows), initial, bytes.copyOfRange(4, bytes.size))
+            screen = ScreenSync.Replaying(null, prior)
+            return IncomingScreen(createEngine(initial.columns, initial.rows), initial, bytes.copyOfRange(4, bytes.size))
         }
         val delta = tag == 12
         val header = SyncHeader.decode(bytes)
         val payload = bytes.copyOfRange(SyncHeader.SIZE, bytes.size)
         val next = if (delta) checkNotNull(resume).take(header, payload.size) else {
             resume?.close()
-            Native.create(-1, header.grid.columns, header.grid.rows)
+            createEngine(header.grid.columns, header.grid.rows)
         }
-        screen = ScreenSync.Replaying(header)
+        screen = ScreenSync.Replaying(header, prior)
         val mode = if (delta) "Incremental · ${payload.size} B" else "Full screen"
         metrics.value = metrics.value.copy(sync = mode, local = header.offset, server = header.offset, gap = header.flags and 3 != 0)
         unread.value = delta && payload.isNotEmpty()

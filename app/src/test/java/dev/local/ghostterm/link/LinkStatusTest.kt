@@ -25,10 +25,35 @@ class LinkStatusTest {
     }
 
     @Test fun parserRequiresSnapshotBeforeLiveOutput() {
-        val progress = LinkProgress(null)
+        var nextEngine = 10L
+        val destroyed = mutableListOf<Long>()
+        val resume = ResumeScreen(detach = {}, destroy = { destroyed.add(it) })
+        val progress = LinkProgress(resume) { _, _ -> ++nextEngine }
         assertThrows(IllegalStateException::class.java) { progress.replayed() }
         assertThrows(IllegalStateException::class.java) { progress.advance(1) }
         assertThrows(IllegalArgumentException::class.java) { progress.prepare(99, byteArrayOf()) }
+        val gen = "A".repeat(43)
+        fun frame(offset: Long, cols: Short = 80, rows: Short = 24, payload: ByteArray = byteArrayOf()): ByteArray =
+            java.nio.ByteBuffer.allocate(SyncHeader.SIZE + payload.size)
+                .put(0).putLong(offset).put(gen.toByteArray()).putShort(cols).putShort(rows).put(payload).array()
+        val first = progress.prepare(11, frame(5))
+        assertThrows(IllegalStateException::class.java) { progress.advance(1) }
+        assertThrows(IllegalStateException::class.java) { progress.prepare(11, frame(5)) }
+        progress.abortReplay()
+        val retry = progress.prepare(11, frame(5))
+        assertEquals(first.handle + 1, retry.handle)
+        progress.replayed()
+        progress.advance(3)
+        assertEquals(8L, progress.observeMetrics().value.local)
+        assertTrue(progress.park(retry.handle, dev.local.ghostterm.core.Grid(80, 24)))
+        assertThrows(IllegalStateException::class.java) { progress.advance(1) }
+        assertThrows(IllegalStateException::class.java) { progress.prepare(11, frame(8)) }
+        val second = LinkProgress(resume) { _, _ -> ++nextEngine }
+        val delta = second.prepare(12, frame(10, payload = byteArrayOf(1, 2)))
+        assertEquals(retry.handle, delta.handle)
+        second.replayed()
+        assertTrue(second.observeUnread().value)
+        assertTrue(destroyed.isEmpty())
     }
 
     @Test fun discoveryFollowsTheVisibleShellList() {
