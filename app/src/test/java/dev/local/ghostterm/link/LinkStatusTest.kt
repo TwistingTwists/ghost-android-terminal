@@ -168,4 +168,19 @@ class LinkStatusTest {
         assertTrue(key.all { it == 0.toByte() })
         assertThrows(IllegalStateException::class.java) { access.call("", "device", "") }
     }
+
+    @Test fun pairingCannotEditWhileRequestingOrAfterClose() {
+        val edited = PairingState.Editing().edit("ghost1.ticket.token")
+        assertEquals("ghost1.ticket.token", edited.code)
+        val pending = requireNotNull(edited.start())
+        assertSame(pending, pending.edit("ignored"))
+        assertNull(pending.start())
+        val failed = PairingState.Failed(pending.code, "timeout")
+        assertEquals("next", failed.edit("next").code)
+        assertNotNull(failed.start())
+        assertSame(PairingState.Complete, PairingState.Complete.edit("ignored"))
+        assertNull(PairingState.Complete.start())
+        assertSame(PairingState.Closed, PairingState.Closed.edit("ignored"))
+        assertNull(PairingState.Closed.start())
+    }
 }
