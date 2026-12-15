@@ -23,9 +23,9 @@ internal class LinkConnection(
     private val foreground = MutableStateFlow(false)
     private var monitor: Job? = null
     private var droppedAt = 0L
-    private var closed = false
-    var pendingCreate by mutableStateOf(initial.create)
-        private set
+    private var shell by mutableStateOf(if (initial.create) ShellPhase.New else ShellPhase.AttachOnly)
+    val pendingCreate get() = shell == ShellPhase.New
+    private val closed get() = shell == ShellPhase.Closed
     var attempt by mutableIntStateOf(0)
         private set
     var recovery by mutableLongStateOf(0L)
@@ -73,8 +73,8 @@ internal class LinkConnection(
         val terminal = session
         // Only an offline skip can preserve create. A lost response may mean the shell already exists.
         if (access.observeRoute().value == null) terminal.offline() else {
-            terminal.start(access, host, remote, pendingCreate)
-            pendingCreate = false
+            shell = shell.dispatch()
+            terminal.start(access, host, remote, shell == ShellPhase.Dispatched)
         }
         monitor = scope.launch(start = CoroutineStart.LAZY) {
             launch { terminal.observeScroll().collect { if (it) pin() } }
@@ -92,6 +92,7 @@ internal class LinkConnection(
                 }
             }
             terminal.observe().collectLatest { status ->
+                shell = shell.observe(status)
                 val now = SystemClock.elapsedRealtime()
                 if (status == LinkStatus.Live) {
                     if (droppedAt != 0L) recovery = now - droppedAt
@@ -111,7 +112,7 @@ internal class LinkConnection(
     }
 
     fun retry(resumeLive: Boolean = false) {
-        if (closed) return
+        if (closed || shell == ShellPhase.Ended) return
         recorder.event(LinkEvent.ManualRetry)
         reconnect()
         if (resumeLive) pinned = false
@@ -134,7 +135,7 @@ internal class LinkConnection(
 
     override fun close() {
         if (closed) return
-        closed = true
+        shell = ShellPhase.Closed
         monitor?.cancel()
         work.resetInput()
         session.close()

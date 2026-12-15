@@ -6,6 +6,16 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class LinkStatusTest {
+    @Test fun onlyAnUnsentCreateCanCreate() {
+        val sent = ShellPhase.New.observe(LinkStatus.Offline).dispatch()
+        assertEquals(ShellPhase.Dispatched, sent)
+        assertEquals(ShellPhase.AttachOnly, sent.observe(LinkStatus.Interrupted).dispatch())
+        assertEquals(ShellPhase.AttachOnly, sent.dispatch())
+        assertEquals(ShellPhase.Attached, sent.observe(LinkStatus.Live))
+        assertThrows(IllegalStateException::class.java) { sent.observe(LinkStatus.Ended).dispatch() }
+        assertThrows(IllegalStateException::class.java) { ShellPhase.Closed.dispatch() }
+    }
+
     @Test fun discoveryFollowsTheVisibleShellList() {
         fun screen(wide: Boolean, open: Boolean = false, tab: WorkspaceTab = WorkspaceTab.Sessions) =
             WorkspaceNavigation(false, {}, wide, open, tab, {}, {})
