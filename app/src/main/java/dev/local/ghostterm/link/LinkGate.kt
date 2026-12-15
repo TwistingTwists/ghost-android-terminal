@@ -44,7 +44,7 @@ internal fun GhostLibrary(window: WorkspaceWindow, workspace: Workspace, links: 
     val locked = access?.biometric == true
     val identity = links.identity
     val pending = identity as? AccessState.Authorizing
-    var resetError by remember { mutableStateOf("") }
+    var resetError by remember(identity) { mutableStateOf("") }
     val error = resetError.ifEmpty { identity.message }
     // CaptureActivity stops MainActivity. Receive its result outside the unlocked subtree.
     var invitation by remember { mutableStateOf<String?>(null) }

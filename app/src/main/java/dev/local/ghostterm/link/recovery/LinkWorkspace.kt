@@ -8,6 +8,18 @@ import dev.local.ghostterm.ui.input.terminalIo
 import dev.local.ghostterm.ui.terminal.SessionWork
 import kotlinx.coroutines.withContext
 
+/**
+ * Biometric and unlocked identity lifecycle for [LinkWorkspace].
+ *
+ * ```
+ *   Locked --[request(Open)]--> Authorizing(action, prev) --[unlock(req)]--> Unlocked(access)
+ *     ^ ^                           |       |                                     |  ^
+ *     | | [background() / lock()]   |       +--[failed(req)]--> Failed(prev) -----+  |
+ *     | +---------------------------+                                                |
+ *     |                             +--[failed(req, invalidated)]--> Invalidated     |
+ *     +--[lock() / background(biometric)]--------------------------------------------+
+ * ```
+ */
 internal sealed class AccessState(val active: LinkAccess?, val message: String = "") {
     data object Locked : AccessState(null)
     class Unlocked(access: LinkAccess) : AccessState(access)

@@ -1,6 +1,20 @@
 package dev.local.ghostterm.link
 
-/** Only the last reader starts the idle timer. Locking releases even an active handle. */
+/**
+ * Shared native Ghost Link endpoint lease.
+ *
+ * ```
+ *   Dormant --[useConnection()]--> Active(handle, readers=1..N)
+ *      ^                              |          ^
+ *      |                         [last exit]  [useConnection() cancels timer]
+ *      |                              v          |
+ *      +------[expire(timer)]------ Idle(handle, timer)
+ *
+ *   [close()] from any state --> Closed (terminal; cancels timer & releases handle)
+ * ```
+ *
+ * Only the last reader starts the idle timer. Locking releases even an active handle.
+ */
 internal class LinkLifetime(
     private val open: () -> Long,
     private val release: (Long) -> Unit,

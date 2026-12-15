@@ -21,11 +21,42 @@ internal val CurrentPreview = staticCompositionLocalOf<PreviewController> { erro
 
 internal data class PreviewRequest(val host: Host, val port: String, val path: String)
 
-private sealed class PreviewState(val request: PreviewRequest?, val message: String = "") {
+/**
+ * Port preview tunnel lifecycle.
+ *
+ * ```
+ *   Closed --[request()/intercept()]--> Configuring(request)
+ *     ^                                       |
+ *     |                                   [start()]
+ *     |                                       v
+ *     |                               Connecting(attempt, hidden)
+ *     |                                  |             |
+ *     |                              [ready()]      [ended()]
+ *     |                                  v             |
+ *     |                       Serving(attempt, url,    |
+ *     |                               hidden)          |
+ *     |                          |        |            |
+ *     |                     [hide()]  [ended()]        |
+ *     |                          |        v            v
+ *     |                          |      Stopped(request, message) --[start()]--> Connecting
+ *     +---------[close()]--------+------------------------------------------------+
+ * ```
+ */
+private sealed class PreviewState(open val request: PreviewRequest?, val message: String = "", val hidden: Boolean = false) {
     data object Closed : PreviewState(null)
-    class Configuring(request: PreviewRequest) : PreviewState(request)
-    class Connecting(request: PreviewRequest) : PreviewState(request, "Connecting…")
-    class Serving(val attempt: Connecting, val url: Uri, message: String) : PreviewState(attempt.request, message)
+    class Configuring(override val request: PreviewRequest) : PreviewState(request)
+    sealed class Running(val attempt: Any, override val request: PreviewRequest, message: String, hidden: Boolean) :
+        PreviewState(request, message, hidden) {
+        abstract fun withHidden(value: Boolean): Running
+    }
+    class Connecting(attempt: Any, request: PreviewRequest, hidden: Boolean = false) :
+        Running(attempt, request, "Connecting…", hidden) {
+        override fun withHidden(value: Boolean) = if (hidden == value) this else Connecting(attempt, request, value)
+    }
+    class Serving(attempt: Any, request: PreviewRequest, val url: Uri, message: String, hidden: Boolean = false) :
+        Running(attempt, request, message, hidden) {
+        override fun withHidden(value: Boolean) = if (hidden == value) this else Serving(attempt, request, url, message, value)
+    }
     class Stopped(request: PreviewRequest, message: String) : PreviewState(request, message)
 }
 
@@ -37,21 +68,19 @@ internal class PreviewController(private val open: PreviewOpener = ::openPreview
     private var state by mutableStateOf<PreviewState>(PreviewState.Closed)
     private var transport: AutoCloseable? = null
     val current get() = state.request
-    val running get() = state is PreviewState.Connecting || state is PreviewState.Serving
+    val running get() = state is PreviewState.Running
     val status get() = state.message
-    var hidden by mutableStateOf(false)
-        private set
+    val hidden get() = state.hidden
 
-    fun hide() { if (running) hidden = true }
+    fun hide() { (state as? PreviewState.Running)?.let { state = it.withHidden(true) } }
     fun browserUrl() = (state as? PreviewState.Serving)?.url
     fun request(host: Host) {
-        hidden = false
+        (state as? PreviewState.Running)?.let { state = it.withHidden(false) }
         if (current == null) state = PreviewState.Configuring(PreviewRequest(host, "", "/"))
     }
 
     fun close() {
         state = PreviewState.Closed
-        hidden = false
         transport?.close()
         transport = null
     }
@@ -59,19 +88,19 @@ internal class PreviewController(private val open: PreviewOpener = ::openPreview
     fun start(scope: CoroutineScope, access: LinkAccess, port: String) {
         val request = current?.copy(port = port) ?: return
         if (running || port.toIntOrNull() !in 1..65535) return
-        val attempt = PreviewState.Connecting(request)
-        state = attempt
+        val attempt = Any()
+        state = PreviewState.Connecting(attempt, request)
         transport = open(scope, access, request, ready@{ seconds, code, uri ->
-            if (state !== attempt) return@ready
+            val current = state as? PreviewState.Connecting ?: return@ready
+            if (current.attempt !== attempt) return@ready
             val until = java.text.DateFormat.getTimeInstance(java.text.DateFormat.SHORT)
                 .format(java.util.Date(System.currentTimeMillis() + seconds * 1000))
             val description = "Phone port ${uri.port} · until $until\nUsername: ghost\nPassword: $code\nUse this code only for this preview. Don’t save it."
-            state = PreviewState.Serving(attempt, uri, description)
+            state = PreviewState.Serving(attempt, request, uri, description, current.hidden)
         }) { message ->
-            if (state === attempt || (state as? PreviewState.Serving)?.attempt === attempt) {
+            if ((state as? PreviewState.Running)?.attempt === attempt) {
                 transport = null
                 state = PreviewState.Stopped(request, message)
-                hidden = false
             }
         }
     }
@@ -79,7 +108,7 @@ internal class PreviewController(private val open: PreviewOpener = ::openPreview
     fun intercept(host: Host, uri: Uri): Boolean {
         if (!uri.scheme.equals("http", true) || uri.userInfo != null ||
             uri.host?.lowercase() !in setOf("localhost", "127.0.0.1", "[::1]")) return false
-        hidden = false
+        (state as? PreviewState.Running)?.let { state = it.withHidden(false) }
         if (current != null) return true
         val path = buildString {
             append(uri.encodedPath?.ifEmpty { "/" } ?: "/")
@@ -155,9 +184,19 @@ private fun openPreview(
             val reader = FileInputStream(channel[0].fileDescriptor).bufferedReader()
             val line = withContext(Dispatchers.IO) { runCatching { reader.readLine() }.getOrNull() }
             if (line != null) {
-                val (seconds, code, url) = line.split(' ', limit = 3)
-                ready(seconds.toLong(), code, Uri.parse(url))
-                withContext(Dispatchers.IO) { runCatching { reader.read() } }
+                val parsed = runCatching {
+                    val parts = line.split(' ', limit = 3)
+                    require(parts.size == 3)
+                    Triple(parts[0].toLong(), parts[1], Uri.parse(parts[2]))
+                }.getOrElse {
+                    failure.compareAndSet("Preview stopped", "Invalid preview response")
+                    null
+                }
+                if (parsed != null) {
+                    val (seconds, code, uri) = parsed
+                    ready(seconds, code, uri)
+                    withContext(Dispatchers.IO) { runCatching { reader.read() } }
+                }
             }
         } finally {
             channel[0].close()

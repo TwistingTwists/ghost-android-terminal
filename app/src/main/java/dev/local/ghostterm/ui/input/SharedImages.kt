@@ -23,6 +23,23 @@ import kotlinx.coroutines.*
 internal val LocalSharedImages = staticCompositionLocalOf<SharedImages?> { null }
 internal data class Attachment(val file: File, val thumbnail: Bitmap, val size: Long)
 
+/**
+ * Incoming Android share-sheet image lifecycle.
+ *
+ * ```
+ *   Empty --[accept()]--> Staging(prev?) --[stage ok, prev=null]--> Pending(image, retry)
+ *     ^                         |    |                                 |   ^       ^
+ *     |                    [fail]    +--[stage ok, prev!=null]         |   |       |
+ *     |                         |                 v                    |   |  [replace(true/false)]
+ *     |                         +---------> Replacing(prev, incoming)--+---+       |
+ *     |                                                                |           |
+ *     |<-----[remove() / receipt]------- Pasting(item) <---[paste()]---+           |
+ *     |                                       |                                    |
+ *     |                                  [release()]                               |
+ *     |                                       +--------> Pending(image, retry=true)+
+ *     +-----[onCleared()]----------------------------------------------------------+
+ * ```
+ */
 private sealed interface ShareState {
     data object Empty : ShareState
     data class Pending(val image: Attachment, val retry: Boolean = false) : ShareState
@@ -57,6 +74,9 @@ internal class SharedImages(app: Application) : AndroidViewModel(app) {
     val busy get() = state is ShareState.Staging || state is ShareState.Pasting
     val retry get() = state.current()?.retry == true
     var message by mutableStateOf<String?>(null)
+        private set
+
+    fun dismissMessage() { message = null }
 
     fun accept(intent: Intent) {
         if (intent.action != Intent.ACTION_SEND || intent.type?.startsWith("image/") != true) return
@@ -73,10 +93,14 @@ internal class SharedImages(app: Application) : AndroidViewModel(app) {
         val previous = state.current()
         state = ShareState.Staging(previous)
         viewModelScope.launch {
+            var staged: Attachment? = null
             try {
                 val image = withContext(terminalIo) { stage(getApplication(), uri) }
+                staged = image
+                ensureActive()
                 state = if (previous == null) ShareState.Pending(image) else ShareState.Replacing(previous, image)
             } catch (cancelled: CancellationException) {
+                staged?.file?.delete()
                 throw cancelled
             } catch (_: Exception) {
                 message = "Cannot open this image. Share a readable image up to 64 MiB."
@@ -177,8 +201,8 @@ internal fun SharePrompt(images: SharedImages) {
     }
     val message = images.message
     if (message != null) {
-        AlertDialog(onDismissRequest = { images.message = null }, text = { Text(message) },
-            confirmButton = { TextButton({ images.message = null }) { Text("OK") } })
+        AlertDialog(onDismissRequest = images::dismissMessage, text = { Text(message) },
+            confirmButton = { TextButton(images::dismissMessage) { Text("OK") } })
     } else if (images.replacement != null) {
         AlertDialog(onDismissRequest = { images.replace(false) }, title = { Text("Replace pending image?") },
             confirmButton = { TextButton({ images.replace(true) }) { Text("Replace") } },
