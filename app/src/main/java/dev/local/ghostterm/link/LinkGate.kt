@@ -42,19 +42,17 @@ internal fun GhostLibrary(window: WorkspaceWindow, workspace: Workspace, links: 
     val context = LocalContext.current
     val access = links.access
     val locked = access?.biometric == true
-    var action by remember { mutableStateOf<LockAction?>(null) }
-    var invalidated by remember { mutableStateOf(false) }
-    var error by remember { mutableStateOf("") }
+    val identity = links.identity
+    val pending = identity as? AccessState.Authorizing
+    var resetError by remember { mutableStateOf("") }
+    val error = resetError.ifEmpty { identity.message }
     // CaptureActivity stops MainActivity. Receive its result outside the unlocked subtree.
     var invitation by remember { mutableStateOf<String?>(null) }
     val picker = rememberFilePicker()
     val scan = rememberLauncherForActivityResult(ScanContract()) { invitation = it.contents }
     LifecycleStartEffect(vault) {
-        if (links.access == null) action = LockAction.Open
-        onStopOrDispose {
-            action = null
-            if (links.access?.biometric == true) links.lock()
-        }
+        if (links.access == null) links.request(LockAction.Open)
+        onStopOrDispose { links.background() }
     }
 
     val activity = LocalActivity.current
@@ -65,33 +63,26 @@ internal fun GhostLibrary(window: WorkspaceWindow, workspace: Workspace, links: 
         }
     }
 
-    action?.let { request ->
+    pending?.let { request ->
         LaunchedEffect(request) {
-            error = ""
+            val action = request.action
             try {
-                val plain = if (request == LockAction.Open) withContext(terminalIo) {
+                val plain = if (action == LockAction.Open) withContext(terminalIo) {
                     if (vault.protected()) null else LinkAccess(vault.secret())
                 } else null
                 val next = plain ?: run {
                     check(Build.VERSION.SDK_INT >= 30 && biometricAvailable(context))
-                    authorize(context, vault, request)
+                    authorize(context, vault, action)
                 }
-                if (action != request) {
-                    next.close()
-                    return@LaunchedEffect
-                }
-                links.unlock(next)
+                links.unlock(request, next)
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (_: KeyPermanentlyInvalidatedException) {
-                invalidated = true
-                error = "Your biometric key is no longer valid. Reset Ghost Link to pair again."
+                links.failed(request, "Your biometric key is no longer valid. Reset Ghost Link to pair again.", invalidated = true)
             } catch (denied: AccessDenied) {
-                error = denied.message.orEmpty()
+                links.failed(request, denied.message.orEmpty())
             } catch (_: Exception) {
-                error = "Couldn’t unlock the phone identity. Check your biometric enrollment."
-            } finally {
-                if (action == request) action = null
+                links.failed(request, "Couldn’t unlock the phone identity. Check your biometric enrollment.")
             }
         }
     }
@@ -101,12 +92,12 @@ internal fun GhostLibrary(window: WorkspaceWindow, workspace: Workspace, links: 
             verticalArrangement = Arrangement.spacedBy(12.dp, Alignment.CenterVertically)) {
             Text("Ghost Link", style = MaterialTheme.typography.headlineMedium)
             if (error.isNotEmpty()) Text(error)
-            Button(enabled = action == null, onClick = { action = LockAction.Open }) { Text("Unlock") }
-            if (invalidated) ResetLink {
+            Button(enabled = pending == null && identity !is AccessState.Invalidated, onClick = { links.request(LockAction.Open) }) { Text("Unlock") }
+            if (identity is AccessState.Invalidated) ResetLink {
                 Library.execSocket(context).clearPlainAccess()
                 runCatching { vault.resetInvalidIdentity() }
                     .onSuccess { dismiss() }
-                    .onFailure { error = "Couldn’t reset Ghost Link." }
+                    .onFailure { resetError = "Couldn’t reset Ghost Link." }
             }
             TextButton(onClick = dismiss) { Text("Back to terminal") }
         }
@@ -124,8 +115,8 @@ internal fun GhostLibrary(window: WorkspaceWindow, workspace: Workspace, links: 
                             Text(if (locked || available) "Unlock when opening Ghost Link or returning to the app."
                                 else "Requires Android 11 and an enrolled strong biometric.", style = MaterialTheme.typography.bodySmall)
                         }
-                        Switch(checked = locked, enabled = action == null && (locked || available),
-                            onCheckedChange = { action = if (it) LockAction.Enable else LockAction.Disable })
+                        Switch(checked = locked, enabled = pending == null && (locked || available),
+                            onCheckedChange = { links.request(if (it) LockAction.Enable else LockAction.Disable) })
                     }
                     if (error.isNotEmpty()) Text(error, color = MaterialTheme.colorScheme.error)
                 }

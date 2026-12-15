@@ -8,12 +8,21 @@ import dev.local.ghostterm.ui.input.terminalIo
 import dev.local.ghostterm.ui.terminal.SessionWork
 import kotlinx.coroutines.withContext
 
+internal sealed class AccessState(val active: LinkAccess?, val message: String = "") {
+    data object Locked : AccessState(null)
+    class Unlocked(access: LinkAccess) : AccessState(access)
+    class Authorizing(val action: LockAction, previous: LinkAccess?) : AccessState(previous)
+    class Failed(previous: LinkAccess?, reason: String) : AccessState(previous, reason)
+    class Invalidated(reason: String) : AccessState(null, reason)
+}
+
 /** Owns one unlocked library across activity recreation. Dismissal and locking end its lifetime. */
 internal class LinkWorkspace(app: Application) : AndroidViewModel(app) {
     private val socket = Library.execSocket(app)
     private val vault = Library.vault(app)
     private val cache = app.cacheDir
-    var access by mutableStateOf<LinkAccess?>(null)
+    val access get() = identity.active
+    var identity by mutableStateOf<AccessState>(AccessState.Locked)
         private set
     var connection by mutableStateOf<LinkConnection?>(null)
         private set
@@ -30,10 +39,39 @@ internal class LinkWorkspace(app: Application) : AndroidViewModel(app) {
 
     fun startPreview(port: String) = preview.start(viewModelScope, checkNotNull(access), port)
 
-    fun unlock(next: LinkAccess) {
+    fun request(action: LockAction) {
+        if (identity is AccessState.Authorizing || identity is AccessState.Invalidated) return
+        val allowed = when (action) {
+            LockAction.Open -> access == null
+            LockAction.Enable -> access?.biometric == false
+            LockAction.Disable -> access?.biometric == true
+        }
+        if (allowed) identity = AccessState.Authorizing(action, access)
+    }
+
+    fun background() {
+        if (access?.biometric == true) lock()
+        else if (identity is AccessState.Authorizing) {
+            identity = access?.let { AccessState.Unlocked(it) } ?: AccessState.Locked
+        }
+    }
+
+    fun failed(request: AccessState.Authorizing, reason: String, invalidated: Boolean = false) {
+        if (identity !== request) return
+        if (invalidated) {
+            lock()
+            identity = AccessState.Invalidated(reason)
+        } else identity = AccessState.Failed(access, reason)
+    }
+
+    fun unlock(request: AccessState.Authorizing, next: LinkAccess) {
+        if (identity !== request) {
+            next.close()
+            return
+        }
         lock()
         socket.setUnlockedAccess(next)
-        access = next
+        identity = AccessState.Unlocked(next)
     }
 
     fun select(next: Attach?) {
@@ -64,7 +102,9 @@ internal class LinkWorkspace(app: Application) : AndroidViewModel(app) {
     }
 
     fun lock() {
-        val active = access ?: return
+        val active = access
+        identity = AccessState.Locked
+        if (active == null) return
         endPairing()
         preview.close()
         select(null)
@@ -72,7 +112,6 @@ internal class LinkWorkspace(app: Application) : AndroidViewModel(app) {
         transfers.clear()
         socket.setUnlockedAccess(null)
         active.close()
-        access = null
     }
 
     override fun onCleared() = lock()
