@@ -43,6 +43,31 @@ class LinkStatusTest {
         }
     }
 
+    @Test fun retryNeedsOneElapsedDeadlineAndBothGates() {
+        var clock = 0L
+        val schedule = RetrySchedule { clock }
+        assertFalse(schedule.claim(true, true))
+        assertEquals(0L, schedule.failed(LinkStatus.Interrupted))
+        assertTrue(schedule.claim(true, true))
+        assertFalse(schedule.claim(true, true))
+        assertEquals(1000L, schedule.failed(LinkStatus.Unreachable))
+        clock = 999
+        assertEquals(1L, schedule.remaining())
+        assertFalse(schedule.claim(true, true))
+        clock++
+        assertFalse(schedule.claim(false, true))
+        assertFalse(schedule.claim(true, false))
+        assertTrue(schedule.claim(true, true))
+        schedule.live(false)
+        assertEquals(1000L, schedule.recoveryMs)
+        schedule.live(true)
+        assertEquals(RecoveryPhase.Degraded, schedule.phase)
+        schedule.failed(LinkStatus.Offline)
+        schedule.stop()
+        assertFalse(schedule.claim(true, true))
+        assertThrows(IllegalArgumentException::class.java) { schedule.failed(LinkStatus.Denied) }
+    }
+
     @Test fun transportFailuresBackOff() {
         assertTrue(LinkStatus.failure("Host unreachable").retry)
         assertTrue(LinkStatus.failure("connection reset").retry)
