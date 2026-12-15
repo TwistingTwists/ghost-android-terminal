@@ -31,7 +31,10 @@
         android:usesCleartextTraffic="false">
         <activity android:name="com.journeyapps.barcodescanner.CaptureActivity"
             android:screenOrientation="behind" tools:replace="android:screenOrientation" />
-        <activity android:name=".launcher.MainActivity" android:launchMode="singleTask" android:exported="false" android:windowSoftInputMode="adjustResize" />
+        <!-- Keep the live Ghost Link attachment while TerminalView reports the new grid. -->
+        <activity android:name=".launcher.MainActivity"
+            android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout"
+            android:launchMode="singleTask" android:exported="false" android:windowSoftInputMode="adjustResize" />
         <!-- Keep the installed launcher component and existing home-screen shortcuts stable. -->
         <activity-alias android:name=".ui.MainActivity" android:targetActivity=".launcher.MainActivity" android:exported="true">
             <intent-filter>
