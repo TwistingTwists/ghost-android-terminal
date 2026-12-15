@@ -6,6 +6,7 @@ IDs, and notes. This file is only the index; write the entry before you release 
 <!-- changelog:index:start -->
 | Version | Released | Code | Notes |
 | --- | --- | --- | --- |
+| [0.23.25](changelog/0.23.25.md) | 2026-12-15 | 59 | Keep the same Ghost Link connection and retry timer when Android rebuilds the t… |
 | [0.23.24](changelog/0.23.24.md) | 2026-12-15 | 58 | Rotate your phone between portrait and landscape while using Ghost Link. |
 | [0.23.23](changelog/0.23.23.md) | 2026-12-15 | 57 | Choose English or automatic language detection for Phonon dictation. |
 | [0.23.22](changelog/0.23.22.md) | 2026-12-14 | 56 | Preview a Mac or Linux HTTP server on your paired phone. |

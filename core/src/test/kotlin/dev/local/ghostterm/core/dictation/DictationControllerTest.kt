@@ -50,6 +50,20 @@ class DictationControllerTest {
     }
 
     @Test(timeout = 5_000)
+    fun leavingForegroundKeepsTheDraftButCancelsCapture() = runBlocking {
+        val dictation = DictationController(Transcriber { _, _ -> "ls" }, oneChunk, TestCorrections(), this) {}
+        dictation.start(true)
+        dictation.leaveForeground()
+        assertEquals(DictationState.Idle, dictation.state.value)
+        dictation.start(true)
+        dictation.state.filterIsInstance<DictationState.Review>().first()
+        dictation.edit("ls -la")
+        dictation.leaveForeground()
+        assertEquals("ls -la", (dictation.state.value as DictationState.Review).text)
+        dictation.cancel()
+    }
+
+    @Test(timeout = 5_000)
     fun failedInsertKeepsTheEditedDraftAndCanRetry() = runBlocking {
         val corrections = TestCorrections()
         val inserted = mutableListOf<String>()

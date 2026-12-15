@@ -9,6 +9,7 @@ import dev.local.ghostterm.runtime.dictation.DictationEngines
 
 /** Shared by the local and linked terminal surfaces and their settings. */
 internal interface TerminalServices {
+    val localWork: LocalSessionWork
     val config: ConfigStore
     val feedback: Feedback
     val dictationStore: DictationStore

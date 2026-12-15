@@ -30,7 +30,6 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -49,19 +48,17 @@ import dev.local.ghostterm.runtime.dictation.DictationEngine
 import dev.local.ghostterm.runtime.dictation.DictationEngines
 import dev.local.ghostterm.runtime.dictation.canSelectDictationEngine
 import dev.local.ghostterm.ui.input.terminalIo
-import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 @Composable
 internal fun DictationSettings(store: DictationStore, engines: DictationEngines, onDismiss: () -> Unit) {
-    val context = LocalContext.current
-    val scope = rememberCoroutineScope()
+    val context = LocalContext.current.applicationContext
+    val operation = settingsOperation("dictation-settings")
     var aliases by remember { mutableStateOf(emptyList<DictationAlias>()) }
     var editing by remember { mutableStateOf<DictationAlias?>(null) }
     var confirmClear by remember { mutableStateOf(false) }
-    var busy by remember { mutableStateOf(false) }
-    var error by remember { mutableStateOf<String?>(null) }
+    val busy = operation.busy
+    val error = operation.error
 
     var importing by rememberSaveable { mutableStateOf<String?>(null) }
     val pickArchive = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { archive ->
@@ -70,22 +67,7 @@ internal fun DictationSettings(store: DictationStore, engines: DictationEngines,
         if (archive != null && target != null) engines.install(target, archive)
     }
 
-    fun runAction(action: suspend () -> Unit) {
-        if (busy) return
-        error = null
-        busy = true
-        scope.launch {
-            try {
-                action()
-            } catch (cancelled: CancellationException) {
-                throw cancelled
-            } catch (failure: Exception) {
-                error = failure.message ?: "Dictation settings could not be updated."
-            } finally {
-                busy = false
-            }
-        }
-    }
+    fun runAction(action: suspend () -> Unit) = operation.run("Dictation settings could not be updated.", action)
 
     val configFlow = remember(store) { store.configState() }
     val configState = configFlow?.collectAsStateWithLifecycle()?.value
@@ -105,7 +87,7 @@ internal fun DictationSettings(store: DictationStore, engines: DictationEngines,
 
     fun closeEditor() {
         editing = null
-        error = null
+        operation.clearError()
     }
 
     val alias = editing
@@ -172,16 +154,16 @@ internal fun DictationSettings(store: DictationStore, engines: DictationEngines,
                             },
                         busy = busy,
                         onEdit = { item ->
-                            error = null
+                            operation.clearError()
                             editing = item
                         },
                         onAdd = {
-                            error = null
+                            operation.clearError()
                             editing = DictationAlias("", "")
                         },
                         onExport = { export.launch("ghost-terminal-dictation.zip") },
                         onClear = {
-                            error = null
+                            operation.clearError()
                             confirmClear = true
                         },
                     )

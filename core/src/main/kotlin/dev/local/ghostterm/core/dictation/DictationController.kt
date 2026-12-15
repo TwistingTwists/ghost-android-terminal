@@ -70,6 +70,14 @@ interface Dictation {
     fun edit(text: String)
     fun confirm()
     fun cancel()
+
+    /** Leaving the foreground stops capture. A completed recording can still be reviewed. */
+    fun leaveForeground() {
+        when (state.value) {
+            DictationState.Starting, is DictationState.Recording -> cancel()
+            else -> Unit
+        }
+    }
 }
 
 /**

@@ -1,0 +1,144 @@
+package dev.local.ghostterm.link
+
+import android.os.SystemClock
+import androidx.compose.runtime.*
+import dev.local.ghostterm.reader.SavedPage
+import dev.local.ghostterm.ui.terminal.TerminalServices
+import dev.local.ghostterm.ui.terminal.SessionWork
+import java.io.File
+import kotlinx.coroutines.*
+import kotlinx.coroutines.flow.*
+
+/** One logical shell owns its resume buffer and retry clock across transport attempts. */
+internal class LinkConnection(
+    private val scope: CoroutineScope, private val access: LinkAccess, private val vault: Vault,
+    private val cache: File, initial: Attach, private val work: SessionWork,
+) : AutoCloseable {
+    var attachment by mutableStateOf(initial)
+        private set
+    private val recorder = access.recorder
+    fun bind(services: TerminalServices, images: GhostLinkImageStore?) = work.bind(session, images, services)
+    private val resume = ResumeScreen()
+    private val backoff = LinkRetry()
+    private val foreground = MutableStateFlow(false)
+    private var monitor: Job? = null
+    private var droppedAt = 0L
+    private var closed = false
+    var pendingCreate by mutableStateOf(initial.create)
+        private set
+    var attempt by mutableIntStateOf(0)
+        private set
+    var recovery by mutableLongStateOf(0L)
+        private set
+    private var previous by mutableStateOf(initial.cached)
+    var pinned by mutableStateOf(initial.reading)
+        private set
+    var session by mutableStateOf(RemoteTerminal(resume, null, cache))
+        private set
+
+    init { start() }
+
+    fun matches(next: Attach) = attachment.remote.id == next.remote.id && attachment.host.id == next.host.id
+    fun update(next: Attach) {
+        require(matches(next))
+        attachment = next
+    }
+
+    fun reading(): SavedPage? {
+        if (pinned && previous != null) return previous
+        val (host, remote) = attachment
+        return session.history.observe().value?.let {
+            SavedPage(remote.id, "${remote.label} · ${host.label}", System.currentTimeMillis(), it)
+        } ?: previous.takeUnless { session.observe().value == LinkStatus.Live }
+    }
+
+    fun pin() { pinned = true }
+
+    fun returnLive() {
+        pinned = false
+        previous = null
+        session.scroll(0)
+        session.history.dismiss()
+    }
+
+    fun visible(value: Boolean) {
+        if (closed) return
+        foreground.value = value
+        recorder.event(if (value) LinkEvent.Foreground else LinkEvent.Background)
+    }
+
+    private fun start() {
+        val (host, remote) = attachment
+        vault.begin(remote.id)
+        val terminal = session
+        // Only an offline skip can preserve create. A lost response may mean the shell already exists.
+        if (access.observeRoute().value == null) terminal.offline() else {
+            terminal.start(access, host, remote, pendingCreate)
+            pendingCreate = false
+        }
+        monitor = scope.launch(start = CoroutineStart.LAZY) {
+            launch { terminal.observeScroll().collect { if (it) pin() } }
+            launch {
+                combine(terminal.observe(), terminal.observeSlow()) { status, slow -> status to slow }
+                    .collect { (status, slow) ->
+                        if (status == LinkStatus.Live) backoff.healthChanged(SystemClock.elapsedRealtime(), slow)
+                    }
+            }
+            launch {
+                combine(terminal.observe(), access.observeRoute(), terminal.observeSlow()) { status, route, slow ->
+                    inputReady(status, route != null, slow)
+                }.distinctUntilChanged().collect {
+                    recorder.event(if (it) LinkEvent.InputResumed else LinkEvent.InputPaused)
+                }
+            }
+            terminal.observe().collectLatest { status ->
+                val now = SystemClock.elapsedRealtime()
+                if (status == LinkStatus.Live) {
+                    if (droppedAt != 0L) recovery = now - droppedAt
+                    droppedAt = 0L
+                    if (!pinned) previous = null
+                } else if (status.retry) {
+                    if (droppedAt == 0L) droppedAt = now
+                    val wait = if (status == LinkStatus.Offline) 0L else backoff.disconnected(now)
+                    recorder.retry(wait)
+                    delay(wait)
+                    combine(foreground, access.observeRoute()) { visible, route -> visible && route != null }.first { it }
+                    if (session === terminal) reconnect()
+                }
+            }
+        }
+        monitor?.start()
+    }
+
+    fun retry(resumeLive: Boolean = false) {
+        if (closed) return
+        recorder.event(LinkEvent.ManualRetry)
+        reconnect()
+        if (resumeLive) pinned = false
+    }
+
+    private fun reconnect() {
+        if (closed) return
+        monitor?.cancel()
+        val old = session
+        if (old.observe().value == LinkStatus.Live) old.offline()
+        val frame = old.frame.value.takeIf { it.rows.isNotEmpty() }
+        previous = reading()
+        pinned = pinned || old.keepReading
+        work.resetInput()
+        old.close()
+        session = RemoteTerminal(resume, frame, cache)
+        attempt++
+        start()
+    }
+
+    override fun close() {
+        if (closed) return
+        closed = true
+        monitor?.cancel()
+        work.resetInput()
+        session.close()
+        resume.close()
+        recorder.event(LinkEvent.Detached)
+    }
+}

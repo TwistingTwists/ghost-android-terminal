@@ -18,6 +18,11 @@ class PasteController(
 
     private val lifetime = Job(parent.coroutineContext.job)
     private val scope = CoroutineScope(parent.coroutineContext + lifetime)
+    private var generation = 0L
+
+    /** Finish admitted image copies but invalidate all input queued by the departing view. */
+    fun detach() { generation++ }
+
     private val queue = Mutex()
     private val status = PasteStatusMachine()
 
@@ -30,7 +35,9 @@ class PasteController(
     fun pasteWithReceipt(sent: () -> Unit, read: () -> PasteContent): Boolean {
         if (!lifetime.isActive) return false
         try {
-            val target = checkNotNull(capture()) { "Terminal input unavailable." }
+            val captured = checkNotNull(capture()) { "Terminal input unavailable." }
+            val admitted = generation
+            val target = PasteTarget { admitted == generation && captured.submit(it) }
             when (val content = read()) {
                 is PasteContent.Text -> {
                     if (queue.isLocked && content.value.any { it == '\n' || it == '\r' }) {
@@ -77,8 +84,11 @@ class PasteController(
         lifetime.children.toList().asReversed().forEach { it.cancel() }
     }
     internal fun blockedEnter() = status.notify(PasteState.EnterBlocked)
-    internal fun defer(write: () -> Boolean) = enqueue {
-        if (write()) null else PasteState.Failed("Terminal input unavailable.")
+    internal fun defer(write: () -> Boolean) {
+        val admitted = generation
+        enqueue {
+            if (admitted != generation || write()) null else PasteState.Failed("Terminal input unavailable.")
+        }
     }
 
     private fun enqueue(source: ImageSource? = null, operation: suspend () -> PasteState.Finished?) {

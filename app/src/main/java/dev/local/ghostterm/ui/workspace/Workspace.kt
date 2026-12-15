@@ -1,6 +1,8 @@
 package dev.local.ghostterm.ui.workspace
 
 import android.os.Bundle
+import androidx.lifecycle.ViewModel
+import androidx.lifecycle.viewModelScope
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.coroutineScope
 import androidx.lifecycle.withStarted
@@ -14,14 +16,12 @@ import dev.local.ghostterm.core.SessionId
 import dev.local.ghostterm.core.SessionInfo
 import dev.local.ghostterm.core.Sessions
 import dev.local.ghostterm.runtime.PhoneStorage
-import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Job
-import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.update
-import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 
 internal enum class WorkspaceTab { Sessions, Distros, Control, Config, Dictation }
@@ -41,7 +41,6 @@ internal data class WorkspaceState(
     val phonePermission: Boolean,
     val askForPhoneStorage: Boolean,
     val openAfterStorageRequest: Boolean,
-    val openAfterSetup: Set<Environment>,
     val openedOnLaunch: Boolean,
     val pinned: Set<SessionId> = emptySet(),
     val confirmClose: SessionId? = null,
@@ -101,6 +100,7 @@ internal class Workspace(
     private val launchStoragePermission: () -> Unit,
     private val lifecycle: Lifecycle,
     saved: Bundle?,
+    private val setups: SetupRequests,
 ) {
     private val scope = lifecycle.coroutineScope
     private val mutableState = MutableStateFlow(WorkspaceState(
@@ -117,14 +117,14 @@ internal class Workspace(
         phonePermission = phoneStorage.hasPermission(),
         askForPhoneStorage = saved?.getBoolean("storagePrompt") ?: false,
         openAfterStorageRequest = saved?.getBoolean("storageResult") ?: false,
-        openAfterSetup = saved?.getStringArrayList("pendingDistros").orEmpty()
-            .mapNotNull { name -> Environment.entries.firstOrNull { it.name == name } }.toSet(),
+        pinned = saved?.getStringArrayList("pins").orEmpty().map(::SessionId).toSet(),
         openedOnLaunch = saved?.getBoolean("openedOnLaunch") ?: false,
     ))
     private val state = mutableState.asStateFlow()
-    private val setupJobs = mutableMapOf<Environment, Job>()
 
     init {
+        setups.restore(saved, distros, feedback)
+        setups.deliver(lifecycle) { openShell(it) }
         scope.launch {
             combine(sessions.list, distros.states, control.token) { active, installed, token ->
                 Triple(active, installed, token)
@@ -143,6 +143,7 @@ internal class Workspace(
 
     fun save(): Bundle = state.value.run {
         Bundle().apply {
+            putStringArrayList("pins", ArrayList(pinned.map { it.value }))
             putString("tab", tab.name)
             putString("session", selected?.value)
             putString("keyboard", keyboardSession?.value)
@@ -150,20 +151,13 @@ internal class Workspace(
             putFloat("fontSize", fontSize)
             putBoolean("storagePrompt", askForPhoneStorage)
             putBoolean("storageResult", openAfterStorageRequest)
-            putStringArrayList("pendingDistros", ArrayList(openAfterSetup.map(Environment::name)))
+            setups.save(this)
             putBoolean("openedOnLaunch", openedOnLaunch)
         }
     }
 
     suspend fun enter() = lifecycle.withStarted {
         val snapshot = state.value
-        snapshot.openAfterSetup.forEach { environment ->
-            when (distros.states.value[environment]) {
-                DistroState.Ready -> completeSetup(environment, DistroState.Ready)
-                is DistroState.Installing, is DistroState.SettingUp -> startSetup(environment, openWhenDone = true)
-                else -> setOpenAfterSetup(environment, false)
-            }
-        }
         if (!snapshot.openedOnLaunch) {
             mutableState.update { it.copy(openedOnLaunch = true) }
             if (distros.states.value[Environment.Alpine]?.isReady == true &&
@@ -231,45 +225,11 @@ internal class Workspace(
     fun setup(environment: Environment, rerun: Boolean = false) {
         feedback.perform("Operation failed.") {
             keepRunning()
-            startSetup(environment, openWhenDone = !rerun, rerun = rerun)
+            setups.start(environment, rerun, distros, feedback)
         }
     }
 
-    private fun startSetup(environment: Environment, openWhenDone: Boolean, rerun: Boolean = false) {
-        if (setupJobs[environment]?.isActive == true) return
-        setOpenAfterSetup(environment, openWhenDone)
-        setupJobs[environment] = scope.launch {
-            try {
-                val result = distros.ready(environment, rerunSetup = rerun)
-                lifecycle.withStarted { completeSetup(environment, result) }
-            } catch (cancelled: CancellationException) {
-                if (currentCoroutineContext().isActive) setOpenAfterSetup(environment, false)
-                throw cancelled
-            } catch (failure: Exception) {
-                setOpenAfterSetup(environment, false)
-                feedback.report(failure.message ?: "Operation failed.")
-            }
-        }
-    }
-
-    private fun completeSetup(environment: Environment, result: DistroState) {
-        if (environment !in state.value.openAfterSetup) return
-        setOpenAfterSetup(environment, false)
-        if (result == DistroState.Ready) openShell(environment)
-    }
-
-    private fun setOpenAfterSetup(environment: Environment, pending: Boolean) {
-        mutableState.update {
-            val requests = if (pending) it.openAfterSetup + environment else it.openAfterSetup - environment
-            it.copy(openAfterSetup = requests)
-        }
-    }
-
-    fun cancelSetup(environment: Environment) {
-        setOpenAfterSetup(environment, false)
-        setupJobs.remove(environment)?.cancel()
-        distros.cancel(environment)
-    }
+    fun cancelSetup(environment: Environment) = setups.cancel(environment, distros)
 
     fun attach(id: SessionId) = try {
         sessions.attach(id)
@@ -353,5 +313,70 @@ internal class Workspace(
 
     fun toggleTokenReveal() {
         mutableState.update { it.copy(revealToken = !it.revealToken) }
+    }
+}
+
+/** The distro store installs Linux. Keep each request to open the result until a foreground UI consumes it. */
+internal class SetupRequests : ViewModel() {
+    private val jobs = mutableMapOf<Environment, Job>()
+    private val pending = mutableSetOf<Environment>()
+    private val ready = MutableStateFlow(emptySet<Environment>())
+    private var restored = false
+
+    fun restore(saved: Bundle?, distros: Distros, feedback: Feedback) {
+        if (restored) return
+        restored = true
+        val names = saved?.getStringArrayList("pendingDistros") ?: return
+        Environment.entries.filter { it.name in names }.forEach { environment ->
+            when (distros.states.value[environment]) {
+                DistroState.Ready -> ready.value += environment
+                is DistroState.Installing, is DistroState.SettingUp -> start(environment, false, distros, feedback)
+                else -> Unit
+            }
+        }
+    }
+
+    fun save(bundle: Bundle) {
+        bundle.putStringArrayList("pendingDistros", ArrayList((pending + ready.value).map(Environment::name)))
+    }
+
+    fun start(environment: Environment, rerun: Boolean, distros: Distros, feedback: Feedback) {
+        if (environment in jobs || environment in ready.value) return
+        if (!rerun) pending += environment
+        val job = viewModelScope.launch(start = CoroutineStart.LAZY) {
+            try {
+                feedback.perform("Operation failed.") {
+                    val result = distros.ready(environment, rerunSetup = rerun)
+                    if (result == DistroState.Ready && !rerun) ready.value += environment
+                }
+            } finally {
+                pending -= environment
+                jobs.remove(environment)
+            }
+        }
+        jobs[environment] = job
+        job.start()
+    }
+
+    fun deliver(lifecycle: Lifecycle, open: (Environment) -> Unit) {
+        lifecycle.coroutineScope.launch {
+            ready.collect { results ->
+                if (results.isNotEmpty()) lifecycle.withStarted {
+                    results.forEach { if (consume(it)) open(it) }
+                }
+            }
+        }
+    }
+
+    private fun consume(environment: Environment): Boolean {
+        if (environment !in ready.value) return false
+        ready.value -= environment
+        return true
+    }
+
+    fun cancel(environment: Environment, distros: Distros) {
+        consume(environment)
+        jobs[environment]?.cancel()
+        distros.cancel(environment)
     }
 }

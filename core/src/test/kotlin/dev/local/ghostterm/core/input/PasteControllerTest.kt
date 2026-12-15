@@ -115,6 +115,27 @@ class PasteControllerTest {
         }
     }
 
+    @Test fun detachingFinishesTheCopyButNeverReplaysInputIntoAnotherView() = runBlocking {
+        val finish = CompletableDeferred<Unit>()
+        val sent = mutableListOf<String>()
+        var released = false
+        val store = ImageStore { _, _ -> finish.await(); path }
+        PasteController(this, Dispatchers.Unconfined, PasteCapabilities.TextAndImages, store) {
+            PasteTarget { sent.add(it) }
+        }.use { paste ->
+            paste.paste { image { released = true } }
+            paste.defer { sent.add("stale edit") }
+            paste.detach()
+            finish.complete(Unit)
+            withTimeout(2000) { while (paste.pending()) yield() }
+            assertTrue(released)
+            assertTrue(sent.isEmpty())
+            assertEquals(PasteState.SavedOnly, paste.observe().value.notice?.result)
+            paste.paste { PasteContent.Text("fresh") }
+            assertEquals(listOf("fresh"), sent)
+        }
+    }
+
     @Test fun disposingReleasesActiveAndWaitingGrantsAndCannotReplay() = runBlocking {
         var released = 0
         val store = ImageStore { _, _ -> awaitCancellation() }

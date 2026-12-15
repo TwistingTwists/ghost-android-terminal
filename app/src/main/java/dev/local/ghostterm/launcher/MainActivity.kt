@@ -30,15 +30,19 @@ import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
 import dev.local.ghostterm.bridge.CatalogBridgeService
 import dev.local.ghostterm.link.GhostLibrary
+import dev.local.ghostterm.link.LinkWorkspace
 import dev.local.ghostterm.runtime.PermissionGrant
 import dev.local.ghostterm.runtime.phoneStorageGrant
 import dev.local.ghostterm.ui.terminal.LocalTerminalServices
+import dev.local.ghostterm.ui.workspace.SetupRequests
 import dev.local.ghostterm.ui.workspace.TerminalScreen
 import dev.local.ghostterm.ui.workspace.Workspace
 import dev.local.ghostterm.ui.workspace.WorkspaceScreen
 import dev.local.ghostterm.ui.workspace.WorkspaceWindow
 
 class MainActivity : ComponentActivity() {
+    private val setups by viewModels<SetupRequests>()
+    private val links by viewModels<LinkWorkspace>()
     private val shares by viewModels<SharedImages>()
 
     override fun onNewIntent(intent: Intent) {
@@ -69,6 +73,7 @@ class MainActivity : ComponentActivity() {
             keepRunning = ::keepRunning,
             launchStoragePermission = ::requestPhoneStorage,
             lifecycle = lifecycle,
+            setups = setups,
             saved = savedInstanceState?.getBundle("workspace"),
         )
         val platform = WorkspaceWindow(
@@ -96,7 +101,7 @@ class MainActivity : ComponentActivity() {
                 Surface(Modifier.fillMaxSize()) {
                     CompositionLocalProvider(LocalTerminalServices provides graph, LocalSharedImages provides shares) {
                         SharePrompt(shares)
-                        GhostLibrary(platform, workspace) {
+                        GhostLibrary(platform, workspace, links) {
                             WorkspaceScreen(workspace, platform, graph.feedback) { state, session, navigation ->
                                 TerminalScreen(state, session, workspace, platform, navigation)
                             }

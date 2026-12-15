@@ -10,10 +10,8 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.repeatOnLifecycle
 import dev.local.ghostterm.core.SessionInfo
-import dev.local.ghostterm.core.input.PasteCapabilities
 import dev.local.ghostterm.reader.LocalHistoryStore
-import dev.local.ghostterm.runtime.LocalImageStore
-import dev.local.ghostterm.ui.input.rememberPasteController
+import dev.local.ghostterm.ui.terminal.LocalTerminalServices
 import dev.local.ghostterm.ui.input.terminalIo
 import dev.local.ghostterm.ui.terminal.SessionNavigation
 import dev.local.ghostterm.ui.terminal.TerminalPane
@@ -32,7 +30,7 @@ internal fun TerminalScreen(
     if (session != null) {
         val scope = rememberCoroutineScope()
         val historyStore = LocalHistoryStore.current
-        val app = androidx.compose.ui.platform.LocalContext.current.applicationContext
+        val services = LocalTerminalServices.current
         HistoryOrTerminal(session, current, state.fontSize, navigation.drawerButton) {
             val owner = LocalLifecycleOwner.current
             val context by produceState<String?>(null, owner, current.connected) {
@@ -48,11 +46,7 @@ internal fun TerminalScreen(
             }
             FocusTerminal(
                 info = TerminalPane(current),
-                session = session,
-                pasteController = rememberPasteController(
-                    session, PasteCapabilities.TextAndImages,
-                    remember(app, current.environment) { LocalImageStore(app.filesDir, current.environment) },
-                ),
+                binding = services.localWork.bind(current, session, services),
                 showKeyboardOnOpen = state.keyboardSession == current.id,
                 onKeyboardRequested = actions::keyboardRequested,
                 fontSize = state.fontSize,

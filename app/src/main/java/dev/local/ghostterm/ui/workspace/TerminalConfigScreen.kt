@@ -28,12 +28,10 @@ import dev.local.ghostterm.core.config.ConfigProblem
 import dev.local.ghostterm.core.config.ConfigSeverity
 import dev.local.ghostterm.core.config.configName
 import dev.local.ghostterm.runtime.GuestTools
-import dev.local.ghostterm.ui.workspace.SectionLabel
+import dev.local.ghostterm.ui.components.settingsOperation
 import java.text.DateFormat
 import java.util.Date
-import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 /**
@@ -51,28 +49,14 @@ internal fun TerminalConfigScreen(
     onDismiss: () -> Unit,
 ) {
     val context = LocalContext.current
-    val clipboard = context.getSystemService(ClipboardManager::class.java)
-    val scope = rememberCoroutineScope()
-    var error by remember { mutableStateOf<String?>(null) }
-    var busy by remember { mutableStateOf(false) }
+    val operation = settingsOperation("terminal-config")
+    val busy = operation.busy
+    val error = operation.error
     var confirmReset by remember { mutableStateOf(false) }
     var confirmRollback by remember { mutableStateOf<ConfigVersion?>(null) }
 
-    fun perform(io: Boolean = true, action: () -> Unit) {
-        if (busy) return
-        error = null
-        busy = true
-        scope.launch {
-            try {
-                withContext(if (io) Dispatchers.IO else Dispatchers.Main) { action() }
-            } catch (cancelled: CancellationException) {
-                throw cancelled
-            } catch (failure: Exception) {
-                error = failure.message ?: "The config file could not be changed."
-            } finally {
-                busy = false
-            }
-        }
+    fun perform(action: () -> Unit) = operation.run("The config file could not be changed.") {
+        withContext(Dispatchers.IO) { action() }
     }
 
     val export = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("text/plain")) { uri ->
@@ -82,7 +66,7 @@ internal fun TerminalConfigScreen(
         if (uri != null) perform { config.importFrom(uri) }
     }
 
-    fun openInEditor() = perform(io = false) {
+    fun openInEditor() = operation.run("Cannot open editor.") {
         val uri = config.shareUri()
         val intent = Intent(Intent.ACTION_EDIT)
             .setDataAndType(uri, "text/plain")
@@ -90,7 +74,7 @@ internal fun TerminalConfigScreen(
         try {
             context.startActivity(intent)
         } catch (_: ActivityNotFoundException) {
-            error = "No app on this phone can edit a text file."
+            error("No app on this phone can edit a text file.")
         }
     }
 
@@ -113,115 +97,8 @@ internal fun TerminalConfigScreen(
             if (busy) LinearProgressIndicator(Modifier.fillMaxWidth())
             error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
 
-            SectionLabel("File on this phone")
-            Surface(shape = MaterialTheme.shapes.large, color = MaterialTheme.colorScheme.surfaceContainerHigh) {
-                Column(Modifier.fillMaxWidth().padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    SelectionContainer {
-                        Text(
-                            state.path,
-                            fontFamily = FontFamily.Monospace,
-                            fontSize = 12.sp,
-                            style = MaterialTheme.typography.bodySmall,
-                        )
-                    }
-                    Text("Shared by Alpine and Ubuntu", style = MaterialTheme.typography.bodySmall)
-                    SelectionContainer {
-                        Text("${GuestTools.CONFIG_DIRECTORY}/$TERMINAL_CONFIG_FILE", fontFamily = FontFamily.Monospace, fontSize = 12.sp)
-                    }
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        OutlinedButton(
-                            onClick = { clipboard.setPrimaryClip(ClipData.newPlainText("Config path", state.path)) },
-                            modifier = Modifier.weight(1f).heightIn(min = 48.dp),
-                        ) { Text("Copy path") }
-                        OutlinedButton(
-                            onClick = ::openInEditor,
-                            enabled = !busy,
-                            modifier = Modifier.weight(1f).heightIn(min = 48.dp),
-                        ) { Text("Open in editor") }
-                    }
-                }
-            }
-
-            SectionLabel("Active settings")
-            Surface(shape = MaterialTheme.shapes.large, color = MaterialTheme.colorScheme.surfaceContainerHigh) {
-                Column(Modifier.fillMaxWidth().padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    ActivationStatus(state.activation)
-                    if (state.activation is ConfigActivation.Retained) {
-                        Text(
-                            "terminal.toml was rejected, so the terminal keeps the settings it last accepted. " +
-                                "Fix the errors below and save; the file on disk is untouched until it validates.",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                    }
-                    if (state.activation is ConfigActivation.Defaults) {
-                        Text(
-                            "Nothing has been accepted yet, so the terminal is using the built-in defaults.",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                    }
-                }
-            }
-
-            SectionLabel("Resolved values")
-            Surface(shape = MaterialTheme.shapes.large, color = MaterialTheme.colorScheme.surfaceContainerHigh) {
-                Column(Modifier.fillMaxWidth().padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    ResolvedValue("version", state.config.version.toString())
-                    ResolvedValue("terminal.margin_top_dp", state.config.terminal.marginTopDp.toString())
-                    ResolvedValue("terminal.margin_left_dp", state.config.terminal.marginLeftDp.toString())
-                    ResolvedValue("bar.visible", state.config.bar.visible.name.lowercase())
-                    ResolvedValue("bar.fullscreen", state.config.bar.fullscreen.name.lowercase())
-                    ResolvedValue("bar.reveal_on_tap", state.config.bar.revealOnTap.toString())
-                    ResolvedValue("bar.keys", state.config.bar.keys.joinToString(" ") { it.configName })
-                    ResolvedValue("bar.expanded_row", state.config.bar.expandedRow.toString())
-                    ResolvedValue(
-                        "bar.expanded_keys",
-                        state.config.bar.expandedKeys.joinToString(" ") { it.configName },
-                    )
-                    ResolvedValue("bar.pin_modifiers", state.config.bar.pinModifiers.name.lowercase())
-                    ResolvedValue(
-                        "bar.labels",
-                        state.config.bar.labels.entries.joinToString(" ") { (key, label) ->
-                            "${key.configName}=$label"
-                        }.ifEmpty { "none" },
-                    )
-                    ResolvedValue(
-                        "bar.custom",
-                        state.config.bar.custom.joinToString(" ") { custom ->
-                            val send = custom.send
-                            val key = custom.key
-                            when {
-                                send != null -> "${custom.label}→${send.replace("\n", "\\n")}"
-                                key != null -> "${custom.label}→${key.configName}"
-                                else -> custom.label
-                            }
-                        }.ifEmpty { "none" },
-                    )
-                }
-            }
-
-            SectionLabel("Problems")
-            Surface(shape = MaterialTheme.shapes.large, color = MaterialTheme.colorScheme.surfaceContainerHigh) {
-                Column(Modifier.fillMaxWidth().padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    Text(
-                        when {
-                            state.errors.isNotEmpty() ->
-                                "The file is rejected. Fix every error; warnings do not block the file."
-                            state.warnings.isNotEmpty() ->
-                                "The file is accepted with warnings. The settings this release knows still apply."
-                            else -> "The file is accepted with no problems."
-                        },
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                    if (state.problems.isEmpty()) {
-                        Text("No problems.", color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    } else {
-                        state.problems.forEach { problem -> ProblemRow(problem) }
-                    }
-                }
-            }
+            ConfigLocation(state.path, busy, ::openInEditor)
+            ConfigDetails(state)
 
             SectionLabel("File actions")
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -360,3 +237,120 @@ private fun savedAt(version: ConfigVersion): String = savedAt(version.savedAt)
 
 private fun savedAt(millis: Long): String =
     DateFormat.getDateTimeInstance(DateFormat.MEDIUM, DateFormat.SHORT).format(Date(millis))
+
+@Composable
+private fun ConfigDetails(state: ConfigState) {
+    SectionLabel("Active settings")
+    Surface(shape = MaterialTheme.shapes.large, color = MaterialTheme.colorScheme.surfaceContainerHigh) {
+        Column(Modifier.fillMaxWidth().padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            ActivationStatus(state.activation)
+            if (state.activation is ConfigActivation.Retained) {
+                Text(
+                    "terminal.toml was rejected, so the terminal keeps the settings it last accepted. " +
+                        "Fix the errors below and save; the file on disk is untouched until it validates.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+            if (state.activation is ConfigActivation.Defaults) {
+                Text(
+                    "Nothing has been accepted yet, so the terminal is using the built-in defaults.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+        }
+    }
+
+    SectionLabel("Resolved values")
+    Surface(shape = MaterialTheme.shapes.large, color = MaterialTheme.colorScheme.surfaceContainerHigh) {
+        Column(Modifier.fillMaxWidth().padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            ResolvedValue("version", state.config.version.toString())
+            ResolvedValue("terminal.margin_top_dp", state.config.terminal.marginTopDp.toString())
+            ResolvedValue("terminal.margin_left_dp", state.config.terminal.marginLeftDp.toString())
+            ResolvedValue("bar.visible", state.config.bar.visible.name.lowercase())
+            ResolvedValue("bar.fullscreen", state.config.bar.fullscreen.name.lowercase())
+            ResolvedValue("bar.reveal_on_tap", state.config.bar.revealOnTap.toString())
+            ResolvedValue("bar.keys", state.config.bar.keys.joinToString(" ") { it.configName })
+            ResolvedValue("bar.expanded_row", state.config.bar.expandedRow.toString())
+            ResolvedValue(
+                "bar.expanded_keys",
+                state.config.bar.expandedKeys.joinToString(" ") { it.configName },
+            )
+            ResolvedValue("bar.pin_modifiers", state.config.bar.pinModifiers.name.lowercase())
+            ResolvedValue(
+                "bar.labels",
+                state.config.bar.labels.entries.joinToString(" ") { (key, label) ->
+                    "${key.configName}=$label"
+                }.ifEmpty { "none" },
+            )
+            ResolvedValue(
+                "bar.custom",
+                state.config.bar.custom.joinToString(" ") { custom ->
+                    val send = custom.send
+                    val key = custom.key
+                    when {
+                        send != null -> "${custom.label}→${send.replace("\n", "\\n")}"
+                        key != null -> "${custom.label}→${key.configName}"
+                        else -> custom.label
+                    }
+                }.ifEmpty { "none" },
+            )
+        }
+    }
+
+    SectionLabel("Problems")
+    Surface(shape = MaterialTheme.shapes.large, color = MaterialTheme.colorScheme.surfaceContainerHigh) {
+        Column(Modifier.fillMaxWidth().padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            Text(
+                when {
+                    state.errors.isNotEmpty() ->
+                        "The file is rejected. Fix every error; warnings do not block the file."
+                    state.warnings.isNotEmpty() ->
+                        "The file is accepted with warnings. The settings this release knows still apply."
+                    else -> "The file is accepted with no problems."
+                },
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            if (state.problems.isEmpty()) {
+                Text("No problems.", color = MaterialTheme.colorScheme.onSurfaceVariant)
+            } else {
+                state.problems.forEach { problem -> ProblemRow(problem) }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ConfigLocation(path: String, busy: Boolean, openInEditor: () -> Unit) {
+    val clipboard = LocalContext.current.getSystemService(ClipboardManager::class.java)
+    SectionLabel("File on this phone")
+    Surface(shape = MaterialTheme.shapes.large, color = MaterialTheme.colorScheme.surfaceContainerHigh) {
+        Column(Modifier.fillMaxWidth().padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            SelectionContainer {
+                Text(
+                    path,
+                    fontFamily = FontFamily.Monospace,
+                    fontSize = 12.sp,
+                    style = MaterialTheme.typography.bodySmall,
+                )
+            }
+            Text("Shared by Alpine and Ubuntu", style = MaterialTheme.typography.bodySmall)
+            SelectionContainer {
+                Text("${GuestTools.CONFIG_DIRECTORY}/$TERMINAL_CONFIG_FILE", fontFamily = FontFamily.Monospace, fontSize = 12.sp)
+            }
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedButton(
+                    onClick = { clipboard.setPrimaryClip(ClipData.newPlainText("Config path", path)) },
+                    modifier = Modifier.weight(1f).heightIn(min = 48.dp),
+                ) { Text("Copy path") }
+                OutlinedButton(
+                    onClick = openInEditor,
+                    enabled = !busy,
+                    modifier = Modifier.weight(1f).heightIn(min = 48.dp),
+                ) { Text("Open in editor") }
+            }
+        }
+    }
+}

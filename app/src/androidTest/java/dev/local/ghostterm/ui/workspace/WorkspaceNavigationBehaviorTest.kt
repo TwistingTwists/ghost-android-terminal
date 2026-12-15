@@ -31,6 +31,7 @@ import dev.local.ghostterm.reader.LocalHistoryStore
 import dev.local.ghostterm.reader.ReaderStateKey
 import dev.local.ghostterm.reader.SavedPage
 import dev.local.ghostterm.ui.terminal.LocalTerminalServices
+import dev.local.ghostterm.ui.terminal.SessionWork
 import dev.local.ghostterm.ui.terminal.TerminalView
 import java.io.File
 import java.util.UUID
@@ -51,6 +52,7 @@ internal abstract class WorkspaceNavigationFixture {
     protected val vault by lazy { Vault(dir) }
     protected var access: LinkAccess? = null
     private var localId: SessionId? = null
+    protected var showLinked by mutableStateOf(true)
     private var mounted by mutableStateOf(true)
     protected var exits = 0
     protected var localDestination: WorkspaceTab? = null
@@ -68,7 +70,7 @@ internal abstract class WorkspaceNavigationFixture {
 
     private fun render(sessions: Sessions = graph.sessions, content: @Composable (Workspace) -> Unit) {
         val workspace = ui.runOnUiThread {
-            Workspace(sessions, graph.distros, graph.control, graph.phoneStorage, graph.feedback, {}, {}, ui.activity.lifecycle, null)
+            Workspace(sessions, graph.distros, graph.control, graph.phoneStorage, graph.feedback, {}, {}, ui.activity.lifecycle, null, androidx.lifecycle.ViewModelProvider(ui.activity)[SetupRequests::class.java])
         }
         ui.setContent {
             CompositionLocalProvider(LocalHistoryStore provides vault, LocalTerminalServices provides graph) {
@@ -116,7 +118,17 @@ internal abstract class WorkspaceNavigationFixture {
             CompositionLocalProvider(CurrentAccess provides owner, CurrentPreview provides remember(owner) { PreviewController() }) {
                 var current by remember { mutableStateOf(attachment) }
                 val shells = remember { mutableStateListOf(attachment.remote) }
-                LinkedScreen(current, window, workspace, vault, hosts, shells,
+                val scope = rememberCoroutineScope()
+                val work = remember(current.remote.id) { SessionWork(scope) }
+                val link = remember(work) { LinkConnection(scope, owner, vault, context.cacheDir, current, work) }
+                DisposableEffect(link) {
+                    onDispose {
+                        link.close()
+                        work.close()
+                    }
+                }
+                SideEffect { link.update(current) }
+                if (showLinked) LinkedScreen(link, window, workspace, vault, hosts, shells,
                     local = { localDestination = workspace.observe().value.tab; exits++ }, onPruned = {}) { next ->
                     if (next == null) exits++ else {
                         if (next.create) shells.add(next.remote)
@@ -484,6 +496,12 @@ internal class WorkspaceNavigationBehaviorTest : WorkspaceNavigationFixture() {
         swipe(4f)
         choose("Exit fullscreen")
         assertEquals(original, pid("RESTORED"))
+        ui.runOnIdle { showLinked = false }
+        ui.waitForIdle()
+        ui.runOnIdle { showLinked = true }
+        ui.waitForIdle()
+        assertNotSame(view, terminal())
+        assertEquals(original, pid("REMOUNTED"))
         val recording = requireNotNull(access).recorder.report()
         assertEquals(1, Regex("Creating").findAll(recording).count())
         assertFalse("Detached" in recording || "Attaching" in recording)

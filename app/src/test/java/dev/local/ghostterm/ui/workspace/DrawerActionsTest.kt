@@ -25,7 +25,6 @@ class DrawerActionsTest {
         phonePermission = true,
         askForPhoneStorage = false,
         openAfterStorageRequest = false,
-        openAfterSetup = emptySet(),
         openedOnLaunch = true,
     )
 

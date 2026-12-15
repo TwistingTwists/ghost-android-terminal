@@ -17,12 +17,8 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.DisposableEffect
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
@@ -37,38 +33,15 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.lifecycle.Lifecycle
-import androidx.lifecycle.compose.LifecycleEventEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import dev.local.ghostterm.R
-import dev.local.ghostterm.core.TerminalSession
-import dev.local.ghostterm.core.dictation.Corrections
 import dev.local.ghostterm.core.dictation.Dictation
-import dev.local.ghostterm.core.dictation.DictationController
 import dev.local.ghostterm.core.dictation.DictationState
-import dev.local.ghostterm.core.dictation.Recorder
 import dev.local.ghostterm.runtime.ModelInstallation
 import dev.local.ghostterm.runtime.PermissionGrant
 import dev.local.ghostterm.runtime.appPermissionSettings
 import dev.local.ghostterm.runtime.dictation.DictationEngine
 import dev.local.ghostterm.runtime.dictation.DictationEngines
-
-@Composable
-internal fun rememberTerminalDictation(
-    session: TerminalSession,
-    engines: DictationEngines,
-    corrections: Corrections,
-    recorder: Recorder,
-): Dictation {
-    val scope = rememberCoroutineScope()
-    return remember(session, engines, corrections, recorder) {
-        // The provider is read once per take, so switching engines never splits a recording or
-        // changes the engine of a transcript that is already being reviewed.
-        DictationController(engines::transcriber, recorder, corrections, scope) { text ->
-            check(session.paste(text)) { "Terminal input unavailable." }
-        }
-    }
-}
 
 @Composable
 internal fun DictationSubtitle(state: DictationState, modifier: Modifier = Modifier) {
@@ -104,6 +77,7 @@ internal fun terminalDictationAction(
     dictation: Dictation,
     engines: DictationEngines,
     state: DictationState,
+    takeEngine: DictationEngine?,
 ): () -> Unit {
     val context = LocalContext.current
     val permission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission(), dictation::start)
@@ -112,16 +86,7 @@ internal fun terminalDictationAction(
     val phononInstallation by engines.phonon.model.installation.collectAsStateWithLifecycle()
     var offerSetup by rememberSaveable { mutableStateOf(false) }
     var importing by rememberSaveable { mutableStateOf<String?>(null) }
-    var takeEngine by remember { mutableStateOf(active) }
-    // The labels below describe the engine the open take started with. Selecting another engine
-    // while a draft is on screen changes the next take, not the transcript already in review.
-    LaunchedEffect(state) {
-        when (state) {
-            DictationState.Idle, DictationState.Starting -> takeEngine = active
-            else -> Unit
-        }
-    }
-    val shown = if (state == DictationState.Idle) active else takeEngine
+    val shown = if (state == DictationState.Idle) active else takeEngine ?: active
     val pickArchive = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { archive ->
         val target = importing
         importing = null
@@ -130,8 +95,6 @@ internal fun terminalDictationAction(
             engines.install(target, archive)
         }
     }
-    DisposableEffect(dictation) { onDispose { dictation.cancel() } }
-    LifecycleEventEffect(Lifecycle.Event.ON_STOP) { dictation.cancel() }
 
     when (state) {
         DictationState.Idle -> ModelSetupDialog(
@@ -185,26 +148,7 @@ internal fun terminalDictationAction(
             },
             dismissButton = { TextButton(onClick = dictation::cancel) { Text("Cancel") } },
         )
-        is DictationState.Review -> AlertDialog(
-            onDismissRequest = dictation::cancel,
-            title = { Text("Review ${shown.info.shortLabel} dictation") },
-            text = {
-                OutlinedTextField(
-                    value = state.text,
-                    onValueChange = dictation::edit,
-                    label = { Text("Transcript") },
-                    isError = state.error != null,
-                    supportingText = state.error?.let { error -> { Text(error.message ?: "Could not insert the transcript.") } },
-                    minLines = 2,
-                    maxLines = 6,
-                    modifier = Modifier.fillMaxWidth(),
-                )
-            },
-            confirmButton = {
-                TextButton(onClick = dictation::confirm, enabled = state.text.isNotBlank()) { Text("Insert") }
-            },
-            dismissButton = { TextButton(onClick = dictation::cancel) { Text("Discard") } },
-        )
+        is DictationState.Review -> ReviewDraft(dictation, state, shown.info.shortLabel)
         is DictationState.Saving -> if (state.failed) AlertDialog(
             onDismissRequest = dictation::cancel,
             title = { Text("Correction not saved") },
@@ -345,4 +289,28 @@ private fun ModelSetupDialog(
             )
         }
     }
+}
+
+@Composable
+private fun ReviewDraft(dictation: Dictation, state: DictationState.Review, label: String) {
+    AlertDialog(
+        onDismissRequest = dictation::cancel,
+        title = { Text("Review $label dictation") },
+        text = {
+            OutlinedTextField(
+                value = state.text,
+                onValueChange = dictation::edit,
+                label = { Text("Transcript") },
+                isError = state.error != null,
+                supportingText = state.error?.let { error -> { Text(error.message ?: "Could not insert the transcript.") } },
+                minLines = 2,
+                maxLines = 6,
+                modifier = Modifier.fillMaxWidth(),
+            )
+        },
+        confirmButton = {
+            TextButton(onClick = dictation::confirm, enabled = state.text.isNotBlank()) { Text("Insert") }
+        },
+        dismissButton = { TextButton(onClick = dictation::cancel) { Text("Discard") } },
+    )
 }

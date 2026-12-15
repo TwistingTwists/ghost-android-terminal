@@ -34,7 +34,6 @@ internal fun Hub(
     invitation: String?, consumed: () -> Unit, scan: () -> Unit, lock: @Composable () -> Unit,
 ) {
     val access = CurrentAccess.current
-    val ports = CurrentPreview.current
     var recordingDialog by remember { mutableStateOf(false) }
     if (recordingDialog) RecordingDialog(window, null) { recordingDialog = false }
     var restoring by remember { mutableStateOf(false) }
@@ -43,7 +42,7 @@ internal fun Hub(
     val online = route != null
     var pairing by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(false) }
     var reading by remember { mutableStateOf<SavedPage?>(null) }
-    var attach by remember { mutableStateOf<Attach?>(null) }
+    val links = CurrentLinks.current
     var epoch by remember { mutableIntStateOf(0) }
     var hosts by remember { mutableStateOf(emptyList<Host>()) }
     var remotes by remember { mutableStateOf(emptyList<Remote>()) }
@@ -60,27 +59,26 @@ internal fun Hub(
     }
     LaunchedEffect(invitation) { if (invitation != null) pairing = true }
     LaunchedEffect(epoch) {
-        restoring = epoch == 0 && vault.hasResume()
-        withContext(terminalIo) {
+        restoring = epoch == 0 && links.connection == null && vault.hasResume()
+        val restored = withContext(terminalIo) {
             pages = vault.pages()
             runCatching {
                 hosts = vault.hosts()
                 remotes = vault.remotes()
-                if (restoring) {
-                    attach = vault.restore(hosts, remotes, pages)
-                    if (attach == null) vault.resume(null)
-                }
-            }
-                .onFailure { error = "Can’t unlock saved hosts on this device." }
+                if (restoring) vault.restore(hosts, remotes, pages) else null
+            }.onFailure { error = "Can’t unlock saved hosts on this device." }.getOrNull()
+        }
+        if (restoring && links.connection == null) {
+            if (restored == null) vault.resume(null) else links.select(restored)
         }
         restoring = false
     }
     BackHandler(onBack = dismiss)
     if (restoring) return
-    attach?.let { a ->
+    links.connection?.let { a ->
         LinkedScreen(a, window, workspace, vault, hosts, remotes, local = dismiss, onPruned = { epoch++ }) { next ->
             if (next == null) vault.resume(null)
-            attach = next
+            links.select(next)
             epoch++
         }
         return
@@ -92,12 +90,12 @@ internal fun Hub(
         Reading(page, 13f, if (available) "Saved copy" else "Offline", { reading = null; epoch++ },
             if (!available || remote == null || host == null) null else ({
                 reading = null
-                attach = Attach(host, remote, false, page)
+                links.select(Attach(host, remote, false, page))
             }), store = vault)
         return
     }
     if (pairing) {
-        PairHost(vault, invitation, consumed, scan) { pairing = false; epoch++ }
+        PairHost(vault, invitation, consumed, scan) { links.endPairing(); pairing = false; epoch++ }
         return
     }
     if (online) CheckShortcuts(hosts, remotes) { epoch++ }
@@ -123,9 +121,9 @@ internal fun Hub(
                 connect = { remote, create ->
                     if (create) scope.launch {
                         runCatching { withContext(terminalIo) { vault.remember(remote) } }
-                            .onSuccess { attach = Attach(host, remote, true, null); epoch++ }
+                            .onSuccess { links.select(Attach(host, remote, true, null)); epoch++ }
                             .onFailure { error = "Couldn’t save the shell shortcut." }
-                    } else attach = Attach(host, remote, false, pages.find { it.id == remote.id })
+                    } else links.select(Attach(host, remote, false, pages.find { it.id == remote.id }))
                 },
                 recover = { shell ->
                     change {
@@ -134,8 +132,10 @@ internal fun Hub(
                     }
                 },
                 forget = { confirm = "Forget this host and its saved copies? Remote shells keep running." to {
-                    if (ports.current?.host?.id == host.id) ports.close()
-                    change { vault.forget(host.id) }
+                    scope.launch {
+                        runCatching { links.forget(host) }.onFailure { error = "Couldn’t forget this host." }
+                        epoch++
+                    }
                 } },
                 end = { remote -> confirm = "Terminate ${remote.label} on ${host.label}?" to {
                     change {
@@ -241,15 +241,14 @@ internal fun invitationScanOptions() = ScanOptions()
 @Composable
 private fun PairHost(vault: Vault, invitation: String?, consumed: () -> Unit, scan: () -> Unit, done: () -> Unit) {
     val access = CurrentAccess.current
-    var code by remember { mutableStateOf("") }
+    val request = CurrentLinks.current.pairing()
+    val code = request.code
+    val waiting = request.waiting
     var name by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf("") }
-    var error by remember { mutableStateOf("") }
-    var waiting by remember { mutableStateOf(false) }
-    val scope = rememberCoroutineScope()
+    LaunchedEffect(request.complete) { if (request.complete) done() }
     LaunchedEffect(invitation) {
         if (invitation != null) {
-            error = ""
-            code = invitation
+            request.edit(invitation)
             consumed()
         }
     }
@@ -273,7 +272,7 @@ private fun PairHost(vault: Vault, invitation: String?, consumed: () -> Unit, sc
             Button(onClick = { scan() }) {
                 Text("Scan QR code")
             }
-            OutlinedTextField(code, { code = it.take(4500) }, label = { Text("Or paste invitation") }, maxLines = 2)
+            OutlinedTextField(code, request::edit, label = { Text("Or paste invitation") }, maxLines = 2)
             OutlinedTextField(name, { name = it.take(48) }, label = { Text("Host name") }, singleLine = true)
         }
         if (host != null) {
@@ -283,19 +282,9 @@ private fun PairHost(vault: Vault, invitation: String?, consumed: () -> Unit, sc
             Text(device, style = MaterialTheme.typography.bodySmall)
             if (waiting) Text("Compare this phone ID on your computer and approve there within 90 seconds.")
             else Button(enabled = device.isNotBlank(), onClick = {
-                waiting = true
-                error = ""
-                scope.launch {
-                    runCatching {
-                        withContext(terminalIo) {
-                            access.call(ticket, "pair", parts[2], -1, -1)
-                            vault.remember(Host(host, name.trim().ifEmpty { host.take(12) }, ticket))
-                        }
-                    }.onSuccess { done() }.onFailure { error = it.message ?: "Could not pair" }
-                    waiting = false
-                }
+                request.pair(Host(host, name.trim().ifEmpty { host.take(12) }, ticket), parts[2])
             }) { Text("Request pairing") }
         } else if (code.isNotBlank()) Text("Invalid invitation", color = MaterialTheme.colorScheme.error)
-        if (error.isNotEmpty()) Text(error, color = MaterialTheme.colorScheme.error)
+        if (request.error.isNotEmpty()) Text(request.error, color = MaterialTheme.colorScheme.error)
     }
 }

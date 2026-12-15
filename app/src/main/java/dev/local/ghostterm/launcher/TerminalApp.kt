@@ -31,6 +31,7 @@ import dev.local.ghostterm.runtime.PhoneStorage
 import dev.local.ghostterm.runtime.dictation.DictationEngines
 import dev.local.ghostterm.runtime.dictation.newDictationEngines
 import dev.local.ghostterm.runtime.guestBootstrap
+import dev.local.ghostterm.ui.terminal.LocalSessionWork
 import dev.local.ghostterm.ui.terminal.TerminalServices
 import java.io.File
 import kotlinx.coroutines.CoroutineScope
@@ -93,6 +94,9 @@ internal class TerminalGraph(context: Context) : TerminalServices {
         },
         start = { context.startForegroundService(Intent(context, TerminalService::class.java)) },
     )
+    override val localWork = LocalSessionWork(CoroutineScope(scope.coroutineContext + Dispatchers.Main.immediate), sessions) {
+        dev.local.ghostterm.runtime.LocalImageStore(context.filesDir, it)
+    }
     override val feedback = Feedback()
     private val dictationAudio = File(context.noBackupFilesDir, "dictation-audio")
     override val dictationStore by lazy { DictationStore(context, dictationAudio, dictationConfig) }

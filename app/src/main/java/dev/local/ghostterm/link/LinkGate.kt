@@ -22,10 +22,11 @@ import dev.local.ghostterm.ui.workspace.WorkspaceWindow
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.withContext
 
+internal val CurrentLinks = staticCompositionLocalOf<LinkWorkspace> { error("Missing link workspace") }
 internal val CurrentAccess = staticCompositionLocalOf<LinkAccess> { error("Ghost Link is locked") }
 
 @Composable
-internal fun GhostLibrary(window: WorkspaceWindow, workspace: Workspace, content: @Composable () -> Unit) {
+internal fun GhostLibrary(window: WorkspaceWindow, workspace: Workspace, links: LinkWorkspace, content: @Composable () -> Unit) {
     val vault = Library.vault(LocalContext.current)
     var show by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(vault.hasResume()) }
     if (!show) {
@@ -34,11 +35,12 @@ internal fun GhostLibrary(window: WorkspaceWindow, workspace: Workspace, content
     }
     val dismiss = {
         vault.resume(null)
+        links.lock()
         show = false
     }
     BackHandler(onBack = dismiss)
     val context = LocalContext.current
-    var access by remember { mutableStateOf<LinkAccess?>(null) }
+    val access = links.access
     val locked = access?.biometric == true
     var action by remember { mutableStateOf<LockAction?>(null) }
     var invalidated by remember { mutableStateOf(false) }
@@ -48,20 +50,10 @@ internal fun GhostLibrary(window: WorkspaceWindow, workspace: Workspace, content
     val picker = rememberFilePicker()
     val scan = rememberLauncherForActivityResult(ScanContract()) { invitation = it.contents }
     LifecycleStartEffect(vault) {
-        if (access == null) action = LockAction.Open
+        if (links.access == null) action = LockAction.Open
         onStopOrDispose {
             action = null
-            if (access?.biometric == true) {
-                Library.execSocket(context).setUnlockedAccess(null)
-                access?.close()
-                access = null
-            }
-        }
-    }
-    DisposableEffect(vault) {
-        onDispose {
-            Library.execSocket(context).setUnlockedAccess(null)
-            access?.close()
+            if (links.access?.biometric == true) links.lock()
         }
     }
 
@@ -88,10 +80,7 @@ internal fun GhostLibrary(window: WorkspaceWindow, workspace: Workspace, content
                     next.close()
                     return@LaunchedEffect
                 }
-                val previous = access
-                Library.execSocket(context).setUnlockedAccess(next)
-                access = next
-                previous?.close()
+                links.unlock(next)
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (_: KeyPermanentlyInvalidatedException) {
@@ -123,21 +112,23 @@ internal fun GhostLibrary(window: WorkspaceWindow, workspace: Workspace, content
         }
     } else {
         ObserveLinkNetwork(active)
-        val preview = remember(active) { PreviewController() }
-        CompositionLocalProvider(CurrentAccess provides active, CurrentPicker provides picker, CurrentPreview provides preview) {
-            PreviewDialog(preview, active, window.openInBrowser)
-            Hub(window, workspace, dismiss, invitation, { invitation = null }, { scan.launch(invitationScanOptions()) }) {
-                val available = biometricAvailable(context)
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Column(Modifier.weight(1f)) {
-                        Text("Biometric lock", style = MaterialTheme.typography.titleMedium)
-                        Text(if (locked || available) "Unlock when opening Ghost Link or returning to the app."
-                            else "Requires Android 11 and an enrolled strong biometric.", style = MaterialTheme.typography.bodySmall)
+        val preview = links.preview
+        key(active) {
+            CompositionLocalProvider(CurrentLinks provides links, CurrentAccess provides active, CurrentPicker provides picker, CurrentPreview provides preview) {
+                PreviewDialog(preview, active, window.openInBrowser)
+                Hub(window, workspace, dismiss, invitation, { invitation = null }, { scan.launch(invitationScanOptions()) }) {
+                    val available = biometricAvailable(context)
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Column(Modifier.weight(1f)) {
+                            Text("Biometric lock", style = MaterialTheme.typography.titleMedium)
+                            Text(if (locked || available) "Unlock when opening Ghost Link or returning to the app."
+                                else "Requires Android 11 and an enrolled strong biometric.", style = MaterialTheme.typography.bodySmall)
+                        }
+                        Switch(checked = locked, enabled = action == null && (locked || available),
+                            onCheckedChange = { action = if (it) LockAction.Enable else LockAction.Disable })
                     }
-                    Switch(checked = locked, enabled = action == null && (locked || available),
-                        onCheckedChange = { action = if (it) LockAction.Enable else LockAction.Disable })
+                    if (error.isNotEmpty()) Text(error, color = MaterialTheme.colorScheme.error)
                 }
-                if (error.isNotEmpty()) Text(error, color = MaterialTheme.colorScheme.error)
             }
         }
     }

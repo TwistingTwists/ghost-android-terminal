@@ -1,6 +1,5 @@
 package dev.local.ghostterm.link
 
-import android.os.SystemClock
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.layout.*
 import androidx.compose.material3.*
@@ -14,11 +13,9 @@ import androidx.lifecycle.compose.LifecycleEventEffect
 import androidx.lifecycle.compose.LifecycleStartEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import dev.local.ghostterm.core.SessionId
-import dev.local.ghostterm.core.input.PasteCapabilities
 import dev.local.ghostterm.reader.Reading
 import dev.local.ghostterm.reader.SavedPage
 import dev.local.ghostterm.reader.writes
-import dev.local.ghostterm.ui.input.rememberPasteController
 import dev.local.ghostterm.ui.input.terminalIo
 import dev.local.ghostterm.ui.terminal.LocalTerminalServices
 import dev.local.ghostterm.ui.terminal.SessionNavigation
@@ -29,51 +26,37 @@ import dev.local.ghostterm.ui.workspace.Workspace
 import dev.local.ghostterm.ui.workspace.WorkspaceNavigation
 import dev.local.ghostterm.ui.workspace.WorkspaceWindow
 import kotlinx.coroutines.delay
-import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 @Composable
 internal fun LinkedScreen(
-    attachment: Attach, window: WorkspaceWindow, workspace: Workspace, vault: Vault,
+    connection: LinkConnection, window: WorkspaceWindow, workspace: Workspace, vault: Vault,
     hosts: List<Host>, remotes: List<Remote>, local: () -> Unit, onPruned: () -> Unit, show: (Attach?) -> Unit,
 ) {
     // Fullscreen belongs to the linked workspace. Only the connection subtree follows the shell ID.
     val fullscreen = rememberSaveable { mutableStateOf(false) }
-    key(attachment.remote.id) {
-        LinkedAttachment(attachment, window, workspace, vault, fullscreen, hosts, remotes, local, onPruned, show)
+    key(connection) {
+        LinkedAttachment(connection, window, workspace, vault, fullscreen, hosts, remotes, local, onPruned, show)
     }
 }
 
 @Composable
 private fun LinkedAttachment(
-    attachment: Attach, window: WorkspaceWindow, workspace: Workspace, vault: Vault, fullscreen: MutableState<Boolean>,
+    connection: LinkConnection, window: WorkspaceWindow, workspace: Workspace, vault: Vault, fullscreen: MutableState<Boolean>,
     hosts: List<Host>, remotes: List<Remote>, local: () -> Unit, onPruned: () -> Unit, show: (Attach?) -> Unit,
 ) {
-    val (host, remote, create, cached) = attachment
+    val attachment = connection.attachment
+    val (host, remote) = attachment
     val access = CurrentAccess.current
-    val recorder = access.recorder
     val route by access.observeRoute().collectAsStateWithLifecycle()
     val available = route != null
-    var foreground by remember { mutableStateOf(false) }
-    var attempt by remember { mutableIntStateOf(0) }
-    var previous by remember { mutableStateOf(cached) }
-    var pinned by remember { mutableStateOf(attachment.reading) }
+    val attempt = connection.attempt
+    val pinned = connection.pinned
     val state by workspace.observe().collectAsStateWithLifecycle()
-    val resume = remember { ResumeScreen() }
-    DisposableEffect(resume) {
-        onDispose {
-            recorder.event(LinkEvent.Detached)
-            resume.close()
-        }
-    }
     val tools = remember { LinkTools() }
-    var lastFrame by remember { mutableStateOf<dev.local.ghostterm.core.Frame?>(null) }
-    val cache = androidx.compose.ui.platform.LocalContext.current.cacheDir
-    val session = remember(attempt) { RemoteTerminal(resume, lastFrame, cache) }
+    val session = connection.session
     val slow by key(session) { session.observeSlow().collectAsStateWithLifecycle() }
-    val scroll by key(session) { session.observeScroll().collectAsStateWithLifecycle() }
-    LaunchedEffect(scroll) { if (scroll) pinned = true }
     val unread by key(session) { session.observeUnread().collectAsStateWithLifecycle() }
     val status by key(session) { session.observe().collectAsStateWithLifecycle() }
     val page by key(session) { session.history.observe().collectAsStateWithLifecycle() }
@@ -81,38 +64,22 @@ private fun LinkedAttachment(
     var keyboard by remember { mutableStateOf(true) }
     val live = status == LinkStatus.Live
     val busy = status == LinkStatus.Connecting
-    val frozen = remember(page) { page?.let { SavedPage(remote.id, title, System.currentTimeMillis(), it) } }
-    val reading = previous?.takeIf { pinned } ?: frozen ?: previous.takeUnless { live }
-    LifecycleStartEffect(Unit) {
-        foreground = true
-        recorder.event(LinkEvent.Foreground)
-        onStopOrDispose { foreground = false }
+    val reading = remember(connection, session, page, status, pinned, title) { connection.reading() }
+    LifecycleStartEffect(connection) {
+        connection.visible(true)
+        onStopOrDispose { connection.visible(false) }
     }
     LifecycleEventEffect(Lifecycle.Event.ON_STOP) {
-        recorder.event(LinkEvent.Background)
         if (reading == null) saveBeforeDetach(session, vault, remote.id, title)
-        if (access.biometric) session.close()
     }
-    val pendingCreate = rememberPendingCreate(session, access, host, remote, create, vault)
-    val currentCopy by rememberUpdatedState(reading)
     fun leave(destination: () -> Unit) {
         if (reading == null) saveBeforeDetach(session, vault, remote.id, title)
         destination()
     }
     val detach = { leave { show(null) } }
-    fun retry(manual: Boolean) {
-        if (manual) recorder.event(LinkEvent.ManualRetry)
-        if (live) session.offline()
-        lastFrame = session.frame.value.takeIf { it.rows.isNotEmpty() }
-        previous = currentCopy ?: session.history.observe().value?.let { SavedPage(remote.id, title, System.currentTimeMillis(), it) }
-        pinned = pinned || session.keepReading
-        attempt++
-    }
-    val recovery = LinkRecovery(session, recorder, status, slow, available, foreground,
-        onLive = { if (!pinned) previous = null }, onRetry = { retry(manual = false) })
     val ready = inputReady(status, available, slow)
     val holding = pinned || session.keepReading || (live && page != null)
-    if (!pendingCreate) RememberShortcut(status, holding, vault, remote) { show(null) }
+    if (!connection.pendingCreate) RememberShortcut(status, holding, vault, remote) { show(null) }
     BackHandler(onBack = detach)
     val message = when {
         !available && (!live || slow) -> "Offline · waiting for network"
@@ -146,10 +113,7 @@ private fun LinkedAttachment(
         }
         if (reader != null) {
             fun returnLive() {
-                pinned = false
-                previous = null
-                session.scroll(0)
-                session.history.dismiss()
+                connection.returnLive()
                 keyboard = true
             }
             Reading(reader, state.fontSize, message, { if (live) returnLive() else detach() },
@@ -158,9 +122,9 @@ private fun LinkedAttachment(
                         live && unread -> returnLive()
                         live && page != null -> session.history.refresh()
                         live -> returnLive()
-                        else -> { retry(manual = true); pinned = false }
+                        else -> { connection.retry(resumeLive = true) }
                     }
-                }), sessions = navigation.drawerButton, store = vault, newOutput = live && unread, onRead = { if (!live) pinned = true })
+                }), sessions = navigation.drawerButton, store = vault, newOutput = live && unread, onRead = { if (!live) connection.pin() })
         } else if (!live && !stayOnScreen) {
             Column(Modifier.safeDrawingPadding().padding(20.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 Row {
@@ -169,7 +133,7 @@ private fun LinkedAttachment(
                 }
                 Text(title, style = MaterialTheme.typography.titleLarge)
                 Text(message)
-                if (!busy && available && status != LinkStatus.Ended) Button(onClick = { retry(manual = true) }) { Text("Retry now") }
+                if (!busy && available && status != LinkStatus.Ended) Button(onClick = { connection.retry() }) { Text("Retry now") }
             }
         } else {
             val keyboardVisible by rememberUpdatedState(WindowInsets.ime.getBottom(LocalDensity.current) > 0)
@@ -180,71 +144,12 @@ private fun LinkedAttachment(
                 else -> "Reconnecting…"
             }
             Box(Modifier.fillMaxSize()) {
-                LiveScreen(session, host, remote, title, window, workspace, navigation, sessions, attempt, recovery, tools, paused,
-                    if (available && !busy) ({ retry(manual = true) }) else null, detach, keyboard) { keyboard = false }
+                LiveScreen(connection, title, window, workspace, navigation, sessions, tools, paused,
+                    if (available && !busy) ({ connection.retry() }) else null, detach, keyboard) { keyboard = false }
                 RecoveryTools(tools, session, ready, if (navigation.fullscreen) paused else null)
             }
         }
     }
-}
-
-@Composable
-private fun rememberPendingCreate(
-    session: RemoteTerminal, access: LinkAccess, host: Host, remote: Remote, create: Boolean, vault: Vault,
-): Boolean {
-    // A skipped offline attempt sends nothing. After dispatch a lost acknowledgement
-    // is ambiguous, so every subsequent retry must attach to the same ID.
-    var pendingCreate by remember { mutableStateOf(create) }
-    DisposableEffect(session) {
-        vault.begin(remote.id)
-        if (access.observeRoute().value != null) {
-            session.start(access, host, remote, pendingCreate)
-            pendingCreate = false
-        } else session.offline()
-        onDispose { session.close() }
-    }
-    return pendingCreate
-}
-
-@Composable
-private fun LinkRecovery(
-    session: RemoteTerminal, recorder: LinkRecorder, status: LinkStatus, slow: Boolean,
-    available: Boolean, foreground: Boolean, onLive: () -> Unit, onRetry: () -> Unit,
-): Long {
-    val live = status == LinkStatus.Live
-    val backoff = remember { LinkRetry() }
-    var droppedAt by remember { mutableLongStateOf(0L) }
-    var recovery by remember { mutableLongStateOf(0L) }
-    val currentLive by rememberUpdatedState(onLive)
-    val currentRetry by rememberUpdatedState(onRetry)
-    val canRetry by rememberUpdatedState(available && foreground)
-    LaunchedEffect(session, live, slow) {
-        if (live) backoff.healthChanged(SystemClock.elapsedRealtime(), slow)
-    }
-    // One timer per failed attachment. Route callbacks and lifecycle changes
-    // can release a pending retry, but cannot restart its clock.
-    LaunchedEffect(status, session) {
-        val now = SystemClock.elapsedRealtime()
-        if (live) {
-            if (droppedAt != 0L) {
-                recovery = now - droppedAt
-                droppedAt = 0L
-            }
-            currentLive()
-        } else if (status.retry) {
-            if (droppedAt == 0L) droppedAt = now
-            val wait = if (status == LinkStatus.Offline) 0L else backoff.disconnected(now)
-            recorder.retry(wait)
-            delay(wait)
-            snapshotFlow { canRetry }.first { it }
-            currentRetry()
-        }
-    }
-    val ready = inputReady(status, available, slow)
-    LaunchedEffect(ready) {
-        recorder.event(if (ready) LinkEvent.InputResumed else LinkEvent.InputPaused)
-    }
-    return recovery
 }
 
 @Composable
@@ -286,11 +191,13 @@ private fun saveBeforeDetach(session: RemoteTerminal, vault: Vault, id: String, 
 
 @Composable
 private fun LiveScreen(
-    session: RemoteTerminal, host: Host, remote: Remote, destination: String, window: WorkspaceWindow, workspace: Workspace,
-    navigation: WorkspaceNavigation, sessions: SessionNavigation, attempts: Int, recovery: Long, tools: LinkTools,
+    connection: LinkConnection, destination: String, window: WorkspaceWindow, workspace: Workspace,
+    navigation: WorkspaceNavigation, sessions: SessionNavigation, tools: LinkTools,
     paused: String?, reconnect: (() -> Unit)?, detach: () -> Unit,
     keyboard: Boolean, keyboardRequested: () -> Unit,
 ) {
+    val session = connection.session
+    val (host, remote) = connection.attachment
     val services = LocalTerminalServices.current
     val state by workspace.observe().collectAsStateWithLifecycle()
     val config by services.config.observe().collectAsStateWithLifecycle()
@@ -308,11 +215,9 @@ private fun LiveScreen(
     var recordingDialog by remember { mutableStateOf(false) }
     if (recordingDialog) RecordingDialog(window, session) { recordingDialog = false }
     val images by key(session) { session.observeImages().collectAsStateWithLifecycle() }
-    val paste = if (images == null) PasteCapabilities.TextOnly else PasteCapabilities.TextAndImages
     FocusTerminal(
         info = TerminalPane(SessionId(remote.id), remote.label, destination = destination),
-        session = session,
-        pasteController = rememberPasteController(session, paste, images),
+        binding = connection.bind(services, images),
         showKeyboardOnOpen = keyboard,
         onKeyboardRequested = keyboardRequested,
         fontSize = state.fontSize,
@@ -336,7 +241,7 @@ private fun LiveScreen(
                     services.feedback.perform { services.config.set("link.debug", (!debug).toString()) }
                 }
             },
-            statusBar = { ConnectionBar(session, debug, attempts, recovery) },
+            statusBar = { ConnectionBar(session, debug, connection.attempt, connection.recovery) },
         ),
         onClose = detach,
         onNewSession = sessions.add,
