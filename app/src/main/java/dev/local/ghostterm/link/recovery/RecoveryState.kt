@@ -78,3 +78,14 @@ internal class RetrySchedule(private val now: () -> Long) {
 
     fun stop() { phase = RecoveryPhase.Stopped }
 }
+
+internal sealed interface ReaderMode {
+    val copy: SavedPage?
+    data class Following(override val copy: SavedPage? = null) : ReaderMode
+    data class Holding(override val copy: SavedPage?) : ReaderMode
+
+    fun interrupted(page: SavedPage?, keep: Boolean): ReaderMode =
+        if (this is Holding || keep) Holding(page) else Following(page)
+
+    fun live(): ReaderMode = if (this is Holding) this else Following()
+}

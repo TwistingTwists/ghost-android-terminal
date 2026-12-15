@@ -29,9 +29,10 @@ internal class LinkConnection(
         private set
     var recovery by mutableLongStateOf(0L)
         private set
-    private var previous by mutableStateOf(initial.cached)
-    var pinned by mutableStateOf(initial.reading)
-        private set
+    private var reader by mutableStateOf<ReaderMode>(
+        if (initial.reading) ReaderMode.Holding(initial.cached) else ReaderMode.Following(initial.cached),
+    )
+    val pinned get() = reader is ReaderMode.Holding
     var session by mutableStateOf(RemoteTerminal(resume, null, cache))
         private set
 
@@ -44,6 +45,7 @@ internal class LinkConnection(
     }
 
     fun reading(): SavedPage? {
+        val previous = reader.copy
         if (pinned && previous != null) return previous
         val (host, remote) = attachment
         return session.history.observe().value?.let {
@@ -51,11 +53,10 @@ internal class LinkConnection(
         } ?: previous.takeUnless { session.observe().value == LinkStatus.Live }
     }
 
-    fun pin() { pinned = true }
+    fun pin() { reader = ReaderMode.Holding(reader.copy) }
 
     fun returnLive() {
-        pinned = false
-        previous = null
+        reader = ReaderMode.Following()
         session.scroll(0)
         session.history.dismiss()
     }
@@ -88,7 +89,7 @@ internal class LinkConnection(
                 shell = shell.observe(status)
                 when {
                     status == LinkStatus.Live -> {
-                        if (!pinned) previous = null
+                        reader = reader.live()
                         terminal.observeSlow().collect { slow ->
                             schedule.live(slow)
                             recovery = schedule.recoveryMs
@@ -117,7 +118,7 @@ internal class LinkConnection(
         if (closed || shell == ShellPhase.Ended) return
         recorder.event(LinkEvent.ManualRetry)
         reconnect()
-        if (resumeLive) pinned = false
+        if (resumeLive) reader = ReaderMode.Following(reader.copy)
     }
 
     private fun reconnect() {
@@ -126,8 +127,7 @@ internal class LinkConnection(
         val old = session
         if (old.observe().value == LinkStatus.Live) old.offline()
         val frame = old.frame.value.takeIf { it.rows.isNotEmpty() }
-        previous = reading()
-        pinned = pinned || old.keepReading
+        reader = reader.interrupted(reading(), old.keepReading)
         work.resetInput()
         old.close()
         session = RemoteTerminal(resume, frame, cache)

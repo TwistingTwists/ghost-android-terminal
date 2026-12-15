@@ -16,6 +16,14 @@ class LinkStatusTest {
         assertThrows(IllegalStateException::class.java) { ShellPhase.Closed.dispatch() }
     }
 
+    @Test fun aReconnectCannotUnpinScrollback() {
+        val following = ReaderMode.Following()
+        assertEquals(following, following.interrupted(null, false).live())
+        val held = following.interrupted(null, true)
+        assertTrue(held is ReaderMode.Holding)
+        assertEquals(held, held.interrupted(null, false).live())
+    }
+
     @Test fun discoveryFollowsTheVisibleShellList() {
         fun screen(wide: Boolean, open: Boolean = false, tab: WorkspaceTab = WorkspaceTab.Sessions) =
             WorkspaceNavigation(false, {}, wide, open, tab, {}, {})
