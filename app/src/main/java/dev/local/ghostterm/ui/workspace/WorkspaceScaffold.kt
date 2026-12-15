@@ -117,7 +117,7 @@ private fun WorkspaceSettings(
             val config by services.config.observe().collectAsStateWithLifecycle()
             TerminalConfigScreen(services.config, config, back)
         } else Surface(Modifier.fillMaxSize()) {
-            Column(Modifier.safeDrawingPadding().imePadding()) {
+            Column(Modifier.windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Top + WindowInsetsSides.Horizontal)).imePadding()) {
                 Row(Modifier.fillMaxWidth().padding(horizontal = 8.dp), verticalAlignment = Alignment.CenterVertically) {
                     TextButton(onClick = back) { Text("‹ Terminal") }
                     Text(tab.name, style = MaterialTheme.typography.titleLarge, modifier = Modifier.padding(start = 8.dp))

@@ -28,7 +28,9 @@ internal fun BoxScope.RecoveryTools(
     // recovery actions. A draft is the user's explicit request.
     if (tools.draft.isNotEmpty() || fullscreenStatus != null) {
         Surface(
-            modifier = Modifier.align(Alignment.TopEnd).statusBarsPadding().padding(4.dp),
+            modifier = Modifier.align(Alignment.TopEnd)
+                .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Top + WindowInsetsSides.End))
+                .padding(4.dp),
             color = MaterialTheme.colorScheme.surfaceContainerHighest,
             shape = MaterialTheme.shapes.small,
         ) {

@@ -98,7 +98,9 @@ internal fun LinkedWorkspace(
 @Composable
 private fun PhoneStatus(state: WorkspaceState, destination: WorkspaceTab, manage: () -> Unit) {
     Column(
-        Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp),
+        Modifier.fillMaxSize().verticalScroll(rememberScrollState())
+            .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Bottom))
+            .padding(16.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
         SectionLabel("On this phone")

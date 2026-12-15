@@ -24,7 +24,9 @@ import dev.local.ghostterm.ui.components.stageDetail
 @Composable
 internal fun DistrosScreen(state: WorkspaceState, actions: Workspace) {
     Column(
-        Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp),
+        Modifier.fillMaxSize().verticalScroll(rememberScrollState())
+            .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Bottom))
+            .padding(16.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
         SectionLabel("Installed")

@@ -2,6 +2,8 @@ package dev.local.ghostterm.link
 
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -126,7 +128,8 @@ private fun LinkedAttachment(
                     }), sessions = navigation.drawerButton, store = vault, newOutput = view.newOutput, onRead = { if (!view.live) connection.pin() })
             }
             is LinkedView.Disconnected -> {
-                Column(Modifier.safeDrawingPadding().padding(20.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).safeDrawingPadding().padding(20.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp)) {
                     Row {
                         TextButton(onClick = detach) { Text("‹ Ghost Link") }
                         navigation.drawerButton?.let { open -> TextButton(onClick = open) { Text("Sessions") } }

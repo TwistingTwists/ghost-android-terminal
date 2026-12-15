@@ -6,6 +6,8 @@ import androidx.activity.compose.BackHandler
 import androidx.activity.compose.LocalActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -88,7 +90,7 @@ internal fun GhostLibrary(window: WorkspaceWindow, workspace: Workspace, links: 
     }
     val active = access
     if (active == null) {
-        Column(Modifier.fillMaxSize().safeDrawingPadding().padding(24.dp),
+        Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).safeDrawingPadding().padding(24.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp, Alignment.CenterVertically)) {
             Text("Ghost Link", style = MaterialTheme.typography.headlineMedium)
             if (error.isNotEmpty()) Text(error)

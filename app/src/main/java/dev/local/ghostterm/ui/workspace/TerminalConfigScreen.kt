@@ -80,8 +80,9 @@ internal fun TerminalConfigScreen(
 
     Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
         Column(
-            Modifier.fillMaxSize().safeDrawingPadding()
+            Modifier.fillMaxSize()
                 .verticalScroll(rememberScrollState())
+                .safeDrawingPadding().imePadding()
                 .padding(horizontal = 16.dp, vertical = 10.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {

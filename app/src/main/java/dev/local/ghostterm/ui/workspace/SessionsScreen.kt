@@ -32,7 +32,9 @@ internal fun SessionsScreen(state: WorkspaceState, actions: Workspace, openDrawe
         HorizontalDivider(color = MaterialTheme.colorScheme.surfaceVariant)
         Column(
             Modifier.widthIn(max = 560.dp).align(Alignment.CenterHorizontally)
-                .verticalScroll(rememberScrollState()).padding(16.dp),
+                .verticalScroll(rememberScrollState())
+                .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Bottom))
+                .padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             SectionLabel("On this phone")

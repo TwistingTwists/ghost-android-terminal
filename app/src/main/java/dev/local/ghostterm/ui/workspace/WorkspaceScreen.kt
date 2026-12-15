@@ -50,7 +50,7 @@ internal fun WorkspaceScreen(
     ) { navigation ->
         val session = state.current
         if (session != null) terminal(state, session, navigation)
-        else Column(Modifier.fillMaxSize().safeDrawingPadding().imePadding()) {
+        else Column(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Top + WindowInsetsSides.Horizontal)).imePadding()) {
             FeedbackBanner(feedback)
             SessionsScreen(state, actions, navigation.drawerButton)
         }

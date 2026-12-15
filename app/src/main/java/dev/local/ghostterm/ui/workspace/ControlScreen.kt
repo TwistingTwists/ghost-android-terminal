@@ -34,7 +34,9 @@ import dev.local.ghostterm.ui.components.StatusDot
 @Composable
 internal fun ControlScreen(state: WorkspaceState, actions: Workspace, window: WorkspaceWindow) {
     Column(
-        Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp),
+        Modifier.fillMaxSize().verticalScroll(rememberScrollState())
+            .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Bottom))
+            .padding(16.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
         val token = state.token
