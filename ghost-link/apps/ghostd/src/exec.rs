@@ -1,7 +1,9 @@
 use super::State;
 use anyhow::{Context, Result, ensure};
 use ghost_link::{
-    exec::{CMD, ERR, EXIT, STDERR, STDIN, STDOUT, encode_exit, read_frame, truncate_err, write_frame},
+    exec::{
+        CMD, ERR, EXIT, STDERR, STDIN, STDOUT, encode_exit, read_frame, truncate_err, write_frame,
+    },
     transport::Link,
 };
 use std::{
@@ -28,7 +30,11 @@ pub async fn serve(state: &State, link: &Link) -> Result<()> {
         // Only write a framed ERR if we did not cancel halfway through an outgoing frame.
         if !in_write.load(Ordering::Acquire) {
             let msg = error.to_string();
-            let _ = timeout(Duration::from_secs(2), write_frame(&mut out, ERR, truncate_err(&msg))).await;
+            let _ = timeout(
+                Duration::from_secs(2),
+                write_frame(&mut out, ERR, truncate_err(&msg)),
+            )
+            .await;
         }
     }
     let _ = out.shutdown().await;
@@ -295,6 +301,25 @@ mod tests {
         server.await.unwrap();
     }
 
+    // The OS reaps the orphan asynchronously after its process group exits.
+    async fn wait_for_reaping(pid: i32) {
+        timeout(Duration::from_secs(2), async {
+            loop {
+                // SAFETY: signal zero only queries the child's existence.
+                if unsafe { libc::kill(pid, 0) } == -1 {
+                    assert_eq!(
+                        std::io::Error::last_os_error().raw_os_error(),
+                        Some(libc::ESRCH)
+                    );
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("Grandchild survived process group cleanup");
+    }
+
     #[tokio::test]
     async fn revoke_kills_running_exec_and_grandchildren() {
         let (host, ticket, phone, _id, state, tx) = setup_pair().await;
@@ -306,7 +331,9 @@ mod tests {
 
         let link = phone.exec(&ticket).await.unwrap();
         let (mut r, mut w) = link.outgoing().await.unwrap();
-        write_frame(&mut w, CMD, b"sleep 60 & echo $!; wait").await.unwrap();
+        write_frame(&mut w, CMD, b"sleep 60 & echo $!; wait")
+            .await
+            .unwrap();
         let (kind, data) = read_frame(&mut r).await.unwrap();
         assert_eq!(kind, STDOUT);
         let grandchild_pid: i32 = String::from_utf8(data).unwrap().trim().parse().unwrap();
@@ -320,9 +347,12 @@ mod tests {
         assert!(String::from_utf8_lossy(&data).contains("revoked"));
         link.close();
         phone.close().await;
-        timeout(Duration::from_secs(3), server).await.unwrap().unwrap();
+        timeout(Duration::from_secs(3), server)
+            .await
+            .unwrap()
+            .unwrap();
         // Grandchild must no longer exist (kill(pid, 0) fails with ESRCH).
-        assert_eq!(unsafe { libc::kill(grandchild_pid, 0) }, -1);
+        wait_for_reaping(grandchild_pid).await;
     }
 
     #[tokio::test]
@@ -336,7 +366,9 @@ mod tests {
 
         let link = phone.exec(&ticket).await.unwrap();
         let (mut r, mut w) = link.outgoing().await.unwrap();
-        write_frame(&mut w, CMD, b"yes hello-from-exec").await.unwrap();
+        write_frame(&mut w, CMD, b"yes hello-from-exec")
+            .await
+            .unwrap();
         let (kind, data) = read_frame(&mut r).await.unwrap();
         assert_eq!(kind, STDOUT);
         assert!(!data.is_empty());
@@ -346,7 +378,10 @@ mod tests {
         drop(w);
         link.close();
         phone.close().await;
-        timeout(Duration::from_secs(5), server).await.unwrap().unwrap();
+        timeout(Duration::from_secs(5), server)
+            .await
+            .unwrap()
+            .unwrap();
     }
 
     #[tokio::test]
@@ -360,7 +395,9 @@ mod tests {
 
         let link = phone.exec(&ticket).await.unwrap();
         let (mut r, mut w) = link.outgoing().await.unwrap();
-        write_frame(&mut w, CMD, b"sleep 60 & echo $!; wait").await.unwrap();
+        write_frame(&mut w, CMD, b"sleep 60 & echo $!; wait")
+            .await
+            .unwrap();
         write_frame(&mut w, STDIN, &[]).await.unwrap();
         let (kind, data) = read_frame(&mut r).await.unwrap();
         assert_eq!(kind, STDOUT);
@@ -371,8 +408,11 @@ mod tests {
         drop(w);
         link.close();
         phone.close().await;
-        timeout(Duration::from_secs(3), server).await.unwrap().unwrap();
-        assert_eq!(unsafe { libc::kill(grandchild_pid, 0) }, -1);
+        timeout(Duration::from_secs(3), server)
+            .await
+            .unwrap()
+            .unwrap();
+        wait_for_reaping(grandchild_pid).await;
     }
 
     #[tokio::test]

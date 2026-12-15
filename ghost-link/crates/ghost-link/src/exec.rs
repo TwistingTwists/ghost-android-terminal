@@ -18,11 +18,7 @@ pub const STDERR: u8 = 4;
 pub const EXIT: u8 = 5;
 pub const ERR: u8 = 6;
 
-pub async fn write_frame<W: AsyncWrite + Unpin>(
-    out: &mut W,
-    kind: u8,
-    bytes: &[u8],
-) -> Result<()> {
+pub async fn write_frame<W: AsyncWrite + Unpin>(out: &mut W, kind: u8, bytes: &[u8]) -> Result<()> {
     let limit = max_len(kind)?;
     ensure!(bytes.len() <= limit, "exec frame too large");
     if kind == EXIT {
@@ -88,13 +84,20 @@ mod tests {
     async fn preserves_all_256_byte_values_and_rejects_oversize() {
         let payload: Vec<u8> = (0u8..=255).collect();
         let mut wire = Vec::new();
-        write_frame(&mut wire, CMD, b"rsync --server").await.unwrap();
+        write_frame(&mut wire, CMD, b"rsync --server")
+            .await
+            .unwrap();
         write_frame(&mut wire, STDIN, &payload).await.unwrap();
         write_frame(&mut wire, STDIN, &[]).await.unwrap();
-        write_frame(&mut wire, EXIT, &encode_exit(42)).await.unwrap();
+        write_frame(&mut wire, EXIT, &encode_exit(42))
+            .await
+            .unwrap();
 
         let mut cursor: &[u8] = &wire;
-        assert_eq!(read_frame(&mut cursor).await.unwrap(), (CMD, b"rsync --server".to_vec()));
+        assert_eq!(
+            read_frame(&mut cursor).await.unwrap(),
+            (CMD, b"rsync --server".to_vec())
+        );
         assert_eq!(read_frame(&mut cursor).await.unwrap(), (STDIN, payload));
         assert_eq!(read_frame(&mut cursor).await.unwrap(), (STDIN, vec![]));
         let (k, b) = read_frame(&mut cursor).await.unwrap();
