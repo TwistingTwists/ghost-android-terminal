@@ -12,6 +12,33 @@ import dev.local.ghostterm.core.input.*
 import dev.local.ghostterm.ui.input.terminalIo
 import kotlinx.coroutines.*
 
+/** Ignore callbacks from a replaced view, including a late focus after detach. */
+internal sealed interface InputOwner<out T> {
+    data object Unbound : InputOwner<Nothing>
+    data class Suspended<T>(val terminal: T) : InputOwner<T>
+    data class Focused<T>(val terminal: T) : InputOwner<T>
+    data object Closed : InputOwner<Nothing>
+}
+
+internal class InputFocus<T : Any> {
+    private var owner: InputOwner<T> = InputOwner.Unbound
+    val target get() = (owner as? InputOwner.Focused)?.terminal
+    fun bind(terminal: T) {
+        check(owner == InputOwner.Unbound)
+        owner = InputOwner.Suspended(terminal)
+    }
+    fun focus(terminal: T) {
+        if ((owner as? InputOwner.Suspended)?.terminal === terminal) owner = InputOwner.Focused(terminal)
+    }
+    fun blur(terminal: T): Boolean {
+        if (target !== terminal) return false
+        owner = InputOwner.Suspended(terminal)
+        return true
+    }
+    fun reset() { if (owner != InputOwner.Closed) owner = InputOwner.Unbound }
+    fun close() { owner = InputOwner.Closed }
+}
+
 internal class InputBinding(
     val terminal: TerminalSession, val paste: PasteController, val dictation: Dictation,
     val engine: () -> DictationEngine?, val focus: () -> Unit, val blur: () -> Unit,
@@ -20,7 +47,7 @@ internal class InputBinding(
 /** Main-thread ownership. One draft per shell, but input belongs to a single attachment. */
 internal class SessionWork(private val scope: CoroutineScope) : AutoCloseable {
     private var draft: Dictation? = null
-    private var target: TerminalSession? = null
+    private val focus = InputFocus<TerminalSession>()
     private var paste: PasteController? = null
     private var store: ImageStore? = null
 
@@ -31,9 +58,10 @@ internal class SessionWork(private val scope: CoroutineScope) : AutoCloseable {
         binding?.takeIf { store === images }?.let { return it }
         val controller = paste(session, images)
         val ordered = OrderedTerminal(session, controller)
+        focus.bind(ordered)
         return InputBinding(
             ordered, controller, dictation(services), { takeEngine },
-            { target = ordered }, { blur(ordered) },
+            { focus.focus(ordered) }, { blur(ordered) },
         ).also { binding = it }
     }
 
@@ -49,17 +77,17 @@ internal class SessionWork(private val scope: CoroutineScope) : AutoCloseable {
             takeEngine = services.dictationEngines.active.value
             services.dictationEngines.transcriber()
         }, services.recorder, services.dictationStore, scope,
-    ) { text -> check(target?.paste(text) == true) { "Terminal input unavailable." } }.also { draft = it }
+    ) { text -> check(focus.target?.paste(text) == true) { "Terminal input unavailable." } }.also { draft = it }
 
     private fun blur(session: TerminalSession) {
-        if (target !== session) return
-        target = null
+        if (!focus.blur(session)) return
         paste?.detach()
         draft?.leaveForeground()
     }
 
     fun resetInput() {
-        target?.let(::blur)
+        focus.target?.let(::blur)
+        focus.reset()
         paste?.close()
         binding = null
         paste = null
@@ -68,6 +96,7 @@ internal class SessionWork(private val scope: CoroutineScope) : AutoCloseable {
 
     override fun close() {
         resetInput()
+        focus.close()
         draft?.cancel()
         draft = null
     }
