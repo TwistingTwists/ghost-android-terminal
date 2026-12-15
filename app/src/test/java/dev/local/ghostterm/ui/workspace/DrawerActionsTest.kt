@@ -19,6 +19,9 @@ class DrawerActionsTest {
         assertEquals(KeyboardPhase.Suppressed, covered)
         assertEquals(KeyboardPhase.Restoring, covered.restore())
         assertEquals(KeyboardPhase.Suppressed, covered.restore().cover(false))
+        val coveredReader = KeyboardPhase.RestoringReader.cover(false)
+        assertEquals(KeyboardPhase.SuppressedReader, coveredReader)
+        assertEquals(KeyboardPhase.RestoringReader, coveredReader.restore())
     }
 
     private fun state(vararg states: Pair<Environment, DistroState>) = WorkspaceState(

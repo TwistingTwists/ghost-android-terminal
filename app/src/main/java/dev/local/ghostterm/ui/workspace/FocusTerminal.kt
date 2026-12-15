@@ -187,13 +187,35 @@ internal fun FocusTerminal(
     }
 }
 
+/**
+ * Soft-keyboard suppression and grid-delivery gate across overlays and the reader.
+ *
+ * ```
+ *   Ready --[cover(visible=true)]--> Suppressed --[restore()]--> Restoring --[ime/timeout]--> Ready
+ *     ^                                  ^                           |                          ^
+ *     |                                  +---------[cover()]---------+                          |
+ *     |                                                                                         |
+ *     +--[closeReader(height>0)]--> RestoringReader --[ime/timeout]-----------------------------+
+ *                                      |       ^
+ *                                 [cover()] [restore()]
+ *                                      v       |
+ *                                  SuppressedReader
+ * ```
+ */
 internal enum class KeyboardPhase {
-    Ready, Suppressed, Restoring, RestoringReader;
+    Ready, Suppressed, SuppressedReader, Restoring, RestoringReader;
 
-    fun cover(visible: Boolean): KeyboardPhase =
-        if (visible || this != Ready) Suppressed else Ready
+    fun cover(visible: Boolean): KeyboardPhase = when (this) {
+        Ready -> if (visible) Suppressed else Ready
+        Suppressed, Restoring -> Suppressed
+        SuppressedReader, RestoringReader -> SuppressedReader
+    }
 
-    fun restore() = if (this == Suppressed) Restoring else this
+    fun restore(): KeyboardPhase = when (this) {
+        Suppressed -> Restoring
+        SuppressedReader -> RestoringReader
+        Ready, Restoring, RestoringReader -> this
+    }
 }
 
 private class TerminalViewport(
@@ -245,7 +267,14 @@ private class TerminalViewport(
         DisposableEffect(session) {
             onDispose { session.selectCell(0, 0, SelectionEdit.Clear) }
         }
-        LaunchedEffect(workspace.covered, view, showKeyboardOnOpen, reading) {
+        LaunchedEffect(showKeyboardOnOpen, interactive, view) {
+            val terminal = view ?: return@LaunchedEffect
+            if (interactive && showKeyboardOnOpen) {
+                if (gridReady) terminal.requestKeyboardOnWindowFocus()
+                onKeyboardRequested()
+            }
+        }
+        LaunchedEffect(workspace.covered, view, reading) {
             val terminal = view ?: return@LaunchedEffect
             if (workspace.covered) {
                 keyboard = keyboard.cover(!reading && liveKeyboardHeight > 0)
@@ -254,8 +283,7 @@ private class TerminalViewport(
                 keyboard = keyboard.restore()
                 val reader = keyboard == KeyboardPhase.RestoringReader
                 if (reader) terminal.performClick()
-                else if (!gridReady || showKeyboardOnOpen) terminal.requestKeyboardOnWindowFocus()
-                if (showKeyboardOnOpen) onKeyboardRequested()
+                else if (!gridReady) terminal.requestKeyboardOnWindowFocus()
                 if (!gridReady) {
                     val minimum = if (reader) readerKeyboardHeight else 1
                     withTimeoutOrNull(900) { snapshotFlow { liveKeyboardHeight }.first { it >= minimum } }
@@ -403,18 +431,27 @@ private fun SidebarButton(open: () -> Unit) {
     ) { WorkspaceGlyph(WorkspaceIcon.Menu) }
 }
 
-/** Hardware focus and soft keyboard visibility are independent. Capture focus before disabling it. */
+/**
+ * Hardware focus preservation across covering overlays.
+ *
+ * ```
+ *   Idle --[covered & hasFocus]--> Captured --[interactive]--> Idle (requestFocus)
+ * ```
+ *
+ * Hardware focus and soft keyboard visibility are independent. Capture focus before disabling it.
+ */
 private class TerminalFocus {
-    private var restore = false
+    private enum class Phase { Idle, Captured }
+    private var phase = Phase.Idle
 
     fun update(view: TerminalView, interactive: Boolean, covered: Boolean) {
-        if (covered && view.hasFocus()) restore = true
+        if (covered && view.hasFocus()) phase = Phase.Captured
         view.isFocusableInTouchMode = interactive
         view.isFocusable = interactive
         view.importantForAccessibility = if (interactive) android.view.View.IMPORTANT_FOR_ACCESSIBILITY_AUTO
             else android.view.View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
-        if (interactive && restore) {
-            restore = false
+        if (interactive && phase == Phase.Captured) {
+            phase = Phase.Idle
             view.requestFocus()
         }
     }
