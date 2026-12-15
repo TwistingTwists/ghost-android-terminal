@@ -13,6 +13,7 @@ import androidx.compose.ui.unit.dp
 import dev.local.ghostterm.core.DistroState
 import dev.local.ghostterm.core.Environment
 import dev.local.ghostterm.core.GuestPorts
+import dev.local.ghostterm.ui.components.edgeToEdgeScroll
 
 @Composable
 internal fun SessionsScreen(state: WorkspaceState, actions: Workspace, openDrawer: (() -> Unit)?) {
@@ -32,8 +33,7 @@ internal fun SessionsScreen(state: WorkspaceState, actions: Workspace, openDrawe
         HorizontalDivider(color = MaterialTheme.colorScheme.surfaceVariant)
         Column(
             Modifier.widthIn(max = 560.dp).align(Alignment.CenterHorizontally)
-                .verticalScroll(rememberScrollState())
-                .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Bottom))
+                .edgeToEdgeScroll(sides = WindowInsetsSides.Bottom)
                 .padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {

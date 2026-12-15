@@ -12,6 +12,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import dev.local.ghostterm.core.Environment
+import dev.local.ghostterm.ui.components.edgeToEdgeScroll
 import dev.local.ghostterm.ui.input.terminalIo
 import dev.local.ghostterm.ui.terminal.LocalTerminalServices
 import dev.local.ghostterm.ui.terminal.SessionNavigation
@@ -98,8 +99,8 @@ internal fun LinkedWorkspace(
 @Composable
 private fun PhoneStatus(state: WorkspaceState, destination: WorkspaceTab, manage: () -> Unit) {
     Column(
-        Modifier.fillMaxSize().verticalScroll(rememberScrollState())
-            .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Bottom))
+        Modifier.fillMaxSize()
+            .edgeToEdgeScroll(sides = WindowInsetsSides.Bottom)
             .padding(16.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {

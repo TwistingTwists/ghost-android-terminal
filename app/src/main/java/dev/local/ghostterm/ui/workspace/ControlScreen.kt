@@ -30,12 +30,13 @@ import dev.local.ghostterm.core.Environment
 import dev.local.ghostterm.ui.components.CatalogBridgeControls
 import dev.local.ghostterm.ui.components.RowStatus
 import dev.local.ghostterm.ui.components.StatusDot
+import dev.local.ghostterm.ui.components.edgeToEdgeScroll
 
 @Composable
 internal fun ControlScreen(state: WorkspaceState, actions: Workspace, window: WorkspaceWindow) {
     Column(
-        Modifier.fillMaxSize().verticalScroll(rememberScrollState())
-            .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Bottom))
+        Modifier.fillMaxSize()
+            .edgeToEdgeScroll(sides = WindowInsetsSides.Bottom)
             .padding(16.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {

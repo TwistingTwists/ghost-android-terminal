@@ -17,6 +17,7 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.LifecycleStartEffect
 import com.journeyapps.barcodescanner.ScanContract
 import dev.local.ghostterm.reader.LocalHistoryStore
+import dev.local.ghostterm.ui.components.edgeToEdgeScroll
 import dev.local.ghostterm.ui.input.terminalIo
 import dev.local.ghostterm.ui.workspace.OpenLibrary
 import dev.local.ghostterm.ui.workspace.Workspace
@@ -90,7 +91,7 @@ internal fun GhostLibrary(window: WorkspaceWindow, workspace: Workspace, links: 
     }
     val active = access
     if (active == null) {
-        Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).safeDrawingPadding().padding(24.dp),
+        Column(Modifier.fillMaxSize().edgeToEdgeScroll().padding(24.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp, Alignment.CenterVertically)) {
             Text("Ghost Link", style = MaterialTheme.typography.headlineMedium)
             if (error.isNotEmpty()) Text(error)

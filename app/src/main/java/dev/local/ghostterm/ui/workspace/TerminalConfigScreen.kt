@@ -28,6 +28,7 @@ import dev.local.ghostterm.core.config.ConfigProblem
 import dev.local.ghostterm.core.config.ConfigSeverity
 import dev.local.ghostterm.core.config.configName
 import dev.local.ghostterm.runtime.GuestTools
+import dev.local.ghostterm.ui.components.edgeToEdgeScroll
 import dev.local.ghostterm.ui.components.settingsOperation
 import java.text.DateFormat
 import java.util.Date
@@ -81,8 +82,7 @@ internal fun TerminalConfigScreen(
     Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
         Column(
             Modifier.fillMaxSize()
-                .verticalScroll(rememberScrollState())
-                .safeDrawingPadding().imePadding()
+                .edgeToEdgeScroll(ime = true)
                 .padding(horizontal = 16.dp, vertical = 10.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {

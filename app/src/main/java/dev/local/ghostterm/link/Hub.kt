@@ -17,6 +17,7 @@ import com.google.zxing.client.android.Intents
 import com.journeyapps.barcodescanner.ScanOptions
 import dev.local.ghostterm.reader.Reading
 import dev.local.ghostterm.reader.SavedPage
+import dev.local.ghostterm.ui.components.edgeToEdgeScroll
 import dev.local.ghostterm.ui.input.terminalIo
 import dev.local.ghostterm.ui.workspace.Workspace
 import dev.local.ghostterm.ui.workspace.WorkspaceWindow
@@ -122,7 +123,7 @@ internal fun Hub(
             confirmButton = { TextButton(onClick = { confirm = null; act() }) { Text("Confirm", color = MaterialTheme.colorScheme.error) } },
             dismissButton = { TextButton(onClick = { confirm = null }) { Text("Cancel") } })
     }
-    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).safeDrawingPadding().padding(16.dp),
+    Column(Modifier.fillMaxSize().edgeToEdgeScroll().padding(16.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             TextButton(onClick = dismiss) { Text("‹ Terminal") }
@@ -289,7 +290,7 @@ private fun PairHost(vault: Vault, invitation: String?, consumed: () -> Unit, sc
         value = withContext(terminalIo) { runCatching { access.call("", "device", "", -1, -1) }.getOrDefault("") }
     }
     BackHandler { if (!waiting) done() }
-    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).safeDrawingPadding().imePadding().padding(20.dp),
+    Column(Modifier.fillMaxSize().edgeToEdgeScroll(ime = true).padding(20.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp)) {
         TextButton(onClick = done, enabled = !waiting) { Text("‹ Ghost Link") }
         Text("Pair a host", style = MaterialTheme.typography.headlineMedium)

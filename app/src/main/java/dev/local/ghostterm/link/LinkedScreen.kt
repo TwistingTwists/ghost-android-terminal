@@ -18,6 +18,7 @@ import dev.local.ghostterm.core.SessionId
 import dev.local.ghostterm.reader.Reading
 import dev.local.ghostterm.reader.SavedPage
 import dev.local.ghostterm.reader.writes
+import dev.local.ghostterm.ui.components.edgeToEdgeScroll
 import dev.local.ghostterm.ui.input.terminalIo
 import dev.local.ghostterm.ui.terminal.LocalTerminalServices
 import dev.local.ghostterm.ui.terminal.SessionNavigation
@@ -128,7 +129,7 @@ private fun LinkedAttachment(
                     }), sessions = navigation.drawerButton, store = vault, newOutput = view.newOutput, onRead = { if (!view.live) connection.pin() })
             }
             is LinkedView.Disconnected -> {
-                Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).safeDrawingPadding().padding(20.dp),
+                Column(Modifier.fillMaxSize().edgeToEdgeScroll().padding(20.dp),
                     verticalArrangement = Arrangement.spacedBy(12.dp)) {
                     Row {
                         TextButton(onClick = detach) { Text("‹ Ghost Link") }

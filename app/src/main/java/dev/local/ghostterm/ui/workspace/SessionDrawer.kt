@@ -20,6 +20,7 @@ import dev.local.ghostterm.core.Environment
 import dev.local.ghostterm.core.SessionId
 import dev.local.ghostterm.ui.components.RowStatus
 import dev.local.ghostterm.ui.components.StatusDot
+import dev.local.ghostterm.ui.components.edgeToEdgeScroll
 import dev.local.ghostterm.ui.components.label
 
 /** One session row the drawer renders. Status is decided by the caller, never here. */
@@ -71,8 +72,10 @@ internal fun SessionDrawer(
 ) {
     Column(
         Modifier.fillMaxWidth()
-            .verticalScroll(rememberScrollState())
-            .then(if (dismissible) Modifier else Modifier.windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Vertical + WindowInsetsSides.Start)))
+            .let {
+                if (dismissible) it.verticalScroll(rememberScrollState())
+                else it.edgeToEdgeScroll(sides = WindowInsetsSides.Vertical + WindowInsetsSides.Start)
+            }
             .padding(start = 12.dp, end = 12.dp, top = 10.dp, bottom = 16.dp),
         verticalArrangement = Arrangement.spacedBy(4.dp),
     ) {
