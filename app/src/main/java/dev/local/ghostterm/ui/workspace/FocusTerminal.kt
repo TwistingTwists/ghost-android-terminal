@@ -70,7 +70,7 @@ internal fun FocusTerminal(
     onCopy: (String) -> Unit,
     onPaste: () -> ClipData?,
     onOpenLink: (Uri) -> Unit,
-    onSystemBars: (fullscreen: Boolean, reader: Boolean) -> Unit,
+    onSystemBars: (fullscreen: Boolean) -> Unit,
 ) {
     val services = LocalTerminalServices.current
     val feedback = services.feedback
@@ -180,7 +180,7 @@ internal fun FocusTerminal(
         }
         // A custom config can hide the entire shortcut bar, including its sidebar button.
         if (immersive) FullscreenOverlay(feedback, barRows.visible, workspace.openDrawer)
-        pane.Reader(info.title, fontSize, feedback, onCopy)
+        pane.Reader(info.title, fontSize, feedback, onCopy, backEnabled = !workspace.covered)
     }
 }
 
@@ -244,12 +244,15 @@ private class TerminalViewport(
     }
 
     @Composable
-    fun Reader(title: String, fontSize: Float, feedback: Feedback, onCopy: (String) -> Unit) {
+    fun Reader(
+        title: String, fontSize: Float, feedback: Feedback, onCopy: (String) -> Unit, backEnabled: Boolean,
+    ) {
         snapshot?.let { captured ->
             Reader(
                 source = ReaderSource.Snapshot(title, captured, takenAt, onCopy) { FeedbackBanner(feedback) },
                 font = fontSize,
                 back = ::closeReader,
+                backEnabled = backEnabled,
             )
         }
     }
@@ -257,15 +260,15 @@ private class TerminalViewport(
     @Composable
     fun Bind(
         session: TerminalSession, workspace: WorkspaceNavigation, showKeyboardOnOpen: Boolean,
-        onKeyboardRequested: () -> Unit, onSystemBars: (Boolean, Boolean) -> Unit,
+        onKeyboardRequested: () -> Unit, onSystemBars: (Boolean) -> Unit,
     ) {
         val liveKeyboardHeight by rememberUpdatedState(WindowInsets.ime.getBottom(LocalDensity.current))
         val fullscreen = workspace.fullscreen
         val interactive = !workspace.covered && !reading
         val immersive = fullscreen && !reading
         DisposableEffect(immersive, workspace.covered) {
-            onSystemBars(immersive && !workspace.covered, false)
-            onDispose { onSystemBars(false, false) }
+            onSystemBars(immersive && !workspace.covered)
+            onDispose { onSystemBars(false) }
         }
         DisposableEffect(session) {
             onDispose { session.selectCell(0, 0, SelectionEdit.Clear) }
@@ -297,12 +300,8 @@ private class TerminalViewport(
             }
         }
 
-        BackHandler(enabled = !workspace.covered && (reading || fullscreen || selecting)) {
-            when {
-                reading -> closeReader()
-                selecting -> clearSelection(session)
-                else -> workspace.setFullscreen(false)
-            }
+        BackHandler(enabled = !workspace.covered && (fullscreen || selecting)) {
+            if (selecting) clearSelection(session) else workspace.setFullscreen(false)
         }
     }
 
@@ -372,7 +371,7 @@ private class TerminalViewport(
 @Composable
 private fun rememberViewport(
     session: TerminalSession, workspace: WorkspaceNavigation, showKeyboardOnOpen: Boolean,
-    onKeyboardRequested: () -> Unit, onSystemBars: (Boolean, Boolean) -> Unit,
+    onKeyboardRequested: () -> Unit, onSystemBars: (Boolean) -> Unit,
 ): TerminalViewport {
     val snapshot = rememberSaveable { mutableStateOf<String?>(null) }
     val takenAt = rememberSaveable { mutableStateOf("") }

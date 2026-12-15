@@ -1,7 +1,6 @@
 package dev.local.ghostterm.reader
 
 import androidx.activity.compose.BackHandler
-import androidx.compose.foundation.background
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
@@ -77,29 +76,44 @@ internal sealed interface ReaderSource {
 }
 
 @Composable
-internal fun Reader(source: ReaderSource, font: Float, back: () -> Unit) {
-    BackHandler(onBack = back)
-    Column(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.surface).safeDrawingPadding()) {
-        if (source is ReaderSource.Snapshot) source.banner?.invoke()
-        Row(Modifier.fillMaxWidth().padding(horizontal = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-            TextButton(onClick = back) {
-                Text(if (source is ReaderSource.Snapshot) "‹ Back to live" else "‹ Back")
-            }
-            Column(Modifier.weight(1f).padding(horizontal = 8.dp)) {
-                Text(source.title, maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.titleSmall)
-                Text(source.subtitle, color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.labelSmall)
-            }
-            when (source) {
-                is ReaderSource.Snapshot -> TextButton(onClick = { source.onCopy(source.text) }) { Text("Copy") }
-                is ReaderSource.SavedHistory -> source.sessions?.let { open ->
-                    TextButton(onClick = open) { Text("Sessions") }
+internal fun Reader(
+    source: ReaderSource,
+    font: Float,
+    back: () -> Unit,
+    backEnabled: Boolean = true,
+) {
+    val keyboard = LocalSoftwareKeyboardController.current
+    LaunchedEffect(source) { keyboard?.hide() }
+    BackHandler(enabled = backEnabled, onBack = back)
+    Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.surface) {
+        Column(Modifier.fillMaxSize().safeDrawingPadding()) {
+            if (source is ReaderSource.Snapshot) source.banner?.invoke()
+            Row(Modifier.fillMaxWidth().padding(horizontal = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+                TextButton(onClick = back) {
+                    Text(if (source is ReaderSource.Snapshot) "‹ Back to live" else "‹ Back")
+                }
+                Column(Modifier.weight(1f).padding(horizontal = 8.dp)) {
+                    Text(source.title, maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.titleSmall)
+                    Text(
+                        source.subtitle,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        style = MaterialTheme.typography.labelSmall,
+                    )
+                }
+                when (source) {
+                    is ReaderSource.Snapshot -> TextButton(onClick = { source.onCopy(source.text) }) { Text("Copy") }
+                    is ReaderSource.SavedHistory -> source.sessions?.let { open ->
+                        TextButton(onClick = open) { Text("Sessions") }
+                    }
                 }
             }
-        }
-        HorizontalDivider()
-        when (source) {
-            is ReaderSource.Snapshot -> SnapshotBody(source.text, font)
-            is ReaderSource.SavedHistory -> SavedHistoryBody(source, font)
+            HorizontalDivider()
+            when (source) {
+                is ReaderSource.Snapshot -> SnapshotBody(source.text, font)
+                is ReaderSource.SavedHistory -> SavedHistoryBody(source, font)
+            }
         }
     }
 }
@@ -130,7 +144,6 @@ private fun ColumnScope.SavedHistoryBody(source: ReaderSource.SavedHistory, font
     val saved = source.saved
     val page = saved.page
     val store = source.store
-    val keyboard = LocalSoftwareKeyboardController.current
     val touched by rememberUpdatedState(source.onRead)
     val list = rememberLazyListState(page.row, page.offset)
     val reader = remember(page, list) { ReaderState(page, list) }
@@ -145,7 +158,6 @@ private fun ColumnScope.SavedHistoryBody(source: ReaderSource.SavedHistory, font
         }
     }
     LaunchedEffect(page) {
-        keyboard?.hide()
         store.begin(saved.id)
         snapshotFlow { list.isScrollInProgress }.filter { !it }.collect { checkpoint() }
     }

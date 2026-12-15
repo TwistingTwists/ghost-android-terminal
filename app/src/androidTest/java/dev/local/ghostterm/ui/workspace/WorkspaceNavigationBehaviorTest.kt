@@ -51,7 +51,7 @@ internal abstract class WorkspaceNavigationFixture {
     @get:Rule val ui = createAndroidComposeRule<ComponentActivity>()
     protected val context = InstrumentationRegistry.getInstrumentation().targetContext
     private val graph get() = context.terminalGraph
-    private val window = WorkspaceWindow({ _, _, _ -> }, { null }, {}, { _, _ -> }, {}, {})
+    private val window = WorkspaceWindow({ _, _, _ -> }, { null }, {}, {}, {}, {})
     private val dir by lazy { File(context.cacheDir, UUID.randomUUID().toString()) }
     protected val vault by lazy { Vault(dir) }
     protected var access: LinkAccess? = null
@@ -560,5 +560,24 @@ internal class WorkspaceNavigationBehaviorTest : WorkspaceNavigationFixture() {
         awaitLive(4)
         choose("Exit fullscreen")
         assertEquals(original, pid("SWITCHED"))
+    }
+
+    @Test fun snapshotReaderBlocksHeaderTouchesAndYieldsBackToDrawer() {
+        local()
+        button("Terminal options").performClick()
+        choose("Reader")
+        text("‹ Back to live").assertIsDisplayed()
+        // Tapping the non-clickable Snapshot header must not pass through to TerminalSessionHeader underneath.
+        ui.onNodeWithText("Snapshot ·", substring = true).performClick()
+        drawer().assertDoesNotExist()
+        // Opening the drawer over Snapshot Reader must let Back dismiss the drawer first.
+        swipe(4f)
+        drawer().assertIsDisplayed()
+        back()
+        drawer().assertDoesNotExist()
+        text("‹ Back to live").assertIsDisplayed()
+        // Pressing Back again now closes Snapshot Reader.
+        back()
+        text("‹ Back to live").assertDoesNotExist()
     }
 }

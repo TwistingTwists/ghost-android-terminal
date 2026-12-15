@@ -161,10 +161,8 @@ class MainActivity : ComponentActivity() {
         }
     }
 
-    private fun setTerminalSystemBars(fullscreen: Boolean, reader: Boolean) {
+    private fun setTerminalSystemBars(fullscreen: Boolean) {
         val controller = WindowCompat.getInsetsController(window, window.decorView)
-        controller.isAppearanceLightStatusBars = reader
-        controller.isAppearanceLightNavigationBars = reader
         controller.systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
         if (fullscreen) controller.hide(WindowInsetsCompat.Type.systemBars())
         else controller.show(WindowInsetsCompat.Type.systemBars())

@@ -136,6 +136,7 @@ private fun LinkedAttachment(
                     ),
                     font = state.fontSize,
                     back = { if (view.live) returnLive() else detach() },
+                    backEnabled = !navigation.covered,
                 )
             }
             is LinkedView.Disconnected -> {

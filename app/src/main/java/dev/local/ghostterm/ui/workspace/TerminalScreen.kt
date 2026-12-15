@@ -31,7 +31,7 @@ internal fun TerminalScreen(
         val scope = rememberCoroutineScope()
         val historyStore = LocalHistoryStore.current
         val services = LocalTerminalServices.current
-        HistoryOrTerminal(session, current, state.fontSize, navigation.drawerButton) {
+        HistoryOrTerminal(session, current, state.fontSize, navigation.drawerButton, backEnabled = !navigation.covered) {
             val owner = LocalLifecycleOwner.current
             val context by produceState<String?>(null, owner, current.connected) {
                 value = null

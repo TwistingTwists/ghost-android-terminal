@@ -22,7 +22,7 @@ internal class WorkspaceWindow(
     val copy: (label: String, text: String, sensitive: Boolean) -> Unit,
     val clip: () -> ClipData?,
     val openInBrowser: (Uri) -> Unit,
-    val systemBars: (fullscreen: Boolean, reader: Boolean) -> Unit,
+    val systemBars: (fullscreen: Boolean) -> Unit,
     val openAccessibilitySettings: () -> Unit,
     val startStore: (Target) -> Unit,
 )

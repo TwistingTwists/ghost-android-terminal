@@ -44,6 +44,7 @@ internal fun HistoryOrTerminal(
     info: SessionInfo,
     fontSize: Float,
     onSessions: (() -> Unit)?,
+    backEnabled: Boolean,
     live: @Composable () -> Unit,
 ) {
     val history = session.history
@@ -60,7 +61,7 @@ internal fun HistoryOrTerminal(
     }
     val reading = page
     if (reading == null) live()
-    else HistoryPage(reading, history, info, available, fontSize, onSessions)
+    else HistoryPage(reading, history, info, available, fontSize, onSessions, backEnabled)
 }
 
 @Composable
@@ -71,6 +72,7 @@ private fun HistoryPage(
     available: Boolean,
     fontSize: Float,
     onSessions: (() -> Unit)?,
+    backEnabled: Boolean,
 ) {
     val saved = remember(page) { SavedPage(info.id.value, info.title, System.currentTimeMillis(), page) }
     var failed by remember(page) { mutableStateOf(false) }
@@ -91,5 +93,6 @@ private fun HistoryPage(
         ),
         font = fontSize,
         back = history::dismiss,
+        backEnabled = backEnabled,
     )
 }
