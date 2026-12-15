@@ -1,5 +1,10 @@
 # Ghost Link host releases
 
+## 0.23.23 · 2026-12-15
+
+- Pair a Mac or Linux desktop with an existing host and resume named shells using `ghost`.
+- Support remote command execution for `ghost-rsh`.
+
 ## 0.23.22 · 2026-12-14
 
 - Grant one paired phone a temporary HTTP preview with `ghostctl preview PORT [DEVICE_ID]`. Review grants with `ghostctl list` and close active connections with `ghostctl stop-preview PORT`.

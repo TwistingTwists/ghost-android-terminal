@@ -27,7 +27,7 @@ Use the `GT-` ID when referring to a feature in a plan, changelog entry, or comm
 | GT-19 | [Guest CLI for config validation and dictation normalization](agent-tools.md) | Implemented |
 | GT-20 | [Preview a host’s localhost service on Android](ghost-link-preview.md) | Available |
 | GT-21 | [`ghost-rsh` remote exec over Iroh and file-backed `dictation.toml`](config.md#dictation-configuration) | Implemented |
-| GT-22 | Desktop Ghost Link CLI for macOS and Linux. Pair by invitation, save a host alias and resume a named shell with `ghost devbox`. | Proposed |
+| GT-22 | [Desktop Ghost Link CLI](../ghost-link/README.md#desktop-shells-gt-22) for macOS and Linux. Pair by invitation, save a host alias and resume a named shell with `ghost devbox`. | Implemented |
 | GT-23 | Diagnostics CLI. `ghost doctor` checks the daemon, pairing, reachability and direct or relayed path without printing secrets. | Proposed |
 | GT-24 | Two-word pairing with a short-lived, single-use code and explicit host approval. Keep QR and text invitations. | Proposed |
 | GT-25 | Generic TCP forwarding to an approved host loopback port. Keep GT-20 for authenticated Android browser previews. | Proposed |

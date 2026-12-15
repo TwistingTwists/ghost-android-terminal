@@ -6,6 +6,7 @@ IDs, and notes. This file is only the index; write the entry before you release 
 <!-- changelog:index:start -->
 | Version | Released | Code | Notes |
 | --- | --- | --- | --- |
+| [0.23.23](changelog/0.23.23.md) | 2026-12-15 | 57 | Choose English or automatic language detection for Phonon dictation. |
 | [0.23.22](changelog/0.23.22.md) | 2026-12-14 | 56 | Preview a Mac or Linux HTTP server on your paired phone. |
 | [0.23.21](changelog/0.23.21.md) | 2026-12-14 | 55 | Open a new Alpine or Ubuntu session and run `ghost-tools list --json` to discov… |
 | [0.23.20](changelog/0.23.20.md) | 2026-12-14 | 54 | Share a screenshot to Ghost Terminal, switch to the right shell and tap Paste i… |
