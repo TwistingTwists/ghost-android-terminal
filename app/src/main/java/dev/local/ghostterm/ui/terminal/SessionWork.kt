@@ -12,31 +12,60 @@ import dev.local.ghostterm.core.input.*
 import dev.local.ghostterm.ui.input.terminalIo
 import kotlinx.coroutines.*
 
-/** Ignore callbacks from a replaced view, including a late focus after detach. */
+/**
+ * Per-shell input attachment ownership.
+ *
+ * ```
+ *   Unbound --[bind(item)]--> Suspended(item) --[focus(item)]--> Focused(item)
+ *      ^                          |   ^                              |
+ *      |                          |   +----------[blur(item)]--------+
+ *      +--------[reset()]---------+----------------------------------+
+ *
+ *   [close()] from any state --> Closed (terminal)
+ * ```
+ *
+ * Ignore callbacks from a replaced view, including a late focus after detach.
+ */
 internal sealed interface InputOwner<out T> {
     data object Unbound : InputOwner<Nothing>
-    data class Suspended<T>(val terminal: T) : InputOwner<T>
-    data class Focused<T>(val terminal: T) : InputOwner<T>
+    sealed interface Bound<out T> : InputOwner<T> { val item: T }
+    data class Suspended<T>(override val item: T) : Bound<T>
+    data class Focused<T>(override val item: T) : Bound<T>
     data object Closed : InputOwner<Nothing>
 }
 
 internal class InputFocus<T : Any> {
     private var owner: InputOwner<T> = InputOwner.Unbound
-    val target get() = (owner as? InputOwner.Focused)?.terminal
-    fun bind(terminal: T) {
+    val bound get() = (owner as? InputOwner.Bound)?.item
+    val target get() = (owner as? InputOwner.Focused)?.item
+    val closed get() = owner == InputOwner.Closed
+
+    fun bind(item: T) {
         check(owner == InputOwner.Unbound)
-        owner = InputOwner.Suspended(terminal)
+        owner = InputOwner.Suspended(item)
     }
-    fun focus(terminal: T) {
-        if ((owner as? InputOwner.Suspended)?.terminal === terminal) owner = InputOwner.Focused(terminal)
+
+    fun focus(item: T) {
+        if ((owner as? InputOwner.Suspended)?.item === item) owner = InputOwner.Focused(item)
     }
-    fun blur(terminal: T): Boolean {
-        if (target !== terminal) return false
-        owner = InputOwner.Suspended(terminal)
+
+    fun blur(item: T): Boolean {
+        if (target !== item) return false
+        owner = InputOwner.Suspended(item)
         return true
     }
-    fun reset() { if (owner != InputOwner.Closed) owner = InputOwner.Unbound }
-    fun close() { owner = InputOwner.Closed }
+
+    fun reset(): T? {
+        val current = bound
+        if (owner != InputOwner.Closed) owner = InputOwner.Unbound
+        return current
+    }
+
+    fun close(): T? {
+        val current = bound
+        owner = InputOwner.Closed
+        return current
+    }
 }
 
 internal class InputBinding(
@@ -44,32 +73,35 @@ internal class InputBinding(
     val engine: () -> DictationEngine?, val focus: () -> Unit, val blur: () -> Unit,
 )
 
+private class BoundInput(
+    val source: TerminalSession,
+    val ordered: TerminalSession,
+    val paste: PasteController,
+    val store: ImageStore?,
+    val binding: InputBinding,
+)
+
 /** Main-thread ownership. One draft per shell, but input belongs to a single attachment. */
 internal class SessionWork(private val scope: CoroutineScope) : AutoCloseable {
     private var draft: Dictation? = null
-    private val focus = InputFocus<TerminalSession>()
-    private var paste: PasteController? = null
-    private var store: ImageStore? = null
-
+    private val focus = InputFocus<BoundInput>()
     private var takeEngine: DictationEngine? = null
-    private var binding: InputBinding? = null
 
     fun bind(session: TerminalSession, images: ImageStore?, services: TerminalServices): InputBinding {
-        binding?.takeIf { store === images }?.let { return it }
-        val controller = paste(session, images)
-        val ordered = OrderedTerminal(session, controller)
-        focus.bind(ordered)
-        return InputBinding(
-            ordered, controller, dictation(services), { takeEngine },
-            { focus.focus(ordered) }, { blur(ordered) },
-        ).also { binding = it }
-    }
-
-    private fun paste(session: TerminalSession, images: ImageStore?): PasteController {
+        check(!focus.closed) { "Session input is closed." }
+        focus.bound?.takeIf { it.source === session && it.store === images }?.let { return it.binding }
         resetInput()
-        store = images
         val capabilities = if (images == null) PasteCapabilities.TextOnly else PasteCapabilities.TextAndImages
-        return PasteController(scope, terminalIo, capabilities, images, session::capturePaste).also { paste = it }
+        val controller = PasteController(scope, terminalIo, capabilities, images, session::capturePaste)
+        val ordered = OrderedTerminal(session, controller)
+        lateinit var attached: BoundInput
+        val binding = InputBinding(
+            ordered, controller, dictation(services), { takeEngine },
+            { focus.focus(attached) }, { blur(attached) },
+        )
+        attached = BoundInput(session, ordered, controller, images, binding)
+        focus.bind(attached)
+        return binding
     }
 
     private fun dictation(services: TerminalServices): Dictation = draft ?: DictationController(
@@ -77,26 +109,22 @@ internal class SessionWork(private val scope: CoroutineScope) : AutoCloseable {
             takeEngine = services.dictationEngines.active.value
             services.dictationEngines.transcriber()
         }, services.recorder, services.dictationStore, scope,
-    ) { text -> check(focus.target?.paste(text) == true) { "Terminal input unavailable." } }.also { draft = it }
+    ) { text -> check(focus.target?.ordered?.paste(text) == true) { "Terminal input unavailable." } }.also { draft = it }
 
-    private fun blur(session: TerminalSession) {
-        if (!focus.blur(session)) return
-        paste?.detach()
+    private fun blur(attached: BoundInput) {
+        if (!focus.blur(attached)) return
+        attached.paste.detach()
         draft?.leaveForeground()
     }
 
     fun resetInput() {
         focus.target?.let(::blur)
-        focus.reset()
-        paste?.close()
-        binding = null
-        paste = null
-        store = null
+        focus.reset()?.paste?.close()
     }
 
     override fun close() {
-        resetInput()
-        focus.close()
+        focus.target?.let(::blur)
+        focus.close()?.paste?.close()
         draft?.cancel()
         draft = null
     }
