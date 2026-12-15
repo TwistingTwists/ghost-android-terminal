@@ -95,7 +95,8 @@ class MainActivity : ComponentActivity() {
                 primaryContainer = Color(0xff29423b), onPrimaryContainer = Color(0xffc8ede1),
                 background = Color(0xff101214), surface = Color(0xff181b1f),
                 surfaceVariant = Color(0xff263034), onSurfaceVariant = Color(0xffa7b1bc),
-                surfaceContainerLow = Color(0xff171c20), surfaceContainerHigh = Color(0xff232b30),
+                surfaceContainerLow = Color(0xff171c20), surfaceContainer = Color(0xff1c2125),
+                surfaceContainerHigh = Color(0xff232b30), surfaceContainerHighest = Color(0xff232b30),
                 onBackground = Color(0xffe6e9ed), onSurface = Color(0xffe6e9ed),
             )) {
                 Surface(Modifier.fillMaxSize()) {

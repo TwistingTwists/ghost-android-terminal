@@ -59,35 +59,52 @@ internal fun CheckShortcuts(hosts: List<Host>, remotes: List<Remote>, vault: Vau
     }
 }
 
-/** Only an explicit Save shortcut can add a discovered shell. */
+internal class DiscoveryController(
+    val loading: Boolean,
+    val found: List<String>?,
+    val error: String,
+    val search: () -> Unit,
+    val hide: () -> Unit,
+)
+
 @Composable
-internal fun Discovery(host: Host, online: Boolean, saved: List<Remote>, recover: (Remote) -> Unit) {
+internal fun rememberDiscovery(host: Host, saved: List<Remote>): DiscoveryController {
     val access = CurrentAccess.current
     val scope = rememberCoroutineScope()
     var loading by remember(host.id) { mutableStateOf(false) }
     var found by remember(host.id, saved) { mutableStateOf<List<String>?>(null) }
     var error by remember(host.id) { mutableStateOf("") }
-    Row(verticalAlignment = Alignment.CenterVertically) {
-        TextButton(enabled = online && !loading, onClick = {
-            loading = true
-            found = null
-            error = ""
-            scope.launch {
-                try {
-                    val reply = withContext(terminalIo) { access.call(host.ticket, "discover", "") }
-                    found = runningIds(reply)
-                } catch (failure: java.io.IOException) {
-                    error = if ("unknown variant" in failure.message.orEmpty()) "Update ghostd to find shells."
-                        else LinkStatus.failure(failure.message.orEmpty()).message
-                } catch (_: IllegalArgumentException) {
-                    error = "Invalid shell list"
-                } finally { loading = false }
+    return DiscoveryController(
+        loading = loading,
+        found = found,
+        error = error,
+        search = {
+            if (!loading) {
+                loading = true
+                found = null
+                error = ""
+                scope.launch {
+                    try {
+                        val reply = withContext(terminalIo) { access.call(host.ticket, "discover", "") }
+                        found = runningIds(reply)
+                    } catch (failure: java.io.IOException) {
+                        error = if ("unknown variant" in failure.message.orEmpty()) "Update ghostd to find shells."
+                            else LinkStatus.failure(failure.message.orEmpty()).message
+                    } catch (_: IllegalArgumentException) {
+                        error = "Invalid shell list"
+                    } finally { loading = false }
+                }
             }
-        }) { Text(if (loading) "Checking…" else "Find running shells") }
-        if (found != null) TextButton(onClick = { found = null }) { Text("Hide") }
-    }
-    if (error.isNotEmpty()) Text(error, color = MaterialTheme.colorScheme.error)
-    found?.let { ids ->
+        },
+        hide = { found = null },
+    )
+}
+
+/** Only an explicit Save shortcut can add a discovered shell. */
+@Composable
+internal fun DiscoveryResults(host: Host, saved: List<Remote>, discovery: DiscoveryController, recover: (Remote) -> Unit) {
+    if (discovery.error.isNotEmpty()) Text(discovery.error, color = MaterialTheme.colorScheme.error)
+    discovery.found?.let { ids ->
         if (ids.isEmpty()) Text("No running shells for this phone.")
         ids.forEach { id ->
             val known = saved.find { it.id == id }

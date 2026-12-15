@@ -104,7 +104,7 @@ internal fun Hub(
             confirmButton = { TextButton(onClick = { confirm = null; act() }) { Text("Confirm", color = MaterialTheme.colorScheme.error) } },
             dismissButton = { TextButton(onClick = { confirm = null }) { Text("Cancel") } })
     }
-    Column(Modifier.fillMaxSize().safeDrawingPadding().verticalScroll(rememberScrollState()).padding(16.dp),
+    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).safeDrawingPadding().padding(16.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             TextButton(onClick = dismiss) { Text("‹ Terminal") }
@@ -173,10 +173,15 @@ private fun HostCard(host: Host, online: Boolean, sessions: List<Remote>, connec
         creating = false
         connect(remote, true)
     }
-    Card(Modifier.fillMaxWidth()) {
-        Column(Modifier.padding(14.dp)) {
+    val discovery = rememberDiscovery(host, sessions)
+    val preview = CurrentPreview.current
+    Card(
+        Modifier.fillMaxWidth(),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerHigh),
+    ) {
+        Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
             Text(host.label, style = MaterialTheme.typography.titleLarge)
-            Text(host.id.take(16), style = MaterialTheme.typography.bodySmall)
+            Text(host.id.take(16), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             sessions.forEach { remote ->
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Text(remote.label, Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
@@ -191,17 +196,20 @@ private fun HostCard(host: Host, online: Boolean, sessions: List<Remote>, connec
                     }
                 }
             }
-            Discovery(host, online, sessions, recover)
-            HostFiles(host)
-            val preview = CurrentPreview.current
-            TextButton(enabled = online || preview.hidden, onClick = { preview.request(host) }) {
-                Text(if (preview.hidden) "Manage preview" else "Preview port")
-            }
-            Row {
+            HorizontalDivider(Modifier.padding(vertical = 4.dp), color = MaterialTheme.colorScheme.surfaceVariant)
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                 TextButton(enabled = online, onClick = { creating = true }) { Text("+ New shell") }
-                Spacer(Modifier.weight(1f))
+                HostFiles(host)
+                TextButton(enabled = online || preview.hidden, onClick = { preview.request(host) }) {
+                    Text(if (preview.hidden) "Manage preview" else "Preview port")
+                }
+                TextButton(enabled = online && !discovery.loading, onClick = discovery.search) {
+                    Text(if (discovery.loading) "Checking…" else "Find running shells")
+                }
+                if (discovery.found != null) TextButton(onClick = discovery.hide) { Text("Hide") }
                 TextButton(onClick = forget) { Text("Forget host") }
             }
+            DiscoveryResults(host, sessions, discovery, recover)
         }
     }
 }
