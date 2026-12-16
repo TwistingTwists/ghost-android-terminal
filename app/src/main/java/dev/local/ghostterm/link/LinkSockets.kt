@@ -1,34 +1,32 @@
 package dev.local.ghostterm.link
 
-import android.os.ParcelFileDescriptor
-import android.system.Os
-import android.system.OsConstants
+import dev.local.ghostterm.io.SocketPair
 import java.io.DataInputStream
 import java.io.DataOutputStream
-import java.io.FileInputStream
-import java.io.FileOutputStream
 import kotlin.concurrent.thread
 
 /** The worker keeps the Rust descriptors alive. Closing the UI end cancels the attachment. */
 internal class LinkSockets : AutoCloseable {
-    private val data = ParcelFileDescriptor.createSocketPair()
-    private val control = ParcelFileDescriptor.createSocketPair()
-    private val commands = DataOutputStream(FileOutputStream(control[0].fileDescriptor))
-    private var started = false
-    fun inputFd() = data[0].fd
+    private val data = SocketPair()
+    private val control = SocketPair()
+    private val commands = DataOutputStream(control.outputStream())
+    fun inputFd() = data.localFd
     fun send(bytes: ByteArray) = commands.write(bytes)
 
     fun start(
         access: LinkAccess, host: Host, request: String, create: Boolean,
         dropped: (LinkStatus, FailureKind?) -> Unit, receive: (Int, ByteArray) -> Unit,
     ) {
-        started = true
-        val flags = Os.fcntlInt(data[0].fileDescriptor, OsConstants.F_GETFL, 0)
-        Os.fcntlInt(data[0].fileDescriptor, OsConstants.F_SETFL, flags or OsConstants.O_NONBLOCK)
+        val remoteData = data.claimRemote() ?: return
+        val remoteControl = control.claimRemote() ?: run {
+            remoteData.close()
+            return
+        }
+        data.setLocalNonBlocking()
         thread(name = "ghost-link", isDaemon = true) {
             try {
-                data[1].use { keys ->
-                    control[1].use { stream ->
+                remoteData.use { keys ->
+                    remoteControl.use { stream ->
                         access.call(host.ticket, if (create) "create" else "attach",
                             request, keys.fd, stream.fd)
                     }
@@ -42,7 +40,7 @@ internal class LinkSockets : AutoCloseable {
         }
         thread(name = "ghost-screen", isDaemon = true) {
             try {
-                val input = DataInputStream(FileInputStream(control[0].fileDescriptor))
+                val input = DataInputStream(control.inputStream())
                 while (true) {
                     val tag = input.readUnsignedByte()
                     val size = input.readInt()
@@ -60,9 +58,7 @@ internal class LinkSockets : AutoCloseable {
     }
 
     override fun close() {
-        if (!started) { data[1].close(); control[1].close() }
-        runCatching { Os.shutdown(control[0].fileDescriptor, OsConstants.SHUT_RDWR) }
-        control[0].close()
-        data[0].close()
+        control.close()
+        data.close()
     }
 }

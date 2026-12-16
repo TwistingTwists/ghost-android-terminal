@@ -1,21 +1,16 @@
 package dev.local.ghostterm.link
 
 import android.net.Uri
-import android.os.ParcelFileDescriptor
-import android.system.Os
-import android.system.OsConstants
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.text.input.KeyboardType
-import java.io.FileInputStream
-import kotlin.concurrent.thread
+import dev.local.ghostterm.io.socketPairFlow
+import dev.local.ghostterm.ui.input.terminalIo
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.withContext
 
 internal val CurrentPreview = staticCompositionLocalOf<PreviewController> { error("Ghost Link is locked") }
 
@@ -164,48 +159,53 @@ internal fun PreviewDialog(controller: PreviewController, access: LinkAccess, op
     )
 }
 
+private sealed interface PreviewEvent {
+    data class Ready(val seconds: Long, val code: String, val uri: Uri) : PreviewEvent
+    data class Ended(val message: String) : PreviewEvent
+}
+
 private fun openPreview(
     scope: CoroutineScope,
     access: LinkAccess, request: PreviewRequest, ready: (Long, String, Uri) -> Unit, ended: (String) -> Unit,
 ): AutoCloseable {
-    val channel = ParcelFileDescriptor.createSocketPair()
     val failure = java.util.concurrent.atomic.AtomicReference("Preview stopped")
-    val job = scope.launch {
-        thread(name = "ghost-preview", isDaemon = true) {
-            channel[1].use { fd ->
-                try {
-                    access.call(request.host.ticket, "preview", request.port + request.path, control = fd.fd)
-                } catch (e: Exception) {
-                    failure.set(e.message ?: "Preview failed")
-                }
+    val events = socketPairFlow<PreviewEvent>(
+        workerName = "ghost-preview",
+        io = terminalIo,
+        worker = { fd ->
+            try {
+                access.call(request.host.ticket, "preview", request.port + request.path, control = fd)
+            } catch (e: Exception) {
+                failure.set(e.message ?: "Preview failed")
             }
-        }
-        try {
-            val reader = FileInputStream(channel[0].fileDescriptor).bufferedReader()
-            val line = withContext(Dispatchers.IO) { runCatching { reader.readLine() }.getOrNull() }
+        },
+        read = { input, emit ->
+            val reader = input.bufferedReader()
+            val line = runCatching { reader.readLine() }.getOrNull()
             if (line != null) {
                 val parsed = runCatching {
                     val parts = line.split(' ', limit = 3)
                     require(parts.size == 3)
-                    Triple(parts[0].toLong(), parts[1], Uri.parse(parts[2]))
+                    PreviewEvent.Ready(parts[0].toLong(), parts[1], Uri.parse(parts[2]))
                 }.getOrElse {
                     failure.compareAndSet("Preview stopped", "Invalid preview response")
                     null
                 }
                 if (parsed != null) {
-                    val (seconds, code, uri) = parsed
-                    ready(seconds, code, uri)
-                    withContext(Dispatchers.IO) { runCatching { reader.read() } }
+                    emit(parsed)
+                    runCatching { reader.read() }
                 }
             }
-        } finally {
-            channel[0].close()
+            emit(PreviewEvent.Ended(failure.get()))
+        },
+    )
+    val job = scope.launch {
+        events.collect { event ->
+            when (event) {
+                is PreviewEvent.Ready -> ready(event.seconds, event.code, event.uri)
+                is PreviewEvent.Ended -> ended(event.message)
+            }
         }
-        ended(failure.get())
     }
-    return AutoCloseable {
-        job.cancel()
-        runCatching { Os.shutdown(channel[0].fileDescriptor, OsConstants.SHUT_RDWR) }
-        channel[0].close()
-    }
+    return AutoCloseable { job.cancel() }
 }
