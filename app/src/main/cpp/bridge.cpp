@@ -12,6 +12,7 @@
 #include <fcntl.h>
 #include <poll.h>
 #include <string>
+#include <sys/eventfd.h>
 #include <sys/ioctl.h>
 #include <sys/wait.h>
 #include <unistd.h>
@@ -199,12 +200,33 @@ extern "C" JNIEXPORT jboolean JNICALL Java_dev_local_ghostterm_runtime_HistoryNa
         == GHOSTTY_SUCCESS && screen == GHOSTTY_TERMINAL_SCREEN_PRIMARY;
 }
 
-extern "C" JNIEXPORT jint JNICALL JNI(pump)(JNIEnv*, jobject, jlong handle) {
-    auto& engine = *reinterpret_cast<Engine*>(handle);
-    struct pollfd input{engine.master, POLLIN, 0};
-    const int ready = poll(&input, 1, 33);
+// The pump owns this descriptor for one child. Signals persist across the gap
+// between checking the shell state and entering poll().
+extern "C" JNIEXPORT jint JNICALL JNI(openWakeFd)(JNIEnv*, jobject) {
+    return eventfd(0, EFD_NONBLOCK | EFD_CLOEXEC);
+}
+
+extern "C" JNIEXPORT void JNICALL JNI(wakePump)(JNIEnv*, jobject, jint wakeFd) {
+    if (wakeFd < 0) return;
+    const uint64_t signal = 1;
+    while (write(wakeFd, &signal, sizeof(signal)) < 0 && errno == EINTR) {}
+}
+
+extern "C" JNIEXPORT void JNICALL JNI(closeWakeFd)(JNIEnv*, jobject, jint wakeFd) {
+    if (wakeFd >= 0) close(wakeFd);
+}
+
+extern "C" JNIEXPORT jint JNICALL JNI(pump)(JNIEnv*, jobject, jint master, jint wakeFd, jboolean revealing) {
+    struct pollfd inputs[] = {{master, POLLIN, 0}, {wakeFd, POLLIN, 0}};
+    // Only a pending repaint needs a timer. Bound shutdown latency if eventfd allocation failed.
+    const int timeout = revealing ? 33 : (wakeFd < 0 ? 250 : -1);
+    const int ready = poll(inputs, 2, timeout);
     if (ready < 0) return errno == EINTR ? 0 : -1;
-    if (ready == 0) return 0;
+    if (inputs[1].revents & POLLIN) {
+        uint64_t count;
+        while (read(wakeFd, &count, sizeof(count)) < 0 && errno == EINTR) {}
+    }
+    if (!inputs[0].revents) return 0;
     return 1;
 }
 

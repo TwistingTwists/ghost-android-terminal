@@ -131,6 +131,7 @@ internal class PtyShell private constructor(
     private var grid: Grid,
 ) : Shell {
     private val lock = Any()
+    private var wakeFd = -1 // Published and retired under lock by the pump thread.
     @Volatile private var phase = PtyPhase.Created
     private val stopping get() = phase == PtyPhase.Stopping || phase == PtyPhase.Destroyed
     private val exited get() = phase == PtyPhase.Exited || phase == PtyPhase.Spawning
@@ -203,18 +204,15 @@ internal class PtyShell private constructor(
             if (!holding) publish()
             thread(name = "terminal-$pid", isDaemon = true) {
                 try {
-                    while (!stopping) {
-                        val ready = vt.pump()
+                    synchronized(lock) { wakeFd = Native.openWakeFd() }
+                    while (true) {
+                        val revealing = synchronized(lock) {
+                            if (stopping) null else gate is FrameGate.Revealing
+                        } ?: break
+                        val ready = Native.pump(fd, wakeFd, revealing)
+                        if (stopping) break
                         if (ready == 0) {
-                            // Nothing to read. The only thing that can happen is a reveal whose
-                            // quiet window has passed: then the frame it holds goes out. poll()
-                            // waits 33 ms, which is too coarse to catch a 50 ms window, so a
-                            // waiting reveal is woken a few milliseconds at a time.
-                            val waiting = synchronized(lock) {
-                                settle(System.nanoTime())
-                                gate is FrameGate.Revealing
-                            }
-                            if (waiting) Thread.sleep(4)
+                            synchronized(lock) { settle(System.nanoTime()) }
                             continue
                         }
                         val count = synchronized(lock) {
@@ -227,6 +225,8 @@ internal class PtyShell private constructor(
                     }
                 } finally {
                     val (childFd, childPid, forced) = synchronized(lock) {
+                        Native.closeWakeFd(wakeFd)
+                        wakeFd = -1
                         val currentFd = fd
                         val currentPid = pid
                         phase = phase.finish()
@@ -260,6 +260,7 @@ internal class PtyShell private constructor(
         synchronized(lock) {
             val old = phase
             phase = old.stop()
+            if (old == PtyPhase.Running) Native.wakePump(wakeFd)
             if (phase == PtyPhase.Destroyed && vt.isOpen) {
                 destroyEngine()
                 if (old == PtyPhase.Created) Native.reap(fd, pid, true)
@@ -378,7 +379,10 @@ internal class PtyShell private constructor(
     private fun armBoundary(fromRestart: Boolean): FrameGate.Revealing {
         val now = System.nanoTime()
         val boundary = RepaintBoundary(now, if (vt.isOpen) vt.resync() else 0)
-        return gate.arm(Reveal(now), boundary, fromRestart).also { gate = it }
+        return gate.arm(Reveal(now), boundary, fromRestart).also {
+            gate = it
+            if (phase == PtyPhase.Running) Native.wakePump(wakeFd)
+        }
     }
 
     /** Wait for the reveal [resync] armed to publish the repainted screen, then read the counters. */

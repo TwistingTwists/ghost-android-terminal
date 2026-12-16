@@ -31,7 +31,6 @@ class VtEngineTest {
                 error("attach failed")
             }
         }
-        override fun pump(handle: Long): Int = 0
         override fun consume(handle: Long): Int = 0
         override fun feed(handle: Long, bytes: ByteArray) { eventsLog += "feed:$handle:${bytes.size}" }
         override fun send(handle: Long, bytes: ByteArray) { eventsLog += "send:$handle:${bytes.size}" }

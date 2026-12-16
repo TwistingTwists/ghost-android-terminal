@@ -13,7 +13,6 @@ internal interface VtBackend {
     fun create(fd: Int, columns: Int, rows: Int): Long
     fun destroy(handle: Long)
     fun attach(handle: Long, fd: Int)
-    fun pump(handle: Long): Int
     fun consume(handle: Long): Int
     fun feed(handle: Long, bytes: ByteArray)
     fun send(handle: Long, bytes: ByteArray)
@@ -50,14 +49,12 @@ internal data class CapturedHistory(val page: ReadingPage, val scrolled: Boolean
  *
  * Replay operations ([feed], [scroll], [resize], [frame]) are valid here, while input operations
  * (`send`, `key`, `tap`) do not exist on this type so historical replay can never write to a socket.
- * [attach] and [close] serialize ownership transfer against double-free; callers must externally
- * synchronize operational methods against [attach]/[close].
+ * [attach] and [close] wait for in-flight parser calls before consuming the handle.
  */
 internal class DetachedVt internal constructor(
     initialHandle: Long,
     private val backend: VtBackend,
 ) : AutoCloseable {
-    private val lock = Any()
     @Volatile private var handle: Long = initialHandle
 
     init {
@@ -72,10 +69,10 @@ internal class DetachedVt internal constructor(
         return current
     }
 
-    fun feed(bytes: ByteArray) = backend.feed(requireHandle(), bytes)
-    fun scroll(lines: Int) = backend.scroll(requireHandle(), lines)
-    fun resize(grid: Grid) = backend.resize(requireHandle(), grid)
-    fun frame(): Frame? = backend.frame(requireHandle())
+    @Synchronized fun feed(bytes: ByteArray) = backend.feed(requireHandle(), bytes)
+    @Synchronized fun scroll(lines: Int) = backend.scroll(requireHandle(), lines)
+    @Synchronized fun resize(grid: Grid) = backend.resize(requireHandle(), grid)
+    @Synchronized fun frame(): Frame? = backend.frame(requireHandle())
 
     /**
      * Attach this parser to [fd] and transfer ownership into a [LiveVt].
@@ -83,7 +80,7 @@ internal class DetachedVt internal constructor(
      */
     fun attach(fd: Int): LiveVt {
         require(fd >= 0) { "LiveVt requires a non-negative fd (got $fd)" }
-        val owned = synchronized(lock) {
+        val owned = synchronized(this) {
             val current = handle
             check(current != 0L) { "DetachedVt has already been attached or closed" }
             handle = 0L
@@ -100,7 +97,7 @@ internal class DetachedVt internal constructor(
     }
 
     override fun close() {
-        val owned = synchronized(lock) {
+        val owned = synchronized(this) {
             val current = handle
             if (current == 0L) return
             handle = 0L
@@ -120,14 +117,12 @@ internal class DetachedVt internal constructor(
  *
  * [park] detaches the descriptor (`fd = -1`) and transfers ownership back into a [DetachedVt],
  * consuming this [LiveVt] so use-after-park or double-destroy is impossible.
- * [close] is idempotent. Ownership transitions serialize against double-free; callers must
- * externally synchronize operational methods against [park]/[close].
+ * [close] is idempotent. Ownership transitions wait for native operations on this handle.
  */
 internal class LiveVt internal constructor(
     initialHandle: Long,
     private val backend: VtBackend,
 ) : AutoCloseable {
-    private val lock = Any()
     @Volatile private var handle: Long = initialHandle
 
     init {
@@ -142,33 +137,32 @@ internal class LiveVt internal constructor(
         return current
     }
 
-    fun reattach(fd: Int) {
+    @Synchronized fun reattach(fd: Int) {
         require(fd >= 0) { "LiveVt requires a non-negative fd (got $fd)" }
         backend.attach(requireHandle(), fd)
     }
-    fun pump(): Int = backend.pump(requireHandle())
-    fun consume(): Int = backend.consume(requireHandle())
-    fun feed(bytes: ByteArray) = backend.feed(requireHandle(), bytes)
-    fun send(bytes: ByteArray) = backend.send(requireHandle(), bytes)
-    fun key(key: TerminalKey, modifiers: KeyModifiers) = backend.key(requireHandle(), key, modifiers)
-    fun bracketedPaste(): Boolean = backend.bracketedPaste(requireHandle())
-    fun resize(grid: Grid) = backend.resize(requireHandle(), grid)
-    fun scroll(lines: Int) = backend.scroll(requireHandle(), lines)
-    fun scrollInput(lines: Int, x: Float, y: Float): Boolean = backend.scrollInput(requireHandle(), lines, x, y)
-    fun tapInput(x: Float, y: Float, modifiers: KeyModifiers): Boolean =
+    @Synchronized fun consume(): Int = backend.consume(requireHandle())
+    @Synchronized fun feed(bytes: ByteArray) = backend.feed(requireHandle(), bytes)
+    @Synchronized fun send(bytes: ByteArray) = backend.send(requireHandle(), bytes)
+    @Synchronized fun key(key: TerminalKey, modifiers: KeyModifiers) = backend.key(requireHandle(), key, modifiers)
+    @Synchronized fun bracketedPaste(): Boolean = backend.bracketedPaste(requireHandle())
+    @Synchronized fun resize(grid: Grid) = backend.resize(requireHandle(), grid)
+    @Synchronized fun scroll(lines: Int) = backend.scroll(requireHandle(), lines)
+    @Synchronized fun scrollInput(lines: Int, x: Float, y: Float): Boolean = backend.scrollInput(requireHandle(), lines, x, y)
+    @Synchronized fun tapInput(x: Float, y: Float, modifiers: KeyModifiers): Boolean =
         backend.tapInput(requireHandle(), x, y, modifiers)
-    fun selectCell(column: Int, row: Int, edit: SelectionEdit): Boolean =
+    @Synchronized fun selectCell(column: Int, row: Int, edit: SelectionEdit): Boolean =
         backend.selectCell(requireHandle(), column, row, edit)
-    fun selectRange(range: CellRange): Boolean = backend.selectRange(requireHandle(), range)
-    fun selectionText(): String? = backend.selectionText(requireHandle())
-    fun frame(): Frame? = backend.frame(requireHandle())
-    fun events(): Int = backend.events(requireHandle())
-    fun resync(): Int = backend.resync(requireHandle())
-    fun counters(): LongArray = backend.counters(requireHandle())
-    fun primary(): Boolean = backend.primary(requireHandle())
-    fun redraw() = backend.redraw(requireHandle())
+    @Synchronized fun selectRange(range: CellRange): Boolean = backend.selectRange(requireHandle(), range)
+    @Synchronized fun selectionText(): String? = backend.selectionText(requireHandle())
+    @Synchronized fun frame(): Frame? = backend.frame(requireHandle())
+    @Synchronized fun events(): Int = backend.events(requireHandle())
+    @Synchronized fun resync(): Int = backend.resync(requireHandle())
+    @Synchronized fun counters(): LongArray = backend.counters(requireHandle())
+    @Synchronized fun primary(): Boolean = backend.primary(requireHandle())
+    @Synchronized fun redraw() = backend.redraw(requireHandle())
 
-    fun captureHistory(visible: Frame): CapturedHistory {
+    @Synchronized fun captureHistory(visible: Frame): CapturedHistory {
         val h = requireHandle()
         val above = backend.history(h, before = true)
         val below = backend.history(h, before = false)
@@ -183,7 +177,7 @@ internal class LiveVt internal constructor(
      * Once returned, this [LiveVt] is consumed and [close] becomes a no-op.
      */
     fun park(): DetachedVt {
-        val owned = synchronized(lock) {
+        val owned = synchronized(this) {
             val current = handle
             check(current != 0L) { "LiveVt has already been parked or closed" }
             handle = 0L
@@ -200,7 +194,7 @@ internal class LiveVt internal constructor(
     }
 
     override fun close() {
-        val owned = synchronized(lock) {
+        val owned = synchronized(this) {
             val current = handle
             if (current == 0L) return
             handle = 0L

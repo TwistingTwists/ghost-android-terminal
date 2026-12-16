@@ -45,7 +45,6 @@ class LinkStatusTest {
             override fun create(fd: Int, columns: Int, rows: Int): Long = ++nextEngine
             override fun destroy(handle: Long) { destroyed.add(handle) }
             override fun attach(handle: Long, fd: Int) {}
-            override fun pump(handle: Long): Int = 0
             override fun consume(handle: Long): Int = 0
             override fun feed(handle: Long, bytes: ByteArray) {}
             override fun send(handle: Long, bytes: ByteArray) {}
