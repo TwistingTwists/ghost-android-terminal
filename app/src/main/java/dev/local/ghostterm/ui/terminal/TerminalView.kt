@@ -49,7 +49,7 @@ internal class TerminalView(context: Context) : View(context) {
     /** Atomically bind immutable display state and callbacks from Compose. */
     fun bind(display: TerminalDisplay? = null, port: TerminalPort? = null) {
         val imageSupportChanged = if (port != null) {
-            val changed = (this.port.onImage == null) != (port.onImage == null)
+            val changed = (this.port.input.onImage == null) != (port.input.onImage == null)
             this.port = port
             changed
         } else false
@@ -61,7 +61,11 @@ internal class TerminalView(context: Context) : View(context) {
             }
             if (inputSuspended != display.inputSuspended) {
                 inputSuspended = display.inputSuspended
-                if (display.inputSuspended) composition.reset()
+                if (inputSuspended) {
+                    composition.reset()
+                    selection.stopDrag()
+                }
+                resetCursorBlink()
             }
             if (!display.freezeFrame && frame !== display.frame) {
                 val resetBlink = frame?.cursor != display.frame?.cursor ||
@@ -102,7 +106,7 @@ internal class TerminalView(context: Context) : View(context) {
 
         override fun onScale(detector: ScaleGestureDetector): Boolean {
             scaleFontSize = (scaleFontSize * detector.scaleFactor).coerceIn(7f, 26f)
-            port.onFontSizeChange(scaleFontSize)
+            port.viewport.onFontSizeChange(scaleFontSize)
             return true
         }
     })
@@ -115,10 +119,10 @@ internal class TerminalView(context: Context) : View(context) {
 
         override fun onSingleTapUp(event: MotionEvent): Boolean {
             val meta = KeyEvent.normalizeMetaState(event.metaState)
-            val ctrl = port.isCtrlLatched() || meta and KeyEvent.META_CTRL_ON != 0
+            val ctrl = port.input.isCtrlLatched() || meta and KeyEvent.META_CTRL_ON != 0
             val hadSelection = selection.selected
             if (hadSelection) {
-                port.onSelect(0, 0, SelectionEdit.Clear)
+                port.selection.onSelect(0, 0, SelectionEdit.Clear)
                 selection.clear()
                 if (!ctrl) return true
             }
@@ -129,10 +133,10 @@ internal class TerminalView(context: Context) : View(context) {
                 frame?.linkAt((event.x / cellWidth).toInt(), (event.y / cellHeight).toInt())
             } else null
             val modifiers = KeyModifiers(meta and KeyEvent.META_SHIFT_ON != 0, ctrl, meta and KeyEvent.META_ALT_ON != 0)
-            if (link != null) port.onOpenLink(link)
+            if (link != null) port.viewport.onOpenLink(link)
             else if (!hadSelection) {
-                val consumed = port.onTap(event.x, event.y, modifiers)
-                if (port.keyboardOnTap(consumed)) {
+                val consumed = port.viewport.onTap(event.x, event.y, modifiers)
+                if (port.viewport.keyboardOnTap(consumed)) {
                     performClick()
                 } else if (!consumed) {
                     // reveal_on_tap = false keeps the soft keyboard down, not the hardware one.
@@ -152,7 +156,7 @@ internal class TerminalView(context: Context) : View(context) {
                 scrollOffset -= lines * cellHeight
                 // Keep the whole swipe in the pane where the finger landed.
                 val start = first ?: last
-                port.onTouchScroll(lines, start.x, start.y)
+                port.viewport.onTouchScroll(lines, start.x, start.y)
             }
             return true
         }
@@ -186,17 +190,19 @@ internal class TerminalView(context: Context) : View(context) {
 
     override fun onWindowFocusChanged(hasWindowFocus: Boolean) {
         super.onWindowFocusChanged(hasWindowFocus)
+        if (!hasWindowFocus) selection.stopDrag()
         if (hasWindowFocus && keyboardRequested) post(showRequestedKeyboard)
         resetCursorBlink()
     }
 
     override fun onWindowVisibilityChanged(visibility: Int) {
         super.onWindowVisibilityChanged(visibility)
+        if (visibility != VISIBLE) selection.stopDrag()
         resetCursorBlink()
     }
 
     private fun shouldBlink() =
-        isAttachedToWindow && windowVisibility == VISIBLE && hasWindowFocus() &&
+        !inputSuspended && isAttachedToWindow && windowVisibility == VISIBLE && hasWindowFocus() &&
             frame?.cursor != null && frame?.cursorBlinking == true
 
     private fun resetCursorBlink() {
@@ -213,7 +219,7 @@ internal class TerminalView(context: Context) : View(context) {
     fun measureGrid(): Grid? = if (width > 0 && height > 0) renderer.gridFor(width, height) else null
 
     fun reportGrid() {
-        measureGrid()?.let(port.onGrid)
+        measureGrid()?.let(port.viewport.onGrid)
     }
 
     override fun onDraw(canvas: Canvas) {
@@ -264,20 +270,20 @@ internal class TerminalView(context: Context) : View(context) {
 
     override fun onCreateInputConnection(info: EditorInfo): BaseInputConnection {
         info.inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
-        info.contentMimeTypes = if (port.onImage != null) arrayOf("image/*") else emptyArray()
+        info.contentMimeTypes = if (port.input.onImage != null) arrayOf("image/*") else emptyArray()
         info.imeOptions = EditorInfo.IME_FLAG_NO_EXTRACT_UI or EditorInfo.IME_ACTION_NONE
         return object : BaseInputConnection(this, true) {
             override fun commitContent(inputContentInfo: InputContentInfo, flags: Int, opts: android.os.Bundle?) =
-                port.onImage?.invoke(inputContentInfo, flags) == true
+                port.input.onImage?.invoke(inputContentInfo, flags) == true
 
             override fun performContextMenuAction(id: Int): Boolean {
                 if (id != android.R.id.paste) return super.performContextMenuAction(id)
-                port.onPaste()
+                port.input.onPaste()
                 return true
             }
 
             override fun setComposingText(text: CharSequence?, newCursorPosition: Int): Boolean {
-                if (port.isCtrlLatched() && text?.length == 1) return commitText(text, newCursorPosition)
+                if (port.input.isCtrlLatched() && text?.length == 1) return commitText(text, newCursorPosition)
                 sendImeEdit(composition.composing(text?.toString().orEmpty()))
                 return true
             }
@@ -304,7 +310,7 @@ internal class TerminalView(context: Context) : View(context) {
 
             override fun performEditorAction(actionCode: Int): Boolean {
                 resetCursorBlink()
-                port.onKey(TerminalKey.Enter, KeyModifiers())
+                port.input.onKey(TerminalKey.Enter, KeyModifiers())
                 return true
             }
         }
@@ -312,20 +318,20 @@ internal class TerminalView(context: Context) : View(context) {
 
     private fun sendImeEdit(edit: CompositionEdit) {
         if (edit.backspaces > 0 || edit.deletes > 0) resetCursorBlink()
-        repeat(edit.backspaces) { port.onKey(TerminalKey.Backspace, KeyModifiers()) }
-        repeat(edit.deletes) { port.onKey(TerminalKey.Delete, KeyModifiers()) }
+        repeat(edit.backspaces) { port.input.onKey(TerminalKey.Backspace, KeyModifiers()) }
+        repeat(edit.deletes) { port.input.onKey(TerminalKey.Delete, KeyModifiers()) }
         if (edit.text.isNotEmpty()) {
             resetCursorBlink()
-            port.onInput(edit.text.replace("\n", "\r"))
+            port.input.onInput(edit.text.replace("\n", "\r"))
         }
     }
 
     override fun onKeyDown(code: Int, event: KeyEvent): Boolean {
         resetCursorBlink()
         return when (val action = translateKeyDown(code, event.isShiftPressed, event.isCtrlPressed, event.isAltPressed, event.unicodeChar)) {
-            HardwareKeyAction.Paste -> { port.onPaste(); true }
-            is HardwareKeyAction.Special -> { port.onKey(action.key, action.modifiers); true }
-            is HardwareKeyAction.Text -> { port.onInput(action.text); true }
+            HardwareKeyAction.Paste -> { port.input.onPaste(); true }
+            is HardwareKeyAction.Special -> { port.input.onKey(action.key, action.modifiers); true }
+            is HardwareKeyAction.Text -> { port.input.onInput(action.text); true }
             null -> super.onKeyDown(code, event)
         }
     }

@@ -126,9 +126,9 @@ internal class TerminalSelectionController(
         override fun run() {
             if (!dragging || edge == 0) return
             val port = currentPort()
-            port.onScroll(edge)
-            activeHandle?.let { port.onSelect(dragColumn, dragRow, it) }
-            view.postDelayed(this, 70)
+            port.selection.onScroll(edge)
+            activeHandle?.let { port.selection.onSelect(dragColumn, dragRow, it) }
+            if (dragging && edge != 0) view.postDelayed(this, 70)
         }
     }
 
@@ -154,8 +154,8 @@ internal class TerminalSelectionController(
         dragRow = row
         val port = currentPort()
         val link = displayed?.printedLinkAt(dragColumn, dragRow)
-        selected = (displayed != null && link != null && port.onSelectRange(displayed, link.range)) ||
-            port.onSelect(dragColumn, dragRow, SelectionEdit.Begin)
+        selected = (displayed != null && link != null && port.selection.onSelectRange(displayed, link.range)) ||
+            port.selection.onSelect(dragColumn, dragRow, SelectionEdit.Begin)
         if (selected) {
             dragging = true
             touchX = event.x
@@ -216,7 +216,7 @@ internal class TerminalSelectionController(
                     dragRow = row
                     val edit = resolveDragEdit(activeHandle, dragColumn, dragRow, menuColumn, menuRow)
                     activeHandle = edit
-                    currentPort().onSelect(dragColumn, dragRow, edit)
+                    currentPort().selection.onSelect(dragColumn, dragRow, edit)
                     menuColumn = dragColumn
                     menuRow = dragRow
                     val direction = edgeScrollDirection(event.y, cellHeight, view.height)
@@ -253,8 +253,8 @@ internal class TerminalSelectionController(
             override fun onPrepareActionMode(mode: ActionMode, menu: Menu) = false
             override fun onActionItemClicked(mode: ActionMode, item: MenuItem): Boolean {
                 when (item.itemId) {
-                    android.R.id.copy -> currentPort().onCopySelection()
-                    android.R.id.paste -> currentPort().onPaste()
+                    android.R.id.copy -> currentPort().selection.onCopySelection()
+                    android.R.id.paste -> currentPort().input.onPaste()
                     else -> return false
                 }
                 mode.finish()
@@ -264,7 +264,7 @@ internal class TerminalSelectionController(
                 toolbar = null
                 if (selected) {
                     selected = false
-                    currentPort().onSelect(0, 0, SelectionEdit.Clear)
+                    currentPort().selection.onSelect(0, 0, SelectionEdit.Clear)
                     view.invalidate()
                 }
             }

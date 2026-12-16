@@ -147,26 +147,32 @@ internal fun FocusTerminal(
                                 freezeFrame = pane.reading,
                             ),
                             port = TerminalPort(
-                                onInput = { if (interactive) enter(it) },
-                                onKey = { key, modifiers -> if (interactive) press(key, modifiers) },
-                                onGrid = { grid -> if (interactive && pane.gridReady) session.resize(grid) },
-                                onScroll = { if (!pane.reading) session.scroll(it) },
-                                onTouchScroll = { lines, x, y -> if (!pane.reading) session.scrollAt(lines, x, y) },
-                                onTap = { x, y, modifiers -> !pane.reading && input.tap(x, y, modifiers) },
-                                onSelect = { column, row, edit -> pane.selectCell(session, column, row, edit) },
-                                onSelectRange = { displayed, range -> pane.selectRange(session, displayed, range) },
-                                onCopySelection = { session.selectionText()?.let(onCopy) },
-                                onOpenLink = { uri ->
-                                    if (!pane.reading) {
-                                        input.clearCtrl()
-                                        feedback.perform { onOpenLink(uri) }
-                                    }
-                                },
-                                onPaste = ::pasteClipboard,
-                                onImage = if (interactive) paste.keyboardHandler else null,
-                                onFontSizeChange = onFontSizeChange,
-                                isCtrlLatched = input::isCtrlLatched,
-                                keyboardOnTap = { tapShowsKeyboard(configState.config.bar.revealOnTap, it, info.local == null) },
+                                input = TerminalPort.Input(
+                                    onInput = { if (interactive) enter(it) },
+                                    onKey = { key, modifiers -> if (interactive) press(key, modifiers) },
+                                    onPaste = ::pasteClipboard,
+                                    onImage = if (interactive) paste.keyboardHandler else null,
+                                    isCtrlLatched = input::isCtrlLatched,
+                                ),
+                                viewport = TerminalPort.Viewport(
+                                    onGrid = { grid -> if (interactive && pane.gridReady) session.resize(grid) },
+                                    onTouchScroll = { lines, x, y -> if (!pane.reading) session.scrollAt(lines, x, y) },
+                                    onTap = { x, y, modifiers -> !pane.reading && input.tap(x, y, modifiers) },
+                                    onOpenLink = { uri ->
+                                        if (!pane.reading) {
+                                            input.clearCtrl()
+                                            feedback.perform { onOpenLink(uri) }
+                                        }
+                                    },
+                                    onFontSizeChange = onFontSizeChange,
+                                    keyboardOnTap = { tapShowsKeyboard(configState.config.bar.revealOnTap, it, info.local == null) },
+                                ),
+                                selection = TerminalPort.Selection(
+                                    onScroll = { if (!pane.reading) session.scroll(it) },
+                                    onSelect = { column, row, edit -> pane.selectCell(session, column, row, edit) },
+                                    onSelectRange = { displayed, range -> pane.selectRange(session, displayed, range) },
+                                    onCopySelection = { session.selectionText()?.let(onCopy) },
+                                ),
                             ),
                         )
                         terminalView.reportGrid()

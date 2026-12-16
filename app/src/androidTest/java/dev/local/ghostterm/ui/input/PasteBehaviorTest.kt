@@ -51,8 +51,10 @@ class PasteBehaviorTest {
         val view = TerminalView(context).apply {
             bind(
                 port = TerminalPort(
-                    onImage = paste.keyboardHandler,
-                    onPaste = { paste.clipboard { clip } },
+                    input = TerminalPort.Input(
+                        onImage = paste.keyboardHandler,
+                        onPaste = { paste.clipboard { clip } },
+                    ),
                 ),
             )
         }
@@ -241,7 +243,7 @@ class PasteBehaviorTest {
             }
         }
         val keys = TerminalInput(OrderedTerminal(recording, controller))
-        view.bind(port = view.port.copy(onInput = keys::type, onKey = keys::key))
+        view.bind(port = view.port.copy(input = view.port.input.copy(onInput = keys::type, onKey = keys::key)))
         val local = storage
         val proceed = CompletableDeferred<Unit>()
         storage = ImageStore { data, progress -> proceed.await(); local.store(data, progress) }
