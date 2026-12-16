@@ -100,9 +100,14 @@ internal fun edgeScrollDirection(y: Float, cellHeight: Int, viewHeight: Int): In
 internal class TerminalSelectionController(
     private val view: View,
     private val cellSize: () -> Pair<Int, Int>,
+    private val reader: () -> FrozenScreen?,
     private val currentFrame: () -> Frame?,
     private val currentPort: () -> TerminalPort,
 ) {
+    private val panX get() = reader()?.x ?: 0
+    private val panY get() = reader()?.y ?: 0
+    private val gridRight get() = view.width + panX
+    private val gridBottom get() = view.height + panY
     private var toolbar: ActionMode? = null
     var selected: Boolean = false
         private set
@@ -149,7 +154,7 @@ internal class TerminalSelectionController(
     fun onLongPress(event: MotionEvent) {
         val (cellWidth, cellHeight) = cellSize()
         val displayed = currentFrame()
-        val (col, row) = cellAt(displayed, event.x, event.y, cellWidth, cellHeight)
+        val (col, row) = cellAt(displayed, event.x + panX, event.y + panY, cellWidth, cellHeight)
         dragColumn = col
         dragRow = row
         val port = currentPort()
@@ -160,8 +165,8 @@ internal class TerminalSelectionController(
             dragging = true
             touchX = event.x
             touchY = event.y
-            offsetX = 0f
-            offsetY = 0f
+            offsetX = panX.toFloat()
+            offsetY = panY.toFloat()
             activeHandle = null
             handleGesture = false
             menuColumn = dragColumn
@@ -176,7 +181,7 @@ internal class TerminalSelectionController(
         val (cellWidth, cellHeight) = cellSize()
         for (edit in listOf(SelectionEdit.MoveStart, SelectionEdit.MoveEnd)) {
             val cell = selectionHandleCell(screen, edit) ?: continue
-            val center = handleCenter(screen, edit, cellWidth, cellHeight, view.width, view.height, radius) ?: continue
+            val center = handleCenter(screen, edit, cellWidth, cellHeight, gridRight, gridBottom, radius) ?: continue
             val span = screen.rows.getOrNull(cell.second)?.getOrNull(cell.first)?.columns ?: 1
             val anchorX = (cell.first + if (edit == SelectionEdit.MoveEnd) span.coerceAtLeast(1) else 0) * cellWidth
             handlePaint.strokeWidth = radius / 3
@@ -190,7 +195,8 @@ internal class TerminalSelectionController(
         val (cellWidth, cellHeight) = cellSize()
         val screen = currentFrame()
         if (event.actionMasked == MotionEvent.ACTION_DOWN && screen != null) {
-            val handle = touchedHandle(screen, selected, event.x, event.y, cellWidth, cellHeight, view.width, view.height, radius)
+            val handle = touchedHandle(screen, selected, event.x + panX, event.y + panY,
+                cellWidth, cellHeight, gridRight, gridBottom, radius)
             val cell = handle?.let { selectionHandleCell(screen, it) }
             if (handle != null && cell != null) {
                 val (column, row) = cell
@@ -219,7 +225,7 @@ internal class TerminalSelectionController(
                     currentPort().selection.onSelect(dragColumn, dragRow, edit)
                     menuColumn = dragColumn
                     menuRow = dragRow
-                    val direction = edgeScrollDirection(event.y, cellHeight, view.height)
+                    val direction = if (reader() != null) 0 else edgeScrollDirection(event.y, cellHeight, view.height)
                     if (direction != edge) {
                         edge = direction
                         view.removeCallbacks(edgeScroll)
@@ -247,7 +253,9 @@ internal class TerminalSelectionController(
         toolbar = view.startActionMode(object : ActionMode.Callback2() {
             override fun onCreateActionMode(mode: ActionMode, menu: Menu): Boolean {
                 menu.add(0, android.R.id.copy, 0, android.R.string.copy).setShowAsAction(MenuItem.SHOW_AS_ACTION_ALWAYS)
-                menu.add(0, android.R.id.paste, 1, android.R.string.paste).setShowAsAction(MenuItem.SHOW_AS_ACTION_ALWAYS)
+                if (reader() == null) {
+                    menu.add(0, android.R.id.paste, 1, android.R.string.paste).setShowAsAction(MenuItem.SHOW_AS_ACTION_ALWAYS)
+                }
                 return true
             }
             override fun onPrepareActionMode(mode: ActionMode, menu: Menu) = false
@@ -272,6 +280,7 @@ internal class TerminalSelectionController(
                 val (cellWidth, cellHeight) = cellSize()
                 outRect.set(menuColumn * cellWidth, menuRow * cellHeight,
                     (menuColumn + 1) * cellWidth, (menuRow + 1) * cellHeight)
+                reader()?.let { outRect.offset(-it.x, -it.y) }
             }
         }, ActionMode.TYPE_FLOATING)
     }

@@ -1,14 +1,11 @@
 package dev.local.ghostterm.reader
 
 import androidx.activity.compose.BackHandler
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.rememberLazyListState
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.selection.SelectionContainer
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -38,29 +35,8 @@ internal val ReaderStateKey = SemanticsPropertyKey<ReaderState>("ReaderState")
 
 internal val writes = CoroutineScope(SupervisorJob() + terminalIo.limitedParallelism(1))
 
-/**
- * Content source for the shared graphite [Reader].
- *
- * ```
- *   ReaderSource
- *   ├── Snapshot(title, text, takenAt, onCopy)   transient single-frame capture
- *   └── SavedHistory(saved, status, store, ...)  anchored, persistable scrollback
- * ```
- */
-internal sealed interface ReaderSource {
-    val title: String
-    val subtitle: String
-
-    data class Snapshot(
-        override val title: String,
-        val text: String,
-        val takenAt: String,
-        val onCopy: (String) -> Unit,
-        val banner: (@Composable () -> Unit)? = null,
-    ) : ReaderSource {
-        override val subtitle: String get() = "Snapshot · $takenAt"
-    }
-
+/** Saved scrollback is text. Live Reader retains a painted terminal frame. */
+internal object ReaderSource {
     data class SavedHistory(
         val saved: SavedPage,
         val status: String,
@@ -69,15 +45,12 @@ internal sealed interface ReaderSource {
         val sessions: (() -> Unit)? = null,
         val onRead: () -> Unit = {},
         val newOutput: Boolean = false,
-    ) : ReaderSource {
-        override val title: String get() = saved.title
-        override val subtitle: String get() = status
-    }
+    )
 }
 
 @Composable
 internal fun Reader(
-    source: ReaderSource,
+    source: ReaderSource.SavedHistory,
     font: Float,
     back: () -> Unit,
     backEnabled: Boolean = true,
@@ -87,54 +60,26 @@ internal fun Reader(
     BackHandler(enabled = backEnabled, onBack = back)
     Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.surface) {
         Column(Modifier.fillMaxSize().safeDrawingPadding()) {
-            if (source is ReaderSource.Snapshot) source.banner?.invoke()
             Row(Modifier.fillMaxWidth().padding(horizontal = 8.dp), verticalAlignment = Alignment.CenterVertically) {
                 TextButton(onClick = back) {
-                    Text(if (source is ReaderSource.Snapshot) "‹ Back to live" else "‹ Back")
+                    Text("‹ Back")
                 }
                 Column(Modifier.weight(1f).padding(horizontal = 8.dp)) {
-                    Text(source.title, maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.titleSmall)
+                    Text(source.saved.title, maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.titleSmall)
                     Text(
-                        source.subtitle,
+                        source.status,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         style = MaterialTheme.typography.labelSmall,
                     )
                 }
-                when (source) {
-                    is ReaderSource.Snapshot -> TextButton(onClick = { source.onCopy(source.text) }) { Text("Copy") }
-                    is ReaderSource.SavedHistory -> source.sessions?.let { open ->
-                        TextButton(onClick = open) { Text("Sessions") }
-                    }
+                source.sessions?.let { open ->
+                    TextButton(onClick = open) { Text("Sessions") }
                 }
             }
             HorizontalDivider()
-            when (source) {
-                is ReaderSource.Snapshot -> SnapshotBody(source.text, font)
-                is ReaderSource.SavedHistory -> SavedHistoryBody(source, font)
-            }
-        }
-    }
-}
-
-@Composable
-private fun ColumnScope.SnapshotBody(text: String, font: Float) {
-    Box(
-        Modifier.fillMaxWidth().weight(1f)
-            .verticalScroll(rememberScrollState())
-            .horizontalScroll(rememberScrollState())
-            .padding(horizontal = 12.dp, vertical = 10.dp),
-    ) {
-        SelectionContainer {
-            Text(
-                text,
-                fontFamily = FontFamily.Monospace,
-                softWrap = false,
-                fontSize = font.sp,
-                lineHeight = (font * 1.35f).sp,
-                color = MaterialTheme.colorScheme.onSurface,
-            )
+            SavedHistoryBody(source, font)
         }
     }
 }

@@ -14,7 +14,6 @@ internal data class TerminalDisplay(
     val frame: Frame?,
     val fontSizeSp: Float,
     val inputSuspended: Boolean,
-    val freezeFrame: Boolean,
 )
 
 /** Immutable callback port bound atomically onto [TerminalView]. */

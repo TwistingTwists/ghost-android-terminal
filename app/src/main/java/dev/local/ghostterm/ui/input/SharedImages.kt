@@ -219,7 +219,7 @@ internal fun SharePrompt(images: SharedImages) {
 }
 
 @Composable
-internal fun SharedImageBar(controller: PasteController, title: String, paused: Boolean) {
+internal fun SharedImageBar(controller: PasteController, title: String, paused: Boolean, readOnly: Boolean = false) {
     val shares = LocalSharedImages.current ?: return
     val item = shares.pending ?: return
     val supports = controller.capabilities.images
@@ -230,8 +230,8 @@ internal fun SharedImageBar(controller: PasteController, title: String, paused: 
                 Text(title, maxLines = 1, style = MaterialTheme.typography.labelMedium)
                 Text(if (supports) "${(item.size + 1023) / 1024} KiB" else "Text only", style = MaterialTheme.typography.labelSmall)
             }
-            TextButton({ shares.remove() }, enabled = !shares.busy) { Text("Remove") }
-            TextButton({ shares.paste(controller) }, enabled = !paused && supports && !shares.busy) {
+            TextButton({ shares.remove() }, enabled = !readOnly && !shares.busy) { Text("Remove") }
+            TextButton({ shares.paste(controller) }, enabled = !readOnly && !paused && supports && !shares.busy) {
                 Text(if (shares.retry) "Retry paste" else "Paste image")
             }
         }

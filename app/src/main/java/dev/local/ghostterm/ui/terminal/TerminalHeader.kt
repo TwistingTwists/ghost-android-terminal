@@ -62,7 +62,7 @@ internal fun TerminalSessionHeader(
     actions: List<TerminalMenuAction>,
 ) {
     var menuOpen by remember { mutableStateOf(false) }
-    val (count, onAdd, onChoose, onStep, onRename, onOpenDrawer) = navigation
+    val (_, onAdd, onChoose, onStep, onRename) = navigation
     val step by rememberUpdatedState(onStep)
     val haptic = LocalHapticFeedback.current
     HeaderRow(Modifier.pointerInput(session.id) {
@@ -74,23 +74,7 @@ internal fun TerminalSessionHeader(
             },
         ) { change, dx -> change.consume(); distance += dx }
     }) {
-        IconButton(onClick = onOpenDrawer, modifier = Modifier.semantics { contentDescription = "Sessions, $count" }) {
-            Box(Modifier.size(26.dp).border(1.5.dp, MaterialTheme.colorScheme.primary, RoundedCornerShape(7.dp)),
-                contentAlignment = Alignment.Center) {
-                Text("$count", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary)
-            }
-        }
-        Column(Modifier.weight(1f).combinedClickable(onClick = onOpenDrawer, onLongClick = onRename, onLongClickLabel = "Rename session")
-            .heightIn(min = 48.dp).padding(horizontal = 8.dp), verticalArrangement = Arrangement.Center) {
-            Text(session.title, style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
-            val status = when {
-                session.local?.exitCode != null -> "Exited (${session.local.exitCode})"
-                session.local?.disconnected == true -> "Reconnecting"
-                else -> navigation.context
-            }
-            if (status != null) Text(status, style = MaterialTheme.typography.labelSmall, maxLines = 1,
-                overflow = TextOverflow.Ellipsis, color = MaterialTheme.colorScheme.onSurfaceVariant)
-        }
+        SessionIdentity(session, navigation, onRename)
         HeaderButton("Fullscreen", HeaderIcon.Fullscreen, onFullscreen)
         Box(Modifier.size(48.dp).combinedClickable(enabled = onAdd != null, onClick = { onAdd?.invoke() }, onLongClick = {
             haptic.performHapticFeedback(HapticFeedbackType.LongPress)
@@ -128,6 +112,43 @@ internal fun TerminalSessionHeader(
         }
     }
     navigation.statusBar?.invoke()
+}
+
+@Composable
+private fun RowScope.SessionIdentity(session: TerminalPane, navigation: SessionNavigation, onRename: (() -> Unit)?) {
+    val count = navigation.count
+    IconButton(onClick = navigation.open, modifier = Modifier.semantics { contentDescription = "Sessions, $count" }) {
+        Box(Modifier.size(26.dp).border(1.5.dp, MaterialTheme.colorScheme.primary, RoundedCornerShape(7.dp)),
+            contentAlignment = Alignment.Center) {
+            Text("$count", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary)
+        }
+    }
+    Column(Modifier.weight(1f).combinedClickable(
+        onClick = navigation.open, onLongClick = onRename,
+        onLongClickLabel = if (onRename != null) "Rename session" else null,
+    )
+        .heightIn(min = 48.dp).padding(horizontal = 8.dp), verticalArrangement = Arrangement.Center) {
+        Text(session.title, style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        val status = when {
+            session.local?.exitCode != null -> "Exited (${session.local.exitCode})"
+            session.local?.disconnected == true -> "Reconnecting"
+            else -> navigation.context
+        }
+        if (status != null) Text(status, style = MaterialTheme.typography.labelSmall, maxLines = 1,
+            overflow = TextOverflow.Ellipsis, color = MaterialTheme.colorScheme.onSurfaceVariant)
+    }
+}
+
+/** Keep the session title and sidebar in the existing header slot. */
+@Composable
+internal fun TerminalReaderHeader(
+    session: TerminalPane, navigation: SessionNavigation, copy: () -> Unit, live: () -> Unit,
+) {
+    HeaderRow {
+        SessionIdentity(session, navigation, null)
+        TextButton(onClick = copy) { Text("Copy") }
+        TextButton(onClick = live) { Text("Live") }
+    }
 }
 
 @Composable

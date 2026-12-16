@@ -30,13 +30,19 @@ internal class TerminalView(context: Context) : View(context) {
         private set
     var frame: Frame? = null
         private set
+    private var painted: Frame? = null
+    private var paintedRenderer: TerminalRenderer? = null
+    private var paintedCursor = false
+    private var frozen: FrozenScreen? = null
+    private var inputGeneration = 0
     private var fontSizeSp = 13f
     private var inputSuspended = false
     private var renderer = TerminalRenderer(context, fontSizeSp)
     private val selection = TerminalSelectionController(
         view = this,
-        cellSize = { renderer.cellSize() },
-        currentFrame = { frame },
+        cellSize = { frozen?.cellSize() ?: renderer.cellSize() },
+        reader = { frozen },
+        currentFrame = { frozen?.frame ?: frame },
         currentPort = { port },
     )
     private val composition = TerminalComposition()
@@ -46,8 +52,50 @@ internal class TerminalView(context: Context) : View(context) {
     private var scaleFontSize = fontSizeSp
     private var keyboardRequested = false
 
+    fun captureLastDrawn(): FrozenScreen? {
+        val screen = painted ?: return null
+        return FrozenScreen(screen, paintedRenderer ?: return null, paintedCursor)
+    }
+
+    fun read(screen: FrozenScreen, copy: (String) -> Unit) {
+        if (frozen === screen) return
+        selection.clear()
+        inputGeneration++
+        frozen = screen
+        frame = screen.frame
+        inputSuspended = true
+        composition.reset()
+        hideKeyboard()
+        resetCursorBlink()
+        port = TerminalPort(selection = TerminalPort.Selection(
+            onSelect = { x, y, edit -> screen.select(x, y, edit).also { invalidate() } },
+            onSelectRange = { _, range ->
+                screen.select(range)
+                invalidate()
+                true
+            },
+            onCopySelection = { copy(screen.copy()) },
+        ))
+        screen.pan(0f, 0f, width, height)
+        invalidate()
+    }
+
+    fun clearReaderSelection(): Boolean {
+        val screen = frozen ?: return false
+        if (!selection.selected) return false
+        screen.select(0, 0, SelectionEdit.Clear)
+        selection.clear()
+        return true
+    }
+
     /** Atomically bind immutable display state and callbacks from Compose. */
     fun bind(display: TerminalDisplay? = null, port: TerminalPort? = null) {
+        if (frozen != null) {
+            selection.clear()
+            frozen = null
+            inputGeneration++
+            invalidate()
+        }
         val imageSupportChanged = if (port != null) {
             val changed = (this.port.input.onImage == null) != (port.input.onImage == null)
             this.port = port
@@ -67,7 +115,7 @@ internal class TerminalView(context: Context) : View(context) {
                 }
                 resetCursorBlink()
             }
-            if (!display.freezeFrame && frame !== display.frame) {
+            if (frame !== display.frame) {
                 val resetBlink = frame?.cursor != display.frame?.cursor ||
                     frame?.cursorBlinking != display.frame?.cursorBlinking ||
                     frame?.cursorStyle != display.frame?.cursorStyle
@@ -118,6 +166,10 @@ internal class TerminalView(context: Context) : View(context) {
         }
 
         override fun onSingleTapUp(event: MotionEvent): Boolean {
+            if (frozen != null) {
+                clearReaderSelection()
+                return true
+            }
             val meta = KeyEvent.normalizeMetaState(event.metaState)
             val ctrl = port.input.isCtrlLatched() || meta and KeyEvent.META_CTRL_ON != 0
             val hadSelection = selection.selected
@@ -149,6 +201,11 @@ internal class TerminalView(context: Context) : View(context) {
         override fun onLongPress(event: MotionEvent) = selection.onLongPress(event)
 
         override fun onScroll(first: MotionEvent?, last: MotionEvent, dx: Float, dy: Float): Boolean {
+            frozen?.let {
+                it.pan(dx, dy, width, height)
+                invalidate()
+                return true
+            }
             val (_, cellHeight) = renderer.cellSize()
             scrollOffset += dy
             val lines = (scrollOffset / cellHeight).toInt()
@@ -214,7 +271,9 @@ internal class TerminalView(context: Context) : View(context) {
         if (shouldBlink()) postDelayed(cursorBlink, CURSOR_BLINK_MS)
     }
 
-    override fun onSizeChanged(width: Int, height: Int, oldWidth: Int, oldHeight: Int) = reportGrid()
+    override fun onSizeChanged(width: Int, height: Int, oldWidth: Int, oldHeight: Int) {
+        frozen?.pan(0f, 0f, width, height) ?: reportGrid()
+    }
 
     fun measureGrid(): Grid? = if (width > 0 && height > 0) renderer.gridFor(width, height) else null
 
@@ -226,11 +285,20 @@ internal class TerminalView(context: Context) : View(context) {
         val saved = canvas.save()
         try {
             canvas.clipRect(0, 0, width, height)
+            frozen?.let {
+                it.draw(canvas)
+                selection.drawHandles(canvas, it.frame)
+                return
+            }
             val screen = frame
+            painted = null
             if (screen == null) canvas.drawColor(0xff101214.toInt())
             else {
                 renderer.draw(canvas, screen, cursorVisible)
                 selection.drawHandles(canvas, screen)
+                painted = screen
+                paintedRenderer = renderer
+                paintedCursor = cursorVisible
             }
         } finally {
             canvas.restoreToCount(saved)
@@ -247,11 +315,12 @@ internal class TerminalView(context: Context) : View(context) {
             gesture.onTouchEvent(cancel)
             cancel.recycle()
         }
-        scaleGesture.onTouchEvent(event)
+        if (frozen == null) scaleGesture.onTouchEvent(event)
         return multiTouch || gesture.onTouchEvent(event)
     }
 
     override fun performClick(): Boolean {
+        if (frozen != null) return false
         super.performClick()
         showKeyboard()
         return true
@@ -266,40 +335,48 @@ internal class TerminalView(context: Context) : View(context) {
         SoftwareKeyboardControllerCompat(this).hide()
     }
 
-    override fun onCheckIsTextEditor() = true
+    override fun onCheckIsTextEditor() = frozen == null
 
     override fun onCreateInputConnection(info: EditorInfo): BaseInputConnection {
         info.inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
         info.contentMimeTypes = if (port.input.onImage != null) arrayOf("image/*") else emptyArray()
         info.imeOptions = EditorInfo.IME_FLAG_NO_EXTRACT_UI or EditorInfo.IME_ACTION_NONE
+        val generation = inputGeneration
         return object : BaseInputConnection(this, true) {
+            private fun active() = generation == inputGeneration && frozen == null
+            override fun sendKeyEvent(event: KeyEvent) = active() && super.sendKeyEvent(event)
             override fun commitContent(inputContentInfo: InputContentInfo, flags: Int, opts: android.os.Bundle?) =
-                port.input.onImage?.invoke(inputContentInfo, flags) == true
+                active() && port.input.onImage?.invoke(inputContentInfo, flags) == true
 
             override fun performContextMenuAction(id: Int): Boolean {
+                if (!active()) return false
                 if (id != android.R.id.paste) return super.performContextMenuAction(id)
                 port.input.onPaste()
                 return true
             }
 
             override fun setComposingText(text: CharSequence?, newCursorPosition: Int): Boolean {
+                if (!active()) return false
                 if (port.input.isCtrlLatched() && text?.length == 1) return commitText(text, newCursorPosition)
                 sendImeEdit(composition.composing(text?.toString().orEmpty()))
                 return true
             }
 
             override fun commitText(text: CharSequence?, newCursorPosition: Int): Boolean {
+                if (!active()) return false
                 sendImeEdit(composition.committed(text?.toString().orEmpty()))
                 return true
             }
 
             override fun finishComposingText(): Boolean {
+                if (!active()) return false
                 // The composing text already reached the terminal as it was typed.
                 composition.reset()
                 return true
             }
 
             override fun deleteSurroundingText(beforeLength: Int, afterLength: Int): Boolean {
+                if (!active()) return false
                 sendImeEdit(composition.deleted(beforeLength, afterLength))
                 return true
             }
@@ -309,6 +386,7 @@ internal class TerminalView(context: Context) : View(context) {
                 deleteSurroundingText(beforeLength, afterLength)
 
             override fun performEditorAction(actionCode: Int): Boolean {
+                if (!active()) return false
                 resetCursorBlink()
                 port.input.onKey(TerminalKey.Enter, KeyModifiers())
                 return true
@@ -328,6 +406,7 @@ internal class TerminalView(context: Context) : View(context) {
 
     override fun onKeyDown(code: Int, event: KeyEvent): Boolean {
         resetCursorBlink()
+        if (frozen != null) return super.onKeyDown(code, event)
         return when (val action = translateKeyDown(code, event.isShiftPressed, event.isCtrlPressed, event.isAltPressed, event.unicodeChar)) {
             HardwareKeyAction.Paste -> { port.input.onPaste(); true }
             is HardwareKeyAction.Special -> { port.input.onKey(action.key, action.modifiers); true }

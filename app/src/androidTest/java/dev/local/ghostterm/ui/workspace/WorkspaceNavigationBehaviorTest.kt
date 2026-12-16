@@ -1,5 +1,7 @@
 package dev.local.ghostterm.ui.workspace
 
+import android.graphics.Bitmap
+import android.graphics.Canvas
 import android.os.ParcelFileDescriptor
 import android.view.KeyEvent
 import android.view.View
@@ -51,7 +53,8 @@ internal abstract class WorkspaceNavigationFixture {
     @get:Rule val ui = createAndroidComposeRule<ComponentActivity>()
     protected val context = InstrumentationRegistry.getInstrumentation().targetContext
     private val graph get() = context.terminalGraph
-    private val window = WorkspaceWindow({ _, _, _ -> }, { null }, {}, {}, {}, {})
+    protected var copied: String? = null
+    private val window = WorkspaceWindow({ _, text, _ -> copied = text }, { null }, {}, {}, {}, {})
     private val dir by lazy { File(context.cacheDir, UUID.randomUUID().toString()) }
     protected val vault by lazy { Vault(dir) }
     protected var access: LinkAccess? = null
@@ -98,6 +101,8 @@ internal abstract class WorkspaceNavigationFixture {
         override fun rename(id: SessionId, title: String) = error("No local shell should be renamed.")
         override fun close(id: SessionId) { closed += id }
     }
+
+    protected fun localShell() = graph.sessions.attach(requireNotNull(localId))
 
     protected fun local() {
         localId = graph.sessions.open(Environment.Android, title = "Phone")
@@ -562,22 +567,59 @@ internal class WorkspaceNavigationBehaviorTest : WorkspaceNavigationFixture() {
         assertEquals(original, pid("SWITCHED"))
     }
 
-    @Test fun snapshotReaderBlocksHeaderTouchesAndYieldsBackToDrawer() {
+    @Test fun readerKeepsPaintedGridWhileOutputAdvancesAndYieldsBackToDrawer() {
         local()
+        val view = terminal()
+        val shell = localShell()
+        fun send(command: String) = ui.runOnUiThread { shell.send((command + "\r").encodeToByteArray()) }
+        send("printf '\\033[32m\u250C\u2500\u2500\u2510\\n\u2502\u754C\u2502\\n\u2514\u2500\u2500\u2518\\033[0m\\n'")
+        ui.waitUntil(5000) { ui.runOnUiThread { view.frame?.text()?.lines()?.any { it == "\u2502\u754C\u2502" } == true } }
+        val stale = ui.runOnUiThread { view.onCreateInputConnection(EditorInfo()) }
         button("Terminal options").performClick()
+        val before = ui.runOnUiThread { requireNotNull(view.frame) }
+        val grid = ui.runOnUiThread { requireNotNull(view.measureGrid()) }
+        val row = before.text().lines().indexOf("│界│")
+        assertTrue(row > 0)
+        fun diagram() = ui.runOnUiThread {
+            val image = Bitmap.createBitmap(grid.cellWidth * 4, grid.cellHeight * 3, Bitmap.Config.ARGB_8888)
+            val canvas = Canvas(image)
+            canvas.translate(0f, -(row - 1) * grid.cellHeight.toFloat())
+            view.draw(canvas)
+            image
+        }
+        val expected = diagram()
+        Canvas(expected).drawColor(0x14808080)
         choose("Reader")
-        text("‹ Back to live").assertIsDisplayed()
-        // Tapping the non-clickable Snapshot header must not pass through to TerminalSessionHeader underneath.
-        ui.onNodeWithText("Snapshot ·", substring = true).performClick()
-        drawer().assertDoesNotExist()
-        // Opening the drawer over Snapshot Reader must let Back dismiss the drawer first.
+        text("Live").assertIsDisplayed()
+        button("Terminal options").assertDoesNotExist()
+        assertSame(view, terminal())
+        assertTrue("Only the gray tint may change the diagram", expected.sameAs(diagram()))
+        ui.runOnIdle {
+            assertSame(before, view.frame)
+            assertEquals(grid.cellWidth, requireNotNull(view.measureGrid()).cellWidth)
+            assertFalse(stale.commitText("LEAKED", 1))
+            assertFalse(view.onCreateInputConnection(EditorInfo()).commitText("LEAKED", 1))
+        }
+        // Simulate output arriving independently of the read-only UI.
+        send("echo AFTER-\$\$")
+        val marker = Regex("AFTER-[0-9]+")
+        ui.waitUntil(5000) { marker.containsMatchIn(shell.frame.value.text()) }
+        text("Copy").performClick()
+        ui.runOnIdle {
+            assertSame(before, view.frame)
+            assertEquals(before.text(), copied)
+        }
         swipe(4f)
         drawer().assertIsDisplayed()
         back()
         drawer().assertDoesNotExist()
-        text("‹ Back to live").assertIsDisplayed()
-        // Pressing Back again now closes Snapshot Reader.
+        text("Live").assertIsDisplayed()
         back()
-        text("‹ Back to live").assertDoesNotExist()
+        button("Terminal options").assertIsDisplayed()
+        ui.waitUntil(5000) { ui.runOnUiThread { marker.containsMatchIn(view.frame?.text().orEmpty()) } }
+        ui.runOnIdle {
+            assertFalse(requireNotNull(view.frame).text().contains("LEAKED"))
+            assertFalse(stale.commitText("LEAKED", 1))
+        }
     }
 }
