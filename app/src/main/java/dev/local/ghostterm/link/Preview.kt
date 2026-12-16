@@ -7,6 +7,7 @@ import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.text.input.KeyboardType
+import dev.local.ghostterm.io.SocketPair
 import dev.local.ghostterm.io.socketPairFlow
 import dev.local.ghostterm.ui.input.terminalIo
 import kotlinx.coroutines.CoroutineScope
@@ -169,9 +170,11 @@ private fun openPreview(
     access: LinkAccess, request: PreviewRequest, ready: (Long, String, Uri) -> Unit, ended: (String) -> Unit,
 ): AutoCloseable {
     val failure = java.util.concurrent.atomic.AtomicReference("Preview stopped")
+    val pair = SocketPair()
     val events = socketPairFlow<PreviewEvent>(
         workerName = "ghost-preview",
         io = terminalIo,
+        pair = pair,
         worker = { fd ->
             try {
                 access.call(request.host.ticket, "preview", request.port + request.path, control = fd)
@@ -207,5 +210,8 @@ private fun openPreview(
             }
         }
     }
-    return AutoCloseable { job.cancel() }
+    return AutoCloseable {
+        pair.close()
+        job.cancel()
+    }
 }

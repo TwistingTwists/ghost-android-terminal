@@ -4,6 +4,7 @@ import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
 import android.util.AtomicFile
 import java.io.File
+import java.io.FileNotFoundException
 import java.security.KeyStore
 import javax.crypto.Cipher
 import javax.crypto.KeyGenerator
@@ -15,7 +16,7 @@ internal fun interface KeyProvider {
 }
 
 internal object AndroidKeyStoreProvider : KeyProvider {
-    override fun getOrCreate(alias: String): SecretKey {
+    @Synchronized override fun getOrCreate(alias: String): SecretKey {
         val store = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
         return store.getKey(alias, null) as? SecretKey ?: KeyGenerator.getInstance("AES", "AndroidKeyStore").run {
             init(
@@ -38,11 +39,14 @@ internal interface EntryFileStore {
 }
 
 internal object AndroidAtomicFileStore : EntryFileStore {
-    override fun exists(file: File): Boolean = AtomicFile(file).baseFile.exists()
+    // On API 26-29, AtomicFile.startWrite() moves baseFile to baseFile.bak before creating the
+    // replacement; a crash mid-write leaves only .bak, which AtomicFile.readFully() recovers.
+    override fun exists(file: File): Boolean = file.exists() || File("${file.path}.bak").exists()
 
-    override fun read(file: File): ByteArray? {
-        val atomic = AtomicFile(file)
-        return if (atomic.baseFile.exists()) atomic.readFully() else null
+    override fun read(file: File): ByteArray? = try {
+        AtomicFile(file).readFully()
+    } catch (_: FileNotFoundException) {
+        null
     }
 
     override fun write(file: File, iv: ByteArray, ciphertext: ByteArray) {
@@ -64,7 +68,7 @@ internal object AndroidAtomicFileStore : EntryFileStore {
 }
 
 /**
- * Directory of named AES-256-GCM encrypted atomic files bound to one KeyStore [alias].
+ * Thread-safe directory of named AES-256-GCM encrypted atomic files bound to one KeyStore [alias].
  *
  * Each entry's name is authenticated as GCM AAD so files cannot be swapped across names
  * or read across distinct [alias] boxes.
@@ -75,39 +79,43 @@ internal class EncryptedBox(
     private val keys: KeyProvider = AndroidKeyStoreProvider,
     private val files: EntryFileStore = AndroidAtomicFileStore,
 ) {
+    private val lock = Any()
+
     init {
         dir.mkdirs()
     }
 
     private fun entry(name: String): File {
-        require(name.matches(ENTRY_NAME)) { "Invalid entry name: $name" }
+        require(ENTRY_NAME.matches(name)) { "Invalid entry name: $name" }
         return File(dir, name)
     }
 
-    fun exists(name: String): Boolean = files.exists(entry(name))
+    fun exists(name: String): Boolean = synchronized(lock) { files.exists(entry(name)) }
 
-    fun write(name: String, plaintext: ByteArray) {
+    fun write(name: String, plaintext: ByteArray) = synchronized(lock) {
         val target = entry(name)
         val cipher = Cipher.getInstance(TRANSFORMATION)
         cipher.init(Cipher.ENCRYPT_MODE, keys.getOrCreate(alias))
         cipher.updateAAD(name.encodeToByteArray())
+        val iv = cipher.iv
+        check(iv.size == IV_SIZE) { "Expected $IV_SIZE-byte GCM IV (got ${iv.size})" }
         val encoded = cipher.doFinal(plaintext)
-        files.write(target, cipher.iv, encoded)
+        files.write(target, iv, encoded)
     }
 
-    fun read(name: String): ByteArray? {
+    fun read(name: String): ByteArray? = synchronized(lock) {
         val bytes = files.read(entry(name)) ?: return null
         require(bytes.size >= IV_SIZE) { "Corrupt encrypted entry: $name" }
         val cipher = Cipher.getInstance(TRANSFORMATION)
         cipher.init(Cipher.DECRYPT_MODE, keys.getOrCreate(alias), GCMParameterSpec(TAG_BITS, bytes, 0, IV_SIZE))
         cipher.updateAAD(name.encodeToByteArray())
-        return cipher.doFinal(bytes, IV_SIZE, bytes.size - IV_SIZE)
+        cipher.doFinal(bytes, IV_SIZE, bytes.size - IV_SIZE)
     }
 
-    fun delete(name: String) = files.delete(entry(name))
+    fun delete(name: String) = synchronized(lock) { files.delete(entry(name)) }
 
     /**
-     * Retain newest entries matching `<prefix>[a-zA-Z0-9_-]+` within count, byte, and age budgets;
+     * Retain newest entries starting with [prefix] within count, byte, and age budgets;
      * delete all others and return the surviving entry names newest-first.
      */
     fun prune(
@@ -116,16 +124,15 @@ internal class EncryptedBox(
         maxBytes: Long,
         maxAgeMillis: Long,
         now: Long = System.currentTimeMillis(),
-    ): List<String> {
-        val pattern = Regex("${Regex.escape(prefix)}[a-zA-Z0-9_-]+")
+    ): List<String> = synchronized(lock) {
         var total = 0L
-        return dir.listFiles().orEmpty()
-            .filter { it.name.matches(pattern) }
+        dir.listFiles().orEmpty()
+            .filter { it.name.startsWith(prefix) && it.name.length > prefix.length && ENTRY_NAME.matches(it.name) }
             .sortedByDescending { it.lastModified() }
             .filterIndexed { index, file ->
                 total += file.length()
                 val keep = index < maxFiles && total <= maxBytes && now - file.lastModified() < maxAgeMillis
-                if (!keep) delete(file.name)
+                if (!keep) files.delete(file)
                 keep
             }
             .map { it.name }

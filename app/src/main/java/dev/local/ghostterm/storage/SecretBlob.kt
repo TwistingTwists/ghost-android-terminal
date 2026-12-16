@@ -39,13 +39,14 @@ internal class SecretBlob(
             return existing
         }
         val created = ByteArray(SEED_SIZE)
+        var stored = false
         try {
             random.nextBytes(created)
             box.write(name, created)
+            stored = true
             return created
-        } catch (failure: Exception) {
-            created.fill(0)
-            throw failure
+        } finally {
+            if (!stored) created.fill(0)
         }
     }
 

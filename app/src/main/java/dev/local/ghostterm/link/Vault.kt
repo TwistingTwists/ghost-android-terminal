@@ -47,7 +47,7 @@ internal class Vault(private val dir: File) : HistoryStore {
         privateIds.clear()
     }
 
-    fun hasResume() = identityBox.exists("resume")
+    @Synchronized fun hasResume() = identityBox.exists("resume")
     @Synchronized fun resume(id: String?, reading: Boolean = false) {
         if (id == null) identityBox.delete("resume")
         else identityBox.write("resume", JSONObject().put("id", id).put("reading", reading).toString().encodeToByteArray())

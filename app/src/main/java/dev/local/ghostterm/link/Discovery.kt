@@ -90,8 +90,8 @@ internal class DiscoveryController(
 internal fun rememberDiscovery(host: Host, saved: List<Remote>): DiscoveryController {
     val access = CurrentAccess.current
     val scope = rememberCoroutineScope()
-    var state by remember(host.id, saved) { mutableStateOf<DiscoveryState>(DiscoveryState.Idle) }
-    val runner = remember(host.id, saved, scope) { SingleFlight(scope, terminalIo) }
+    var state by remember(host.id, saved, access) { mutableStateOf<DiscoveryState>(DiscoveryState.Idle) }
+    val runner = remember(host.id, saved, access, scope) { SingleFlight(scope, terminalIo) }
     DisposableEffect(runner) { onDispose { runner.close() } }
     return DiscoveryController(
         state = state,
@@ -99,14 +99,13 @@ internal fun rememberDiscovery(host: Host, saved: List<Remote>): DiscoveryContro
             runner.launch(
                 onStart = { state = DiscoveryState.Loading },
                 onSuccess = { state = DiscoveryState.Found(it) },
-                onCancel = { if (state == DiscoveryState.Loading) state = DiscoveryState.Idle },
                 onError = { failure ->
                     val message = when (failure) {
                         is java.io.IOException ->
                             if ("unknown variant" in failure.message.orEmpty()) "Update ghostd to find shells."
                             else LinkStatus.failure(failure.message.orEmpty()).message
                         is IllegalArgumentException -> "Invalid shell list"
-                        else -> LinkStatus.failure(failure.message.orEmpty()).message
+                        else -> throw failure
                     }
                     state = DiscoveryState.Failed(message)
                 },

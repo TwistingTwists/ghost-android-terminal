@@ -1,20 +1,36 @@
 package dev.local.ghostterm.io
 
 import android.os.ParcelFileDescriptor
+import android.system.Os
+import android.system.OsConstants
+import java.io.FileInputStream
 import java.io.FileOutputStream
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import kotlin.concurrent.thread
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.toList
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.*
 import org.junit.Test
 
 class SocketPairTest {
-    @Test fun closeBeforeClaimIsIdempotentAndRejectsClaim() {
+    @Test fun claimRemoteIsExclusiveAndCloseIsIdempotent() {
         val pair = SocketPair()
+        val first = requireNotNull(pair.claimRemote())
+        assertNull(pair.claimRemote())
+        pair.setLocalNonBlocking()
+        val flags = ParcelFileDescriptor.fromFd(pair.localFd).use { Os.fcntlInt(it.fileDescriptor, OsConstants.F_GETFL, 0) }
+        assertTrue(flags and OsConstants.O_NONBLOCK != 0)
         pair.close()
+        pair.close()
+        assertThrows(IllegalStateException::class.java) { pair.setLocalNonBlocking() }
+        first.close()
+    }
+
+    @Test fun closeBeforeClaimRejectsClaim() {
+        val pair = SocketPair()
         pair.close()
         assertNull(pair.claimRemote())
     }
@@ -22,35 +38,74 @@ class SocketPairTest {
     @Test fun closeUnblocksBlockedReader() {
         val pair = SocketPair()
         val remote = requireNotNull(pair.claimRemote())
-        val entered = CountDownLatch(1)
+        val firstByteRead = CountDownLatch(1)
         val unblocked = CountDownLatch(1)
         val worker = thread(isDaemon = true) {
-            entered.countDown()
-            runCatching { pair.inputStream().read() }
+            val input = pair.inputStream()
+            // Read one handshake byte so we know the stream is live, then block on the next read().
+            if (input.read() == 'x'.code) {
+                firstByteRead.countDown()
+                runCatching { input.read() }
+            }
             unblocked.countDown()
         }
-        assertTrue(entered.await(2, TimeUnit.SECONDS))
+        FileOutputStream(remote.fileDescriptor).write('x'.code)
+        assertTrue(firstByteRead.await(2, TimeUnit.SECONDS))
+        // Wait for the worker thread to enter the blocking syscall inside native read().
+        for (attempt in 0 until 200) {
+            if (!worker.isAlive || worker.stackTrace.any { it.methodName == "read" }) break
+            Thread.yield()
+        }
         pair.close()
         assertTrue("close() must unblock reader via SHUT_RDWR", unblocked.await(2, TimeUnit.SECONDS))
         worker.join(2000)
         remote.close()
     }
 
-    @Test fun socketPairFlowEmitsAndClosesOnCancel() = runBlocking {
-        val remoteClosed = CountDownLatch(1)
-        val flow = socketPairFlow<String>(
-            workerName = "test-socket-flow",
+    @Test fun socketPairFlowEmitsAllAndCompletesOnEof() = runBlocking {
+        val events = socketPairFlow<String>(
+            workerName = "test-socket-eof",
             io = Dispatchers.IO,
             worker = { fd ->
-                val dup = ParcelFileDescriptor.fromFd(fd)
-                try {
-                    FileOutputStream(dup.fileDescriptor).write("hello\n".encodeToByteArray())
-                    // Block reading until collector cancels and closes the peer end.
-                    runCatching { java.io.FileInputStream(dup.fileDescriptor).read() }
-                } finally {
-                    dup.close()
-                    remoteClosed.countDown()
+                ParcelFileDescriptor.fromFd(fd).use { dup ->
+                    FileOutputStream(dup.fileDescriptor).write("one\ntwo\n".encodeToByteArray())
                 }
+            },
+            read = { input, emit ->
+                input.bufferedReader().forEachLine(emit)
+            },
+        ).toList()
+        assertEquals(listOf("one", "two"), events)
+    }
+
+    @Test fun socketPairFlowPropagatesReaderException() = runBlocking {
+        val thrown = runCatching {
+            socketPairFlow<String>(
+                workerName = "test-socket-err",
+                io = Dispatchers.IO,
+                worker = { fd ->
+                    ParcelFileDescriptor.fromFd(fd).use { dup ->
+                        FileOutputStream(dup.fileDescriptor).write("boom\n".encodeToByteArray())
+                    }
+                },
+                read = { _, _ -> throw IllegalStateException("parse failed") },
+            ).toList()
+        }.exceptionOrNull()
+        assertTrue(thrown is IllegalStateException)
+        assertEquals("parse failed", thrown?.message)
+    }
+
+    @Test fun socketPairFlowCancelsWorkerOnEarlyCancel() = runBlocking {
+        val remoteClosed = CountDownLatch(1)
+        val flow = socketPairFlow<String>(
+            workerName = "test-socket-cancel",
+            io = Dispatchers.IO,
+            worker = { fd ->
+                ParcelFileDescriptor.fromFd(fd).use { dup ->
+                    FileOutputStream(dup.fileDescriptor).write("hello\n".encodeToByteArray())
+                    runCatching { FileInputStream(dup.fileDescriptor).read() }
+                }
+                remoteClosed.countDown()
             },
             read = { input, emit ->
                 val reader = input.bufferedReader()

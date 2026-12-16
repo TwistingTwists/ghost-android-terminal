@@ -7,8 +7,13 @@ import kotlin.concurrent.thread
 
 /** The worker keeps the Rust descriptors alive. Closing the UI end cancels the attachment. */
 internal class LinkSockets : AutoCloseable {
-    private val data = SocketPair()
-    private val control = SocketPair()
+    private val data = SocketPair().apply { setLocalNonBlocking() }
+    private val control = try {
+        SocketPair()
+    } catch (failure: Exception) {
+        data.close()
+        throw failure
+    }
     private val commands = DataOutputStream(control.outputStream())
     fun inputFd() = data.localFd
     fun send(bytes: ByteArray) = commands.write(bytes)
@@ -22,20 +27,28 @@ internal class LinkSockets : AutoCloseable {
             remoteData.close()
             return
         }
-        data.setLocalNonBlocking()
-        thread(name = "ghost-link", isDaemon = true) {
-            try {
-                remoteData.use { keys ->
-                    remoteControl.use { stream ->
-                        access.call(host.ticket, if (create) "create" else "attach",
-                            request, keys.fd, stream.fd)
+        var linkStarted = false
+        try {
+            thread(name = "ghost-link", isDaemon = true) {
+                try {
+                    remoteData.use { keys ->
+                        remoteControl.use { stream ->
+                            access.call(host.ticket, if (create) "create" else "attach",
+                                request, keys.fd, stream.fd)
+                        }
                     }
+                    dropped(LinkStatus.Ended, null)
+                } catch (failure: Exception) {
+                    val detail = failure.message.orEmpty()
+                    val status = LinkStatus.failure(detail)
+                    dropped(status, if (status == LinkStatus.Interrupted) FailureKind.classify(detail) else null)
                 }
-                dropped(LinkStatus.Ended, null)
-            } catch (failure: Exception) {
-                val detail = failure.message.orEmpty()
-                val status = LinkStatus.failure(detail)
-                dropped(status, if (status == LinkStatus.Interrupted) FailureKind.classify(detail) else null)
+            }
+            linkStarted = true
+        } finally {
+            if (!linkStarted) {
+                runCatching { remoteData.close() }
+                runCatching { remoteControl.close() }
             }
         }
         thread(name = "ghost-screen", isDaemon = true) {
