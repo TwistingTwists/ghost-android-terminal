@@ -11,10 +11,10 @@ import dev.local.ghostterm.core.TerminalKey
 
 /** Immutable display state bound atomically onto [TerminalView]. */
 internal data class TerminalDisplay(
-    val frame: Frame? = null,
-    val fontSizeSp: Float = 13f,
-    val inputSuspended: Boolean = false,
-    val freezeFrame: Boolean = false,
+    val frame: Frame?,
+    val fontSizeSp: Float,
+    val inputSuspended: Boolean,
+    val freezeFrame: Boolean,
 )
 
 /** Immutable callback port bound atomically onto [TerminalView]. */

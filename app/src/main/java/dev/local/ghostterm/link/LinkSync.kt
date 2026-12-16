@@ -41,8 +41,10 @@ internal class ResumeScreen : AutoCloseable {
 
     @Synchronized fun park(engine: DetachedVt, current: SyncHeader) {
         check(engine.isOpen) { "Cannot park a consumed DetachedVt" }
-        close()
+        val previous = slot as? Slot.Holding
+        check(previous?.engine !== engine) { "DetachedVt is already parked" }
         slot = Slot.Holding(engine, current)
+        previous?.engine?.close()
     }
 
     @Synchronized fun request(id: String): String {
@@ -137,7 +139,14 @@ internal class LinkProgress(
     fun park(live: LiveVt, grid: Grid): Boolean {
         val current = cursor ?: return false
         if (resume == null) return false
-        resume.park(live.park(), current.copy(grid = grid))
+        val parked = live.park()
+        var handedOff = false
+        try {
+            resume.park(parked, current.copy(grid = grid))
+            handedOff = true
+        } finally {
+            if (!handedOff) parked.close()
+        }
         screen = ScreenSync.Frozen
         return true
     }
@@ -161,10 +170,12 @@ internal class LinkProgress(
         if (tag == 4) {
             val header = ByteBuffer.wrap(bytes)
             val initial = Grid(header.short.toInt(), header.short.toInt())
+            val payload = bytes.copyOfRange(4, bytes.size)
             resume?.close()
+            val next = createEngine(initial.columns, initial.rows)
             metrics.value = metrics.value.copy(sync = "Full screen · legacy host")
             screen = ScreenSync.Replaying(null, prior)
-            return IncomingScreen(createEngine(initial.columns, initial.rows), initial, bytes.copyOfRange(4, bytes.size))
+            return IncomingScreen(next, initial, payload)
         }
         val delta = tag == 12
         val header = SyncHeader.decode(bytes)

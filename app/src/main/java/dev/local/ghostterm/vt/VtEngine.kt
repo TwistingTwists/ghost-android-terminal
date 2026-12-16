@@ -50,7 +50,8 @@ internal data class CapturedHistory(val page: ReadingPage, val scrolled: Boolean
  *
  * Replay operations ([feed], [scroll], [resize], [frame]) are valid here, while input operations
  * (`send`, `key`, `tap`) do not exist on this type so historical replay can never write to a socket.
- * [attach] and [close] consume ownership atomically.
+ * [attach] and [close] serialize ownership transfer against double-free; callers must externally
+ * synchronize operational methods against [attach]/[close].
  */
 internal class DetachedVt internal constructor(
     initialHandle: Long,
@@ -81,19 +82,20 @@ internal class DetachedVt internal constructor(
      * Once returned, this [DetachedVt] is consumed and [close] becomes a no-op.
      */
     fun attach(fd: Int): LiveVt {
+        require(fd >= 0) { "LiveVt requires a non-negative fd (got $fd)" }
         val owned = synchronized(lock) {
             val current = handle
             check(current != 0L) { "DetachedVt has already been attached or closed" }
             handle = 0L
             current
         }
-        var attached = false
+        var result: LiveVt? = null
         try {
             backend.attach(owned, fd)
-            attached = true
-            return LiveVt(owned, backend)
+            result = LiveVt(owned, backend)
+            return result
         } finally {
-            if (!attached) backend.destroy(owned)
+            if (result == null) backend.destroy(owned)
         }
     }
 
@@ -118,7 +120,8 @@ internal class DetachedVt internal constructor(
  *
  * [park] detaches the descriptor (`fd = -1`) and transfers ownership back into a [DetachedVt],
  * consuming this [LiveVt] so use-after-park or double-destroy is impossible.
- * [close] is idempotent.
+ * [close] is idempotent. Ownership transitions serialize against double-free; callers must
+ * externally synchronize operational methods against [park]/[close].
  */
 internal class LiveVt internal constructor(
     initialHandle: Long,
@@ -139,7 +142,10 @@ internal class LiveVt internal constructor(
         return current
     }
 
-    fun reattach(fd: Int) = backend.attach(requireHandle(), fd)
+    fun reattach(fd: Int) {
+        require(fd >= 0) { "LiveVt requires a non-negative fd (got $fd)" }
+        backend.attach(requireHandle(), fd)
+    }
     fun pump(): Int = backend.pump(requireHandle())
     fun consume(): Int = backend.consume(requireHandle())
     fun feed(bytes: ByteArray) = backend.feed(requireHandle(), bytes)
@@ -183,13 +189,13 @@ internal class LiveVt internal constructor(
             handle = 0L
             current
         }
-        var detached = false
+        var result: DetachedVt? = null
         try {
             backend.attach(owned, -1)
-            detached = true
-            return DetachedVt(owned, backend)
+            result = DetachedVt(owned, backend)
+            return result
         } finally {
-            if (!detached) backend.destroy(owned)
+            if (result == null) backend.destroy(owned)
         }
     }
 
@@ -204,7 +210,9 @@ internal class LiveVt internal constructor(
     }
 
     companion object {
-        fun open(fd: Int, grid: Grid, backend: VtBackend): LiveVt =
-            LiveVt(backend.create(fd, grid.columns, grid.rows), backend)
+        fun open(fd: Int, grid: Grid, backend: VtBackend): LiveVt {
+            require(fd >= 0) { "LiveVt requires a non-negative fd (got $fd)" }
+            return LiveVt(backend.create(fd, grid.columns, grid.rows), backend)
+        }
     }
 }

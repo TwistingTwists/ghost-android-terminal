@@ -48,13 +48,11 @@ internal class TerminalView(context: Context) : View(context) {
 
     /** Atomically bind immutable display state and callbacks from Compose. */
     fun bind(display: TerminalDisplay? = null, port: TerminalPort? = null) {
-        if (port != null) {
-            val imageSupportChanged = (this.port.onImage == null) != (port.onImage == null)
+        val imageSupportChanged = if (port != null) {
+            val changed = (this.port.onImage == null) != (port.onImage == null)
             this.port = port
-            if (imageSupportChanged && hasFocus()) {
-                context.getSystemService(InputMethodManager::class.java)?.restartInput(this)
-            }
-        }
+            changed
+        } else false
         if (display != null) {
             if (fontSizeSp != display.fontSizeSp) {
                 fontSizeSp = display.fontSizeSp
@@ -73,6 +71,9 @@ internal class TerminalView(context: Context) : View(context) {
                 if (resetBlink) resetCursorBlink()
                 invalidate()
             }
+        }
+        if (imageSupportChanged && hasFocus()) {
+            context.getSystemService(InputMethodManager::class.java)?.restartInput(this)
         }
     }
 

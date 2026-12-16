@@ -102,6 +102,20 @@ class VtEngineTest {
         assertEquals(listOf("old-1", "old-2", "ok", "below-1"), captured.page.lines)
         assertEquals(2, captured.page.row)
         assertTrue(captured.scrolled)
-        live.close()
+
+        // Empty above/below produces only the visible frame with scrolled = false.
+        backend.above = emptyList()
+        backend.below = emptyList()
+        val minimal = live.captureHistory(requireNotNull(live.frame()))
+        assertEquals(listOf("ok"), minimal.page.lines)
+        assertEquals(0, minimal.page.row)
+        assertFalse(minimal.scrolled)
+
+        // Live descriptors must be non-negative.
+        assertThrows(IllegalArgumentException::class.java) { live.reattach(-1) }
+        assertThrows(IllegalArgumentException::class.java) { LiveVt.open(-1, Grid(80, 24), backend) }
+        val detached = live.park()
+        assertThrows(IllegalArgumentException::class.java) { detached.attach(-1) }
+        detached.close()
     }
 }

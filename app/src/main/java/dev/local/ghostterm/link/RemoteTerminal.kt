@@ -54,7 +54,13 @@ internal class RemoteTerminal(private val resume: ResumeScreen? = null, previous
             val alreadyReading = history.observe().value != null
             history.freeze()
             keepReading = alreadyReading || scrolled || latest.value.selectionStart != null
-            if (reason.retry && progress.park(live, grid)) vt = null
+            if (reason.retry) {
+                try {
+                    if (progress.park(live, grid)) vt = null
+                } finally {
+                    if (!live.isOpen) vt = null
+                }
+            }
         }
         preview.clear()
         if (reason != LinkStatus.Offline) recorder?.failed(reason, cause)
@@ -65,17 +71,22 @@ internal class RemoteTerminal(private val resume: ResumeScreen? = null, previous
     @Synchronized private fun snapshot(tag: Int, bytes: ByteArray, access: LinkAccess, host: Host, remote: Remote) {
         if (closed || (status.value != LinkStatus.Live && status.value != LinkStatus.Connecting)) return
         val (next, initial, payload) = progress.prepare(tag, bytes)
+        var attached: LiveVt? = null
+        var committed = false
         try {
             // DetachedVt has no fd: terminal queries in a replay cannot generate input on the new connection.
             next.feed(payload)
             next.scroll(0)
             if (vt != null && initial != grid) next.resize(grid)
             val first = checkNotNull(next.frame())
-            val attached = next.attach(sockets.inputFd())
-            if (vt == null) grid = initial
-            vt?.close()
-            vt = attached
+            val live = next.attach(sockets.inputFd())
+            attached = live
+            val previous = vt
+            if (previous == null) grid = initial
+            vt = live
             progress.replayed()
+            committed = true
+            previous?.close()
             preview.clear()
             latest.value = first
             frames++
@@ -87,8 +98,9 @@ internal class RemoteTerminal(private val resume: ResumeScreen? = null, previous
             if (refreshing) history.dismiss()
             refreshing = false
         } finally {
-            if (next.isOpen) {
+            if (!committed) {
                 progress.abortReplay()
+                if (attached != null && vt !== attached) attached.close()
                 next.close()
             }
         }
