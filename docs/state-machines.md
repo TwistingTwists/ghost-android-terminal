@@ -43,7 +43,7 @@ Application / ViewModel owners (survive Activity & Compose recreation)
 +-- Disposable UI & input boundary
     +-- InputOwner            Unbound -> Suspended(bound) <-> Focused(bound) -> Closed
     +-- ShareState            Empty -> Staging -> Pending <-> Replacing -> Pasting
-    +-- KeyboardPhase         Ready -> Suppressed(Reader) -> Restoring(Reader) -> Ready
+    +-- KeyboardGate.Phase    Ready -> Suppressed(height) -> Restoring(height) -> Ready
     +-- TerminalFocus.Phase   Idle <-> Captured
     +-- OperationState        Idle -> Running -> Idle | Failed
     +-- DictationDialog       Overview <-> EditAlias | ConfirmClear
@@ -74,7 +74,7 @@ Application / ViewModel owners (survive Activity & Compose recreation)
 | `ScreenSync`, `ResumeScreen.Slot` | `LinkProgress` / `ResumeScreen` | `app/src/main/java/dev/local/ghostterm/link/LinkSync.kt` |
 | `InputOwner` | `InputFocus` / `SessionWork` | `app/src/main/java/dev/local/ghostterm/ui/terminal/SessionWork.kt` |
 | `TransferState` | `HostTransfer` | `app/src/main/java/dev/local/ghostterm/link/files/HostTransfer.kt` |
-| `KeyboardPhase`, `TerminalFocus.Phase` | `TerminalViewport` / `FocusTerminal` | `app/src/main/java/dev/local/ghostterm/ui/workspace/FocusTerminal.kt` |
+| `KeyboardGate.Phase`, `TerminalFocus.Phase` | `TerminalViewport` | `app/src/main/java/dev/local/ghostterm/ui/workspace/{KeyboardGate,TerminalViewport}.kt` |
 | `AccessState` | `LinkWorkspace` / `LinkGate` | `app/src/main/java/dev/local/ghostterm/link/recovery/LinkWorkspace.kt` |
 | `ShareState` | `SharedImages` | `app/src/main/java/dev/local/ghostterm/ui/input/SharedImages.kt` |
 | `PreviewState` | `PreviewController` | `app/src/main/java/dev/local/ghostterm/link/Preview.kt` |

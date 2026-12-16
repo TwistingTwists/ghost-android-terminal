@@ -2,12 +2,10 @@ package dev.local.ghostterm.ui.workspace
 
 import android.content.ClipData
 import android.net.Uri
-import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
-import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
@@ -20,13 +18,10 @@ import androidx.compose.ui.viewinterop.AndroidView
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import dev.local.ghostterm.core.Feedback
 import dev.local.ghostterm.core.KeyModifiers
-import dev.local.ghostterm.core.SelectionEdit
 import dev.local.ghostterm.core.TerminalInput
 import dev.local.ghostterm.core.TerminalKey
-import dev.local.ghostterm.core.TerminalSession
 import dev.local.ghostterm.core.config.effectiveBar
 import dev.local.ghostterm.core.dictation.DictationState
-import dev.local.ghostterm.ui.terminal.FrozenScreen
 import dev.local.ghostterm.ui.terminal.TerminalReaderHeader
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.semantics.clearAndSetSemantics
@@ -44,18 +39,12 @@ import dev.local.ghostterm.ui.terminal.DictationSubtitle
 import dev.local.ghostterm.ui.terminal.LocalTerminalServices
 import dev.local.ghostterm.ui.terminal.SessionNavigation
 import dev.local.ghostterm.ui.terminal.TerminalDisplay
-import dev.local.ghostterm.ui.terminal.TerminalMenuAction
 import dev.local.ghostterm.ui.terminal.TerminalPane
 import dev.local.ghostterm.ui.terminal.TerminalPort
-import dev.local.ghostterm.ui.terminal.TerminalSelectionHeader
-import dev.local.ghostterm.ui.terminal.TerminalSessionHeader
-import dev.local.ghostterm.ui.terminal.TerminalView
 import dev.local.ghostterm.ui.terminal.InputBinding
 import androidx.lifecycle.compose.LifecycleStartEffect
 import dev.local.ghostterm.ui.terminal.tapShowsKeyboard
 import dev.local.ghostterm.ui.terminal.terminalDictationAction
-import kotlinx.coroutines.flow.first
-import kotlinx.coroutines.withTimeoutOrNull
 
 @Composable
 internal fun FocusTerminal(
@@ -98,11 +87,10 @@ internal fun FocusTerminal(
     if (library) ImageLibrary { library = false }
     val interactive = !workspace.covered && !pane.reading
     val header = if (info.local == null) navigation else {
-        val visible = interactive && !workspace.fullscreen && !pane.selecting && info.local.connected
+        val visible = interactive && !library && !workspace.fullscreen && !pane.selecting && info.local.connected
         navigation.copy(context = foregroundLabel(session, visible))
     }
     val immersive = workspace.fullscreen
-    val focus = remember { TerminalFocus() }
     val terminalInsets = if (immersive) WindowInsets.ime.only(WindowInsetsSides.Bottom) else WindowInsets.safeDrawing
     val barRows = remember(configState.config, immersive, keyboardVisible) {
         barModel(
@@ -154,51 +142,43 @@ internal fun FocusTerminal(
                         ),
                     factory = pane::createView,
                     update = { terminalView ->
-                        // A live frame can invalidate this update before Compose switches modes.
-                        val frozen = pane.snapshot
-                        if (frozen != null) {
-                            focus.update(terminalView, interactive = false, covered = true)
-                            terminalView.read(frozen, onCopy)
-                            return@AndroidView
+                        pane.present(terminalView, workspace.covered, onCopy, liveFrame?.value) { frame ->
+                            terminalView.bind(
+                                display = TerminalDisplay(
+                                    frame = navigation.displayFrame?.invoke(frame) ?: frame,
+                                    fontSizeSp = fontSize,
+                                    inputSuspended = !interactive || notice != null || navigation.inputPaused,
+                                ),
+                                port = TerminalPort(
+                                    input = TerminalPort.Input(
+                                        onInput = { if (interactive) enter(it) },
+                                        onKey = { key, modifiers -> if (interactive) press(key, modifiers) },
+                                        onPaste = ::pasteClipboard,
+                                        onImage = if (interactive) paste.keyboardHandler else null,
+                                        isCtrlLatched = input::isCtrlLatched,
+                                    ),
+                                    viewport = TerminalPort.Viewport(
+                                        onGrid = { grid -> pane.resize(session, grid, workspace.covered) },
+                                        onTouchScroll = { lines, x, y -> if (!pane.reading) session.scrollAt(lines, x, y) },
+                                        onTap = { x, y, modifiers -> !pane.reading && input.tap(x, y, modifiers) },
+                                        onOpenLink = { uri ->
+                                            if (!pane.reading) {
+                                                input.clearCtrl()
+                                                feedback.perform { onOpenLink(uri) }
+                                            }
+                                        },
+                                        onFontSizeChange = onFontSizeChange,
+                                        keyboardOnTap = { tapShowsKeyboard(configState.config.bar.revealOnTap, it, info.local == null) },
+                                    ),
+                                    selection = TerminalPort.Selection(
+                                        onScroll = { if (!pane.reading) session.scroll(it) },
+                                        onSelect = { column, row, edit -> pane.selectCell(session, column, row, edit) },
+                                        onSelectRange = { displayed, range -> pane.selectRange(session, displayed, range) },
+                                        onCopySelection = { session.selectionText()?.let(onCopy) },
+                                    ),
+                                ),
+                            )
                         }
-                        val frame = liveFrame?.value ?: return@AndroidView
-                        terminalView.bind(
-                            display = TerminalDisplay(
-                                frame = navigation.displayFrame?.invoke(frame) ?: frame,
-                                fontSizeSp = fontSize,
-                                inputSuspended = !interactive || notice != null || navigation.inputPaused,
-                            ),
-                            port = TerminalPort(
-                                input = TerminalPort.Input(
-                                    onInput = { if (interactive) enter(it) },
-                                    onKey = { key, modifiers -> if (interactive) press(key, modifiers) },
-                                    onPaste = ::pasteClipboard,
-                                    onImage = if (interactive) paste.keyboardHandler else null,
-                                    isCtrlLatched = input::isCtrlLatched,
-                                ),
-                                viewport = TerminalPort.Viewport(
-                                    onGrid = { grid -> if (interactive && pane.gridReady) session.resize(grid) },
-                                    onTouchScroll = { lines, x, y -> if (!pane.reading) session.scrollAt(lines, x, y) },
-                                    onTap = { x, y, modifiers -> !pane.reading && input.tap(x, y, modifiers) },
-                                    onOpenLink = { uri ->
-                                        if (!pane.reading) {
-                                            input.clearCtrl()
-                                            feedback.perform { onOpenLink(uri) }
-                                        }
-                                    },
-                                    onFontSizeChange = onFontSizeChange,
-                                    keyboardOnTap = { tapShowsKeyboard(configState.config.bar.revealOnTap, it, info.local == null) },
-                                ),
-                                selection = TerminalPort.Selection(
-                                    onScroll = { if (!pane.reading) session.scroll(it) },
-                                    onSelect = { column, row, edit -> pane.selectCell(session, column, row, edit) },
-                                    onSelectRange = { displayed, range -> pane.selectRange(session, displayed, range) },
-                                    onCopySelection = { session.selectionText()?.let(onCopy) },
-                                ),
-                            ),
-                        )
-                        focus.update(terminalView, interactive, workspace.covered)
-                        terminalView.reportGrid()
                     },
                 )
                 if (!pane.reading) {
@@ -218,193 +198,6 @@ internal fun FocusTerminal(
         // A custom config can hide the entire shortcut bar, including its sidebar button.
         if (immersive) FullscreenOverlay(feedback, barRows.visible, workspace.openDrawer)
     }
-}
-
-/**
- * Soft-keyboard suppression and grid-delivery gate across overlays and the reader.
- *
- * ```
- *   Ready --[cover(visible=true)]--> Suppressed --[restore()]--> Restoring --[ime/timeout]--> Ready
- *     ^                                  ^                           |                          ^
- *     |                                  +---------[cover()]---------+                          |
- *     |                                                                                         |
- *     +--[closeReader(height>0)]--> RestoringReader --[ime/timeout]-----------------------------+
- *                                      |       ^
- *                                 [cover()] [restore()]
- *                                      v       |
- *                                  SuppressedReader
- * ```
- */
-internal enum class KeyboardPhase {
-    Ready, Suppressed, SuppressedReader, Restoring, RestoringReader;
-
-    fun cover(visible: Boolean): KeyboardPhase = when (this) {
-        Ready -> if (visible) Suppressed else Ready
-        Suppressed, Restoring -> Suppressed
-        SuppressedReader, RestoringReader -> SuppressedReader
-    }
-
-    fun restore(): KeyboardPhase = when (this) {
-        Suppressed -> Restoring
-        SuppressedReader -> RestoringReader
-        Ready, Restoring, RestoringReader -> this
-    }
-}
-
-private class TerminalViewport(
-    readerHeight: MutableIntState, ime: MutableState<KeyboardPhase>,
-) {
-    var snapshot by mutableStateOf<FrozenScreen?>(null)
-        private set
-    var headerHeight = 0
-    private var readerKeyboardHeight by readerHeight
-    val hadKeyboard get() = readerKeyboardHeight > 0
-    private var keyboard by ime
-    val reading get() = snapshot != null
-    val gridReady get() = keyboard == KeyboardPhase.Ready
-    private var view by mutableStateOf<TerminalView?>(null)
-    var selecting by mutableStateOf(false)
-        private set
-    private var menuKeyboardHeight by mutableIntStateOf(0)
-
-    fun createView(context: android.content.Context) = TerminalView(context).also { view = it }
-
-    fun selectCell(session: TerminalSession, column: Int, row: Int, edit: SelectionEdit): Boolean =
-        session.selectCell(column, row, edit).also { selecting = it }
-
-    fun selectRange(session: TerminalSession, displayed: dev.local.ghostterm.core.Frame, range: dev.local.ghostterm.core.CellRange): Boolean =
-        session.selectRange(displayed, range).also { selecting = it }
-
-    fun toggleKeyboard(visible: Boolean) {
-        if (visible) view?.hideKeyboard() else view?.performClick()
-    }
-
-    @Composable
-    fun Bind(
-        session: TerminalSession, workspace: WorkspaceNavigation, showKeyboardOnOpen: Boolean,
-        onKeyboardRequested: () -> Unit, onSystemBars: (Boolean) -> Unit,
-    ) {
-        val liveKeyboardHeight by rememberUpdatedState(WindowInsets.ime.getBottom(LocalDensity.current))
-        val fullscreen = workspace.fullscreen
-        val interactive = !workspace.covered && !reading
-        val immersive = fullscreen
-        DisposableEffect(immersive, workspace.covered) {
-            onSystemBars(immersive && !workspace.covered)
-            onDispose { onSystemBars(false) }
-        }
-        DisposableEffect(session) {
-            onDispose { session.selectCell(0, 0, SelectionEdit.Clear) }
-        }
-        LaunchedEffect(showKeyboardOnOpen, interactive, view) {
-            val terminal = view ?: return@LaunchedEffect
-            if (interactive && showKeyboardOnOpen) {
-                if (gridReady) terminal.requestKeyboardOnWindowFocus()
-                onKeyboardRequested()
-            }
-        }
-        LaunchedEffect(workspace.covered, view, reading) {
-            val terminal = view ?: return@LaunchedEffect
-            if (workspace.covered) {
-                keyboard = keyboard.cover(!reading && liveKeyboardHeight > 0)
-                terminal.hideKeyboard()
-            } else if (interactive) {
-                keyboard = keyboard.restore()
-                val reader = keyboard == KeyboardPhase.RestoringReader
-                if (reader) terminal.performClick()
-                else if (!gridReady) terminal.requestKeyboardOnWindowFocus()
-                if (!gridReady) {
-                    val minimum = if (reader) readerKeyboardHeight else 1
-                    withTimeoutOrNull(900) { snapshotFlow { liveKeyboardHeight }.first { it >= minimum } }
-                    keyboard = KeyboardPhase.Ready
-                    // The final size change can arrive while resize delivery is suspended.
-                    terminal.reportGrid()
-                }
-            }
-        }
-
-        BackHandler(enabled = !workspace.covered && reading) {
-            if (view?.clearReaderSelection() != true) closeReader()
-        }
-        BackHandler(enabled = !workspace.covered && !reading && (fullscreen || selecting)) {
-            if (selecting) clearSelection(session) else workspace.setFullscreen(false)
-        }
-    }
-
-    private fun clearSelection(session: TerminalSession) {
-        session.selectCell(0, 0, SelectionEdit.Clear)
-        selecting = false
-        view?.selectionCleared()
-    }
-
-    private fun openReader(binding: InputBinding, onCopy: (String) -> Unit) {
-        val terminal = view ?: return
-        val screen = terminal.captureLastDrawn() ?: return
-        binding.blur()
-        readerKeyboardHeight = menuKeyboardHeight
-        snapshot = screen
-        terminal.read(screen, onCopy)
-    }
-
-    fun closeReader() {
-        keyboard = if (readerKeyboardHeight > 0) KeyboardPhase.RestoringReader else KeyboardPhase.Ready
-        snapshot = null
-    }
-
-    @Composable
-    fun Header(
-        info: TerminalPane, binding: InputBinding, navigation: SessionNavigation, workspace: WorkspaceNavigation,
-        onCopy: (String) -> Unit, onClose: () -> Unit, fontSize: Float, onFontSizeChange: (Float) -> Unit,
-        pasteClipboard: () -> Unit, library: () -> Unit,
-    ) {
-        val session = binding.terminal
-        val keyboardHeight = WindowInsets.ime.getBottom(LocalDensity.current)
-        fun settings(tab: WorkspaceTab) {
-            keyboard = keyboard.cover(menuKeyboardHeight > 0)
-            workspace.show(tab)
-        }
-        if (selecting) {
-            TerminalSelectionHeader(
-                onCopy = {
-                    session.selectionText()?.let(onCopy)
-                    clearSelection(session)
-                },
-                onCancel = { clearSelection(session) },
-            )
-        } else {
-            TerminalSessionHeader(
-                session = info,
-                navigation = navigation,
-                onFullscreen = { workspace.setFullscreen(true) },
-                onOpenMenu = { menuKeyboardHeight = keyboardHeight },
-                onDetach = onClose,
-                actions = listOfNotNull(
-                    TerminalMenuAction("Reader", { openReader(binding, onCopy) }),
-                    TerminalMenuAction("Live output") { session.scroll(0) },
-                    TerminalMenuAction("Smaller text") { onFontSizeChange((fontSize - 1).coerceAtLeast(7f)) },
-                    TerminalMenuAction("Larger text") { onFontSizeChange((fontSize + 1).coerceAtMost(26f)) },
-                    TerminalMenuAction("Copy screen") { onCopy(session.frame.value.text()) },
-                    TerminalMenuAction("Paste", pasteClipboard),
-                    TerminalMenuAction("Saved images") { library() },
-                    TerminalMenuAction("Dictation settings") { settings(WorkspaceTab.Dictation) },
-                    TerminalMenuAction("Terminal config") { settings(WorkspaceTab.Config) },
-                    TerminalMenuAction("Rename session", navigation.rename),
-                    if (info.local != null) TerminalMenuAction("Close session", onClose) else null,
-                ),
-            )
-        }
-    }
-}
-
-@Composable
-private fun rememberViewport(
-    session: TerminalSession, workspace: WorkspaceNavigation, showKeyboardOnOpen: Boolean,
-    onKeyboardRequested: () -> Unit, onSystemBars: (Boolean) -> Unit,
-): TerminalViewport {
-    val readerHeight = remember { mutableIntStateOf(0) }
-    val restore = rememberSaveable { mutableStateOf(KeyboardPhase.Ready) }
-    val pane = remember { TerminalViewport(readerHeight, restore) }
-    pane.Bind(session, workspace, showKeyboardOnOpen, onKeyboardRequested, onSystemBars)
-    return pane
 }
 
 @Composable
@@ -457,30 +250,4 @@ private fun SidebarButton(open: () -> Unit) {
         onClick = open,
         modifier = Modifier.size(48.dp).semantics { contentDescription = "Open sidebar" },
     ) { WorkspaceGlyph(WorkspaceIcon.Menu) }
-}
-
-/**
- * Hardware focus preservation across covering overlays.
- *
- * ```
- *   Idle --[covered & hasFocus]--> Captured --[interactive]--> Idle (requestFocus)
- * ```
- *
- * Hardware focus and soft keyboard visibility are independent. Capture focus before disabling it.
- */
-private class TerminalFocus {
-    private enum class Phase { Idle, Captured }
-    private var phase = Phase.Idle
-
-    fun update(view: TerminalView, interactive: Boolean, covered: Boolean) {
-        if (covered && view.hasFocus()) phase = Phase.Captured
-        view.isFocusableInTouchMode = interactive
-        view.isFocusable = interactive
-        view.importantForAccessibility = if (interactive) android.view.View.IMPORTANT_FOR_ACCESSIBILITY_AUTO
-            else android.view.View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
-        if (interactive && phase == Phase.Captured) {
-            phase = Phase.Idle
-            view.requestFocus()
-        }
-    }
 }
