@@ -3,22 +3,15 @@ package dev.local.ghostterm.runtime
 import android.content.Context
 import android.net.Uri
 import dev.local.ghostterm.core.dictation.Transcriber
-import dev.local.ghostterm.core.httpConnection
+import dev.local.ghostterm.io.VerifiedCopy
 import java.io.File
-import java.io.InputStream
-import java.nio.file.Files
-import java.security.MessageDigest
 import java.util.zip.GZIPInputStream
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.Job
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
-import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
-import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -47,7 +40,7 @@ internal interface DictationModel : Transcriber {
 }
 
 internal class PhononModel(
-    private val context: Context,
+    context: Context,
     private val scope: CoroutineScope,
     private val englishOnly: () -> Boolean = { true },
 ) : DictationModel {
@@ -61,11 +54,20 @@ internal class PhononModel(
     private val modelFiles = mapOf("tokens.txt" to 54_086L, "weights.bin" to 255_253_016L, "weights.json" to 93_163L)
     private val inferenceLock = Mutex()
     private val modelDirectory = File(context.noBackupFilesDir, "phonon-2.5-c-v1")
-    private val state = MutableStateFlow<ModelInstallation>(
-        if (isInstalled()) ModelInstallation.Installed else ModelInstallation.Absent,
+    private val installer = ModelInstaller(
+        context, scope, "Phonon 2.5",
+        staging = File(context.noBackupFilesDir, "phonon-2.5-download"),
+        fileName = "weights.tar.gz",
+        url = ARCHIVE_URL,
+        copy = VerifiedCopy(ARCHIVE_BYTES, ARCHIVE_SHA256),
+        installed = ::isInstalled,
+        activate = ::installArchive,
     )
-    override val installation = state.asStateFlow()
-    private var installJob: Job? = null
+    override val installation = installer.installation
+    override fun install(source: Uri?) = installer.install(source)
+    override fun cancelInstall() = installer.cancel()
+    override fun dismissFailure() = installer.dismissFailure()
+
     @Volatile private var visible = false
     private var engine = 0L
 
@@ -74,101 +76,12 @@ internal class PhononModel(
         file.isFile && file.length() == size
     }
 
-    @Synchronized
-    override fun install(source: Uri?) {
-        if (installJob != null || state.value == ModelInstallation.Installed) return
-        val stage = if (source == null) "Downloading Phonon 2.5" else "Reading model archive"
-        state.value = ModelInstallation.Installing(stage, total = ARCHIVE_BYTES)
-        var result: ModelInstallation = ModelInstallation.Absent
-        val job = scope.launch(Dispatchers.IO, start = CoroutineStart.LAZY) {
-            try {
-                installArchive(source, stage)
-            } catch (cancelled: CancellationException) {
-                throw cancelled
-            } catch (failure: Exception) {
-                currentCoroutineContext().ensureActive()
-                result = ModelInstallation.Failed(failure.message ?: "Could not install Phonon 2.5.")
-            }
-        }
-        installJob = job
-        job.invokeOnCompletion {
-            synchronized(this) {
-                installJob = null
-                state.value = if (isInstalled()) ModelInstallation.Installed else result
-            }
-        }
-        job.start()
-    }
-
-    @Synchronized
-    override fun cancelInstall() {
-        installJob?.cancel()
-    }
-
-    @Synchronized
-    override fun dismissFailure() {
-        if (state.value is ModelInstallation.Failed) state.value = ModelInstallation.Absent
-    }
-
-    private suspend fun installArchive(source: Uri?, stage: String) {
-        val staging = File(context.noBackupFilesDir, "phonon-2.5-download")
-        if (staging.exists()) check(staging.deleteRecursively()) { "Could not clear an interrupted model download." }
-        Files.createDirectory(staging.toPath())
-        try {
-            val archive = File(staging, "weights.tar.gz")
-            val onProgress: (Long) -> Unit = { state.value = ModelInstallation.Installing(stage, it, ARCHIVE_BYTES) }
-            if (source == null) {
-                download(archive, onProgress)
-            } else {
-                val input = checkNotNull(context.contentResolver.openInputStream(source)) { "Could not open the model archive." }
-                input.use { copyVerified(it, archive, onProgress) }
-            }
-            state.value = ModelInstallation.Installing("Installing Phonon 2.5")
-            val unpacked = File(staging, "model").also { check(it.mkdir()) }
-            extract(archive, unpacked)
-            currentCoroutineContext().ensureActive()
-            if (modelDirectory.exists()) check(modelDirectory.deleteRecursively())
-            check(unpacked.renameTo(modelDirectory)) { "Could not activate the model." }
-        } finally {
-            staging.deleteRecursively()
-        }
-    }
-
-    private suspend fun download(archive: File, onProgress: (Long) -> Unit) {
-        val connection = httpConnection(ARCHIVE_URL)
-        connection.connectTimeout = 15_000
-        connection.readTimeout = 15_000
-        try {
-            check(connection.responseCode == 200) { "Model download returned HTTP ${connection.responseCode}." }
-            check(connection.url.protocol == "https") { "Model download requires HTTPS." }
-            connection.inputStream.use { copyVerified(it, archive, onProgress) }
-        } finally {
-            connection.disconnect()
-        }
-    }
-
-    private suspend fun copyVerified(input: InputStream, archive: File, onProgress: (Long) -> Unit) {
-        val hash = MessageDigest.getInstance("SHA-256")
-        var bytes = 0L
-        var lastUpdate = 0L
-        archive.outputStream().use { output ->
-            val buffer = ByteArray(65_536)
-            while (true) {
-                currentCoroutineContext().ensureActive()
-                val count = input.read(buffer)
-                if (count < 0) break
-                bytes += count
-                check(bytes <= ARCHIVE_BYTES) { "The model archive has the wrong size." }
-                hash.update(buffer, 0, count)
-                output.write(buffer, 0, count)
-                if (bytes - lastUpdate >= 1024 * 1024) {
-                    onProgress(bytes)
-                    lastUpdate = bytes
-                }
-            }
-        }
-        val digest = hash.digest().joinToString("") { "%02x".format(it.toInt() and 255) }
-        check(bytes == ARCHIVE_BYTES && digest == ARCHIVE_SHA256) { "The model archive failed verification." }
+    private suspend fun installArchive(archive: File) {
+        val unpacked = File(archive.parentFile, "model").also { check(it.mkdir()) }
+        extract(archive, unpacked)
+        currentCoroutineContext().ensureActive()
+        if (modelDirectory.exists()) check(modelDirectory.deleteRecursively())
+        check(unpacked.renameTo(modelDirectory)) { "Could not activate the model." }
     }
 
     private suspend fun extract(archive: File, destination: File) {
