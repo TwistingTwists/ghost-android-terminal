@@ -9,9 +9,9 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.repeatOnLifecycle
+import dev.local.ghostterm.async.SingleFlight
 import dev.local.ghostterm.ui.input.terminalIo
 import dev.local.ghostterm.ui.workspace.WorkspaceNavigation
-import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 private val shellId = Regex("[a-zA-Z0-9_-]{1,64}")
@@ -91,23 +91,28 @@ internal fun rememberDiscovery(host: Host, saved: List<Remote>): DiscoveryContro
     val access = CurrentAccess.current
     val scope = rememberCoroutineScope()
     var state by remember(host.id, saved) { mutableStateOf<DiscoveryState>(DiscoveryState.Idle) }
+    val runner = remember(host.id, saved, scope) { SingleFlight(scope, terminalIo) }
+    DisposableEffect(runner) { onDispose { runner.close() } }
     return DiscoveryController(
         state = state,
         search = {
-            if (state != DiscoveryState.Loading) {
-                state = DiscoveryState.Loading
-                scope.launch {
-                    state = try {
-                        val reply = withContext(terminalIo) { access.call(host.ticket, "discover", "") }
-                        DiscoveryState.Found(runningIds(reply))
-                    } catch (failure: java.io.IOException) {
-                        val message = if ("unknown variant" in failure.message.orEmpty()) "Update ghostd to find shells."
+            runner.launch(
+                onStart = { state = DiscoveryState.Loading },
+                onSuccess = { state = DiscoveryState.Found(it) },
+                onCancel = { if (state == DiscoveryState.Loading) state = DiscoveryState.Idle },
+                onError = { failure ->
+                    val message = when (failure) {
+                        is java.io.IOException ->
+                            if ("unknown variant" in failure.message.orEmpty()) "Update ghostd to find shells."
                             else LinkStatus.failure(failure.message.orEmpty()).message
-                        DiscoveryState.Failed(message)
-                    } catch (_: IllegalArgumentException) {
-                        DiscoveryState.Failed("Invalid shell list")
+                        is IllegalArgumentException -> "Invalid shell list"
+                        else -> LinkStatus.failure(failure.message.orEmpty()).message
                     }
-                }
+                    state = DiscoveryState.Failed(message)
+                },
+            ) {
+                val reply = io { access.call(host.ticket, "discover", "") }
+                runningIds(reply)
             }
         },
         hide = { if (state is DiscoveryState.Found) state = DiscoveryState.Idle },
