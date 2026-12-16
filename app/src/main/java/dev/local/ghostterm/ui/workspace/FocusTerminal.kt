@@ -97,6 +97,10 @@ internal fun FocusTerminal(
     var library by remember { mutableStateOf(false) }
     if (library) ImageLibrary { library = false }
     val interactive = !workspace.covered && !pane.reading
+    val header = if (info.local == null) navigation else {
+        val visible = interactive && !workspace.fullscreen && !pane.selecting && info.local.connected
+        navigation.copy(context = foregroundLabel(session, visible))
+    }
     val immersive = workspace.fullscreen
     val focus = remember { TerminalFocus() }
     val terminalInsets = if (immersive) WindowInsets.ime.only(WindowInsetsSides.Bottom) else WindowInsets.safeDrawing
@@ -127,14 +131,14 @@ internal fun FocusTerminal(
             if (snapshot != null) {
                 val height = with(LocalDensity.current) { pane.headerHeight.toDp() }
                 Column(Modifier.fillMaxWidth().height(height)) {
-                    TerminalReaderHeader(info, navigation, { onCopy(snapshot.copy()) }, pane::closeReader)
+                    TerminalReaderHeader(info, header, { onCopy(snapshot.copy()) }, pane::closeReader)
                     navigation.statusBar?.invoke()
                     SharedImageBar(pasteController, info.destination, paused = true, readOnly = true)
                 }
             } else {
                 Column(Modifier.onSizeChanged { pane.headerHeight = it.height }) {
                     if (!immersive) FeedbackBanner(feedback)
-                    if (!immersive) pane.Header(info, binding, navigation, workspace, onCopy, onClose,
+                    if (!immersive) pane.Header(info, binding, header, workspace, onCopy, onClose,
                         fontSize, onFontSizeChange, ::pasteClipboard) { library = true }
                     if (interactive) SharedImageBar(pasteController, info.destination, navigation.inputPaused || notice != null)
                 }
@@ -259,7 +263,8 @@ private class TerminalViewport(
     val reading get() = snapshot != null
     val gridReady get() = keyboard == KeyboardPhase.Ready
     private var view by mutableStateOf<TerminalView?>(null)
-    private var selecting by mutableStateOf(false)
+    var selecting by mutableStateOf(false)
+        private set
     private var menuKeyboardHeight by mutableIntStateOf(0)
 
     fun createView(context: android.content.Context) = TerminalView(context).also { view = it }

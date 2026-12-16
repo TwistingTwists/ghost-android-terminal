@@ -1,21 +1,15 @@
 package dev.local.ghostterm.ui.workspace
 
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
-import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
-import androidx.lifecycle.Lifecycle
-import androidx.lifecycle.compose.LocalLifecycleOwner
-import androidx.lifecycle.repeatOnLifecycle
 import dev.local.ghostterm.core.SessionInfo
 import dev.local.ghostterm.reader.LocalHistoryStore
 import dev.local.ghostterm.ui.terminal.LocalTerminalServices
 import dev.local.ghostterm.ui.input.terminalIo
 import dev.local.ghostterm.ui.terminal.SessionNavigation
 import dev.local.ghostterm.ui.terminal.TerminalPane
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
 @Composable
@@ -32,18 +26,6 @@ internal fun TerminalScreen(
         val historyStore = LocalHistoryStore.current
         val services = LocalTerminalServices.current
         HistoryOrTerminal(session, current, state.fontSize, navigation.drawerButton, backEnabled = !navigation.covered) {
-            val owner = LocalLifecycleOwner.current
-            val context by produceState<String?>(null, owner, current.connected) {
-                value = null
-                if (current.connected) owner.lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
-                    while (true) {
-                        value = actions.sessionActions().foreground(current.id)?.let {
-                            listOfNotNull(it.program, it.directory).joinToString(" · ")
-                        }
-                        delay(2500)
-                    }
-                }
-            }
             FocusTerminal(
                 info = TerminalPane(current),
                 binding = services.localWork.bind(current, session, services),
@@ -59,7 +41,7 @@ internal fun TerminalScreen(
                     step = { delta -> state.neighbor(delta)?.let(actions::select) },
                     rename = { actions.rename(current) },
                     open = navigation.openDrawer,
-                    context = context,
+                    context = null,
                     readHistory = { privateMode ->
                         scope.launch(terminalIo) {
                             if (privateMode) historyStore.privateMode(current.id.value, true)
