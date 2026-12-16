@@ -57,6 +57,60 @@ class LinkTest {
         } finally { vault.deletePage(id) }
     }
 
+    @Test fun pendingHistoryHonorsPrivateDeleteAndClearAcrossReopen() = runBlocking {
+        val dir = File(context.cacheDir, UUID.randomUUID().toString())
+        val vault = Vault(dir)
+        val saved = SavedPage("shell", "title", 1L, ReadingPage(listOf("one", "two"), 0))
+        suspend fun drain() {
+            val completed = CompletableDeferred<Boolean>()
+            vault.checkpoint(saved.copy(id = "barrier")) { completed.complete(it) }
+            assertTrue(withTimeout(5000) { completed.await() })
+        }
+        try {
+            // Hold the vault monitor so the writer cannot race ahead of these transitions.
+            synchronized(vault) {
+                vault.checkpoint(saved)
+                saved.page.anchor(1, 12)
+                vault.checkpoint(saved)
+                saved.page.anchor(0, 0)
+            }
+            drain()
+            val restored = Vault(dir).pages().single { it.id == saved.id }.page
+            assertEquals(1, restored.row)
+            assertEquals(12, restored.offset)
+            synchronized(vault) {
+                vault.checkpoint(saved)
+                vault.privateMode(saved.id, true)
+                vault.privateMode(saved.id, false)
+                vault.checkpoint(saved.copy(id = "deleted"))
+                vault.deletePage("deleted")
+                vault.begin("deleted")
+            }
+            drain()
+            assertEquals(listOf("barrier"), Vault(dir).pages().map { it.id })
+            synchronized(vault) {
+                vault.checkpoint(saved.copy(id = "pending"))
+                vault.clear()
+                vault.begin("pending")
+                vault.begin("barrier")
+            }
+            drain()
+            assertEquals(listOf("barrier"), Vault(dir).pages().map { it.id })
+
+            vault.privateMode(saved.id, true)
+            synchronized(vault) {
+                vault.privacy.toggle(saved.id)
+                // Re-entering Reader while the old page is leaving must see the pending opt-in.
+                assertTrue(vault.privacy[saved.id].changing)
+                vault.checkpoint(saved)
+            }
+            withTimeout(5000) { vault.privacy.observe(saved.id).first { it.canSave } }
+            drain()
+            assertEquals(listOf("barrier"), Vault(dir).pages().map { it.id })
+        } finally { dir.deleteRecursively() }
+        Unit
+    }
+
     @Test fun restoreOnlySavedShellAndNeverReplayCreate() {
         val dir = File(context.cacheDir, UUID.randomUUID().toString())
         val host = Host("host", "Mac", "ticket")

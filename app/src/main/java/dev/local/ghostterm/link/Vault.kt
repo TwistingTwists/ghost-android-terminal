@@ -2,7 +2,10 @@ package dev.local.ghostterm.link
 
 import android.content.Context
 import dev.local.ghostterm.core.ReadingPage
+import dev.local.ghostterm.reader.HistoryCheckpoints
 import dev.local.ghostterm.reader.HistoryStore
+import dev.local.ghostterm.reader.HistoryPrivacy
+import dev.local.ghostterm.reader.ReaderPrivacy
 import dev.local.ghostterm.reader.SavedPage
 import dev.local.ghostterm.storage.EncryptedBox
 import dev.local.ghostterm.storage.SecretBlob
@@ -25,8 +28,12 @@ internal class Vault(private val dir: File) : HistoryStore {
     private val identityBox = EncryptedBox(dir, "ghost.identity.v1")
     private val historyBox = EncryptedBox(dir, "ghost.history.v1")
     private val device = SecretBlob(identityBox, "device")
-    private val privateIds = mutableSetOf<String>()
+    private val policies = HistoryPrivacy(this, ::privateMode)
+    override val privacy: ReaderPrivacy get() = policies
     private val deleted = mutableSetOf<String>()
+    private val checkpoints = HistoryCheckpoints(this) { saved ->
+        save(saved.id, saved.title, saved.page, saved.time)
+    }
 
     // The original 32-byte seed and its biometric envelope share one atomic file.
     // A locked device must never silently fall back to a new identity.
@@ -44,7 +51,7 @@ internal class Vault(private val dir: File) : HistoryStore {
         identityBox.delete("book")
         check(!identityBox.exists("book") && prune().isEmpty())
         device.delete()
-        privateIds.clear()
+        policies.reset()
     }
 
     @Synchronized fun hasResume() = identityBox.exists("resume")
@@ -73,7 +80,11 @@ internal class Vault(private val dir: File) : HistoryStore {
     @Synchronized fun remember(remote: Remote) {
         update(remote.id, JSONObject().put("label", remote.label).put("host", remote.host)
             .put("private", remote.privateHistory))
-        if (remote.privateHistory) privateIds.add(remote.id)
+        if (remote.privateHistory) {
+            checkpoints.discard(remote.id)
+            historyBox.delete("page-${remote.id}")
+            policies.committed(remote.id, true)
+        }
     }
 
     @Synchronized fun rename(remote: Remote) {
@@ -117,27 +128,38 @@ internal class Vault(private val dir: File) : HistoryStore {
         val entries = book()
         return entries.keys().asSequence().mapNotNull { id ->
             val entry = entries.getJSONObject(id)
-            if (entry.optBoolean("private")) privateIds.add(id)
-            if (entry.has("host")) Remote(id, entry.getString("label"), entry.getString("host"), id in privateIds) else null
+            if (entry.optBoolean("private") && !privacy[id].changing) policies.committed(id, true)
+            if (entry.has("host")) Remote(id, entry.getString("label"), entry.getString("host"), isPrivate(id)) else null
         }.toList()
     }
 
     @Synchronized override fun privateMode(id: String, enabled: Boolean) {
+        checkpoints.discard(id)
         if (enabled) historyBox.delete("page-$id")
         book().optJSONObject(id)?.let { update(id, it.put("private", enabled)) }
-        if (enabled) {
-            privateIds.add(id)
-        } else privateIds.remove(id)
+        if (!enabled) {
+            // Drop any private-period work submitted while updating the address book.
+            checkpoints.discard(id)
+        }
+        policies.committed(id, enabled)
     }
-    @Synchronized override fun isPrivate(id: String) = id in privateIds
+    override fun isPrivate(id: String) = !privacy[id].canSave
     @Synchronized fun deletePage(id: String) {
+        checkpoints.discard(id)
         historyBox.delete("page-$id")
         deleted.add(id)
+        policies.cancelPending(id)
     }
-    @Synchronized override fun begin(id: String) { deleted.remove(id) }
+    @Synchronized override fun begin(id: String) {
+        if (deleted.remove(id)) checkpoints.discard(id)
+    }
 
-    @Synchronized override fun save(id: String, title: String, page: ReadingPage, captured: Long) {
-        if (id in privateIds || id in deleted) return
+    override fun checkpoint(saved: SavedPage, report: (Boolean) -> Unit) {
+        if (!isPrivate(saved.id)) checkpoints.submit(saved, report)
+    }
+
+    @Synchronized fun save(id: String, title: String, page: ReadingPage, captured: Long) {
+        if (isPrivate(id) || id in deleted) return
         val obj = JSONObject().put("title", title).put("time", captured).put("row", page.row)
             .put("pixels", page.offset).put("lines", JSONArray(page.lines))
         val bytes = obj.toString().encodeToByteArray()
@@ -153,7 +175,10 @@ internal class Vault(private val dir: File) : HistoryStore {
         maxAgeMillis = 604_800_000L,
     )
 
-    @Synchronized fun clear() = prune().forEach { deletePage(it.removePrefix("page-")) }
+    @Synchronized fun clear() {
+        deleted.addAll(checkpoints.clear())
+        prune().forEach { deletePage(it.removePrefix("page-")) }
+    }
     @Synchronized fun pages(): List<SavedPage> = prune().mapNotNull { name ->
         try {
             val obj = JSONObject(checkNotNull(historyBox.read(name)).decodeToString())

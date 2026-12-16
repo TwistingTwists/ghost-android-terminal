@@ -16,7 +16,6 @@ import dev.local.ghostterm.core.SessionId
 import dev.local.ghostterm.reader.Reader
 import dev.local.ghostterm.reader.ReaderSource
 import dev.local.ghostterm.reader.SavedPage
-import dev.local.ghostterm.reader.writes
 import dev.local.ghostterm.ui.components.edgeToEdgeScroll
 import dev.local.ghostterm.ui.input.terminalIo
 import dev.local.ghostterm.ui.terminal.LocalTerminalServices
@@ -167,9 +166,7 @@ private fun LinkedAttachment(
 @Composable
 private fun SaveRecoveryCopy(vault: Vault, saved: SavedPage) {
     DisposableEffect(saved) {
-        if (!vault.isPrivate(saved.id)) writes.launch {
-            runCatching { vault.save(saved.id, saved.title, saved.page, saved.time) }
-        }
+        vault.checkpoint(saved)
         onDispose {}
     }
 }
@@ -197,7 +194,7 @@ private fun saveBeforeDetach(session: RemoteTerminal, vault: Vault, id: String, 
     if (vault.isPrivate(id)) return
     val time = System.currentTimeMillis()
     session.detachCopy()?.let { copy ->
-        writes.launch { runCatching { vault.save(id, title, copy, time) } }
+        vault.checkpoint(SavedPage(id, title, time, copy))
     }
 }
 

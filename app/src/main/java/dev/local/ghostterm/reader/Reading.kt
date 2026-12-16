@@ -23,17 +23,14 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LifecycleEventEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import dev.local.ghostterm.core.ReadingPage
-import dev.local.ghostterm.ui.input.terminalIo
-import kotlinx.coroutines.*
-import kotlinx.coroutines.flow.*
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.filter
 
 internal class ReaderState(val page: ReadingPage, val list: LazyListState) {
     fun updateAnchor() = page.anchor(list.firstVisibleItemIndex, list.firstVisibleItemScrollOffset)
 }
 
 internal val ReaderStateKey = SemanticsPropertyKey<ReaderState>("ReaderState")
-
-internal val writes = CoroutineScope(SupervisorJob() + terminalIo.limitedParallelism(1))
 
 /** Saved scrollback is text. Live Reader retains a painted terminal frame. */
 internal object ReaderSource {
@@ -90,24 +87,24 @@ private fun ColumnScope.SavedHistoryBody(source: ReaderSource.SavedHistory, font
     val page = saved.page
     val store = source.store
     val touched by rememberUpdatedState(source.onRead)
-    val list = rememberLazyListState(page.row, page.offset)
+    val list = key(page) { rememberLazyListState(page.row, page.offset) }
     val reader = remember(page, list) { ReaderState(page, list) }
-    var privateMode by remember(saved.id) { mutableStateOf(store.isPrivate(saved.id)) }
-    val failed = remember(saved.id) { MutableStateFlow(false) }
+    val policy = store.privacy
+    val status by key(store, saved.id) {
+        remember { policy.observe(saved.id) }.collectAsStateWithLifecycle(policy[saved.id])
+    }
+    val failed = remember(store, page) { MutableStateFlow(false) }
     val saveFailed by failed.collectAsStateWithLifecycle()
     fun checkpoint() {
-        if (privateMode) return
         reader.updateAnchor()
-        writes.launch {
-            failed.value = runCatching { store.save(saved.id, saved.title, page, saved.time) }.isFailure
-        }
+        if (status.canSave) store.checkpoint(saved) { success -> failed.value = !success }
     }
-    LaunchedEffect(page) {
-        store.begin(saved.id)
-        snapshotFlow { list.isScrollInProgress }.filter { !it }.collect { checkpoint() }
+    LaunchedEffect(store, page) { store.begin(saved.id) }
+    LaunchedEffect(store, page, status.mode) {
+        if (status.canSave) snapshotFlow { list.isScrollInProgress }.filter { !it }.collect { checkpoint() }
     }
     LifecycleEventEffect(Lifecycle.Event.ON_STOP) { checkpoint() }
-    DisposableEffect(page) { onDispose { checkpoint() } }
+    DisposableEffect(store, page) { onDispose { checkpoint() } }
     SelectionContainer(Modifier.weight(1f).fillMaxWidth().pointerInput(page) {
         awaitPointerEventScope {
             while (true) if (awaitPointerEvent(PointerEventPass.Initial).changes.any { it.pressed }) touched()
@@ -125,20 +122,26 @@ private fun ColumnScope.SavedHistoryBody(source: ReaderSource.SavedHistory, font
         }
     }
     HorizontalDivider()
-    if (saveFailed) Text("Couldn’t save this copy", color = MaterialTheme.colorScheme.error)
+    if (status.failed || saveFailed) Text("Couldn’t save this copy", color = MaterialTheme.colorScheme.error)
     Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp), verticalAlignment = Alignment.CenterVertically) {
-        TextButton(onClick = {
-            runCatching { store.privateMode(saved.id, !privateMode) }
-                .onSuccess {
-                    privateMode = !privateMode
-                    failed.value = false
-                    if (!privateMode) checkpoint()
-                }
-                .onFailure { failed.value = true }
-        }) { Text(if (privateMode) "Private · save?" else "Make private") }
+        TextButton(enabled = !status.changing, onClick = {
+            reader.updateAnchor()
+            failed.value = false
+            policy.toggle(saved.id)
+        }) {
+            Text(when (status.mode) {
+                HistoryPrivacy.Mode.Public -> "Make private"
+                HistoryPrivacy.Mode.Private -> "Private · save?"
+                HistoryPrivacy.Mode.MakingPrivate -> "Making private…"
+                HistoryPrivacy.Mode.EnablingSave -> "Enabling save…"
+            })
+        }
         Spacer(Modifier.weight(1f))
         val refresh = source.refresh
-        if (refresh != null && source.newOutput) FilledTonalButton(onClick = refresh) { Text("New output ↓") }
-        else if (refresh != null) TextButton(onClick = refresh) { Text("Refresh from server") }
+        if (refresh != null && source.newOutput) {
+            FilledTonalButton(enabled = !status.changing, onClick = refresh) { Text("New output ↓") }
+        } else if (refresh != null) {
+            TextButton(enabled = !status.changing, onClick = refresh) { Text("Refresh from server") }
+        }
     }
 }
