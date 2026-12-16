@@ -10,15 +10,15 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.emptyFlow
 import kotlinx.coroutines.flow.flow
-import kotlinx.coroutines.flow.flowOn
+import kotlinx.coroutines.withContext
 
 /** A cold stream. Every subscription samples immediately and owns its own delay. */
 private fun TerminalSession.foregroundLabels() = flow {
     while (true) {
-        emit(foreground()?.let { listOfNotNull(it.program, it.directory).joinToString(" · ") })
+        emit(withContext(terminalIo) { foreground() }?.let { listOfNotNull(it.program, it.directory).joinToString(" · ") })
         delay(2_500)
     }
-}.distinctUntilChanged().flowOn(terminalIo)
+}.distinctUntilChanged()
 
 /** Keep the last label in Reader without keeping its poller alive. */
 @Composable

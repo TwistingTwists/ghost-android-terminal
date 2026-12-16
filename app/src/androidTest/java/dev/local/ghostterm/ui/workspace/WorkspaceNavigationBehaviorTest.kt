@@ -23,6 +23,7 @@ import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.allViews
 import androidx.test.platform.app.InstrumentationRegistry
 import dev.local.ghostterm.core.Environment
+import dev.local.ghostterm.core.Foreground
 import dev.local.ghostterm.core.Grid
 import dev.local.ghostterm.core.Mission
 import dev.local.ghostterm.core.ReadingPage
@@ -41,6 +42,7 @@ import dev.local.ghostterm.ui.terminal.SessionWork
 import dev.local.ghostterm.ui.terminal.TerminalView
 import java.io.File
 import java.util.UUID
+import java.util.concurrent.atomic.AtomicInteger
 import kotlinx.coroutines.flow.MutableStateFlow
 import org.junit.After
 import org.junit.Assert.*
@@ -104,10 +106,10 @@ internal abstract class WorkspaceNavigationFixture {
 
     protected fun localShell() = graph.sessions.attach(requireNotNull(localId))
 
-    protected fun local() {
+    protected fun local(sessions: Sessions = graph.sessions) {
         localId = graph.sessions.open(Environment.Android, title = "Phone")
         val app = graph
-        render { workspace ->
+        render(sessions) { workspace ->
             WorkspaceScreen(workspace, window, app.feedback) { state, session, navigation ->
                 TerminalScreen(state, session, workspace, window, navigation)
             }
@@ -565,6 +567,28 @@ internal class WorkspaceNavigationBehaviorTest : WorkspaceNavigationFixture() {
         awaitLive(4)
         choose("Exit fullscreen")
         assertEquals(original, pid("SWITCHED"))
+    }
+
+    @Test fun readerSuspendsForegroundQueriesAndLiveSamplesAgain() {
+        val sessions = context.terminalGraph.sessions
+        val queries = AtomicInteger()
+        local(object : Sessions by sessions {
+            override fun attach(id: SessionId): TerminalSession = object : TerminalSession by sessions.attach(id) {
+                override fun foreground() = Foreground("process-" + queries.incrementAndGet(), null)
+            }
+        })
+        ui.waitUntil(5000) { queries.get() > 0 }
+        val view = terminal()
+        ui.waitUntil(5000) { ui.runOnUiThread { view.frame != null } }
+        button("Terminal options").performClick()
+        choose("Reader")
+        text("Live").assertIsDisplayed()
+        val count = queries.get()
+        ui.mainClock.advanceTimeBy(6000)
+        ui.waitForIdle()
+        assertEquals(count, queries.get())
+        text("Live").performClick()
+        ui.waitUntil(5000) { queries.get() > count }
     }
 
     @Test fun readerKeepsPaintedGridWhileOutputAdvancesAndYieldsBackToDrawer() {
