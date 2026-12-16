@@ -40,6 +40,11 @@ Application / ViewModel owners (survive Activity & Compose recreation)
 |       +-- ResumeScreen.Slot Empty <-> Holding(engine, cursor)
 |       +-- ScreenSync        Awaiting -> Replaying(prior) -> Live -> Frozen
 |
++-- History and model storage
+|   +-- HistoryPrivacy.Mode   Public -> MakingPrivate -> Private -> EnablingSave -> Public
+|   +-- HistoryCheckpoints    Idle -> Pending -> Writing -> Idle
+|   +-- ModelInstallation     Absent -> Installing -> Installed | Failed | Absent
+|
 +-- Disposable UI & input boundary
     +-- InputOwner            Unbound -> Suspended(bound) <-> Focused(bound) -> Closed
     +-- ShareState            Empty -> Staging -> Pending <-> Replacing -> Pasting
@@ -74,6 +79,8 @@ Application / ViewModel owners (survive Activity & Compose recreation)
 | `ScreenSync`, `ResumeScreen.Slot` | `LinkProgress` / `ResumeScreen` | `app/src/main/java/dev/local/ghostterm/link/LinkSync.kt` |
 | `InputOwner` | `InputFocus` / `SessionWork` | `app/src/main/java/dev/local/ghostterm/ui/terminal/SessionWork.kt` |
 | `TransferState` | `HostTransfer` | `app/src/main/java/dev/local/ghostterm/link/files/HostTransfer.kt` |
+| `HistoryPrivacy.Mode`, `HistoryCheckpoints` | `Vault` | `app/src/main/java/dev/local/ghostterm/reader/{HistoryPrivacy,HistoryCheckpoints}.kt` |
+| `ModelInstallation` | `ModelInstaller` | `app/src/main/java/dev/local/ghostterm/runtime/dictation/ModelInstaller.kt` |
 | `KeyboardGate.Phase`, `TerminalFocus.Phase` | `TerminalViewport` | `app/src/main/java/dev/local/ghostterm/ui/workspace/{KeyboardGate,TerminalViewport}.kt` |
 | `AccessState` | `LinkWorkspace` / `LinkGate` | `app/src/main/java/dev/local/ghostterm/link/recovery/LinkWorkspace.kt` |
 | `ShareState` | `SharedImages` | `app/src/main/java/dev/local/ghostterm/ui/input/SharedImages.kt` |
