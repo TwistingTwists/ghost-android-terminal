@@ -41,8 +41,10 @@ import dev.local.ghostterm.ui.terminal.DictationButton
 import dev.local.ghostterm.ui.terminal.DictationSubtitle
 import dev.local.ghostterm.ui.terminal.LocalTerminalServices
 import dev.local.ghostterm.ui.terminal.SessionNavigation
+import dev.local.ghostterm.ui.terminal.TerminalDisplay
 import dev.local.ghostterm.ui.terminal.TerminalMenuAction
 import dev.local.ghostterm.ui.terminal.TerminalPane
+import dev.local.ghostterm.ui.terminal.TerminalPort
 import dev.local.ghostterm.ui.terminal.TerminalSelectionHeader
 import dev.local.ghostterm.ui.terminal.TerminalSessionHeader
 import dev.local.ghostterm.ui.terminal.TerminalView
@@ -137,30 +139,36 @@ internal fun FocusTerminal(
                     factory = pane::createView,
                     update = { terminalView ->
                         focus.update(terminalView, interactive, workspace.covered)
-                        terminalView.fontSizeSp = fontSize
-                        if (!pane.reading) terminalView.frame = navigation.displayFrame?.invoke(frame) ?: frame
-                        terminalView.onFontSizeChange = onFontSizeChange
-                        terminalView.onInput = { if (interactive) enter(it) }
-                        terminalView.onKey = { key, modifiers -> if (interactive) press(key, modifiers) }
-                        terminalView.onGrid = { grid -> if (interactive && pane.gridReady) session.resize(grid) }
-                        terminalView.onScroll = { if (!pane.reading) session.scroll(it) }
-                        terminalView.onTouchScroll = { lines, x, y -> if (!pane.reading) session.scrollAt(lines, x, y) }
-                        terminalView.onTap = { x, y, modifiers ->
-                            !pane.reading && input.tap(x, y, modifiers)
-                        }
-                        pane.bindSelection(terminalView, session)
-                        terminalView.onCopySelection = { session.selectionText()?.let(onCopy) }
-                        terminalView.onOpenLink = { uri ->
-                            if (!pane.reading) {
-                                input.clearCtrl()
-                                feedback.perform { onOpenLink(uri) }
-                            }
-                        }
-                        terminalView.isCtrlLatched = input::isCtrlLatched
-                        terminalView.inputSuspended = !interactive || notice != null || navigation.inputPaused
-                        terminalView.keyboardOnTap = { tapShowsKeyboard(configState.config.bar.revealOnTap, it, info.local == null) }
-                        terminalView.onPaste = ::pasteClipboard
-                        terminalView.onImage = if (interactive) paste.keyboardHandler else null
+                        terminalView.bind(
+                            display = TerminalDisplay(
+                                frame = navigation.displayFrame?.invoke(frame) ?: frame,
+                                fontSizeSp = fontSize,
+                                inputSuspended = !interactive || notice != null || navigation.inputPaused,
+                                freezeFrame = pane.reading,
+                            ),
+                            port = TerminalPort(
+                                onInput = { if (interactive) enter(it) },
+                                onKey = { key, modifiers -> if (interactive) press(key, modifiers) },
+                                onGrid = { grid -> if (interactive && pane.gridReady) session.resize(grid) },
+                                onScroll = { if (!pane.reading) session.scroll(it) },
+                                onTouchScroll = { lines, x, y -> if (!pane.reading) session.scrollAt(lines, x, y) },
+                                onTap = { x, y, modifiers -> !pane.reading && input.tap(x, y, modifiers) },
+                                onSelect = { column, row, edit -> pane.selectCell(session, column, row, edit) },
+                                onSelectRange = { displayed, range -> pane.selectRange(session, displayed, range) },
+                                onCopySelection = { session.selectionText()?.let(onCopy) },
+                                onOpenLink = { uri ->
+                                    if (!pane.reading) {
+                                        input.clearCtrl()
+                                        feedback.perform { onOpenLink(uri) }
+                                    }
+                                },
+                                onPaste = ::pasteClipboard,
+                                onImage = if (interactive) paste.keyboardHandler else null,
+                                onFontSizeChange = onFontSizeChange,
+                                isCtrlLatched = input::isCtrlLatched,
+                                keyboardOnTap = { tapShowsKeyboard(configState.config.bar.revealOnTap, it, info.local == null) },
+                            ),
+                        )
                         terminalView.reportGrid()
                     },
                 )
@@ -230,14 +238,11 @@ private class TerminalViewport(
 
     fun createView(context: android.content.Context) = TerminalView(context).also { view = it }
 
-    fun bindSelection(terminal: TerminalView, session: TerminalSession) {
-        terminal.onSelect = { column, row, edit ->
-            session.selectCell(column, row, edit).also { selecting = it }
-        }
-        terminal.onSelectRange = { displayed, range ->
-            session.selectRange(displayed, range).also { selecting = it }
-        }
-    }
+    fun selectCell(session: TerminalSession, column: Int, row: Int, edit: SelectionEdit): Boolean =
+        session.selectCell(column, row, edit).also { selecting = it }
+
+    fun selectRange(session: TerminalSession, displayed: dev.local.ghostterm.core.Frame, range: dev.local.ghostterm.core.CellRange): Boolean =
+        session.selectRange(displayed, range).also { selecting = it }
 
     fun toggleKeyboard(visible: Boolean) {
         if (visible) view?.hideKeyboard() else view?.performClick()

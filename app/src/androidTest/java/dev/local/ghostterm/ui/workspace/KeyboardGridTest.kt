@@ -37,14 +37,8 @@ internal class KeyboardGridTest : WorkspaceNavigationFixture() {
         awaitKeyboard(true)
 
         // Sample the view without forwarding a resize that could mask a stale PTY.
-        val grid = ui.runOnIdle {
-            val resize = view.onGrid
-            lateinit var measured: Grid
-            view.onGrid = { measured = it }
-            try { view.reportGrid() } finally { view.onGrid = resize }
-            measured
-        }
-        ui.runOnUiThread { view.onInput("echo SIZE-\$(stty size)\r") }
+        val grid = ui.runOnIdle { requireNotNull(view.measureGrid()) }
+        ui.runOnUiThread { view.port.onInput("echo SIZE-\$(stty size)\r") }
         val size = Regex("SIZE-([0-9]+) ([0-9]+)")
         fun result() = ui.runOnUiThread { size.find(view.frame?.text().orEmpty())?.value }
         ui.waitUntil(5000) { result() != null }

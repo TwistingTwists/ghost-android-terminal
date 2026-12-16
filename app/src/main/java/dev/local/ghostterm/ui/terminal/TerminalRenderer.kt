@@ -12,6 +12,7 @@ import dev.local.ghostterm.R
 import dev.local.ghostterm.core.Cell
 import dev.local.ghostterm.core.CursorStyle
 import dev.local.ghostterm.core.Frame
+import dev.local.ghostterm.core.Grid
 import kotlin.math.ceil
 import kotlin.math.roundToInt
 
@@ -26,9 +27,18 @@ internal class TerminalRenderer(context: Context, fontSizeSp: Float) {
     private val run = StringBuilder()
     private val advance = primary.measureText("M")
     private val metrics = primary.fontMetrics
-    val cellWidth = ceil(advance).toInt().coerceAtLeast(1)
-    val cellHeight = ceil(metrics.descent - metrics.ascent).toInt().coerceAtLeast(1)
+    private val cellWidth = ceil(advance).toInt().coerceAtLeast(1)
+    private val cellHeight = ceil(metrics.descent - metrics.ascent).toInt().coerceAtLeast(1)
     private val baselineOffset = (cellHeight - (metrics.descent - metrics.ascent)) / 2 - metrics.ascent
+
+    fun cellSize(): Pair<Int, Int> = cellWidth to cellHeight
+
+    fun gridFor(width: Int, height: Int): Grid = Grid(
+        (width / cellWidth).coerceIn(2, 300),
+        (height / cellHeight).coerceIn(2, 150),
+        cellWidth.coerceAtMost(200),
+        cellHeight.coerceAtMost(200),
+    )
 
     fun draw(canvas: Canvas, frame: Frame, cursorVisible: Boolean) {
         canvas.drawColor(frame.background)

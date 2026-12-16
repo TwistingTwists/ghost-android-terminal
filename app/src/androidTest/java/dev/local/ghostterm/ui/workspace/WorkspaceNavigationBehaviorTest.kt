@@ -489,7 +489,7 @@ internal class WorkspaceNavigationBehaviorTest : WorkspaceNavigationFixture() {
         fun pid(label: String): String {
             ui.waitForIdle()
             ui.waitUntil(5000) { ui.runOnUiThread { terminal().isFocusable && terminal().hasWindowFocus() } }
-            ui.runOnUiThread { terminal().onInput("echo $label-\$\$\r") }
+            ui.runOnUiThread { terminal().port.onInput("echo $label-\$\$\r") }
             val pattern = Regex("$label-([0-9]+)")
             fun output() = ui.runOnUiThread { pattern.find(terminal().frame?.text().orEmpty()) }
             ui.waitUntil(8000) { output() != null }

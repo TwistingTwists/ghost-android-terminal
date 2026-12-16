@@ -11,6 +11,7 @@ import dev.local.ghostterm.core.*
 import dev.local.ghostterm.core.input.*
 import dev.local.ghostterm.runtime.LocalImageStore
 import dev.local.ghostterm.runtime.PtyShell
+import dev.local.ghostterm.ui.terminal.TerminalPort
 import dev.local.ghostterm.ui.terminal.TerminalView
 import java.io.File
 import java.io.IOException
@@ -48,8 +49,12 @@ class PasteBehaviorTest {
         }) { gate.capturePaste(input) }
         val paste = TerminalPaste(context.contentResolver, controller)
         val view = TerminalView(context).apply {
-            onImage = paste.keyboardHandler
-            onPaste = { paste.clipboard { clip } }
+            bind(
+                port = TerminalPort(
+                    onImage = paste.keyboardHandler,
+                    onPaste = { paste.clipboard { clip } },
+                ),
+            )
         }
         val info = EditorInfo()
         val ime = view.onCreateInputConnection(info)
@@ -236,8 +241,7 @@ class PasteBehaviorTest {
             }
         }
         val keys = TerminalInput(OrderedTerminal(recording, controller))
-        view.onInput = keys::type
-        view.onKey = keys::key
+        view.bind(port = view.port.copy(onInput = keys::type, onKey = keys::key))
         val local = storage
         val proceed = CompletableDeferred<Unit>()
         storage = ImageStore { data, progress -> proceed.await(); local.store(data, progress) }
