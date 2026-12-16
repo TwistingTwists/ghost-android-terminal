@@ -59,12 +59,19 @@ internal class SocketPair : AutoCloseable {
         ends[1]
     }
 
+    /** Wake blocked I/O without recycling a descriptor that a local stream still borrows. */
+    fun shutdown() {
+        synchronized(lock) {
+            if (!closed) runCatching { Os.shutdown(ends[0].fileDescriptor, OsConstants.SHUT_RDWR) }
+        }
+    }
+
     override fun close() {
         synchronized(lock) {
             if (closed) return
+            shutdown()
             closed = true
             if (!remoteClaimed) runCatching { ends[1].close() }
-            runCatching { Os.shutdown(ends[0].fileDescriptor, OsConstants.SHUT_RDWR) }
             runCatching { ends[0].close() }
         }
     }

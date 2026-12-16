@@ -2,10 +2,10 @@ package dev.local.ghostterm.link
 
 import android.content.ContentResolver
 import android.net.Uri
-import android.os.ParcelFileDescriptor
 import android.provider.OpenableColumns
+import dev.local.ghostterm.io.TransferChannel
 import dev.local.ghostterm.ui.input.terminalIo
-import java.io.DataInputStream
+import java.io.EOFException
 import java.io.File
 import java.io.IOException
 import kotlinx.coroutines.*
@@ -114,36 +114,12 @@ internal class LinkFiles(private val access: LinkAccess, private val host: Host,
 
 internal suspend fun transferBytes(
     access: LinkAccess, host: Host, op: String, argument: String, progress: (Long) -> Unit,
-): String = coroutineScope {
-    val pair = ParcelFileDescriptor.createSocketPair()
-    val stop = ParcelFileDescriptor.createSocketPair()
-    try {
-        val reader = launch {
-            DataInputStream(ParcelFileDescriptor.AutoCloseInputStream(pair[0])).use { input ->
-                try {
-                    while (true) progress(input.readLong())
-                } catch (_: java.io.EOFException) {
-                    // The native worker reports success or the reason for stopping.
-                }
-            }
-        }
-        val cancel = launch(start = CoroutineStart.UNDISPATCHED) {
-            try { awaitCancellation() } finally { stop[0].close() }
-        }
-        try {
-            val response = pair[1].use {
-                access.call(host.ticket, op, argument, it.fd, stop[1].fd)
-            }
-            reader.join()
-            response
-        } catch (error: IOException) {
-            currentCoroutineContext().ensureActive()
-            throw error
-        } finally {
-            cancel.cancel()
-        }
-    } finally {
-        pair[1].close()
-        stop[1].close()
+): String = TransferChannel { data, cancel ->
+    access.call(host.ticket, op, argument, data, cancel)
+}.receive { input ->
+    while (true) {
+        // The native reply determines success. EOF only ends the progress stream.
+        val bytes = try { input.readLong() } catch (_: EOFException) { break }
+        progress(bytes)
     }
 }

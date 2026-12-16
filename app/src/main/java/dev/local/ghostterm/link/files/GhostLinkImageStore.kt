@@ -1,12 +1,8 @@
 package dev.local.ghostterm.link
 
-import android.os.ParcelFileDescriptor
-import android.system.Os
-import android.system.OsConstants
 import dev.local.ghostterm.core.input.*
-import dev.local.ghostterm.ui.input.terminalIo
+import dev.local.ghostterm.io.TransferChannel
 import java.io.DataOutputStream
-import java.io.FileOutputStream
 import java.io.IOException
 import kotlinx.coroutines.*
 
@@ -18,41 +14,20 @@ internal class GhostLinkImageStore(
     override suspend fun store(image: OpenImage, copied: ImageProgress): ImagePath {
         val ext = image.extension.lowercase().takeIf { it.matches(Regex("[a-z0-9]{1,8}")) } ?: "img"
         if (cache != null) return resumeImage(access, host, "$id:$generation", cache, image, ext, copied)
-        val data = ParcelFileDescriptor.createSocketPair()
-        try {
-            val cancel = ParcelFileDescriptor.createSocketPair()
-            try {
-                return supervisorScope {
-                    val worker = async(terminalIo) {
-                        data[1].use { source ->
-                            access.call(host.ticket, "upload", "$id:$generation:$ext", source.fd, cancel[1].fd)
-                        }
-                    }
-                    // Unblock both the native network operation and a backpressured writer.
-                    val abort = launch(terminalIo, start = CoroutineStart.UNDISPATCHED) {
-                        try { awaitCancellation() } finally {
-                            for (fd in listOf(data[0], cancel[0])) {
-                                runCatching { Os.shutdown(fd.fileDescriptor, OsConstants.SHUT_RDWR) }
-                            }
-                        }
-                    }
-                    try {
-                        val output = DataOutputStream(FileOutputStream(data[0].fileDescriptor))
-                        upload(image, output, copied)
-                        when (val reply = worker.await()) {
-                            "full" -> throw ImageRejected("Host image folder full. Remove old images.")
-                            "rejected" -> throw ImageRejected("Host declined the image.")
-                            else -> ImagePath(reply)
-                        }
-                    } catch (error: IOException) {
-                        ensureActive()
-                        throw IOException("Image upload failed. Check the host and connection.")
-                    } finally {
-                        abort.cancel()
-                    }
-                }
-            } finally { cancel.forEach { it.close() } }
-        } finally { data.forEach { it.close() } }
+        val transfer = TransferChannel { data, cancel ->
+            access.call(host.ticket, "upload", "$id:$generation:$ext", data, cancel)
+        }
+        val reply = try {
+            transfer.send { upload(image, it, copied) }
+        } catch (error: IOException) {
+            currentCoroutineContext().ensureActive()
+            throw IOException("Image upload failed. Check the host and connection.", error)
+        }
+        return when (reply) {
+            "full" -> throw ImageRejected("Host image folder full. Remove old images.")
+            "rejected" -> throw ImageRejected("Host declined the image.")
+            else -> ImagePath(reply)
+        }
     }
 
     private suspend fun upload(image: OpenImage, output: DataOutputStream, progress: ImageProgress) {
