@@ -6,6 +6,7 @@ IDs, and notes. This file is only the index; write the entry before you release 
 <!-- changelog:index:start -->
 | Version | Released | Code | Notes |
 | --- | --- | --- | --- |
+| [0.23.32](changelog/0.23.32.md) | 2026-12-16 | 66 | Reader freezes the terminal in place with a light gray tint. |
 | [0.23.31](changelog/0.23.31.md) | 2026-12-16 | 65 | Fewer idle wakeups. |
 | [0.23.30](changelog/0.23.30.md) | 2026-12-16 | 64 | Core reliability primitives. |
 | [0.23.29](changelog/0.23.29.md) | 2026-12-15 | 63 | Edge-to-edge scrolling and thread-safe state updates. |
