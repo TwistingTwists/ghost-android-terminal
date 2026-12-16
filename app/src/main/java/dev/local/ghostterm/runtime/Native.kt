@@ -1,5 +1,13 @@
 package dev.local.ghostterm.runtime
 
+import dev.local.ghostterm.core.CellRange
+import dev.local.ghostterm.core.Frame
+import dev.local.ghostterm.core.Grid
+import dev.local.ghostterm.core.KeyModifiers
+import dev.local.ghostterm.core.SelectionEdit
+import dev.local.ghostterm.core.TerminalKey
+import dev.local.ghostterm.vt.VtBackend
+
 internal object Native {
     init { System.loadLibrary("ghostterm") }
 
@@ -83,4 +91,37 @@ internal object HistoryNative {
     external fun history(handle: Long, before: Boolean): ByteArray
     external fun redraw(handle: Long)
     external fun feed(handle: Long, bytes: ByteArray)
+}
+
+internal object NativeVtBackend : VtBackend {
+    override fun create(fd: Int, columns: Int, rows: Int): Long = Native.create(fd, columns, rows)
+    override fun destroy(handle: Long) = Native.destroy(handle)
+    override fun attach(handle: Long, fd: Int) = Native.attach(handle, fd)
+    override fun pump(handle: Long): Int = Native.pump(handle)
+    override fun consume(handle: Long): Int = Native.consume(handle)
+    override fun feed(handle: Long, bytes: ByteArray) = HistoryNative.feed(handle, bytes)
+    override fun send(handle: Long, bytes: ByteArray) = Native.send(handle, bytes)
+    override fun key(handle: Long, key: TerminalKey, modifiers: KeyModifiers) =
+        Native.key(handle, key.ordinal, modifiers.shift, modifiers.ctrl, modifiers.alt)
+    override fun bracketedPaste(handle: Long): Boolean = PasteNative.bracketedPaste(handle)
+    override fun resize(handle: Long, grid: Grid) =
+        Native.resize(handle, grid.columns, grid.rows, grid.cellWidth, grid.cellHeight)
+    override fun scroll(handle: Long, lines: Int) = Native.scroll(handle, lines)
+    override fun scrollInput(handle: Long, lines: Int, x: Float, y: Float): Boolean =
+        Native.scrollInput(handle, lines, x, y)
+    override fun tapInput(handle: Long, x: Float, y: Float, modifiers: KeyModifiers): Boolean =
+        Native.tapInput(handle, x, y, modifiers.shift, modifiers.ctrl, modifiers.alt)
+    override fun selectCell(handle: Long, column: Int, row: Int, edit: SelectionEdit): Boolean =
+        Native.selectCell(handle, column, row, edit.ordinal)
+    override fun selectRange(handle: Long, range: CellRange): Boolean =
+        Native.selectRange(handle, range.start.first, range.start.second, range.end.first, range.end.second)
+    override fun selectionText(handle: Long): String? = Native.selectionText(handle)?.decodeToString()
+    override fun frame(handle: Long): Frame? = Native.frame(handle)?.let(::decodeTerminalFrame)
+    override fun events(handle: Long): Int = Native.events(handle)
+    override fun resync(handle: Long): Int = Native.resync(handle)
+    override fun counters(handle: Long): LongArray = Native.counters(handle)
+    override fun primary(handle: Long): Boolean = HistoryNative.primary(handle)
+    override fun history(handle: Long, before: Boolean): List<String> =
+        HistoryNative.history(handle, before).decodeToString().takeIf { it.isNotEmpty() }?.lines().orEmpty()
+    override fun redraw(handle: Long) = HistoryNative.redraw(handle)
 }

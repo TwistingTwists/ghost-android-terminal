@@ -18,6 +18,7 @@ import dev.local.ghostterm.core.SelectionEdit
 import dev.local.ghostterm.core.SessionCommand
 import dev.local.ghostterm.core.Shell
 import dev.local.ghostterm.core.TerminalKey
+import dev.local.ghostterm.vt.LiveVt
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import kotlin.concurrent.thread
@@ -126,7 +127,7 @@ internal class PtyShell private constructor(
     private val command: SessionCommand,
     private var fd: Int,
     private var pid: Int,
-    private var handle: Long,
+    private val vt: LiveVt,
     private var grid: Grid,
 ) : Shell {
     private val lock = Any()
@@ -145,18 +146,14 @@ internal class PtyShell private constructor(
     override val history = LocalHistory(
         capture = {
             synchronized(lock) {
-                if (handle == 0L || stopping) return@synchronized null
-                fun outside(before: Boolean) = HistoryNative.history(handle, before).decodeToString()
-                    .takeIf { it.isNotEmpty() }?.lines().orEmpty()
-                val above = outside(true)
-                val visible = latest.value.text().lines()
-                ReadingPage(above + visible + outside(false), above.size)
+                if (!vt.isOpen || stopping) return@synchronized null
+                vt.captureHistory(latest.value).page
             }
         },
         redraw = {
             synchronized(lock) {
-                if (handle == 0L || stopping || exited || holding) return@synchronized false
-                HistoryNative.redraw(handle)
+                if (!vt.isOpen || stopping || exited || holding) return@synchronized false
+                vt.redraw()
                 publish()
                 true
             }
@@ -167,7 +164,7 @@ internal class PtyShell private constructor(
         fun open(command: SessionCommand, grid: Grid): Shell {
             val (fd, pid) = spawn(command, grid)
             return try {
-                PtyShell(command, fd, pid, Native.create(fd, grid.columns, grid.rows), grid)
+                PtyShell(command, fd, pid, LiveVt.open(fd, grid, NativeVtBackend), grid)
             } catch (failure: Exception) {
                 Native.reap(fd, pid, true)
                 throw failure
@@ -207,7 +204,7 @@ internal class PtyShell private constructor(
             thread(name = "terminal-$pid", isDaemon = true) {
                 try {
                     while (!stopping) {
-                        val ready = Native.pump(handle)
+                        val ready = vt.pump()
                         if (ready == 0) {
                             // Nothing to read. The only thing that can happen is a reveal whose
                             // quiet window has passed: then the frame it holds goes out. poll()
@@ -221,7 +218,7 @@ internal class PtyShell private constructor(
                             continue
                         }
                         val count = synchronized(lock) {
-                            val result = if (ready < 0) -1 else Native.consume(handle)
+                            val result = if (ready < 0) -1 else vt.consume()
                             if (result != 0) drew(result > 0)
                             result
                         }
@@ -263,7 +260,7 @@ internal class PtyShell private constructor(
         synchronized(lock) {
             val old = phase
             phase = old.stop()
-            if (phase == PtyPhase.Destroyed && handle != 0L) {
+            if (phase == PtyPhase.Destroyed && vt.isOpen) {
                 destroyEngine()
                 if (old == PtyPhase.Created) Native.reap(fd, pid, true)
             }
@@ -305,36 +302,35 @@ internal class PtyShell private constructor(
             // The engine is the thing that survives: it has to be given the new pty before its
             // pump polls a descriptor whose child is gone, and the boundary has to be behind it
             // so the repaint it forces is asked of the child that is actually connected.
-            Native.attach(handle, newFd)
+            vt.reattach(newFd)
             armBoundary(fromRestart = true)
         }
         start(onExit)
     }
 
     private fun destroyEngine() {
-        Native.destroy(handle)
-        handle = 0
+        vt.close()
     }
 
     override fun send(bytes: ByteArray) {
         require(bytes.size <= 65_536) { "Send up to 64 KiB at a time." }
-        input { Native.send(handle, bytes) }
+        input { vt.send(bytes) }
     }
 
     override fun key(key: TerminalKey, modifiers: KeyModifiers) = input {
-        Native.key(handle, key.ordinal, modifiers.shift, modifiers.ctrl, modifiers.alt)
+        vt.key(key, modifiers)
     }
 
     override fun paste(text: String): Boolean = synchronized(lock) {
-        if (handle == 0L || stopping || exited) return false
-        send(pastePayload(text, PasteNative.bracketedPaste(handle)))
+        if (!vt.isOpen || stopping || exited) return false
+        send(pastePayload(text, vt.bracketedPaste()))
         true
     }
 
     override fun resize(grid: Grid) = synchronized(lock) {
-        if (this.grid != grid && handle != 0L && !stopping && !exited) {
+        if (this.grid != grid && vt.isOpen && !stopping && !exited) {
             this.grid = grid
-            Native.resize(handle, grid.columns, grid.rows, grid.cellWidth, grid.cellHeight)
+            vt.resize(grid)
             publish()
         }
     }
@@ -351,7 +347,7 @@ internal class PtyShell private constructor(
 
     override fun resync(): Resync {
         val (armed, boundary) = synchronized(lock) {
-            check(handle != 0L && !stopping) { "This session has ended." }
+            check(vt.isOpen && !stopping) { "This session has ended." }
             // A restart armed the boundary before its child's first byte and started a reveal for
             // it: that reveal is this call's answer. Every other call — a live session asking for
             // a repaint, or a retry after one timed out — arms its own.
@@ -381,7 +377,7 @@ internal class PtyShell private constructor(
     /** Called with the lock held: the reconnect boundary, and the reveal that holds the frame for it. */
     private fun armBoundary(fromRestart: Boolean): FrameGate.Revealing {
         val now = System.nanoTime()
-        val boundary = RepaintBoundary(now, if (handle != 0L) Native.resync(handle) else 0)
+        val boundary = RepaintBoundary(now, if (vt.isOpen) vt.resync() else 0)
         return gate.arm(Reveal(now), boundary, fromRestart).also { gate = it }
     }
 
@@ -395,42 +391,40 @@ internal class PtyShell private constructor(
                 revealSignal.wait(left)
             }
         }
-        return synchronized(lock) { if (handle != 0L) Native.counters(handle) else LongArray(2) }
+        return synchronized(lock) { if (vt.isOpen) vt.counters() else LongArray(2) }
     }
 
     override fun scroll(lines: Int) = synchronized(lock) {
-        if (handle != 0L && !stopping) {
-            Native.scroll(handle, lines)
+        if (vt.isOpen && !stopping) {
+            vt.scroll(lines)
             publish()
         }
     }
 
     override fun scrollAt(lines: Int, x: Float, y: Float) = synchronized(lock) {
-        if (lines == 0 || handle == 0L || stopping) return@synchronized
-        if (!exited && !holding && Native.scrollInput(handle, lines, x, y)) return@synchronized
+        if (lines == 0 || !vt.isOpen || stopping) return@synchronized
+        if (!exited && !holding && vt.scrollInput(lines, x, y)) return@synchronized
         scroll(lines)
     }
 
     override fun tap(x: Float, y: Float, modifiers: KeyModifiers): Boolean = synchronized(lock) {
-        handle != 0L && !stopping && !exited && !holding &&
-            Native.tapInput(handle, x, y, modifiers.shift, modifiers.ctrl, modifiers.alt)
+        vt.isOpen && !stopping && !exited && !holding && vt.tapInput(x, y, modifiers)
     }
 
     override fun selectCell(column: Int, row: Int, edit: SelectionEdit): Boolean = synchronized(lock) {
-        if (handle == 0L || stopping) return false
-        val selected = Native.selectCell(handle, column, row, edit.ordinal)
+        if (!vt.isOpen || stopping) return false
+        val selected = vt.selectCell(column, row, edit)
         publish()
         selected
     }
 
     override fun selectionText(): String? = synchronized(lock) {
-        if (handle == 0L || stopping) null else Native.selectionText(handle)?.decodeToString()
+        if (!vt.isOpen || stopping) null else vt.selectionText()
     }
 
     override fun selectRange(frame: Frame, range: CellRange): Boolean = synchronized(lock) {
-        if (handle == 0L || stopping || latest.value !== frame) return false
-        val (start, end) = range
-        val selected = Native.selectRange(handle, start.first, start.second, end.first, end.second)
+        if (!vt.isOpen || stopping || latest.value !== frame) return false
+        val selected = vt.selectRange(range)
         if (selected) publish()
         selected
     }
@@ -441,20 +435,20 @@ internal class PtyShell private constructor(
      * is not the one they were typing at.
      */
     private fun input(action: () -> Unit) = synchronized(lock) {
-        check(handle != 0L && !stopping) { "This session has ended." }
+        check(vt.isOpen && !stopping) { "This session has ended." }
         if (!exited) action()
     }
 
     private fun publish() {
-        val data = Native.frame(handle) ?: return
+        val next = vt.frame() ?: return
         frames += 1
-        latest.value = decodeTerminalFrame(data)
+        latest.value = next
     }
 
     /** A consume() drew: draw it, unless the frame is held for a finished screen. */
     private fun drew(arrived: Boolean) {
         val now = System.nanoTime()
-        val events = Native.events(handle)
+        val events = vt.events()
         val active = gate as? FrameGate.Revealing
         if (active == null) {
             if (!holding) publish()

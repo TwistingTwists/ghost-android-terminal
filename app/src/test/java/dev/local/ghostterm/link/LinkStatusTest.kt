@@ -41,8 +41,33 @@ class LinkStatusTest {
     @Test fun parserRequiresSnapshotBeforeLiveOutput() {
         var nextEngine = 10L
         val destroyed = mutableListOf<Long>()
-        val resume = ResumeScreen(detach = {}, destroy = { destroyed.add(it) })
-        val progress = LinkProgress(resume) { _, _ -> ++nextEngine }
+        val backend = object : dev.local.ghostterm.vt.VtBackend {
+            override fun create(fd: Int, columns: Int, rows: Int): Long = ++nextEngine
+            override fun destroy(handle: Long) { destroyed.add(handle) }
+            override fun attach(handle: Long, fd: Int) {}
+            override fun pump(handle: Long): Int = 0
+            override fun consume(handle: Long): Int = 0
+            override fun feed(handle: Long, bytes: ByteArray) {}
+            override fun send(handle: Long, bytes: ByteArray) {}
+            override fun key(handle: Long, key: dev.local.ghostterm.core.TerminalKey, modifiers: dev.local.ghostterm.core.KeyModifiers) {}
+            override fun bracketedPaste(handle: Long): Boolean = false
+            override fun resize(handle: Long, grid: dev.local.ghostterm.core.Grid) {}
+            override fun scroll(handle: Long, lines: Int) {}
+            override fun scrollInput(handle: Long, lines: Int, x: Float, y: Float): Boolean = false
+            override fun tapInput(handle: Long, x: Float, y: Float, modifiers: dev.local.ghostterm.core.KeyModifiers): Boolean = false
+            override fun selectCell(handle: Long, column: Int, row: Int, edit: dev.local.ghostterm.core.SelectionEdit): Boolean = false
+            override fun selectRange(handle: Long, range: dev.local.ghostterm.core.CellRange): Boolean = false
+            override fun selectionText(handle: Long): String? = null
+            override fun frame(handle: Long): dev.local.ghostterm.core.Frame? = null
+            override fun events(handle: Long): Int = 0
+            override fun resync(handle: Long): Int = 0
+            override fun counters(handle: Long): LongArray = LongArray(2)
+            override fun primary(handle: Long): Boolean = true
+            override fun history(handle: Long, before: Boolean): List<String> = emptyList()
+            override fun redraw(handle: Long) {}
+        }
+        val resume = ResumeScreen()
+        val progress = LinkProgress(resume) { cols, rows -> dev.local.ghostterm.vt.DetachedVt.create(cols, rows, backend) }
         assertThrows(IllegalStateException::class.java) { progress.replayed() }
         assertThrows(IllegalStateException::class.java) { progress.advance(1) }
         assertThrows(IllegalArgumentException::class.java) { progress.prepare(99, byteArrayOf()) }
@@ -54,20 +79,25 @@ class LinkStatusTest {
         assertThrows(IllegalStateException::class.java) { progress.advance(1) }
         assertThrows(IllegalStateException::class.java) { progress.prepare(11, frame(5)) }
         progress.abortReplay()
+        first.engine.close()
         val retry = progress.prepare(11, frame(5))
-        assertEquals(first.handle + 1, retry.handle)
+        val live = retry.engine.attach(7)
+        assertFalse(retry.engine.isOpen)
         progress.replayed()
         progress.advance(3)
         assertEquals(8L, progress.observeMetrics().value.local)
-        assertTrue(progress.park(retry.handle, dev.local.ghostterm.core.Grid(80, 24)))
+        assertTrue(progress.park(live, dev.local.ghostterm.core.Grid(80, 24)))
+        assertFalse(live.isOpen)
         assertThrows(IllegalStateException::class.java) { progress.advance(1) }
         assertThrows(IllegalStateException::class.java) { progress.prepare(11, frame(8)) }
-        val second = LinkProgress(resume) { _, _ -> ++nextEngine }
+        val second = LinkProgress(resume) { cols, rows -> dev.local.ghostterm.vt.DetachedVt.create(cols, rows, backend) }
         val delta = second.prepare(12, frame(10, payload = byteArrayOf(1, 2)))
-        assertEquals(retry.handle, delta.handle)
+        assertTrue(delta.engine.isOpen)
         second.replayed()
         assertTrue(second.observeUnread().value)
-        assertTrue(destroyed.isEmpty())
+        assertEquals(listOf(11L), destroyed)
+        delta.engine.close()
+        assertEquals(listOf(11L, 12L), destroyed)
     }
 
     @Test fun discoveryFollowsTheVisibleShellList() {

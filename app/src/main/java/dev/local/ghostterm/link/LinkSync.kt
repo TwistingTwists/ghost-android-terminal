@@ -1,7 +1,9 @@
 package dev.local.ghostterm.link
 
 import dev.local.ghostterm.core.Grid
-import dev.local.ghostterm.runtime.Native
+import dev.local.ghostterm.runtime.NativeVtBackend
+import dev.local.ghostterm.vt.DetachedVt
+import dev.local.ghostterm.vt.LiveVt
 import java.nio.ByteBuffer
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -21,28 +23,25 @@ internal data class SyncHeader(val flags: Int, val offset: Long, val generation:
 }
 
 /**
- * Single-owner transfer slot for a live parser between reconnect attempts of one shell.
+ * Single-owner transfer slot for a parked [DetachedVt] between reconnect attempts of one shell.
  *
  * ```
- *   Empty --[park()]--> Holding(engine, cursor) --[take()]--> Empty
- *     ^                     |    ^
- *     +-----[close()]-------+    +--[park() replaces prior engine]
+ *   Empty --[park(detached)]--> Holding(engine, cursor) --[take()]--> Empty
+ *     ^                            |    ^
+ *     +---------[close()]----------+    +--[park() closes & replaces prior engine]
  * ```
  */
-internal class ResumeScreen(
-    private val detach: (Long) -> Unit = { Native.attach(it, -1) },
-    private val destroy: (Long) -> Unit = Native::destroy,
-) : AutoCloseable {
+internal class ResumeScreen : AutoCloseable {
     private sealed interface Slot {
         data object Empty : Slot
-        data class Holding(val engine: Long, val cursor: SyncHeader) : Slot
+        data class Holding(val engine: DetachedVt, val cursor: SyncHeader) : Slot
     }
 
     private var slot: Slot = Slot.Empty
 
-    @Synchronized fun park(engine: Long, current: SyncHeader) {
+    @Synchronized fun park(engine: DetachedVt, current: SyncHeader) {
+        check(engine.isOpen) { "Cannot park a consumed DetachedVt" }
         close()
-        detach(engine)
         slot = Slot.Holding(engine, current)
     }
 
@@ -52,7 +51,7 @@ internal class ResumeScreen(
         return "$id:${c.generation}:${c.offset}:${c.grid.columns}:${c.grid.rows}"
     }
 
-    @Synchronized fun take(next: SyncHeader, length: Int): Long {
+    @Synchronized fun take(next: SyncHeader, length: Int): DetachedVt {
         val saved = checkNotNull(slot as? Slot.Holding) { "No parked screen to resume" }
         val c = saved.cursor
         require(next.generation == c.generation && next.offset - c.offset == length.toLong())
@@ -64,7 +63,7 @@ internal class ResumeScreen(
     @Synchronized override fun close() {
         val held = slot as? Slot.Holding ?: return
         slot = Slot.Empty
-        destroy(held.engine)
+        held.engine.close()
     }
 }
 
@@ -85,7 +84,7 @@ internal data class LinkMetrics(
     }
 }
 
-internal data class IncomingScreen(val handle: Long, val grid: Grid, val payload: ByteArray)
+internal data class IncomingScreen(val engine: DetachedVt, val grid: Grid, val payload: ByteArray)
 
 /**
  * Screen parser sync lifecycle for one [RemoteTerminal] attempt.
@@ -109,7 +108,9 @@ internal sealed interface ScreenSync {
 
 internal class LinkProgress(
     private val resume: ResumeScreen?,
-    private val createEngine: (Int, Int) -> Long = { columns, rows -> Native.create(-1, columns, rows) },
+    private val createEngine: (Int, Int) -> DetachedVt = { columns, rows ->
+        DetachedVt.create(columns, rows, NativeVtBackend)
+    },
 ) {
     private var screen: ScreenSync = ScreenSync.Awaiting
     private val cursor get() = (screen as? ScreenSync.Live)?.header
@@ -133,10 +134,10 @@ internal class LinkProgress(
     fun observeMetrics() = diagnostics
     fun observeUnread() = arrivals
     fun markRead() { unread.value = false }
-    fun park(handle: Long, grid: Grid): Boolean {
+    fun park(live: LiveVt, grid: Grid): Boolean {
         val current = cursor ?: return false
         if (resume == null) return false
-        resume.park(handle, current.copy(grid = grid))
+        resume.park(live.park(), current.copy(grid = grid))
         screen = ScreenSync.Frozen
         return true
     }

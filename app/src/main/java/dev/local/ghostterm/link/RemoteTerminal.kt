@@ -2,11 +2,8 @@ package dev.local.ghostterm.link
 
 import dev.local.ghostterm.core.*
 import dev.local.ghostterm.core.input.PasteTarget
-import dev.local.ghostterm.runtime.HistoryNative
-import dev.local.ghostterm.runtime.Native
 import dev.local.ghostterm.runtime.PtyShell
-import dev.local.ghostterm.runtime.PasteNative
-import dev.local.ghostterm.runtime.decodeTerminalFrame
+import dev.local.ghostterm.vt.LiveVt
 import java.nio.ByteBuffer
 import kotlinx.coroutines.flow.StateFlow
 
@@ -16,7 +13,7 @@ internal class RemoteTerminal(private val resume: ResumeScreen? = null, previous
     fun observeImages(): StateFlow<GhostLinkImageStore?> = images
     private var recorder: LinkRecorder? = null
     private lateinit var route: StateFlow<Long?>
-    private var handle = 0L
+    private var vt: LiveVt? = null
     private var grid = Grid(80, 24)
     private var closed = false
     private var refreshing = false
@@ -52,11 +49,12 @@ internal class RemoteTerminal(private val resume: ResumeScreen? = null, previous
 
     @Synchronized private fun dropped(reason: LinkStatus, cause: FailureKind? = null) {
         if (closed || (status.value != LinkStatus.Live && status.value != LinkStatus.Connecting)) return
-        if (handle != 0L) {
+        val live = vt
+        if (live != null) {
             val alreadyReading = history.observe().value != null
             history.freeze()
             keepReading = alreadyReading || scrolled || latest.value.selectionStart != null
-            if (reason.retry && progress.park(handle, grid)) handle = 0
+            if (reason.retry && progress.park(live, grid)) vt = null
         }
         preview.clear()
         if (reason != LinkStatus.Offline) recorder?.failed(reason, cause)
@@ -68,16 +66,15 @@ internal class RemoteTerminal(private val resume: ResumeScreen? = null, previous
         if (closed || (status.value != LinkStatus.Live && status.value != LinkStatus.Connecting)) return
         val (next, initial, payload) = progress.prepare(tag, bytes)
         try {
-            // Keep the socket disconnected while feeding historical output. Terminal
-            // queries in a replay must never generate input on the new connection.
-            HistoryNative.feed(next, payload)
-            Native.scroll(next, 0)
-            if (handle != 0L && initial != grid) Native.resize(next, grid.columns, grid.rows, grid.cellWidth, grid.cellHeight)
-            val first = decodeTerminalFrame(checkNotNull(Native.frame(next)))
-            Native.attach(next, sockets.inputFd())
-            if (handle == 0L) grid = initial
-            if (handle != 0L) Native.destroy(handle)
-            handle = next
+            // DetachedVt has no fd: terminal queries in a replay cannot generate input on the new connection.
+            next.feed(payload)
+            next.scroll(0)
+            if (vt != null && initial != grid) next.resize(grid)
+            val first = checkNotNull(next.frame())
+            val attached = next.attach(sockets.inputFd())
+            if (vt == null) grid = initial
+            vt?.close()
+            vt = attached
             progress.replayed()
             preview.clear()
             latest.value = first
@@ -90,26 +87,27 @@ internal class RemoteTerminal(private val resume: ResumeScreen? = null, previous
             if (refreshing) history.dismiss()
             refreshing = false
         } finally {
-            if (handle != next) {
+            if (next.isOpen) {
                 progress.abortReplay()
-                Native.destroy(next)
+                next.close()
             }
         }
     }
 
     @Synchronized private fun output(bytes: ByteArray) {
-        if (closed || handle == 0L) return
-        HistoryNative.feed(handle, bytes)
+        val live = vt ?: return
+        if (closed) return
+        live.feed(bytes)
         if (recorder?.recording == true) recorder?.output()
         progress.advance(bytes.size)
-        publish()
+        publish(live)
     }
 
-    private fun publish() {
+    private fun publish(live: LiveVt) {
         frames++
-        latest.value = decodeTerminalFrame(Native.frame(handle) ?: return)
+        latest.value = live.frame() ?: return
         if (preview.observeEnabled().value) {
-            if (HistoryNative.primary(handle)) preview.reconcile(latest.value) else preview.clear()
+            if (live.primary()) preview.reconcile(latest.value) else preview.clear()
         }
     }
 
@@ -119,13 +117,10 @@ internal class RemoteTerminal(private val resume: ResumeScreen? = null, previous
     private var scrolled = false
     @Synchronized private fun capture(): ReadingPage? {
         progress.markRead()
-        if (handle == 0L) return null
-        fun outside(before: Boolean) = HistoryNative.history(handle, before).decodeToString()
-            .takeIf { it.isNotEmpty() }?.lines().orEmpty()
-        val above = outside(true)
-        val below = outside(false)
-        scrolled = below.isNotEmpty()
-        return ReadingPage(above + latest.value.text().lines() + below, above.size)
+        val live = vt ?: return null
+        val captured = live.captureHistory(latest.value)
+        scrolled = captured.scrolled
+        return captured.page
     }
 
     @Synchronized private fun refresh(): Boolean {
@@ -146,36 +141,39 @@ internal class RemoteTerminal(private val resume: ResumeScreen? = null, previous
         }
     }
 
-    private fun live() = !closed && handle != 0L && status.value == LinkStatus.Live
-    private fun writable() = !closed && handle != 0L && inputReady(status.value, route.value != null, slow.value)
+    private fun live() = !closed && vt != null && status.value == LinkStatus.Live
+    private fun writable() = !closed && vt != null && inputReady(status.value, route.value != null, slow.value)
 
     @Synchronized fun insertDraft(text: String): Boolean {
         if (!writable() || !validDraft(text)) return false
         return paste(text)
     }
     @Synchronized override fun resize(grid: Grid) {
+        val live = vt ?: return
         if (!live() || grid == this.grid) return
         if (grid.columns !in 2..300 || grid.rows !in 2..150) return
         this.grid = grid
-        Native.resize(handle, grid.columns, grid.rows, grid.cellWidth, grid.cellHeight)
+        live.resize(grid)
         deliver {
             sockets.send(ByteBuffer.allocate(9).put(3).putInt(4).putShort(grid.columns.toShort()).putShort(grid.rows.toShort()).array())
-            publish()
+            publish(live)
         }
     }
 
     @Synchronized override fun send(bytes: ByteArray) {
+        val live = vt ?: return
         if (!writable()) return
-        if (preview.observeEnabled().value && !slow.value && HistoryNative.primary(handle))
+        if (preview.observeEnabled().value && !slow.value && live.primary())
             preview.input(latest.value, bytes)
         if (recorder?.recording == true) recorder?.input()
-        deliver { Native.send(handle, bytes) }
+        deliver { live.send(bytes) }
     }
     @Synchronized override fun key(key: TerminalKey, modifiers: KeyModifiers) {
         preview.clear()
+        val live = vt ?: return
         if (!writable()) return
         if (recorder?.recording == true) recorder?.input()
-        Native.key(handle, key.ordinal, modifiers.shift, modifiers.ctrl, modifiers.alt)
+        live.key(key, modifiers)
     }
     override fun captureEdit(write: () -> Unit): () -> Boolean = {
         synchronized(this) {
@@ -200,36 +198,38 @@ internal class RemoteTerminal(private val resume: ResumeScreen? = null, previous
 
     @Synchronized override fun paste(text: String): Boolean {
         preview.clear()
+        val live = vt ?: return false
         if (!writable()) return false
-        deliver { Native.send(handle, PtyShell.pastePayload(text, PasteNative.bracketedPaste(handle))) }
+        deliver { live.send(PtyShell.pastePayload(text, live.bracketedPaste())) }
         return live()
     }
     @Synchronized override fun scroll(lines: Int) {
-        if (!live()) {
+        val live = vt
+        if (!live() || live == null) {
             if (lines != 0) offlineScroll.value = true
             return
         }
         preview.clear()
-        Native.scroll(handle, lines)
-        publish()
+        live.scroll(lines)
+        publish(live)
     }
     @Synchronized override fun scrollAt(lines: Int, x: Float, y: Float) {
-        if (!writable() || !Native.scrollInput(handle, lines, x, y)) scroll(lines)
+        val live = vt
+        if (live == null || !writable() || !live.scrollInput(lines, x, y)) scroll(lines)
     }
     @Synchronized override fun tap(x: Float, y: Float, modifiers: KeyModifiers) =
-        writable() && Native.tapInput(handle, x, y, modifiers.shift, modifiers.ctrl, modifiers.alt)
+        writable() && vt?.tapInput(x, y, modifiers) == true
 
     @Synchronized override fun selectCell(column: Int, row: Int, edit: SelectionEdit): Boolean {
-        if (handle == 0L) return false
-        return Native.selectCell(handle, column, row, edit.ordinal).also { publish() }
+        val live = vt ?: return false
+        return live.selectCell(column, row, edit).also { publish(live) }
     }
     @Synchronized override fun selectRange(frame: Frame, range: CellRange): Boolean {
-        if (handle == 0L || frame !== latest.value) return false
-        return Native.selectRange(handle, range.start.first, range.start.second, range.end.first, range.end.second)
-            .also { publish() }
+        val live = vt ?: return false
+        if (frame !== latest.value) return false
+        return live.selectRange(range).also { publish(live) }
     }
-    @Synchronized override fun selectionText() =
-        if (handle == 0L) null else Native.selectionText(handle)?.decodeToString()
+    @Synchronized override fun selectionText() = vt?.selectionText()
     override fun resync() = Resync()
 
     @Synchronized fun offline() {
@@ -240,8 +240,8 @@ internal class RemoteTerminal(private val resume: ResumeScreen? = null, previous
     @Synchronized override fun close() {
         if (closed) return
         closed = true
-        if (handle != 0L) Native.destroy(handle)
-        handle = 0L
+        vt?.close()
+        vt = null
         sockets.close()
     }
 }
