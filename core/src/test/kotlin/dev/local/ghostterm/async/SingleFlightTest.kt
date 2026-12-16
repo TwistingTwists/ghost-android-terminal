@@ -11,6 +11,20 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class SingleFlightTest {
+    @Test fun failedStartFinishesOnceAndAllowsRetry() = runBlocking {
+        val runner = SingleFlight(this)
+        var finishes = 0
+        val failure = runCatching {
+            runner.launch<Unit>(onStart = { error("start failed") }, onFinish = { finishes++ }) {
+                fail("Task entered after failed start")
+            }
+        }.exceptionOrNull()
+        assertEquals("start failed", failure?.message)
+        assertEquals(1, finishes)
+        assertFalse(runner.active)
+        assertTrue(runner.launch { Unit })
+    }
+
     @Test fun rejectsConcurrentLaunchesAndDropsStaleCommits() = runBlocking {
         val started = CompletableDeferred<Unit>()
         val gate = CompletableDeferred<Unit>()

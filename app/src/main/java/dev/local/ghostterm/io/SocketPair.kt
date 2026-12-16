@@ -71,30 +71,35 @@ internal class SocketPair : AutoCloseable {
 }
 
 /**
- * Run a blocking native [worker] on the remote end of [pair] while [read] consumes the local
+ * Each collection opens a fresh pair unless given a single-use [ownedPair].
+ * Run a blocking native [worker] on the remote end while [read] consumes the local
  * stream on [io] and emits events with backpressure into a structured [Flow].
  *
- * Cancelling collection runs `awaitClose`, shutting down and closing [pair] idempotently so both
+ * Cancelling collection runs `awaitClose`, shutting down and closing the pair idempotently so both
  * the reader and the native worker exit cleanly. Callers that need synchronous off-thread
- * teardown can pass their own [pair] and call `pair.close()` alongside cancelling collection.
+ * teardown can pass their own [ownedPair] and call `pair.close()` alongside cancelling collection.
  */
 internal fun <T> socketPairFlow(
     workerName: String,
     io: CoroutineDispatcher,
-    pair: SocketPair = SocketPair(),
+    ownedPair: SocketPair? = null,
     worker: (remoteFd: Int) -> Unit,
     read: (InputStream, emit: (T) -> Unit) -> Unit,
 ): Flow<T> = callbackFlow {
     ensureActive()
+    val pair = ownedPair ?: SocketPair()
     val remote = pair.claimRemote() ?: run {
-        pair.close()
         close()
         return@callbackFlow
     }
     var workerStarted = false
     try {
         thread(name = workerName, isDaemon = true) {
-            remote.use { fd -> worker(fd.fd) }
+            try {
+                remote.use { fd -> worker(fd.fd) }
+            } catch (failure: Exception) {
+                close(failure)
+            }
         }
         workerStarted = true
     } finally {

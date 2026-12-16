@@ -74,8 +74,8 @@ class SocketPairTest {
             read = { input, emit ->
                 input.bufferedReader().forEachLine(emit)
             },
-        ).toList()
-        assertEquals(listOf("one", "two"), events)
+        )
+        repeat(2) { assertEquals(listOf("one", "two"), events.toList()) }
     }
 
     @Test fun socketPairFlowPropagatesReaderException() = runBlocking {

@@ -147,14 +147,18 @@ class SingleFlight(
             if (!started) {
                 releaseToIdle()
                 job.cancel()
+                completeFinish()
             }
         }
 
         job.invokeOnCompletion { cause ->
             val wasActive = releaseToIdle()
             if (!bodyEntered.get()) {
-                if (wasActive && cause is CancellationException) onCancel()
-                completeFinish()
+                try {
+                    if (wasActive && cause is CancellationException) onCancel()
+                } finally {
+                    completeFinish()
+                }
             }
         }
 

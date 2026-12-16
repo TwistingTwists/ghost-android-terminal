@@ -7,7 +7,14 @@ import kotlin.concurrent.thread
 
 /** The worker keeps the Rust descriptors alive. Closing the UI end cancels the attachment. */
 internal class LinkSockets : AutoCloseable {
-    private val data = SocketPair().apply { setLocalNonBlocking() }
+    private val data = SocketPair().apply {
+        try {
+            setLocalNonBlocking()
+        } catch (failure: Exception) {
+            close()
+            throw failure
+        }
+    }
     private val control = try {
         SocketPair()
     } catch (failure: Exception) {

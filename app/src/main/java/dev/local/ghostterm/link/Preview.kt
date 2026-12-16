@@ -174,7 +174,7 @@ private fun openPreview(
     val events = socketPairFlow<PreviewEvent>(
         workerName = "ghost-preview",
         io = terminalIo,
-        pair = pair,
+        ownedPair = pair,
         worker = { fd ->
             try {
                 access.call(request.host.ticket, "preview", request.port + request.path, control = fd)
@@ -210,6 +210,8 @@ private fun openPreview(
             }
         }
     }
+    // A cancelled scope can skip collection entirely.
+    job.invokeOnCompletion { pair.close() }
     return AutoCloseable {
         pair.close()
         job.cancel()
