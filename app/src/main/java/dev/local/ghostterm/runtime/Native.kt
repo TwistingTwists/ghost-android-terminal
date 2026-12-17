@@ -57,8 +57,18 @@ internal object Native {
     const val Repainted = 4
     const val StateShift = 8
 
+    external fun supportsPhononDotprod(): Boolean
+    internal external fun openPhononBaseline(directory: String): Long
+    internal external fun openPhononDotprod(directory: String): Long
+    internal external fun transcribePcmBaseline(engine: Long, pcm: ShortArray, sampleRate: Int, englishOnly: Boolean): ByteArray?
+    internal external fun transcribePcmDotprod(engine: Long, pcm: ShortArray, sampleRate: Int, englishOnly: Boolean): ByteArray?
+    internal external fun closePhononBaseline(engine: Long)
+    internal external fun closePhononDotprod(engine: Long)
+}
+
+internal object PhononNative {
     private val usePhononDotprod by lazy {
-        if (!supportsPhononDotprod()) false
+        if (!Native.supportsPhononDotprod()) false
         else try {
             System.loadLibrary("phonon25_dotprod")
             true
@@ -68,23 +78,15 @@ internal object Native {
     }
 
     fun openPhonon(directory: String): Long =
-        if (usePhononDotprod) openPhononDotprod(directory) else openPhononBaseline(directory)
+        if (usePhononDotprod) Native.openPhononDotprod(directory) else Native.openPhononBaseline(directory)
 
     fun transcribePcm(engine: Long, pcm: ShortArray, sampleRate: Int, englishOnly: Boolean = true): ByteArray? =
-        if (usePhononDotprod) transcribePcmDotprod(engine, pcm, sampleRate, englishOnly)
-        else transcribePcmBaseline(engine, pcm, sampleRate, englishOnly)
+        if (usePhononDotprod) Native.transcribePcmDotprod(engine, pcm, sampleRate, englishOnly)
+        else Native.transcribePcmBaseline(engine, pcm, sampleRate, englishOnly)
 
     fun closePhonon(engine: Long) {
-        if (usePhononDotprod) closePhononDotprod(engine) else closePhononBaseline(engine)
+        if (usePhononDotprod) Native.closePhononDotprod(engine) else Native.closePhononBaseline(engine)
     }
-
-    external fun supportsPhononDotprod(): Boolean
-    private external fun openPhononBaseline(directory: String): Long
-    private external fun openPhononDotprod(directory: String): Long
-    private external fun transcribePcmBaseline(engine: Long, pcm: ShortArray, sampleRate: Int, englishOnly: Boolean): ByteArray?
-    private external fun transcribePcmDotprod(engine: Long, pcm: ShortArray, sampleRate: Int, englishOnly: Boolean): ByteArray?
-    private external fun closePhononBaseline(engine: Long)
-    private external fun closePhononDotprod(engine: Long)
 }
 
 internal object HistoryNative {

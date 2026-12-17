@@ -114,7 +114,7 @@ internal class PhononModel(
         scope.launch {
             inferenceLock.withLock {
                 if (!this@PhononModel.visible && engine != 0L) {
-                    Native.closePhonon(engine)
+                    PhononNative.closePhonon(engine)
                     engine = 0L
                 }
             }
@@ -130,7 +130,7 @@ internal class PhononModel(
     }
 
     private fun openEngineIfNeeded() {
-        if (engine == 0L && isInstalled()) engine = Native.openPhonon(modelDirectory.absolutePath)
+        if (engine == 0L && isInstalled()) engine = PhononNative.openPhonon(modelDirectory.absolutePath)
     }
 
     override suspend fun transcribe(pcm: ShortArray, sampleRate: Int): String = withContext(Dispatchers.Default) {
@@ -139,7 +139,7 @@ internal class PhononModel(
             openEngineIfNeeded()
             currentCoroutineContext().ensureActive()
             check(engine != 0L) { "Could not load Phonon 2.5." }
-            val text = Native.transcribePcm(engine, pcm, sampleRate, englishOnly())
+            val text = PhononNative.transcribePcm(engine, pcm, sampleRate, englishOnly())
             checkNotNull(text) { "Phonon 2.5 could not transcribe the recording." }.decodeToString()
         }
     }

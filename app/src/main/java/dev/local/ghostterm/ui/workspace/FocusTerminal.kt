@@ -29,6 +29,7 @@ import dev.local.ghostterm.ui.components.FeedbackBanner
 import dev.local.ghostterm.ui.input.SharedImageBar
 import dev.local.ghostterm.ui.input.ImageLibrary
 import dev.local.ghostterm.ui.input.PasteIndicator
+import dev.local.ghostterm.ui.input.TerminalPaste
 import dev.local.ghostterm.ui.input.rememberTerminalPaste
 import dev.local.ghostterm.ui.shortcuts.BarModel
 import dev.local.ghostterm.ui.shortcuts.TerminalShortcut
@@ -116,21 +117,20 @@ internal fun FocusTerminal(
                 .background(MaterialTheme.colorScheme.surface)
                 .windowInsetsPadding(terminalInsets),
         ) {
-            if (snapshot != null) {
-                val height = with(LocalDensity.current) { pane.headerHeight.toDp() }
-                Column(Modifier.fillMaxWidth().height(height)) {
-                    TerminalReaderHeader(info, header, { onCopy(snapshot.copy()) }, pane::closeReader)
-                    navigation.statusBar?.invoke()
-                    SharedImageBar(pasteController, info.destination, paused = true, readOnly = true)
-                }
-            } else {
-                Column(Modifier.onSizeChanged { pane.headerHeight = it.height }) {
+            pane.HeaderSlot(
+                liveHeader = {
                     if (!immersive) FeedbackBanner(feedback)
                     if (!immersive) pane.Header(info, binding, header, workspace, onCopy, onClose,
                         fontSize, onFontSizeChange, ::pasteClipboard) { library = true }
                     if (interactive) SharedImageBar(pasteController, info.destination, navigation.inputPaused || notice != null)
-                }
-            }
+                },
+                readerHeader = {
+                    val frozen = snapshot ?: return@HeaderSlot
+                    TerminalReaderHeader(info, header, { onCopy(frozen.copy()) }, pane::closeReader)
+                    navigation.statusBar?.invoke()
+                    SharedImageBar(pasteController, info.destination, paused = true, readOnly = true)
+                },
+            )
             BoxWithConstraints(Modifier.weight(1f).fillMaxWidth()) {
                 val margins = configState.config.terminal
                 AndroidView(
@@ -149,33 +149,12 @@ internal fun FocusTerminal(
                                     fontSizeSp = fontSize,
                                     inputSuspended = !interactive || notice != null || navigation.inputPaused,
                                 ),
-                                port = TerminalPort(
-                                    input = TerminalPort.Input(
-                                        onInput = { if (interactive) enter(it) },
-                                        onKey = { key, modifiers -> if (interactive) press(key, modifiers) },
-                                        onPaste = ::pasteClipboard,
-                                        onImage = if (interactive) paste.keyboardHandler else null,
-                                        isCtrlLatched = input::isCtrlLatched,
-                                    ),
-                                    viewport = TerminalPort.Viewport(
-                                        onGrid = { grid -> pane.resize(session, grid, workspace.covered) },
-                                        onTouchScroll = { lines, x, y -> if (!pane.reading) session.scrollAt(lines, x, y) },
-                                        onTap = { x, y, modifiers -> !pane.reading && input.tap(x, y, modifiers) },
-                                        onOpenLink = { uri ->
-                                            if (!pane.reading) {
-                                                input.clearCtrl()
-                                                feedback.perform { onOpenLink(uri) }
-                                            }
-                                        },
-                                        onFontSizeChange = onFontSizeChange,
-                                        keyboardOnTap = { tapShowsKeyboard(configState.config.bar.revealOnTap, it, info.local == null) },
-                                    ),
-                                    selection = TerminalPort.Selection(
-                                        onScroll = { if (!pane.reading) session.scroll(it) },
-                                        onSelect = { column, row, edit -> pane.selectCell(session, column, row, edit) },
-                                        onSelectRange = { displayed, range -> pane.selectRange(session, displayed, range) },
-                                        onCopySelection = { session.selectionText()?.let(onCopy) },
-                                    ),
+                                port = terminalPort(
+                                    interactive, pane, session, workspace, input, feedback, paste,
+                                    onCopy, onOpenLink, onFontSizeChange,
+                                    revealOnTap = configState.config.bar.revealOnTap,
+                                    remote = info.local == null,
+                                    enter = ::enter, press = ::press, pasteClipboard = ::pasteClipboard,
                                 ),
                             )
                         }
@@ -251,3 +230,48 @@ private fun SidebarButton(open: () -> Unit) {
         modifier = Modifier.size(48.dp).semantics { contentDescription = "Open sidebar" },
     ) { WorkspaceGlyph(WorkspaceIcon.Menu) }
 }
+
+private fun terminalPort(
+    interactive: Boolean,
+    pane: TerminalViewport,
+    session: dev.local.ghostterm.core.TerminalSession,
+    workspace: WorkspaceNavigation,
+    input: TerminalInput,
+    feedback: Feedback,
+    paste: TerminalPaste,
+    onCopy: (String) -> Unit,
+    onOpenLink: (Uri) -> Unit,
+    onFontSizeChange: (Float) -> Unit,
+    revealOnTap: Boolean,
+    remote: Boolean,
+    enter: (String) -> Unit,
+    press: (TerminalKey, KeyModifiers) -> Unit,
+    pasteClipboard: () -> Unit,
+) = TerminalPort(
+    input = TerminalPort.Input(
+        onInput = { if (interactive) enter(it) },
+        onKey = { key, modifiers -> if (interactive) press(key, modifiers) },
+        onPaste = pasteClipboard,
+        onImage = if (interactive) paste.keyboardHandler else null,
+        isCtrlLatched = input::isCtrlLatched,
+    ),
+    viewport = TerminalPort.Viewport(
+        onGrid = { grid -> pane.resize(session, grid, workspace.covered) },
+        onTouchScroll = { lines, x, y -> if (!pane.reading) session.scrollAt(lines, x, y) },
+        onTap = { x, y, modifiers -> !pane.reading && input.tap(x, y, modifiers) },
+        onOpenLink = { uri ->
+            if (!pane.reading) {
+                input.clearCtrl()
+                feedback.perform { onOpenLink(uri) }
+            }
+        },
+        onFontSizeChange = onFontSizeChange,
+        keyboardOnTap = { tapShowsKeyboard(revealOnTap, it, remote) },
+    ),
+    selection = TerminalPort.Selection(
+        onScroll = { if (!pane.reading) session.scroll(it) },
+        onSelect = { column, row, edit -> pane.selectCell(session, column, row, edit) },
+        onSelectRange = { displayed, range -> pane.selectRange(session, displayed, range) },
+        onCopySelection = { session.selectionText()?.let(onCopy) },
+    ),
+)

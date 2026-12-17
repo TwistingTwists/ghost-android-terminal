@@ -2,34 +2,6 @@
   "version": 1,
   "violations": [
     {
-      "rule": "kotlin/function-size",
-      "bindings": {
-        "F": "app/src/main/java/dev/local/ghostterm/ui/workspace/FocusTerminal.kt#FocusTerminal",
-        "Kind": "function",
-        "N": 270
-      }
-    },
-    {
-      "rule": "kotlin/function-size",
-      "bindings": {
-        "F": "app/src/main/java/dev/local/ghostterm/ui/workspace/TerminalConfigScreen.kt#TerminalConfigScreen",
-        "Kind": "function",
-        "N": 249
-      }
-    },
-    {
-      "rule": "kotlin/function-size",
-      "bindings": {
-        "F": "app/src/main/java/dev/local/ghostterm/ui/terminal/TerminalDictation.kt#terminalDictationAction",
-        "Kind": "function",
-        "N": 157
-      }
-    },
-    {
-      "rule": "kotlin/no-catch-generic",
-      "bindings": {}
-    },
-    {
       "rule": "kotlin/no-hardcoded-dispatcher",
       "bindings": {
         "Disp": "Default"
@@ -58,7 +30,7 @@
     {
       "rule": "structure/large-types",
       "bindings": {
-        "N": 74,
+        "N": 46,
         "T": "app/src/main/java/dev/local/ghostterm/ui/terminal/TerminalView.kt#TerminalView"
       }
     }

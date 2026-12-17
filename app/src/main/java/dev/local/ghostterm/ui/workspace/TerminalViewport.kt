@@ -1,11 +1,16 @@
 package dev.local.ghostterm.ui.workspace
 
 import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.ime
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.Saver
 import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
 import dev.local.ghostterm.core.CellRange
 import dev.local.ghostterm.core.Frame
@@ -27,7 +32,7 @@ internal class TerminalViewport(private val keyboard: KeyboardGate) {
     private val focus = TerminalFocus()
     var snapshot by mutableStateOf<FrozenScreen?>(null)
         private set
-    var headerHeight = 0
+    private var headerHeight = 0
     val hadKeyboard get() = keyboard.pendingHeight > 0
     val reading get() = snapshot != null
     private var view by mutableStateOf<TerminalView?>(null)
@@ -127,6 +132,19 @@ internal class TerminalViewport(private val keyboard: KeyboardGate) {
 
     fun closeReader() {
         snapshot = null
+    }
+
+    @Composable
+    fun HeaderSlot(
+        liveHeader: @Composable () -> Unit,
+        readerHeader: @Composable () -> Unit,
+    ) {
+        if (reading) {
+            val height = with(LocalDensity.current) { headerHeight.toDp() }
+            Column(Modifier.fillMaxWidth().height(height)) { readerHeader() }
+        } else {
+            Column(Modifier.onSizeChanged { headerHeight = it.height }) { liveHeader() }
+        }
     }
 
     @Composable
