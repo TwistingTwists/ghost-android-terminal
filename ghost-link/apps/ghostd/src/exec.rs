@@ -235,6 +235,8 @@ mod tests {
             dir: std::env::temp_dir(),
             trusted,
             invite: None,
+            invite_seq: 0,
+            rendezvous: None,
             pending: None,
             previews: Default::default(),
             sessions: HashMap::new(),

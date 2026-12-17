@@ -29,7 +29,7 @@ Use the `GT-` ID when referring to a feature in a plan, changelog entry, or comm
 | GT-21 | [`ghost-rsh` remote exec over Iroh and file-backed `dictation.toml`](config.md#dictation-configuration) | Implemented |
 | GT-22 | [Desktop Ghost Link CLI](../ghost-link/README.md#desktop-shells-gt-22) for macOS and Linux. Pair by invitation, save a host alias and resume a named shell with `ghost devbox`. | Implemented |
 | GT-23 | Diagnostics CLI. `ghost doctor` checks the daemon, pairing, reachability and direct or relayed path without printing secrets. | Implemented |
-| GT-24 | Two-word pairing with a short-lived, single-use code and explicit host approval. Keep QR and text invitations. | Proposed |
+| GT-24 | Two-word pairing with a short-lived, single-use code and explicit host approval. Keep QR and text invitations. | Implemented |
 | GT-25 | Generic TCP forwarding to an approved host loopback port. Keep GT-20 for authenticated Android browser previews. | Proposed |
 | GT-26 | Session-aware port forwarding. Run `ghost tunnel 6078` in a remote shell to offer the port to its attached client. Close the forward when the command exits. | Proposed |
 | GT-27 | Package the client, daemon and administration commands in one `ghost` binary per platform. | Nice to have |

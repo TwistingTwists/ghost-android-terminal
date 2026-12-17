@@ -1,5 +1,10 @@
 # Ghost Link host releases
 
+## 0.24.2 · 2026-12-17
+
+- Add two-word pairing codes (GT-24) with `ghostctl pair --code`, `ghostctl invite --code`, `ghost pair NAME [--code]`, and two-word code lookup in Android **Pair host**.
+- Exchange the invitation once over an ephemeral, 120-second single-use Iroh rendezvous (`ghost/pair-code/1`) while preserving full host/device ID comparison and explicit 90-second host approval.
+
 ## 0.24.1 · 2026-12-17
 
 - Add `ghost doctor [--json] [NAME]` (GT-23) to check local `ghostd` status, read-only desktop pairing state, host reachability and authorization, and direct vs. relayed Iroh path with RTT without printing secrets.

@@ -154,6 +154,8 @@ mod tests {
             previews: HashMap::new(),
             sessions: HashMap::new(),
             invite: None,
+            invite_seq: 0,
+            rendezvous: None,
             pending: None,
         };
         let server = TcpListener::bind("127.0.0.1:0").await?;

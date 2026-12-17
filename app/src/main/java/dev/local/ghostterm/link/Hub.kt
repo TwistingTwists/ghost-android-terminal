@@ -2,11 +2,15 @@ package dev.local.ghostterm.link
 
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -121,7 +125,7 @@ internal fun Hub(
         return
     }
     if (pairing) {
-        PairHost(vault, invitation, consumed, scan) { links.endPairing(); pairing = false; epoch++ }
+        PairHost(invitation, consumed, scan) { links.endPairing(); pairing = false; epoch++ }
         return
     }
     if (online) CheckShortcuts(hosts, remotes) { epoch++ }
@@ -280,11 +284,8 @@ internal fun invitationScanOptions() = ScanOptions()
     .setBeepEnabled(false)
 
 @Composable
-private fun PairHost(vault: Vault, invitation: String?, consumed: () -> Unit, scan: () -> Unit, done: () -> Unit) {
-    val access = CurrentAccess.current
+private fun PairHost(invitation: String?, consumed: () -> Unit, scan: () -> Unit, done: () -> Unit) {
     val request = CurrentLinks.current.pairing()
-    val code = request.code
-    val waiting = request.waiting
     var name by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf("") }
     LaunchedEffect(request.complete) { if (request.complete) done() }
     LaunchedEffect(invitation) {
@@ -293,39 +294,70 @@ private fun PairHost(vault: Vault, invitation: String?, consumed: () -> Unit, sc
             consumed()
         }
     }
-    val parts = code.trim().split('.')
-    val ticket = parts.getOrNull(1).orEmpty()
-    val host = remember(code) {
-        if (parts.size == 3 && parts[0] == "ghost1") runCatching {
-            LinkNative.call(ByteArray(32), ticket, "host", "", -1, -1)
-        }.getOrNull() else null
-    }
-    val device by produceState("", vault) {
-        value = withContext(terminalIo) { runCatching { access.call("", "device", "", -1, -1) }.getOrDefault("") }
-    }
-    BackHandler { if (!waiting) done() }
-    Column(Modifier.fillMaxSize().edgeToEdgeScroll().padding(20.dp),
-        verticalArrangement = Arrangement.spacedBy(14.dp)) {
-        TextButton(onClick = done, enabled = !waiting) { Text("‹ Ghost Link") }
+    BackHandler { if (!request.waiting) done() }
+    Column(
+        Modifier.fillMaxSize().edgeToEdgeScroll().padding(20.dp),
+        verticalArrangement = Arrangement.spacedBy(14.dp),
+    ) {
+        TextButton(onClick = done, enabled = !request.waiting) { Text("‹ Ghost Link") }
         Text("Pair a host", style = MaterialTheme.typography.headlineMedium)
-        Text("Start ghostd on your computer and run ghostctl invite. Only pair with a host you trust.")
-        if (!waiting) {
-            Button(onClick = { scan() }) {
-                Text("Scan QR code")
-            }
-            OutlinedTextField(code, request::edit, label = { Text("Or paste invitation") }, maxLines = 2)
-            OutlinedTextField(name, { name = it.take(48) }, label = { Text("Host name") }, singleLine = true)
+        Text("Start ghostd on your computer and run ghostctl invite or ghostctl pair --code. Only pair with a host you trust.")
+        if (!request.waiting && !request.resolving) {
+            PairHostInput(request, name, onNameChange = { name = it.take(48) }, scan = scan)
         }
-        if (host != null) {
-            Text("Check the host ID against ghostd")
-            Text(host, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.primary)
-            Text("This phone")
-            Text(device, style = MaterialTheme.typography.bodySmall)
-            if (waiting) Text("Compare this phone ID on your computer and approve there within 90 seconds.")
-            else Button(enabled = device.isNotBlank(), onClick = {
-                request.pair(Host(host, name.trim().ifEmpty { host.take(12) }, ticket), parts[2])
-            }) { Text("Request pairing") }
-        } else if (code.isNotBlank()) Text("Invalid invitation", color = MaterialTheme.colorScheme.error)
+        if (request.resolving) PairCodeProgress(onCancel = request::cancelResolve)
+        request.resolved?.let { resolved ->
+            PairHostApproval(
+                hostId = resolved.hostId,
+                deviceId = request.deviceId,
+                waiting = request.waiting,
+                onPair = { request.pair(name) },
+            )
+        }
+        if (request.invalidInvitation) Text("Invalid invitation", color = MaterialTheme.colorScheme.error)
         if (request.error.isNotEmpty()) Text(request.error, color = MaterialTheme.colorScheme.error)
+    }
+}
+
+@Composable
+private fun PairHostInput(request: Pairing, name: String, onNameChange: (String) -> Unit, scan: () -> Unit) {
+    Button(onClick = scan) { Text("Scan QR code") }
+    OutlinedTextField(
+        value = request.code,
+        onValueChange = request::edit,
+        label = { Text("Or paste invitation or two-word code") },
+        maxLines = 2,
+        keyboardOptions = KeyboardOptions(
+            autoCorrectEnabled = false,
+            keyboardType = KeyboardType.Ascii,
+            imeAction = if (request.canLookupCode) ImeAction.Done else ImeAction.Default,
+        ),
+        keyboardActions = KeyboardActions(onDone = { request.resolveCode() }),
+    )
+    if (request.canLookupCode) {
+        Button(onClick = request::resolveCode) { Text("Look up host") }
+    }
+    OutlinedTextField(name, onNameChange, label = { Text("Host name") }, singleLine = true)
+}
+
+@Composable
+private fun PairCodeProgress(onCancel: () -> Unit) {
+    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+        CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp)
+        Text("Looking up host…", Modifier.weight(1f))
+        TextButton(onClick = onCancel) { Text("Cancel") }
+    }
+}
+
+@Composable
+private fun PairHostApproval(hostId: String, deviceId: String, waiting: Boolean, onPair: () -> Unit) {
+    Text("Check the host ID against ghostd")
+    Text(hostId, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.primary)
+    Text("This phone")
+    Text(deviceId, style = MaterialTheme.typography.bodySmall)
+    if (waiting) {
+        Text("Compare this phone ID on your computer and approve there within 90 seconds.")
+    } else {
+        Button(enabled = deviceId.isNotBlank(), onClick = onPair) { Text("Request pairing") }
     }
 }

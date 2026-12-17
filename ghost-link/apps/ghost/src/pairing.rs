@@ -6,6 +6,7 @@ use tokio::time::timeout;
 
 const DIAL_TIMEOUT: Duration = Duration::from_secs(15);
 const IO_TIMEOUT: Duration = Duration::from_secs(10);
+const CLAIM_TIMEOUT: Duration = Duration::from_secs(25);
 // Matches ghostd 0.23.22's 90-second approval window with a small transport buffer.
 const APPROVAL_TIMEOUT: Duration = Duration::from_secs(95);
 const MAX_TOKEN_LEN: usize = 256;
@@ -16,12 +17,37 @@ struct Invitation<'a> {
     host_id: String,
 }
 
-pub(crate) async fn pair(store: &crate::store::Store, alias: &str, invitation: &str) -> Result<()> {
+pub(crate) async fn pair(
+    store: &crate::store::Store,
+    alias: &str,
+    input: &str,
+    force_code: bool,
+) -> Result<()> {
     crate::store::validate(alias)?;
     ensure!(
         !store.names()?.iter().any(|existing| existing == alias) && store.ticket(alias).is_err(),
         "Host '{alias}' already exists"
     );
+
+    let trimmed = input.trim();
+    let claimed;
+    let invitation = if force_code
+        || (!trimmed.starts_with("ghost1.") && ghost_link::pair_code::is_pair_code_shape(trimmed))
+    {
+        let code = ghost_link::pair_code::normalize(trimmed)
+            .map_err(|_| anyhow::anyhow!("Invalid pairing code"))?;
+        let secrets = [code.as_str()];
+        let node = transport::Node::bind(store.key(), false)
+            .await
+            .map_err(|err| sanitize_error("Could not start network client", &err, &secrets))?;
+        let res = ghost_link::pair_code::claim_by_code(&node, &code, CLAIM_TIMEOUT).await;
+        crate::client::close_node(node).await;
+        claimed =
+            res.map_err(|err| sanitize_error("Could not claim pairing code", &err, &secrets))?;
+        claimed.as_str()
+    } else {
+        trimmed
+    };
 
     let parsed = parse_invitation(invitation)?;
     let client_id = transport::identity(store.key());
@@ -343,19 +369,25 @@ mod tests {
         store.save("prod", &ticket)?;
 
         // Existing alias must be refused before dialing or modifying store.
-        let dup = pair(&store, "prod", &invite).await.unwrap_err();
+        let dup = pair(&store, "prod", &invite, false).await.unwrap_err();
         assert!(!format!("{dup:#}").contains(secret));
         assert_eq!(store.ticket("prod")?, ticket);
 
         // Reserved alias must be rejected.
-        assert!(pair(&store, "pair", &invite).await.is_err());
+        assert!(pair(&store, "pair", &invite, false).await.is_err());
 
         // Malformed invitation must not save anything and must not leak secret.
-        let bad = pair(&store, "fresh", &format!("ghost1.invalid.{secret}"))
+        let bad = pair(&store, "fresh", &format!("ghost1.invalid.{secret}"), false)
             .await
             .unwrap_err();
         assert!(!format!("{bad:#}").contains(secret));
         assert!(store.ticket("fresh").is_err());
+
+        // Malformed two-word code must be rejected without echoing input or dialing.
+        let bad_code = "BogusWord-SecondBad";
+        let code_err = pair(&store, "fresh", bad_code, false).await.unwrap_err();
+        assert!(!format!("{code_err:#}").contains(bad_code));
+        assert!(pair(&store, "fresh", &invite, true).await.is_err());
         assert_eq!(store.names()?, vec!["prod".to_string()]);
         Ok(())
     }

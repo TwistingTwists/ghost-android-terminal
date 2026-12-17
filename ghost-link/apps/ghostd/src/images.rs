@@ -277,6 +277,8 @@ mod tests {
         let mut access = Access {
             dir: root.join("devices"),
             invite: None,
+            invite_seq: 0,
+            rendezvous: None,
             pending: None,
             previews: Default::default(),
             sessions: HashMap::new(),
@@ -382,6 +384,8 @@ mod tests {
         let mut access = Access {
             dir,
             invite: None,
+            invite_seq: 0,
+            rendezvous: None,
             pending: None,
             previews: Default::default(),
             sessions: HashMap::new(),

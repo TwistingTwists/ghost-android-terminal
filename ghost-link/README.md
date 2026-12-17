@@ -22,11 +22,13 @@ With ~/bin on PATH and ghostd running on Ubuntu (tested with 0.23.22 and 0.23.23
 
 ```text
 Mac                                  Ubuntu
-                                     ghostctl pair --text
-ghost pair devbox  <--------------- paste the invitation privately
+                                     ghostctl pair --text   # or --code
+ghost pair devbox  <--------------- paste the invitation or enter two-word code
             compare both full IDs    approve with yes
 ghost devbox       <==== Iroh ====> ghostd --> persistent shell
 ```
+
+Use `ghost pair devbox --code` to prompt specifically for a two-word pairing code (or pass a code directly to `ghost pair devbox`, which auto-detects `ghost1.` vs two words). Each code expires after 120 seconds, is strictly single-use, and still requires comparing both full IDs and typing `yes` on the host within 90 seconds.
 
 Approval grants shell access as the account running ghostd. Keep the invitation private.
 The client saves its own identity and host tickets in `~/.ghost-link/desktop`
@@ -78,7 +80,7 @@ installer=$(gh release download ghost-link-v0.24.0 -R TwistingTwists/ghost-termi
 
 The installer checks the archive against its embedded SHA-256 digest, installs ghost, ghostctl and ghostd in `~/.local/bin` and enables `ghostd.service` for your user. Repeating the same install leaves the daemon and `~/.ghost-link` intact. If different files are already installed, review them before moving them aside. Stopping or restarting the daemon ends its shells.
 
-To pair, run `~/.local/bin/ghostctl pair` in a terminal or `ssh -t HOST '~/.local/bin/ghostctl pair'` from another machine. Add `--text` for a paste-only invitation. In **Sessions → Ghost Link & saved history → Pair host**, scan or paste, check the host ID and tap **Request pairing**. Compare the full phone ID in the terminal with **This phone** before typing `yes`. This grants shell access as your Linux user. Select **New shell** on Android.
+To pair, run `~/.local/bin/ghostctl pair` in a terminal or `ssh -t HOST '~/.local/bin/ghostctl pair'` from another machine. Add `--text` for a paste-only invitation or `--code` for a short-lived, single-use two-word code (120 s TTL). In **Sessions → Ghost Link & saved history → Pair host**, scan, paste an invitation, or enter the two-word code and tap **Look up host**, check the full host ID and tap **Request pairing**. Compare the full phone ID in the terminal with **This phone** before typing `yes`. This grants shell access as your Linux user. Select **New shell** on Android.
 
 For an offline install, download `install.sh` and the matching archive from the [Linux release](https://github.com/TwistingTwists/ghost-terminal/releases/tag/ghost-link-v0.24.0) on a trusted machine. Copy both to one directory on the host and run `sh install.sh --from .` there. Use `--no-service` on systems without systemd, then run `~/.local/bin/ghostd` under your own supervisor.
 
@@ -108,9 +110,9 @@ cd target/release
 ./ghostd
 ```
 
-Keep this process running as your regular user. In a second terminal in the same binary directory run `./ghostctl invite`. Use `./ghostctl invite --text` for just the invitation. On the phone open **Sessions → Ghost Link & saved history → Pair host**. Scan or paste the invitation and compare the full host ID with the one printed by ghostd. Tap **Request pairing**.
+Keep this process running as your regular user. In a second terminal in the same binary directory run `./ghostctl invite`. Use `./ghostctl invite --text` for just the invitation or `./ghostctl invite --code` for a two-word code. On the phone open **Sessions → Ghost Link & saved history → Pair host**. Scan or paste the invitation—or enter the two-word code and tap **Look up host**—and compare the full host ID with the one printed by ghostd. Tap **Request pairing**.
 
-Run `./ghostctl list` on the host. Compare the pending ID with **This phone**. Only when the complete IDs match, run `./ghostctl approve PHONE_ID`. An approved phone gets a shell with your user's privileges. Keep invitations private. Each invitation expires after two minutes or one use. Approval has a separate 90-second window. A new invitation replaces any pending one.
+Run `./ghostctl list` on the host. Compare the pending ID with **This phone**. Only when the complete IDs match, run `./ghostctl approve PHONE_ID`. An approved phone gets a shell with your user's privileges. Keep invitations and pairing codes private. Each invitation or two-word code expires after two minutes (120 s) and is single-use. Approval has a separate 90-second window. A new invitation or code replaces any pending one.
 
 Choose **New shell** on the phone. **Detach** leaves the process running, **Attach** reconnects, and **More → Terminate shell** ends it. **Remove shortcut** and **Forget host** only remove local records. To withdraw access use `./ghostctl revoke PHONE_ID` on the host. Revocation disconnects the device. Review any shells it left running using `./ghostctl list` and `./ghostctl terminate ID`.
 

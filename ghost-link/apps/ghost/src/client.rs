@@ -19,8 +19,8 @@ pub fn hosts() -> Result<Vec<String>> {
 pub fn forget(alias: &str) -> Result<()> {
     Store::open()?.forget(alias)
 }
-pub async fn pair(alias: &str, invitation: &str) -> Result<()> {
-    pairing::pair(&Store::open()?, alias, invitation).await?;
+pub async fn pair(alias: &str, invitation: &str, force_code: bool) -> Result<()> {
+    pairing::pair(&Store::open()?, alias, invitation, force_code).await?;
     println!("Paired. Run ghost {alias}");
     Ok(())
 }

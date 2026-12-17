@@ -81,6 +81,15 @@ impl Client {
             }
         });
     }
+    pub async fn internet_node(&self, key: &[u8; 32]) -> Result<&Node> {
+        ensure!(
+            self.owner == transport::identity(key),
+            "Phone identity changed"
+        );
+        self.internet
+            .get_or_try_init(|| Node::bind(key, false))
+            .await
+    }
     pub async fn node(&self, key: &[u8; 32], addr: &str) -> Result<&Node> {
         ensure!(
             self.owner == transport::identity(key),

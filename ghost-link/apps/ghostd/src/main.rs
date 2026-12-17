@@ -1,6 +1,7 @@
 mod exec;
 mod files;
 mod images;
+mod pair_code;
 mod preview;
 mod session;
 use anyhow::{Context, Result, ensure};
@@ -25,6 +26,8 @@ struct Access {
     dir: PathBuf,
     trusted: HashMap<String, watch::Sender<bool>>,
     invite: Option<(String, Instant)>,
+    invite_seq: u64,
+    rendezvous: Option<pair_code::RendezvousHandle>,
     pending: Option<(String, Instant, watch::Sender<bool>)>,
     sessions: HashMap<String, Arc<Session>>,
 }
@@ -40,6 +43,8 @@ impl Access {
 fn local(state: &mut Access, req: &Request, ticket: &str) -> Result<String> {
     match req {
         Request::Invite => {
+            state.rendezvous.take();
+            state.invite_seq = state.invite_seq.wrapping_add(1);
             let token = nonce()?;
             state.invite = Some((token.clone(), Instant::now()));
             state.pending = None;
@@ -154,6 +159,7 @@ async fn handle(
                 "Invalid or expired invitation"
             );
             s.invite = None;
+            s.rendezvous.take();
             let (tx, rx) = watch::channel(false);
             s.pending = Some((peer.into(), Instant::now(), tx));
             eprintln!(
@@ -163,6 +169,11 @@ async fn handle(
         };
         timeout(Duration::from_secs(90), wait.changed()).await??;
         return write(out, OK, b"paired").await;
+    }
+    if matches!(req, Request::InviteCode) {
+        ensure!(peer == "local", "Local control only");
+        let msg = pair_code::start_invite_code(state, ticket, false).await?;
+        return write(out, OK, msg.as_bytes()).await;
     }
     if matches!(
         req,
@@ -324,6 +335,8 @@ async fn main() -> Result<()> {
         dir: devices,
         trusted,
         invite: None,
+        invite_seq: 0,
+        rendezvous: None,
         pending: None,
         previews: Default::default(),
         sessions: HashMap::new(),
@@ -371,6 +384,10 @@ async fn main() -> Result<()> {
             }
         }
     }
+    let rendezvous = state.lock().unwrap().rendezvous.take();
+    if let Some(handle) = rendezvous {
+        let _ = timeout(Duration::from_secs(2), handle.shutdown()).await;
+    }
     for s in state.lock().unwrap().sessions.values() {
         let _ = s.terminate();
     }
@@ -385,6 +402,8 @@ mod tests {
         Arc::new(Mutex::new(Access {
             dir: std::env::temp_dir().join(nonce().unwrap()),
             invite: None,
+            invite_seq: 0,
+            rendezvous: None,
             pending: None,
             trusted: HashMap::new(),
             previews: Default::default(),
@@ -530,6 +549,56 @@ mod tests {
             &Request::Terminate("a".into()),
         )?;
         assert!(second.ended.load(Ordering::Acquire));
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn invite_code_cancellation_and_explicit_approval_preserved() -> Result<()> {
+        let s = test_state();
+        let dir = s.lock().unwrap().dir.clone();
+        fs::create_dir(&dir)?;
+        let host_key = random_key()?;
+        let host_id = transport::identity(&host_key);
+        let host_ep = Node::bind(&host_key, true).await?;
+        let ticket = host_ep.loopback_ticket()?;
+        let device = "b".repeat(64);
+
+        // Remote peers must not invoke InviteCode.
+        assert!(attempt(&s, &device, Request::InviteCode).await.is_err());
+
+        // Issuing InviteCode installs invite + active rendezvous.
+        let out = pair_code::start_invite_code(&s, &ticket, true).await?;
+        let (code, got_host) = out.split_once('\n').context("missing host id")?;
+        assert_eq!(got_host, host_id);
+        assert_eq!(ghost_link::pair_code::normalize(code)?, code);
+        let first_token = s.lock().unwrap().invite.as_ref().unwrap().0.clone();
+        assert!(s.lock().unwrap().rendezvous.is_some());
+
+        // Issuing Invite replaces InviteCode and cancels the prior rendezvous.
+        let replaced_inv = local(&mut s.lock().unwrap(), &Request::Invite, &ticket)?;
+        assert!(replaced_inv.starts_with(&format!("ghost1.{ticket}.")));
+        assert!(s.lock().unwrap().rendezvous.is_none());
+        assert!(
+            attempt(&s, &device, Request::Pair(first_token))
+                .await
+                .is_err()
+        );
+
+        // Re-issuing InviteCode, then consuming via Request::Pair requires explicit Approve.
+        let _ = pair_code::start_invite_code(&s, &ticket, true).await?;
+        let code_token = s.lock().unwrap().invite.as_ref().unwrap().0.clone();
+        assert!(s.lock().unwrap().rendezvous.is_some());
+        let mut pair_fut = Box::pin(attempt(&s, &device, Request::Pair(code_token)));
+        tokio::select! {
+            _ = &mut pair_fut => panic!("approval must be explicit"),
+            _ = tokio::time::sleep(Duration::from_millis(20)) => {}
+        }
+        assert!(s.lock().unwrap().rendezvous.is_none());
+        attempt(&s, "local", Request::Approve(device.clone())).await?;
+        pair_fut.await?;
+
+        host_ep.close().await;
+        fs::remove_dir_all(&dir)?;
         Ok(())
     }
 }

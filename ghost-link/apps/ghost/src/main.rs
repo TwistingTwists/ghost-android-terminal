@@ -12,20 +12,53 @@ use std::{
 };
 
 const HELP: &str = "Ghost Link desktop
-  ghost pair NAME                 read a host invitation from stdin
+  ghost pair NAME [--code]        pair from an invitation or two-word code on stdin
   ghost ls                        list saved hosts
   ghost sessions NAME             list your live shells
   ghost doctor [--json] [NAME]    check daemon, pairing, reachability, and path
   ghost NAME [--session ID]       open or resume a shell (default: main)
   ghost forget NAME               remove the local alias only
 
-On the host run ghostctl pair --text and compare both device IDs.
+On the host run ghostctl pair --text or ghostctl pair --code and compare both device IDs.
 Ctrl+] detaches. Exit ends the remote shell. Revoke access on the host with ghostctl revoke DEVICE.";
+
+const PAIR_HELP: &str = "Usage: ghost pair NAME [--code]
+
+Pair with a host using an invitation or two-word pairing code from stdin.
+  --code    prompt for a two-word pairing code";
 
 const DOCTOR_HELP: &str = "Usage: ghost doctor [--json] [NAME]
 
 Check local ghostd status, saved desktop hosts, reachability, and route type.
   --json    output a structured JSON report";
+
+#[derive(Debug, PartialEq, Eq)]
+struct PairArgs {
+    code: bool,
+    help: bool,
+    alias: Option<String>,
+}
+
+fn parse_pair_args(args: &[&str]) -> Result<PairArgs> {
+    let mut code = false;
+    let mut help = false;
+    let mut alias: Option<&str> = None;
+    for &arg in args {
+        match arg {
+            "-h" | "--help" => help = true,
+            "--code" => code = true,
+            _ if arg.starts_with('-') => anyhow::bail!("Unknown option '{arg}'"),
+            _ if alias.is_none() => alias = Some(arg),
+            _ => anyhow::bail!("Usage: ghost pair NAME [--code]"),
+        }
+    }
+    ensure!(help || alias.is_some(), "Usage: ghost pair NAME [--code]");
+    Ok(PairArgs {
+        code,
+        help,
+        alias: alias.map(str::to_owned),
+    })
+}
 
 #[derive(Debug, PartialEq, Eq)]
 struct DoctorArgs {
@@ -79,7 +112,15 @@ async fn run() -> Result<ExitCode> {
     match args.as_slice() {
         [] | ["-h" | "--help" | "help"] => println!("{HELP}"),
         ["-V" | "--version"] => println!("ghost {}", env!("CARGO_PKG_VERSION")),
-        ["pair", alias] => client::pair(alias, &invitation()?).await?,
+        ["pair", rest @ ..] => {
+            let opts = parse_pair_args(rest)?;
+            if opts.help {
+                println!("{PAIR_HELP}");
+                return Ok(ExitCode::SUCCESS);
+            }
+            let alias = opts.alias.as_deref().expect("alias checked");
+            client::pair(alias, &invitation(opts.code)?, opts.code).await?;
+        }
         ["ls"] => {
             for host in client::hosts()? {
                 println!("{host}")
@@ -110,10 +151,14 @@ async fn run() -> Result<ExitCode> {
 
 // Never take the invitation on argv. Use raw input so an interrupted paste
 // cannot leave the terminal in no-echo mode on Ctrl+C.
-fn invitation() -> Result<String> {
+fn invitation(code_mode: bool) -> Result<String> {
     let mut text = String::new();
     if std::io::stdin().is_terminal() {
-        eprint!("Paste invitation (hidden), then press Enter: ");
+        if code_mode {
+            eprint!("Enter pairing code (hidden), then press Enter: ");
+        } else {
+            eprint!("Paste invitation (hidden), then press Enter: ");
+        }
         struct Reset;
         impl Drop for Reset {
             fn drop(&mut self) {
@@ -130,7 +175,7 @@ fn invitation() -> Result<String> {
                 8 | 127 => {
                     text.pop();
                 }
-                ch if ch.is_ascii_graphic() => text.push(ch.into()),
+                ch if ch.is_ascii_graphic() || ch == b' ' => text.push(ch.into()),
                 _ => anyhow::bail!("Invalid invitation"),
             }
             ensure!(text.len() <= 8192, "Invitation too long");
@@ -177,5 +222,38 @@ mod tests {
         assert!(parse_doctor_args(&["--bogus"]).is_err());
         assert!(parse_doctor_args(&["-x"]).is_err());
         assert!(parse_doctor_args(&["prod", "extra"]).is_err());
+    }
+
+    #[test]
+    fn parse_pair_args_supports_code_and_help_flags_in_either_order() {
+        assert_eq!(
+            parse_pair_args(&["prod"]).unwrap(),
+            PairArgs {
+                code: false,
+                help: false,
+                alias: Some("prod".to_owned()),
+            }
+        );
+        assert_eq!(
+            parse_pair_args(&["prod", "--code"]).unwrap(),
+            PairArgs {
+                code: true,
+                help: false,
+                alias: Some("prod".to_owned()),
+            }
+        );
+        assert_eq!(
+            parse_pair_args(&["--code", "prod"]).unwrap(),
+            PairArgs {
+                code: true,
+                help: false,
+                alias: Some("prod".to_owned()),
+            }
+        );
+        assert!(parse_pair_args(&["-h"]).unwrap().help);
+        assert!(parse_pair_args(&["--help"]).unwrap().help);
+        assert!(parse_pair_args(&[]).is_err());
+        assert!(parse_pair_args(&["--bogus", "prod"]).is_err());
+        assert!(parse_pair_args(&["prod", "extra"]).is_err());
     }
 }

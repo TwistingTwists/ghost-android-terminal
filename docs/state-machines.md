@@ -24,7 +24,7 @@ Application / ViewModel owners (survive Activity & Compose recreation)
 |   +-- AccessState           Locked -> Authorizing -> Unlocked | Failed | Invalidated
 |   +-- LinkLifetime.Lease    Dormant -> Active(1..N) -> Idle(timer) -> Closed
 |   +-- RouteChanges.State    Online(handle) <-> Offline -> Closed
-|   +-- PairingState          Editing -> Requesting -> Complete | Failed -> Closed
+|   +-- PairingState          Editing(code) <-> Resolving(code) -> Resolved -> Requesting -> Complete | Failed -> Closed
 |   +-- DiscoveryState        Idle -> Loading -> Found(ids) | Failed
 |   +-- DraftState            Empty -> Editing(text) -> Ready(text) -> Empty
 |   +-- PreviewState          Closed -> Configuring -> Connecting -> Serving -> Stopped
@@ -63,8 +63,9 @@ Application / ViewModel owners (survive Activity & Compose recreation)
 2. **Terminal states stay terminal.** `Closed`, `Stopped`, `Destroyed`, and
    `Ended` reject or ignore late callbacks, retries, and stale async completions.
 3. **Attempt identity guards async replies.** `AccessState.Authorizing`,
-   `ShareState.Pasting`, `PreviewState.Running.attempt`, `PairingState.Requesting`,
-   and `LinkLifetime.Lease.Idle.timer` ignore callbacks from superseded attempts.
+   `ShareState.Pasting`, `PreviewState.Running.attempt`, `PairingState.Resolving`,
+   `PairingState.Requesting`, and `LinkLifetime.Lease.Idle.timer` ignore callbacks
+   from superseded attempts.
 4. **Failure rolls back cleanly.** `ScreenSync.Replaying` restores `prior` on
    replay failure; `TransferState.Copying` transitions to `Paused` on both
    cancellation and I/O failure; `PtyShell` snapshots `(fd, pid, forced)` under

@@ -21,6 +21,87 @@ use std::{
 };
 use tokio::{io::AsyncReadExt, time::timeout};
 
+const MAX_ERROR_DETAIL_LEN: usize = 200;
+const MAX_TOKEN_LEN: usize = 256;
+const CLAIM_TIMEOUT: Duration = Duration::from_secs(25);
+
+fn sanitize_detail(detail: &str, secrets: &[&str]) -> Option<String> {
+    let trimmed = detail.trim();
+    if trimmed.is_empty()
+        || trimmed.len() > MAX_ERROR_DETAIL_LEN
+        || !trimmed.bytes().all(|b| (0x20..=0x7e).contains(&b))
+        || trimmed.to_ascii_lowercase().contains("ghost1.")
+        || secrets
+            .iter()
+            .any(|secret| !secret.is_empty() && trimmed.contains(secret))
+    {
+        return None;
+    }
+    Some(trimmed.to_owned())
+}
+
+fn sanitize_link_error(prefix: &str, err: &anyhow::Error, secrets: &[&str]) -> anyhow::Error {
+    match sanitize_detail(&err.to_string(), secrets) {
+        Some(clean) => anyhow::anyhow!("{prefix}: {clean}"),
+        None => anyhow::anyhow!("{prefix}"),
+    }
+}
+
+fn validate_claimed_invitation(claimed: &str) -> Result<()> {
+    let trimmed = claimed.trim();
+    let mut parts = trimmed.split('.');
+    let (Some("ghost1"), Some(ticket), Some(token), None) =
+        (parts.next(), parts.next(), parts.next(), parts.next())
+    else {
+        anyhow::bail!("Received invalid pairing invitation");
+    };
+    ensure!(
+        !ticket.is_empty()
+            && ticket
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_'),
+        "Received invalid pairing invitation"
+    );
+    ensure!(
+        (1..=MAX_TOKEN_LEN).contains(&token.len())
+            && token
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_'),
+        "Received invalid pairing invitation"
+    );
+    transport::host_id(ticket)
+        .map_err(|_| anyhow::anyhow!("Received invalid pairing invitation"))?;
+    Ok(())
+}
+
+async fn claim_code(client: &Client, key: &[u8; 32], raw_code: &str, ctrl: i32) -> Result<String> {
+    let normalized =
+        pair_code::normalize(raw_code).map_err(|_| anyhow::anyhow!("Invalid pairing code"))?;
+    let trimmed_raw = raw_code.trim();
+    let secrets = [normalized.as_str(), raw_code, trimmed_raw];
+    let claim = async {
+        let node = client
+            .internet_node(key)
+            .await
+            .map_err(|err| sanitize_link_error("Could not start network client", &err, &secrets))?;
+        let claimed = pair_code::claim_by_code(node, &normalized, CLAIM_TIMEOUT)
+            .await
+            .map_err(|err| sanitize_link_error("Could not claim pairing code", &err, &secrets))?;
+        validate_claimed_invitation(&claimed)?;
+        Ok::<_, anyhow::Error>(claimed)
+    };
+    if ctrl >= 0 {
+        let mut control = socket(ctrl)?;
+        tokio::select! {
+            biased;
+            _ = control.read_u8() => anyhow::bail!("Pairing lookup cancelled"),
+            result = claim => result,
+        }
+    } else {
+        claim.await
+    }
+}
+
 fn socket(fd: RawFd) -> Result<tokio::net::UnixStream> {
     ensure!(fd >= 0);
     // SAFETY: the Kotlin worker owns both descriptors until this native call returns.
@@ -121,6 +202,9 @@ async fn run(
     data: i32,
     ctrl: i32,
 ) -> Result<String> {
+    if op == "claim-code" {
+        return claim_code(client, key, id, ctrl).await;
+    }
     let (id, cursor) = if matches!(op, "attach" | "create") {
         let mut parts = id.split(':');
         let id = parts.next().unwrap();
@@ -265,6 +349,9 @@ pub extern "system" fn Java_dev_local_ghostterm_link_LinkNative_call(
         let value = match op.as_str() {
             "device" => transport::identity(&key),
             "host" => transport::host_id(&addr)?,
+            "validate-code" => {
+                pair_code::normalize(&id).map_err(|_| anyhow::anyhow!("Invalid pairing code"))?
+            }
             "open" => Client::register(&key).to_string(),
             "close" => {
                 Client::release(scope);
@@ -300,4 +387,54 @@ pub extern "system" fn Java_dev_local_ghostterm_link_LinkNative_call(
     };
     let _ = env.throw_new("java/io/IOException", message);
     std::ptr::null_mut()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn validate_claimed_invitation_and_sanitization_redact_secrets() -> Result<()> {
+        let key = random_key()?;
+        let node = transport::Node::bind(&key, true).await?;
+        let ticket = node.loopback_ticket()?;
+        node.close().await;
+
+        let valid = format!("ghost1.{ticket}.SecretToken_123");
+        validate_claimed_invitation(&valid)?;
+
+        for bad in [
+            format!("ghost2.{ticket}.SecretToken_123"),
+            format!("ghost1.{ticket}"),
+            format!("ghost1.{ticket}.SecretToken_123.extra"),
+            "ghost1.not_a_ticket.SecretToken_123".to_owned(),
+            format!("ghost1.{ticket}.bad token"),
+        ] {
+            let err = validate_claimed_invitation(&bad).unwrap_err();
+            let text = format!("{err:#}");
+            assert!(!text.contains("ghost1."));
+            assert!(!text.contains(&ticket));
+            assert!(!text.contains("SecretToken_123"));
+        }
+
+        let raw_err = anyhow::anyhow!("failed for able-zonal ghost1.{ticket}.SecretToken_123");
+        let sanitized = sanitize_link_error(
+            "Could not claim pairing code",
+            &raw_err,
+            &["able-zonal", "ABLE ZONAL"],
+        );
+        let msg = sanitized.to_string();
+        assert_eq!(msg, "Could not claim pairing code");
+        assert!(!msg.contains("able-zonal"));
+        assert!(!msg.contains("ghost1."));
+        assert!(!msg.contains(&ticket));
+
+        let clean_err = anyhow::anyhow!("No active pairing code found");
+        let kept = sanitize_link_error("Could not claim pairing code", &clean_err, &["able-zonal"]);
+        assert_eq!(
+            kept.to_string(),
+            "Could not claim pairing code: No active pairing code found"
+        );
+        Ok(())
+    }
 }

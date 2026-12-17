@@ -58,6 +58,8 @@ async fn run() -> Result<()> {
         "Pairing requires a terminal. Use ssh -t."
     );
     let id = || args.get(1).cloned().context("Missing ID");
+    let text_mode = args.get(1).is_some_and(|s| s == "--text");
+    let code_mode = args.get(1).is_some_and(|s| s == "--code");
     let req = match args.first().map(String::as_str) {
         Some("offer") => {
             return offer::offer(
@@ -66,7 +68,15 @@ async fn run() -> Result<()> {
             )
             .await;
         }
-        Some("invite" | "pair") => Request::Invite,
+        Some("invite" | "pair")
+            if args.len() == 1 || (args.len() == 2 && (text_mode || code_mode)) =>
+        {
+            if code_mode {
+                Request::InviteCode
+            } else {
+                Request::Invite
+            }
+        }
         Some("approve") => Request::Approve(id()?),
         Some("revoke") => Request::Revoke(id()?),
         Some("preview") => {
@@ -82,10 +92,25 @@ async fn run() -> Result<()> {
         Some("attach") => Request::Attach(id()?),
         Some("terminate") => Request::Terminate(id()?),
         _ => anyhow::bail!(
-            "ghostctl preview PORT [DEVICE] | stop-preview PORT | offer DEVICE FILE | pair [--text] | invite [--text] | list | approve DEVICE | revoke DEVICE | new ID | attach ID | terminate ID"
+            "ghostctl preview PORT [DEVICE] | stop-preview PORT | offer DEVICE FILE | pair [--text | --code] | invite [--text | --code] | list | approve DEVICE | revoke DEVICE | new ID | attach ID | terminate ID"
         ),
     };
     let (msg, input, out) = control(&req).await?;
+    if matches!(req, Request::InviteCode) {
+        let (code, host_id) = msg
+            .split_once('\n')
+            .context("Invalid pairing code response")?;
+        if pair {
+            eprintln!("Host ID: {host_id}");
+            println!("Pairing code: {code}");
+            eprintln!(
+                "Enter this code in Ghost Link, compare the host ID and request pairing within 2 minutes."
+            );
+            return confirm_device().await;
+        }
+        println!("{code}");
+        return Ok(());
+    }
     if matches!(req, Request::Invite) {
         if pair {
             let ticket = msg.split('.').nth(1).context("Invalid invitation")?;
@@ -94,7 +119,7 @@ async fn run() -> Result<()> {
                 "Scan or paste in Ghost Link, compare the host ID and request pairing within 2 minutes."
             );
         }
-        if args.iter().any(|s| s == "--text") {
+        if text_mode {
             println!("{msg}");
         } else {
             print_qr(&msg)?;

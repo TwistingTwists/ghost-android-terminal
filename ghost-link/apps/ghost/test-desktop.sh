@@ -93,4 +93,23 @@ grep -qiE "unauthorized|not authorized|rejected" <<<"$doctor_revoked"
 assert_no_secrets "$doctor_revoked"
 "$bin/ghost" forget testhost
 [[ -z $("$bin/ghost" ls) ]]
+code_out=$(ctl invite --code)
+[[ $code_out =~ ^[a-z]{4,6}-[a-z]{4,6}$ ]]
+assert_no_secrets "$code_out"
+if bad_code_err=$("$bin/ghost" pair badalias <<<"notaword-stillbad" 2>&1); then
+    echo "Expected ghost pair to reject malformed two-word code" >&2
+    exit 1
+fi
+if grep -Fq "notaword-stillbad" <<<"$bad_code_err"; then
+    echo "Malformed two-word code leaked in error output: $bad_code_err" >&2
+    exit 1
+fi
+if bad_code_space=$("$bin/ghost" pair badalias --code <<<"bogus input" 2>&1); then
+    echo "Expected ghost pair --code to reject malformed input" >&2
+    exit 1
+fi
+if grep -Fq "bogus input" <<<"$bad_code_space"; then
+    echo "Malformed code leaked in --code error output: $bad_code_space" >&2
+    exit 1
+fi
 echo "Desktop pairing, shell state, detach, resume, revoke and forget passed"

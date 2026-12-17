@@ -6,6 +6,7 @@ use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 
 pub mod exec;
 pub mod files;
+pub mod pair_code;
 pub mod sync;
 #[cfg(feature = "iroh")]
 pub mod transport;
@@ -58,6 +59,7 @@ pub enum Request {
     Attach(String),
     Terminate(String),
     Invite,
+    InviteCode,
     Approve(String),
     Revoke(String),
     Preview {

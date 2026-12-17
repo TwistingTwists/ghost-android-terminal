@@ -9,6 +9,7 @@ use iroh::{
 use std::time::Duration;
 
 const FORWARD: &[u8] = b"ghost/forward/1";
+#[derive(Clone)]
 pub struct Node(Endpoint);
 pub struct Link(Connection);
 
@@ -73,6 +74,9 @@ pub fn emulator_ticket(ticket: &str) -> Result<bool> {
             .any(|a| a.ip() == std::net::Ipv4Addr::new(10, 0, 2, 2)))
 }
 impl Node {
+    pub async fn online(&self) {
+        let _ = tokio::time::timeout(Duration::from_secs(5), self.0.online()).await;
+    }
     pub async fn network_change(&self) {
         self.0.network_change().await;
     }
@@ -106,6 +110,25 @@ impl Node {
             .await?;
         Ok(Self(ep))
     }
+    pub async fn bind_rendezvous(key: &[u8; 32], local: bool) -> Result<Self> {
+        let builder = if local {
+            Endpoint::builder(presets::Minimal)
+                .clear_ip_transports()
+                .bind_addr("127.0.0.1:0")?
+        } else {
+            Endpoint::builder(presets::N0)
+        };
+        let ep = builder
+            .secret_key(SecretKey::from_bytes(key))
+            .alpns(vec![crate::pair_code::PAIR_CODE_ALPN.to_vec()])
+            .bind()
+            .await?;
+        let node = Self(ep);
+        if !local {
+            node.online().await;
+        }
+        Ok(node)
+    }
     pub fn loopback_ticket(&self) -> Result<String> {
         let port = self
             .0
@@ -128,10 +151,16 @@ impl Node {
                 .port();
             EndpointAddr::new(self.0.id()).with_ip_addr(([10, 0, 2, 2], port).into())
         } else {
-            let _ = tokio::time::timeout(Duration::from_secs(5), self.0.online()).await;
+            self.online().await;
             self.0.addr()
         };
         Ok(B64.encode(serde_json::to_vec(&addr)?))
+    }
+    pub(crate) async fn accept_incoming(&self) -> Option<iroh::endpoint::Incoming> {
+        self.0.accept().await
+    }
+    pub(crate) async fn finish_incoming(incoming: iroh::endpoint::Incoming) -> Result<Link> {
+        Ok(Link(incoming.into_future().await?))
     }
     pub async fn accept(&self) -> Result<Link> {
         let incoming = self.0.accept().await.context("listener closed")?;
@@ -193,6 +222,15 @@ impl Node {
     pub async fn exec(&self, ticket: &str) -> Result<Link> {
         self.connect(ticket, crate::exec::ALPN).await
     }
+    pub async fn dial_rendezvous_id(&self, endpoint_id: &str) -> Result<Link> {
+        let id: iroh::EndpointId = endpoint_id.parse()?;
+        let conn = self.0.connect(id, crate::pair_code::PAIR_CODE_ALPN).await?;
+        ensure!(conn.remote_id() == id, "host identity changed");
+        Ok(Link(conn))
+    }
+    pub async fn dial_rendezvous_ticket(&self, ticket: &str) -> Result<Link> {
+        self.connect(ticket, crate::pair_code::PAIR_CODE_ALPN).await
+    }
     async fn connect(&self, ticket: &str, protocol: &[u8]) -> Result<Link> {
         let addr = decode(ticket)?;
         let id = addr.id;
@@ -210,6 +248,9 @@ impl Link {
     }
     pub fn is_exec(&self) -> bool {
         self.0.alpn() == crate::exec::ALPN
+    }
+    pub fn is_pair_code(&self) -> bool {
+        self.0.alpn() == crate::pair_code::PAIR_CODE_ALPN
     }
     pub fn path_events(&self) -> iroh::endpoint::PathEventStream {
         self.0.path_events()
