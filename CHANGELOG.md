@@ -6,6 +6,7 @@ IDs, and notes. This file is only the index; write the entry before you release 
 <!-- changelog:index:start -->
 | Version | Released | Code | Notes |
 | --- | --- | --- | --- |
+| [0.24.3](changelog/0.24.3.md) | 2026-12-17 | 71 | Add generic TCP forwarding over Ghost Link with ghost forward and ghostctl. |
 | [0.24.2](changelog/0.24.2.md) | 2026-12-17 | 70 | Add two-word pairing across Ghost Link and Android with explicit host approval. |
 | [0.24.1](changelog/0.24.1.md) | 2026-12-17 | 69 | Add ghost doctor diagnostics CLI for Ghost Link hosts without printing secrets. |
 | [0.24.0](changelog/0.24.0.md) | 2026-12-17 | 68 | Harden Ghost Link desktop reconnects, session locking, and terminal I/O. |
