@@ -1,5 +1,10 @@
 # Ghost Link host releases
 
+## 0.24.4 · 2026-12-17
+
+- Add session-aware port forwarding (GT-26) with `ghost tunnel PORT` inside a remote Ghost Link shell, authenticating the shell's `GHOST_LINK_SESSION` and `GHOST_LINK_GENERATION` locally with `ghostd` and reusing `ghost/forward/1`.
+- Couple tunnel grants to the `ghost tunnel` control stream, shell exit, `ghostctl stop-preview` / `stop-forward`, and `ghostctl revoke` with non-clobbering cleanup and zero secret output.
+
 ## 0.24.3 · 2026-12-17
 
 - Add generic desktop TCP port forwarding (GT-25) with `ghostctl forward PORT [DEVICE]`, `ghostctl stop-forward PORT`, and `ghost forward NAME PORT [--local PORT]` (or `LOCAL:REMOTE`) over `ghost/forward/1`.

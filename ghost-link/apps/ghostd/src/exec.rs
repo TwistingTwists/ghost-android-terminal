@@ -232,7 +232,9 @@ mod tests {
         let mut trusted = HashMap::new();
         trusted.insert(phone_id.clone(), tx.clone());
         let state: State = Arc::new(Mutex::new(super::super::Access {
+            home: PathBuf::new(),
             dir: std::env::temp_dir(),
+            next_grant_id: 0,
             trusted,
             invite: None,
             invite_seq: 0,

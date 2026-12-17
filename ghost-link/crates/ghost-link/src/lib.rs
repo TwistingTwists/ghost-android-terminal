@@ -68,6 +68,11 @@ pub enum Request {
         peer: Option<String>,
     },
     StopPreview(u16),
+    Tunnel {
+        session: String,
+        generation: String,
+        port: u16,
+    },
     List,
     Discover,
     Upload(upload::Offer),

@@ -23,6 +23,8 @@ use tokio::{
 
 struct Access {
     previews: HashMap<u16, preview::Grant>,
+    next_grant_id: u64,
+    home: PathBuf,
     dir: PathBuf,
     trusted: HashMap<String, watch::Sender<bool>>,
     invite: Option<(String, Instant)>,
@@ -123,7 +125,7 @@ fn reserve(state: &mut Access, owner: &str, req: &Request) -> Result<Option<Arc<
         state.prune_ended();
         ensure!(!state.sessions.contains_key(id), "Session ID already used");
         ensure!(state.sessions.len() < 24, "Session limit reached");
-        let shell = Arc::new(Session::open(owner.to_owned())?);
+        let shell = Arc::new(Session::open(id, owner.to_owned(), &state.home)?);
         state.sessions.insert(id.clone(), shell.clone());
         return Ok(Some(shell));
     }
@@ -187,6 +189,15 @@ async fn handle(
         ensure!(peer == "local", "Local control only");
         let msg = local(&mut state.lock().unwrap(), &req, ticket)?;
         return write(out, OK, msg.as_bytes()).await;
+    }
+    if let Request::Tunnel {
+        session,
+        generation,
+        port,
+    } = req
+    {
+        ensure!(peer == "local", "Local control only");
+        return preview::serve_tunnel(state, session, generation, port, input, out).await;
     }
     if matches!(req, Request::Discover) {
         let ids = {
@@ -332,7 +343,9 @@ async fn main() -> Result<()> {
         }
     }
     let state = Arc::new(Mutex::new(Access {
+        home: dir.to_path_buf(),
         dir: devices,
+        next_grant_id: 0,
         trusted,
         invite: None,
         invite_seq: 0,
@@ -399,8 +412,11 @@ async fn main() -> Result<()> {
 mod tests {
     use super::*;
     fn test_state() -> State {
+        let root = std::env::temp_dir().join(nonce().unwrap());
         Arc::new(Mutex::new(Access {
-            dir: std::env::temp_dir().join(nonce().unwrap()),
+            dir: root.clone(),
+            home: root,
+            next_grant_id: 0,
             invite: None,
             invite_seq: 0,
             rendezvous: None,

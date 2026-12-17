@@ -3,6 +3,7 @@ use ghost_link::*;
 use portable_pty::{ChildKiller, CommandBuilder, MasterPty, PtySize, native_pty_system};
 use std::{
     io::{Read, Write},
+    path::Path,
     sync::{
         Arc, Mutex,
         atomic::{AtomicBool, Ordering},
@@ -10,7 +11,7 @@ use std::{
     thread,
     time::Duration,
 };
-use tokio::sync::{broadcast, mpsc};
+use tokio::sync::{broadcast, mpsc, watch};
 
 struct Screen {
     parser: vt100::Parser,
@@ -152,6 +153,7 @@ pub struct Session {
     pub pid: u32,
     pub generation: String,
     pub ended: Arc<AtomicBool>,
+    ended_tx: watch::Sender<bool>,
     writer_lock: tokio::sync::Mutex<()>,
     active_phone: Mutex<Option<tokio::sync::oneshot::Sender<()>>>,
     master: Mutex<Box<dyn MasterPty + Send>>,
@@ -160,24 +162,37 @@ pub struct Session {
     screen: Arc<Mutex<Screen>>,
 }
 impl Session {
-    pub fn open(owner: String) -> Result<Self> {
+    pub fn open(session_id: &str, owner: String, home_dir: &Path) -> Result<Self> {
         let size = PtySize {
             rows: 24,
             cols: 80,
             pixel_width: 0,
             pixel_height: 0,
         };
+        let generation = nonce()?;
         let pair = native_pty_system().openpty(size)?;
         let mut reader = pair.master.try_clone_reader()?;
         let mut sink = pair.master.take_writer()?;
         let mut cmd = CommandBuilder::new_default_prog();
         cmd.env("TERM", "xterm-256color");
+        if owner == "local" {
+            cmd.env_remove("GHOST_LINK_SESSION");
+            cmd.env_remove("GHOST_LINK_GENERATION");
+        } else {
+            cmd.env("GHOST_LINK_SESSION", session_id);
+            cmd.env("GHOST_LINK_GENERATION", &generation);
+        }
+        if !home_dir.as_os_str().is_empty() {
+            cmd.env("GHOST_LINK_HOME", home_dir);
+        }
         let mut child = pair.slave.spawn_command(cmd)?;
         drop(pair.slave);
         let pid = child.process_id().context("no PID")?;
         let killer = Mutex::new(child.clone_killer());
         let ended = Arc::new(AtomicBool::new(false));
         let done = ended.clone();
+        let (ended_tx, _ended_rx) = watch::channel(false);
+        let ended_tx_reader = ended_tx.clone();
         let screen = Arc::new(Mutex::new(Screen {
             parser: vt100::Parser::new(24, 80, HISTORY),
             journal: sync::Journal::default(),
@@ -195,6 +210,7 @@ impl Session {
                 state.process(&buf[..n]);
             }
             done.store(true, Ordering::Release);
+            ended_tx_reader.send_replace(true);
             let _ = output.lock().unwrap().changes.send(Vec::new());
         });
         thread::spawn(move || {
@@ -211,9 +227,10 @@ impl Session {
         Ok(Self {
             owner,
             pid,
-            generation: nonce()?,
+            generation,
             activity: Default::default(),
             ended,
+            ended_tx,
             writer_lock: tokio::sync::Mutex::new(()),
             active_phone: Mutex::new(None),
             master: Mutex::new(pair.master),
@@ -222,11 +239,15 @@ impl Session {
             screen,
         })
     }
+    pub fn subscribe_ended(&self) -> watch::Receiver<bool> {
+        self.ended_tx.subscribe()
+    }
     pub fn terminate(&self) -> Result<()> {
         if !self.ended.load(Ordering::Acquire) {
             self.killer.lock().unwrap().kill()?;
         }
         self.ended.store(true, Ordering::Release);
+        self.ended_tx.send_replace(true);
         let _ = self.screen.lock().unwrap().changes.send(Vec::new());
         Ok(())
     }

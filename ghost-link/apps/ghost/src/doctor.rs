@@ -362,7 +362,7 @@ fn parse_daemon_list(body: &str) -> DaemonStatus {
             pending += 1;
         } else if line.starts_with("session ") {
             sessions += 1;
-        } else if line.starts_with("preview ") {
+        } else if line.starts_with("preview ") || line.starts_with("tunnel ") {
             previews += 1;
         }
     }
@@ -891,6 +891,7 @@ mod tests {
     fn parse_daemon_list_uses_singular_prefixes() {
         let body = "\
 preview 6078 peer1 1800s
+tunnel 8080 peer1 session=work
 trusted peer1
 trusted peer2
 pending peer3
@@ -905,7 +906,7 @@ ignored line
                 trusted: 2,
                 pending: 1,
                 sessions: 1,
-                previews: 1,
+                previews: 2,
             }
         );
     }

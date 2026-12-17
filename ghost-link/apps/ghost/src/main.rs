@@ -3,6 +3,7 @@ mod doctor;
 mod pairing;
 mod sanitize;
 mod store;
+mod tunnel;
 
 use anyhow::{Context, Result, ensure};
 use ghost_link::forward::{PortForwardSpec, parse_port};
@@ -19,6 +20,7 @@ const HELP: &str = "Ghost Link desktop
   ghost doctor [--json] [NAME]    check daemon, pairing, reachability, and path
   ghost forward NAME PORT [--local PORT]
                                   forward an approved host port to 127.0.0.1
+  ghost tunnel PORT               offer a host loopback port to this shell's client
   ghost NAME [--session ID]       open or resume a shell (default: main)
   ghost forget NAME               remove the local alias only
 
@@ -41,6 +43,11 @@ Forward an approved host loopback TCP port to 127.0.0.1.
 On the host run: ghostctl forward <PORT> [DEVICE]
 
   --local <LOCAL>    bind a different local loopback port (use 0 for ephemeral)";
+
+const TUNNEL_HELP: &str = "Usage: ghost tunnel <PORT>
+
+Offer a host loopback TCP port to the client attached to the current Ghost Link shell.
+Must be run inside a remote Ghost Link shell.";
 
 #[derive(Debug, PartialEq, Eq)]
 struct PairArgs {
@@ -147,6 +154,39 @@ fn parse_forward_args(args: &[&str]) -> Result<ForwardArgs> {
     })
 }
 
+#[derive(Debug, PartialEq, Eq)]
+struct TunnelArgs {
+    help: bool,
+    port: Option<u16>,
+}
+
+fn parse_tunnel_args(args: &[&str]) -> Result<TunnelArgs> {
+    const USAGE: &str = "Usage: ghost tunnel <PORT>";
+    let mut help = false;
+    let mut port_arg: Option<&str> = None;
+    for &arg in args {
+        match arg {
+            "-h" | "--help" => help = true,
+            _ if arg.starts_with('-') => anyhow::bail!("Unknown option '{arg}'"),
+            _ if port_arg.is_none() => port_arg = Some(arg),
+            _ => anyhow::bail!("{USAGE}"),
+        }
+    }
+    if help {
+        return Ok(TunnelArgs {
+            help: true,
+            port: None,
+        });
+    }
+    let port_arg = port_arg.context(USAGE)?;
+    let port = parse_port(port_arg)?;
+    ensure!(port > 0, "Invalid port");
+    Ok(TunnelArgs {
+        help: false,
+        port: Some(port),
+    })
+}
+
 fn main() -> ExitCode {
     let runtime = match tokio::runtime::Runtime::new() {
         Ok(rt) => rt,
@@ -211,6 +251,15 @@ async fn run() -> Result<ExitCode> {
             let alias = opts.alias.as_deref().expect("alias checked");
             let spec = opts.spec.expect("spec checked");
             client::forward(alias, spec).await?;
+        }
+        ["tunnel", rest @ ..] => {
+            let opts = parse_tunnel_args(rest)?;
+            if opts.help {
+                println!("{TUNNEL_HELP}");
+                return Ok(ExitCode::SUCCESS);
+            }
+            let port = opts.port.expect("port checked");
+            tunnel::run(port).await?;
         }
         [alias] => client::shell(alias, "main").await?,
         [alias, "--session", name] => client::shell(alias, name).await?,
@@ -381,5 +430,25 @@ mod tests {
         assert!(parse_forward_args(&["prod", "5432", "--local", "0", "--local", "1"]).is_err());
         assert!(parse_forward_args(&["prod", "0"]).is_err());
         assert!(parse_forward_args(&["prod", "+8080"]).is_err());
+    }
+
+    #[test]
+    fn parse_tunnel_args_validates_port_and_flags() {
+        assert_eq!(
+            parse_tunnel_args(&["6078"]).unwrap(),
+            TunnelArgs {
+                help: false,
+                port: Some(6078),
+            }
+        );
+        assert!(parse_tunnel_args(&["-h"]).unwrap().help);
+        assert!(parse_tunnel_args(&["--help"]).unwrap().help);
+        assert!(parse_tunnel_args(&["6078", "--help"]).unwrap().help);
+        assert!(parse_tunnel_args(&[]).is_err());
+        assert!(parse_tunnel_args(&["0"]).is_err());
+        assert!(parse_tunnel_args(&["+6078"]).is_err());
+        assert!(parse_tunnel_args(&["6078", "extra"]).is_err());
+        assert!(parse_tunnel_args(&["--bogus"]).is_err());
+        assert!(parse_tunnel_args(&["-x", "6078"]).is_err());
     }
 }

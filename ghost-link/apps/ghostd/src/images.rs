@@ -275,7 +275,9 @@ mod tests {
         let home = tempfile::tempdir()?;
         let root = home.path().canonicalize()?;
         let mut access = Access {
+            home: PathBuf::new(),
             dir: root.join("devices"),
+            next_grant_id: 0,
             invite: None,
             invite_seq: 0,
             rendezvous: None,
@@ -382,7 +384,9 @@ mod tests {
         fs::create_dir(&dir)?;
         fs::write(dir.join("phone"), b"approved")?;
         let mut access = Access {
+            home: PathBuf::new(),
             dir,
+            next_grant_id: 0,
             invite: None,
             invite_seq: 0,
             rendezvous: None,
