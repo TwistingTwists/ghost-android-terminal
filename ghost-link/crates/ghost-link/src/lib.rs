@@ -6,6 +6,7 @@ use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 
 pub mod exec;
 pub mod files;
+pub mod forward;
 pub mod pair_code;
 pub mod sync;
 #[cfg(feature = "iroh")]

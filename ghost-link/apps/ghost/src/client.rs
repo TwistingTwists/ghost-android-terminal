@@ -1,12 +1,14 @@
 //! Desktop operations. Each invocation owns its Iroh endpoint.
 //! Shell names live in the device's namespace even on older global-ID hosts.
 use crate::{
-    pairing,
+    pairing, sanitize,
     store::{self, Store},
 };
 use anyhow::{Context, Result, ensure};
 use ghost_link::{
-    Reader, Request, Writer, request,
+    Reader, Request, Writer,
+    forward::{ForwardSession, PortForwardSpec},
+    request,
     transport::{self, Link, Node},
     valid_id,
 };
@@ -85,6 +87,74 @@ pub async fn sessions(alias: &str) -> Result<Vec<String>> {
     let host = Host::load(alias).await?;
     let result = host.names().await;
     close_node(host.node).await;
+    result
+}
+
+pub async fn forward(alias: &str, spec: PortForwardSpec) -> Result<()> {
+    let (store, ticket, _) = Host::prepare(alias)?;
+    let secrets = [ticket.as_str()];
+    let (cancel_tx, cancel_rx) = tokio::sync::watch::channel(false);
+    let signal_task = tokio::spawn(async move {
+        if tokio::signal::ctrl_c().await.is_ok() {
+            let _ = cancel_tx.send(true);
+        }
+    });
+
+    let mut startup_cancel = cancel_rx.clone();
+    let node = tokio::select! {
+        biased;
+        _ = startup_cancel.changed() => {
+            signal_task.abort();
+            anyhow::bail!("Forward cancelled");
+        }
+        res = Node::client(store.key(), &ticket) => {
+            match res {
+                Ok(node) => node,
+                Err(err) => {
+                    signal_task.abort();
+                    return Err(sanitize::sanitize_error(
+                        "Could not start network client",
+                        &err,
+                        &secrets,
+                    ));
+                }
+            }
+        }
+    };
+
+    let result = async {
+        let session = tokio::select! {
+            biased;
+            _ = startup_cancel.changed() => anyhow::bail!("Forward cancelled"),
+            res = async {
+                let link = timeout(Duration::from_secs(12), node.forward(&ticket))
+                    .await
+                    .map_err(|_| anyhow::anyhow!("Timed out connecting to host"))?
+                    .map_err(|err| {
+                        sanitize::sanitize_error("Could not connect to host", &err, &secrets)
+                    })?;
+                timeout(
+                    Duration::from_secs(10),
+                    ForwardSession::open(link, spec.remote_port),
+                )
+                .await
+                .map_err(|_| anyhow::anyhow!("Host did not respond"))?
+                .map_err(|err| sanitize::sanitize_error("Host refused forward", &err, &secrets))
+            } => res?,
+        };
+        let active = session.bind_loopback(spec.local_port).await?;
+        let local_addr = active.local_addr()?;
+        println!(
+            "Forwarding {local_addr} -> {alias}:127.0.0.1:{} (up to {}s)",
+            spec.remote_port,
+            active.ttl_secs()
+        );
+        active.serve(cancel_rx).await
+    }
+    .await;
+
+    signal_task.abort();
+    close_node(node).await;
     result
 }
 

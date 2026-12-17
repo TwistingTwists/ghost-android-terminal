@@ -1,5 +1,10 @@
 # Ghost Link host releases
 
+## 0.24.3 · 2026-12-17
+
+- Add generic desktop TCP port forwarding (GT-25) with `ghostctl forward PORT [DEVICE]`, `ghostctl stop-forward PORT`, and `ghost forward NAME PORT [--local PORT]` (or `LOCAL:REMOTE`) over `ghost/forward/1`.
+- Bind forwarded ports strictly to `127.0.0.1` after host authorization, enforce bounded stream concurrency (`<= 32`), and tear down listeners and active streams cleanly on `Ctrl+C` or `stop-forward`.
+
 ## 0.24.2 · 2026-12-17
 
 - Add two-word pairing codes (GT-24) with `ghostctl pair --code`, `ghostctl invite --code`, `ghost pair NAME [--code]`, and two-word code lookup in Android **Pair host**.

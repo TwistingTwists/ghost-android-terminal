@@ -219,6 +219,9 @@ impl Node {
     pub async fn preview(&self, ticket: &str) -> Result<Link> {
         self.connect(ticket, FORWARD).await
     }
+    pub async fn forward(&self, ticket: &str) -> Result<Link> {
+        self.connect(ticket, FORWARD).await
+    }
     pub async fn exec(&self, ticket: &str) -> Result<Link> {
         self.connect(ticket, crate::exec::ALPN).await
     }

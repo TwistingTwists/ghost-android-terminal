@@ -79,20 +79,25 @@ async fn run() -> Result<()> {
         }
         Some("approve") => Request::Approve(id()?),
         Some("revoke") => Request::Revoke(id()?),
-        Some("preview") => {
-            ensure!(args.len() <= 3, "ghostctl preview PORT [DEVICE]");
+        Some(cmd @ ("preview" | "forward")) => {
+            let port_arg = args.get(1).context("Missing port")?;
+            ensure!(args.len() <= 3, "ghostctl {cmd} PORT [DEVICE]");
             Request::Preview {
-                port: id()?.parse()?,
+                port: ghost_link::forward::parse_port(port_arg)?,
                 peer: args.get(2).cloned(),
             }
         }
-        Some("stop-preview") => Request::StopPreview(id()?.parse()?),
+        Some(cmd @ ("stop-preview" | "stop-forward")) => {
+            let port_arg = args.get(1).context("Missing port")?;
+            ensure!(args.len() == 2, "ghostctl {cmd} PORT");
+            Request::StopPreview(ghost_link::forward::parse_port(port_arg)?)
+        }
         Some("list") => Request::List,
         Some("new") => Request::Create(id()?),
         Some("attach") => Request::Attach(id()?),
         Some("terminate") => Request::Terminate(id()?),
         _ => anyhow::bail!(
-            "ghostctl preview PORT [DEVICE] | stop-preview PORT | offer DEVICE FILE | pair [--text | --code] | invite [--text | --code] | list | approve DEVICE | revoke DEVICE | new ID | attach ID | terminate ID"
+            "ghostctl forward PORT [DEVICE] | stop-forward PORT | preview PORT [DEVICE] | stop-preview PORT | offer DEVICE FILE | pair [--text | --code] | invite [--text | --code] | list | approve DEVICE | revoke DEVICE | new ID | attach ID | terminate ID"
         ),
     };
     let (msg, input, out) = control(&req).await?;

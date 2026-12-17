@@ -36,6 +36,7 @@ The client saves its own identity and host tickets in `~/.ghost-link/desktop`
 
 - `ghost ls` lists local aliases. `ghost sessions devbox` lists this client's running shells.
 - `ghost doctor [--json] [NAME]` checks whether `ghostd` is running, inspects saved desktop hosts read-only, tests reachability and authorization, and reports whether each reachable host uses a `direct` or `relayed` Iroh path with RTT without printing secrets.
+- `ghost forward NAME PORT [--local PORT]` (or `LOCAL:REMOTE`) forwards an approved host loopback TCP port to `127.0.0.1` after granting access on the host with `ghostctl forward PORT [DEVICE]` (and stopping with `ghostctl stop-forward PORT`).
 - `ghost devbox --session work` opens or resumes a second shell. Ctrl+] detaches. Run the same command to return. Use `exit` to end the shell.
 - On interruption, the interactive client tries to reattach to the same shell. It never resends keystrokes. Restarting ghostd ends its shells.
 - `ghost forget devbox` removes the alias locally. On Ubuntu use `ghostctl list` and `ghostctl revoke DEVICE_ID` to withdraw access.

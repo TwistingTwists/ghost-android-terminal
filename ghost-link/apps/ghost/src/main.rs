@@ -4,7 +4,8 @@ mod pairing;
 mod sanitize;
 mod store;
 
-use anyhow::{Result, ensure};
+use anyhow::{Context, Result, ensure};
+use ghost_link::forward::{PortForwardSpec, parse_port};
 use std::{
     io::{BufRead, IsTerminal, Read},
     process::ExitCode,
@@ -16,6 +17,8 @@ const HELP: &str = "Ghost Link desktop
   ghost ls                        list saved hosts
   ghost sessions NAME             list your live shells
   ghost doctor [--json] [NAME]    check daemon, pairing, reachability, and path
+  ghost forward NAME PORT [--local PORT]
+                                  forward an approved host port to 127.0.0.1
   ghost NAME [--session ID]       open or resume a shell (default: main)
   ghost forget NAME               remove the local alias only
 
@@ -31,6 +34,13 @@ const DOCTOR_HELP: &str = "Usage: ghost doctor [--json] [NAME]
 
 Check local ghostd status, saved desktop hosts, reachability, and route type.
   --json    output a structured JSON report";
+
+const FORWARD_HELP: &str = "Usage: ghost forward NAME <PORT | LOCAL:REMOTE> [--local <LOCAL>]
+
+Forward an approved host loopback TCP port to 127.0.0.1.
+On the host run: ghostctl forward <PORT> [DEVICE]
+
+  --local <LOCAL>    bind a different local loopback port (use 0 for ephemeral)";
 
 #[derive(Debug, PartialEq, Eq)]
 struct PairArgs {
@@ -84,6 +94,56 @@ fn parse_doctor_args(args: &[&str]) -> Result<DoctorArgs> {
         json,
         help,
         alias: alias.map(str::to_owned),
+    })
+}
+
+#[derive(Debug, PartialEq, Eq)]
+struct ForwardArgs {
+    help: bool,
+    alias: Option<String>,
+    spec: Option<PortForwardSpec>,
+}
+
+fn parse_forward_args(args: &[&str]) -> Result<ForwardArgs> {
+    const USAGE: &str = "Usage: ghost forward NAME <PORT | LOCAL:REMOTE> [--local <LOCAL>]";
+    let mut help = false;
+    let mut alias: Option<&str> = None;
+    let mut port_arg: Option<&str> = None;
+    let mut local_override: Option<u16> = None;
+    let mut iter = args.iter().copied();
+    while let Some(arg) = iter.next() {
+        match arg {
+            "-h" | "--help" => help = true,
+            "--local" => {
+                ensure!(local_override.is_none(), "Duplicate --local option");
+                let value = iter.next().context("Missing port after --local")?;
+                local_override = Some(parse_port(value)?);
+            }
+            _ if arg.starts_with("--local=") => {
+                ensure!(local_override.is_none(), "Duplicate --local option");
+                let value = &arg["--local=".len()..];
+                local_override = Some(parse_port(value)?);
+            }
+            _ if arg.starts_with('-') => anyhow::bail!("Unknown option '{arg}'"),
+            _ if alias.is_none() => alias = Some(arg),
+            _ if port_arg.is_none() => port_arg = Some(arg),
+            _ => anyhow::bail!("{USAGE}"),
+        }
+    }
+    if help {
+        return Ok(ForwardArgs {
+            help: true,
+            alias: None,
+            spec: None,
+        });
+    }
+    let alias = alias.context(USAGE)?;
+    let port_arg = port_arg.context(USAGE)?;
+    let spec = PortForwardSpec::parse(port_arg, local_override)?;
+    Ok(ForwardArgs {
+        help: false,
+        alias: Some(alias.to_owned()),
+        spec: Some(spec),
     })
 }
 
@@ -141,6 +201,16 @@ async fn run() -> Result<ExitCode> {
             if client::doctor(opts.alias.as_deref(), opts.json).await? {
                 return Ok(ExitCode::FAILURE);
             }
+        }
+        ["forward", rest @ ..] => {
+            let opts = parse_forward_args(rest)?;
+            if opts.help {
+                println!("{FORWARD_HELP}");
+                return Ok(ExitCode::SUCCESS);
+            }
+            let alias = opts.alias.as_deref().expect("alias checked");
+            let spec = opts.spec.expect("spec checked");
+            client::forward(alias, spec).await?;
         }
         [alias] => client::shell(alias, "main").await?,
         [alias, "--session", name] => client::shell(alias, name).await?,
@@ -255,5 +325,61 @@ mod tests {
         assert!(parse_pair_args(&[]).is_err());
         assert!(parse_pair_args(&["--bogus", "prod"]).is_err());
         assert!(parse_pair_args(&["prod", "extra"]).is_err());
+    }
+
+    #[test]
+    fn parse_forward_args_handles_spec_and_local_flag_in_any_order() {
+        assert_eq!(
+            parse_forward_args(&["prod", "5432"]).unwrap(),
+            ForwardArgs {
+                help: false,
+                alias: Some("prod".to_owned()),
+                spec: Some(PortForwardSpec {
+                    local_port: 5432,
+                    remote_port: 5432,
+                }),
+            }
+        );
+        assert_eq!(
+            parse_forward_args(&["prod", "15432:5432"]).unwrap(),
+            ForwardArgs {
+                help: false,
+                alias: Some("prod".to_owned()),
+                spec: Some(PortForwardSpec {
+                    local_port: 15432,
+                    remote_port: 5432,
+                }),
+            }
+        );
+        for args in [
+            &["--local", "0", "prod", "5432"][..],
+            &["prod", "--local", "0", "5432"][..],
+            &["prod", "5432", "--local", "0"][..],
+            &["prod", "5432", "--local=0"][..],
+        ] {
+            assert_eq!(
+                parse_forward_args(args).unwrap(),
+                ForwardArgs {
+                    help: false,
+                    alias: Some("prod".to_owned()),
+                    spec: Some(PortForwardSpec {
+                        local_port: 0,
+                        remote_port: 5432,
+                    }),
+                }
+            );
+        }
+        assert!(parse_forward_args(&["-h"]).unwrap().help);
+        assert!(parse_forward_args(&["prod", "--help"]).unwrap().help);
+        assert!(parse_forward_args(&[]).is_err());
+        assert!(parse_forward_args(&["prod"]).is_err());
+        assert!(parse_forward_args(&["prod", "5432", "extra"]).is_err());
+        assert!(parse_forward_args(&["prod", "5432", "--bogus"]).is_err());
+        assert!(parse_forward_args(&["prod", "5432", "--local"]).is_err());
+        assert!(parse_forward_args(&["prod", "5432", "--local", "+80"]).is_err());
+        assert!(parse_forward_args(&["prod", "15432:5432", "--local", "9000"]).is_err());
+        assert!(parse_forward_args(&["prod", "5432", "--local", "0", "--local", "1"]).is_err());
+        assert!(parse_forward_args(&["prod", "0"]).is_err());
+        assert!(parse_forward_args(&["prod", "+8080"]).is_err());
     }
 }
