@@ -6,6 +6,7 @@ IDs, and notes. This file is only the index; write the entry before you release 
 <!-- changelog:index:start -->
 | Version | Released | Code | Notes |
 | --- | --- | --- | --- |
+| [0.24.1](changelog/0.24.1.md) | 2026-12-17 | 69 | Add ghost doctor diagnostics CLI for Ghost Link hosts without printing secrets. |
 | [0.24.0](changelog/0.24.0.md) | 2026-12-17 | 68 | Harden Ghost Link desktop reconnects, session locking, and terminal I/O. |
 | [0.23.33](changelog/0.23.33.md) | 2026-12-16 | 67 | Ghost Link file and image transfers release sockets on cancellation or failed s… |
 | [0.23.32](changelog/0.23.32.md) | 2026-12-16 | 66 | Reader freezes the terminal in place with a light gray tint. |
