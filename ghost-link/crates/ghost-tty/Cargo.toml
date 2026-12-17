@@ -11,3 +11,6 @@ tokio.workspace = true
 ghost-link = {path = "../ghost-link"}
 rustix = {version="1", features=["termios", "fs"]}
 crossterm = "0.29"
+
+[dev-dependencies]
+tokio = { workspace = true, features = ["test-util"] }

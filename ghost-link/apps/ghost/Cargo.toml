@@ -1,7 +1,7 @@
 [package]
 name = "ghost"
 edition = "2024"
-version = "0.23.23"
+version = "0.24.0"
 license = "Apache-2.0"
 publish = false
 
@@ -11,6 +11,8 @@ tokio.workspace = true
 ghost-link = {path = "../../crates/ghost-link", features = ["iroh"]}
 ghost-tty = {path = "../../crates/ghost-tty"}
 crossterm = "0.29"
+libc = "0.2"
 
 [dev-dependencies]
 tempfile = "3"
+tokio = { workspace = true, features = ["test-util"] }

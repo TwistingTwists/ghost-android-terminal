@@ -91,6 +91,11 @@ pub async fn write<W: AsyncWrite + Unpin>(out: &mut W, kind: u8, bytes: &[u8]) -
     out.flush().await?;
     Ok(())
 }
+/// Read one length-prefixed wire frame.
+///
+/// Transport and EOF failures preserve a `std::io::Error` source (checked by
+/// callers to distinguish retryable drops from protocol errors), whereas frame
+/// validation errors such as invalid frame lengths do not wrap `std::io::Error`.
 pub async fn read<R: AsyncRead + Unpin>(input: &mut R) -> Result<(u8, Vec<u8>)> {
     let kind = input.read_u8().await?;
     let n = input.read_u32().await? as usize;
@@ -129,8 +134,12 @@ mod tests {
         let mut out = Vec::new();
         write(&mut out, RESIZE, &[0, 96, 0, 32]).await.unwrap();
         assert_eq!(out, [3, 0, 0, 0, 4, 0, 96, 0, 32]);
-        assert!(read(&mut &[DATA, 255, 255, 255, 255][..]).await.is_err());
-        assert!(read(&mut &[DATA, 0, 0, 0, 2, 1][..]).await.is_err());
+        let invalid_len = read(&mut &[DATA, 255, 255, 255, 255][..])
+            .await
+            .unwrap_err();
+        assert!(invalid_len.downcast_ref::<std::io::Error>().is_none());
+        let truncated = read(&mut &[DATA, 0, 0, 0, 2, 1][..]).await.unwrap_err();
+        assert!(truncated.downcast_ref::<std::io::Error>().is_some());
         assert!(!valid_id("../bad"));
     }
 }

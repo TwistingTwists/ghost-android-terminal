@@ -1,5 +1,11 @@
 # Ghost Link host releases
 
+## 0.24.0 · 2026-12-17
+
+- Harden `ghost` reconnect backoff and failure cap using observed post-attach terminal traffic (`DATA`/`PONG`), and retry transient stream-open failures while resuming while still failing immediately on explicit host rejections.
+- Move desktop session lock files into the private `0700` `desktop/locks/` store with symlink checks before starting Iroh networking, and close Iroh nodes cleanly on exit.
+- Keep `ghost-tty` draining remote output after piped stdin hits EOF and flush bytes typed before `Ctrl+]` prior to detaching.
+
 ## 0.23.23 · 2026-12-15
 
 - Pair a Mac or Linux desktop with an existing host and resume named shells using `ghost`.

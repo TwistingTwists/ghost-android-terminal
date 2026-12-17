@@ -863,12 +863,13 @@ dependencies = [
 
 [[package]]
 name = "ghost"
-version = "0.23.23"
+version = "0.24.0"
 dependencies = [
  "anyhow",
  "crossterm",
  "ghost-link",
  "ghost-tty",
+ "libc",
  "tempfile",
  "tokio",
 ]
@@ -925,7 +926,7 @@ dependencies = [
 
 [[package]]
 name = "ghostctl"
-version = "0.23.23"
+version = "0.24.0"
 dependencies = [
  "anyhow",
  "crossterm",
@@ -937,7 +938,7 @@ dependencies = [
 
 [[package]]
 name = "ghostd"
-version = "0.23.23"
+version = "0.24.0"
 dependencies = [
  "anyhow",
  "blake3",

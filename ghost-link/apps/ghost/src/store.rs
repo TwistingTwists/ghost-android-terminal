@@ -17,7 +17,12 @@ const RESERVED_ALIASES: &[&str] = &[
 
 pub(crate) struct Store {
     hosts: PathBuf,
+    locks: PathBuf,
     key: [u8; 32],
+}
+
+pub(crate) struct SessionLock {
+    _file: fs::File,
 }
 
 pub(crate) fn validate(alias: &str) -> Result<()> {
@@ -75,8 +80,10 @@ impl Store {
         ensure_private_dir(&desktop)?;
         let hosts = desktop.join("hosts");
         ensure_private_dir(&hosts)?;
+        let locks = desktop.join("locks");
+        ensure_private_dir(&locks)?;
         let key = load_or_create_key(&desktop)?;
-        Ok(Self { hosts, key })
+        Ok(Self { hosts, locks, key })
     }
 
     pub(crate) fn key(&self) -> &[u8; 32] {
@@ -168,6 +175,54 @@ impl Store {
             }
             Err(err) => Err(err).context("Could not remove host entry"),
         }
+    }
+
+    pub(crate) fn lock_session(&self, host_key: &str, session_id: &str) -> Result<SessionLock> {
+        ensure!(
+            !host_key.is_empty()
+                && host_key.len() <= 128
+                && host_key
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_'),
+            "Invalid host key"
+        );
+        ensure!(ghost_link::valid_id(session_id), "Invalid session ID");
+        let dir_meta = fs::symlink_metadata(&self.locks).context("Could not inspect lock store")?;
+        ensure!(dir_meta.file_type().is_dir(), "Unsafe lock store path");
+        let path = self.locks.join(format!("{host_key}-{session_id}.lock"));
+        ensure!(
+            path.parent() == Some(self.locks.as_path()),
+            "Unsafe session lock path"
+        );
+        match fs::symlink_metadata(&path) {
+            Ok(meta) => ensure!(meta.file_type().is_file(), "Unsafe session lock path"),
+            Err(err) if err.kind() == io::ErrorKind::NotFound => {}
+            Err(err) => return Err(err).context("Could not inspect session lock"),
+        }
+        let mut opts = fs::OpenOptions::new();
+        opts.create(true).truncate(false).write(true);
+        #[cfg(unix)]
+        opts.mode(0o600).custom_flags(libc::O_NOFOLLOW);
+        let file = opts.open(&path).context("Could not open session lock")?;
+        ensure!(
+            file.metadata()
+                .context("Could not inspect session lock")?
+                .is_file(),
+            "Unsafe session lock path"
+        );
+        #[cfg(unix)]
+        file.set_permissions(fs::Permissions::from_mode(0o600))
+            .context("Could not secure session lock")?;
+        match file.try_lock() {
+            Ok(()) => {}
+            Err(fs::TryLockError::WouldBlock) => {
+                anyhow::bail!("This session is already open on this machine");
+            }
+            Err(fs::TryLockError::Error(err)) => {
+                return Err(err).context("Could not lock session");
+            }
+        }
+        Ok(SessionLock { _file: file })
     }
 
     fn host_path(&self, alias: &str) -> Result<PathBuf> {
@@ -415,12 +470,17 @@ mod tests {
                 .permissions()
                 .mode()
                 & 0o777;
+            let locks_mode = fs::symlink_metadata(home.join("desktop").join("locks"))?
+                .permissions()
+                .mode()
+                & 0o777;
             let key_mode = fs::symlink_metadata(&desktop_identity)?
                 .permissions()
                 .mode()
                 & 0o777;
             assert_eq!(desktop_mode, 0o700);
             assert_eq!(hosts_mode, 0o700);
+            assert_eq!(locks_mode, 0o700);
             assert_eq!(key_mode, 0o600);
         }
 
@@ -580,6 +640,11 @@ mod tests {
             std::os::unix::fs::symlink(&target, bad_hosts.join("desktop").join("hosts"))?;
             assert!(Store::open_in(bad_hosts).is_err());
 
+            let bad_locks = tmp.path().join("bad-locks");
+            fs::create_dir_all(bad_locks.join("desktop"))?;
+            std::os::unix::fs::symlink(&target, bad_locks.join("desktop").join("locks"))?;
+            assert!(Store::open_in(bad_locks).is_err());
+
             let bad_identity = tmp.path().join("bad-identity");
             fs::create_dir_all(bad_identity.join("desktop"))?;
             let dummy = tmp.path().join("dummy-key");
@@ -601,6 +666,64 @@ mod tests {
             assert!(store.save("prod", &ticket).is_err());
             assert!(store.forget("prod").is_err());
             assert!(store.names()?.is_empty());
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn session_locks_stay_under_desktop_locks_prevent_contention_and_refuse_symlinks() -> Result<()>
+    {
+        let tmp = tempfile::tempdir()?;
+        let home = tmp.path().to_path_buf();
+        let store = Store::open_in(home.clone())?;
+
+        let lock = store.lock_session("host123", "cli-abc-main")?;
+        let lock_path = home
+            .join("desktop")
+            .join("locks")
+            .join("host123-cli-abc-main.lock");
+        assert!(lock_path.is_file());
+        for entry in fs::read_dir(&home)? {
+            let name = entry?.file_name();
+            assert!(!name.to_string_lossy().starts_with("desktop-"));
+        }
+        #[cfg(unix)]
+        {
+            let mode = fs::symlink_metadata(&lock_path)?.permissions().mode() & 0o777;
+            assert_eq!(mode, 0o600);
+        }
+
+        let err = store
+            .lock_session("host123", "cli-abc-main")
+            .err()
+            .expect("duplicate lock must fail");
+        assert!(
+            format!("{err:#}").contains("This session is already open on this machine"),
+            "unexpected lock contention error: {err:#}"
+        );
+
+        let _other = store.lock_session("host123", "cli-abc-work")?;
+        drop(lock);
+        let _reacquired = store.lock_session("host123", "cli-abc-main")?;
+
+        assert!(store.lock_session("../evil", "cli-abc-main").is_err());
+        assert!(store.lock_session("host123", "../evil").is_err());
+        assert!(store.lock_session("", "cli-abc-main").is_err());
+
+        #[cfg(unix)]
+        {
+            let outside = tmp.path().join("outside-lock");
+            fs::write(&outside, b"")?;
+            let symlink_lock = home.join("desktop").join("locks").join("host123-sym.lock");
+            std::os::unix::fs::symlink(&outside, &symlink_lock)?;
+            assert!(store.lock_session("host123", "sym").is_err());
+
+            let dangling = home
+                .join("desktop")
+                .join("locks")
+                .join("host123-dangling.lock");
+            std::os::unix::fs::symlink(tmp.path().join("missing-target"), &dangling)?;
+            assert!(store.lock_session("host123", "dangling").is_err());
         }
         Ok(())
     }
