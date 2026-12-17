@@ -863,13 +863,15 @@ dependencies = [
 
 [[package]]
 name = "ghost"
-version = "0.24.0"
+version = "0.24.1"
 dependencies = [
  "anyhow",
  "crossterm",
  "ghost-link",
  "ghost-tty",
  "libc",
+ "serde",
+ "serde_json",
  "tempfile",
  "tokio",
 ]
@@ -926,7 +928,7 @@ dependencies = [
 
 [[package]]
 name = "ghostctl"
-version = "0.24.0"
+version = "0.24.1"
 dependencies = [
  "anyhow",
  "crossterm",
@@ -938,7 +940,7 @@ dependencies = [
 
 [[package]]
 name = "ghostd"
-version = "0.24.0"
+version = "0.24.1"
 dependencies = [
  "anyhow",
  "blake3",

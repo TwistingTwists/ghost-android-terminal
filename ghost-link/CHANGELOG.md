@@ -1,5 +1,10 @@
 # Ghost Link host releases
 
+## 0.24.1 · 2026-12-17
+
+- Add `ghost doctor [--json] [NAME]` (GT-23) to check local `ghostd` status, read-only desktop pairing state, host reachability and authorization, and direct vs. relayed Iroh path with RTT without printing secrets.
+- Add `Link::path_summary()`, `RouteKind`, and `PathSummary` in `ghost-link`, and extract shared secret-redacting error sanitization for desktop pairing and diagnostics.
+
 ## 0.24.0 · 2026-12-17
 
 - Harden `ghost` reconnect backoff and failure cap using observed post-attach terminal traffic (`DATA`/`PONG`), and retry transient stream-open failures while resuming while still failing immediately on explicit host rejections.

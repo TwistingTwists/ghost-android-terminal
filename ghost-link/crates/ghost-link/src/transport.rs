@@ -11,6 +11,50 @@ use std::time::Duration;
 const FORWARD: &[u8] = b"ghost/forward/1";
 pub struct Node(Endpoint);
 pub struct Link(Connection);
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RouteKind {
+    Direct,
+    Relayed,
+    Unknown,
+}
+
+impl RouteKind {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Direct => "direct",
+            Self::Relayed => "relayed",
+            Self::Unknown => "unknown",
+        }
+    }
+
+    pub fn code(self) -> u8 {
+        match self {
+            Self::Direct => 1,
+            Self::Relayed => 2,
+            Self::Unknown => 0,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
+pub struct PathSummary {
+    pub route: RouteKind,
+    pub rtt_ms: Option<u64>,
+    pub direct_paths: u8,
+    pub relay_paths: u8,
+}
+
+fn classify_route(is_ip: bool, is_relay: bool) -> RouteKind {
+    if is_ip {
+        RouteKind::Direct
+    } else if is_relay {
+        RouteKind::Relayed
+    } else {
+        RouteKind::Unknown
+    }
+}
 pub fn identity(key: &[u8; 32]) -> String {
     SecretKey::from_bytes(key).public().to_string()
 }
@@ -170,34 +214,46 @@ impl Link {
     pub fn path_events(&self) -> iroh::endpoint::PathEventStream {
         self.0.path_events()
     }
-    pub fn path_counts(&self) -> (u8, u8) {
+    pub fn path_summary(&self) -> PathSummary {
         let paths = self.0.paths();
-        (
-            paths.iter().filter(|p| p.is_ip()).count() as u8,
-            paths.iter().filter(|p| p.is_relay()).count() as u8,
-        )
+        let direct_paths = paths
+            .iter()
+            .filter(|p| p.is_ip())
+            .count()
+            .try_into()
+            .unwrap_or(u8::MAX);
+        let relay_paths = paths
+            .iter()
+            .filter(|p| p.is_relay())
+            .count()
+            .try_into()
+            .unwrap_or(u8::MAX);
+        let (route, rtt_ms) = paths.iter().find(|path| path.is_selected()).map_or(
+            (RouteKind::Unknown, None),
+            |path| {
+                (
+                    classify_route(path.is_ip(), path.is_relay()),
+                    Some(path.rtt().as_millis() as u64),
+                )
+            },
+        );
+        PathSummary {
+            route,
+            rtt_ms,
+            direct_paths,
+            relay_paths,
+        }
+    }
+    pub fn path_counts(&self) -> (u8, u8) {
+        let summary = self.path_summary();
+        (summary.direct_paths, summary.relay_paths)
     }
     pub fn metrics(&self) -> (u8, u64, u64, u64, u64, u64) {
         let stats = self.0.stats();
-        let paths = self.0.paths();
-        let (route, rtt) = paths
-            .iter()
-            .find(|path| path.is_selected())
-            .map_or((0, 0), |path| {
-                (
-                    if path.is_ip() {
-                        1
-                    } else if path.is_relay() {
-                        2
-                    } else {
-                        0
-                    },
-                    path.rtt().as_millis() as u64,
-                )
-            });
+        let summary = self.path_summary();
         (
-            route,
-            rtt,
+            summary.route.code(),
+            summary.rtt_ms.unwrap_or(0),
             stats.udp_tx.bytes,
             stats.udp_rx.bytes,
             stats.sent_packets,
@@ -220,5 +276,26 @@ impl Link {
     }
     pub async fn closed(&self) {
         self.0.closed().await;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn route_kind_mapping_preserves_jni_wire_codes() {
+        assert_eq!(classify_route(true, false), RouteKind::Direct);
+        assert_eq!(classify_route(true, true), RouteKind::Direct);
+        assert_eq!(classify_route(false, true), RouteKind::Relayed);
+        assert_eq!(classify_route(false, false), RouteKind::Unknown);
+
+        assert_eq!(RouteKind::Direct.code(), 1);
+        assert_eq!(RouteKind::Relayed.code(), 2);
+        assert_eq!(RouteKind::Unknown.code(), 0);
+
+        assert_eq!(RouteKind::Direct.as_str(), "direct");
+        assert_eq!(RouteKind::Relayed.as_str(), "relayed");
+        assert_eq!(RouteKind::Unknown.as_str(), "unknown");
     }
 }

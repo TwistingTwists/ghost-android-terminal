@@ -71,10 +71,14 @@ impl Host {
 
 const NODE_CLOSE_TIMEOUT: Duration = Duration::from_millis(150);
 
-async fn close_node(node: Node) {
+pub(crate) async fn close_node(node: Node) {
     // Flush QUIC close frames without blocking 1s in Iroh's wait_all_draining(),
     // which otherwise keeps background relay actors alive past short CLI exits.
     let _ = timeout(NODE_CLOSE_TIMEOUT, node.close()).await;
+}
+
+pub async fn doctor(alias: Option<&str>, json: bool) -> Result<bool> {
+    crate::doctor::run(alias, json).await
 }
 
 pub async fn sessions(alias: &str) -> Result<Vec<String>> {

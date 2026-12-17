@@ -18,6 +18,17 @@ for _ in {1..100}; do
     sleep .1
 done
 ctl invite --text >"$tmp/invite"
+IFS=. read -r _ invite_ticket invite_token <"$tmp/invite"
+assert_no_secrets() {
+    local text="$1"
+    if grep -Fq "$tmp" <<<"$text" \
+        || grep -Fq "ghost1." <<<"$text" \
+        || grep -Fq "$invite_ticket" <<<"$text" \
+        || grep -Fq "$invite_token" <<<"$text"; then
+        echo "Secret or path leaked in output: $text" >&2
+        exit 1
+    fi
+}
 "$bin/ghost" pair testhost <"$tmp/invite" >"$tmp/client-log" 2>&1 &
 client=$!
 for _ in {1..150}; do
@@ -62,8 +73,24 @@ expect {
 }
 TCL
 [[ $("$bin/ghost" sessions testhost) == work ]]
+doctor_text=$("$bin/ghost" doctor)
+grep -Fq "testhost" <<<"$doctor_text"
+grep -Fq "direct" <<<"$doctor_text"
+assert_no_secrets "$doctor_text"
+doctor_json=$("$bin/ghost" doctor --json)
+grep -Fq '"testhost"' <<<"$doctor_json"
+grep -Fq '"direct"' <<<"$doctor_json"
+grep -Fq '"ok": true' <<<"$doctor_json"
+assert_no_secrets "$doctor_json"
 ctl revoke "$peer"
 if "$bin/ghost" sessions testhost; then exit 1; fi
+if doctor_revoked=$("$bin/ghost" doctor testhost 2>&1); then
+    echo "Expected ghost doctor testhost to fail after revoke" >&2
+    exit 1
+fi
+grep -Fq "testhost" <<<"$doctor_revoked"
+grep -qiE "unauthorized|not authorized|rejected" <<<"$doctor_revoked"
+assert_no_secrets "$doctor_revoked"
 "$bin/ghost" forget testhost
 [[ -z $("$bin/ghost" ls) ]]
 echo "Desktop pairing, shell state, detach, resume, revoke and forget passed"

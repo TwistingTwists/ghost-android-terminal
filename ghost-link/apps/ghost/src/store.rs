@@ -52,12 +52,11 @@ pub(crate) fn validate(alias: &str) -> Result<()> {
 
 impl Store {
     pub(crate) fn open() -> Result<Self> {
-        let socket = ghost_link::local_socket()?;
-        let home = socket
-            .parent()
-            .filter(|path| !path.as_os_str().is_empty())
-            .context("Invalid ghost-link home")?;
-        Self::open_in_dir(home.to_path_buf())
+        Self::open_in_dir(store_home()?)
+    }
+
+    pub(crate) fn inspect() -> Result<Option<Self>> {
+        Self::inspect_in_dir(store_home()?)
     }
 
     #[cfg(test)]
@@ -65,17 +64,20 @@ impl Store {
         Self::open_in_dir(home)
     }
 
+    #[cfg(test)]
+    pub(crate) fn inspect_in(home: PathBuf) -> Result<Option<Self>> {
+        Self::inspect_in_dir(home)
+    }
+
     fn open_in_dir(home: PathBuf) -> Result<Self> {
         validate_root(&home)?;
-        fs::DirBuilder::new()
-            .recursive(true)
-            .mode(0o700)
-            .create(&home)?;
+        let mut builder = fs::DirBuilder::new();
+        builder.recursive(true);
+        #[cfg(unix)]
+        builder.mode(0o700);
+        builder.create(&home)?;
         let root = fs::symlink_metadata(&home)?;
-        ensure!(
-            root.is_dir() && root.permissions().mode() & 0o022 == 0,
-            "Use a Ghost Link home writable only by its owner"
-        );
+        validate_root_meta(&root)?;
         let desktop = home.join("desktop");
         ensure_private_dir(&desktop)?;
         let hosts = desktop.join("hosts");
@@ -84,6 +86,40 @@ impl Store {
         ensure_private_dir(&locks)?;
         let key = load_or_create_key(&desktop)?;
         Ok(Self { hosts, locks, key })
+    }
+
+    fn inspect_in_dir(home: PathBuf) -> Result<Option<Self>> {
+        validate_root(&home)?;
+        let root = match fs::symlink_metadata(&home) {
+            Ok(meta) => meta,
+            Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(None),
+            Err(err) => return Err(err).context("Could not inspect store directory"),
+        };
+        validate_root_meta(&root)?;
+        let desktop = home.join("desktop");
+        if !dir_exists_and_safe(&desktop)? {
+            return Ok(None);
+        }
+        let hosts = desktop.join("hosts");
+        let has_hosts = if dir_exists_and_safe(&hosts)? {
+            dir_has_entries(&hosts)?
+        } else {
+            false
+        };
+        let locks = desktop.join("locks");
+        let _ = dir_exists_and_safe(&locks)?;
+        let identity_path = desktop.join("identity");
+        match fs::symlink_metadata(&identity_path) {
+            Ok(meta) => {
+                let key = read_key_readonly(&identity_path, &meta)?;
+                Ok(Some(Self { hosts, locks, key }))
+            }
+            Err(err) if err.kind() == io::ErrorKind::NotFound => {
+                ensure!(!has_hosts, "Client identity missing for saved hosts");
+                Ok(None)
+            }
+            Err(err) => Err(err).context("Could not inspect client identity"),
+        }
     }
 
     pub(crate) fn key(&self) -> &[u8; 32] {
@@ -132,7 +168,11 @@ impl Store {
     }
 
     pub(crate) fn names(&self) -> Result<Vec<String>> {
-        let meta = fs::symlink_metadata(&self.hosts).context("Could not inspect host store")?;
+        let meta = match fs::symlink_metadata(&self.hosts) {
+            Ok(meta) => meta,
+            Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
+            Err(err) => return Err(err).context("Could not inspect host store"),
+        };
         ensure!(meta.file_type().is_dir(), "Unsafe host store path");
         let mut names = Vec::new();
         for entry in fs::read_dir(&self.hosts).context("Could not list hosts")? {
@@ -263,6 +303,15 @@ impl Drop for TempGuard {
     }
 }
 
+fn store_home() -> Result<PathBuf> {
+    let socket = ghost_link::local_socket()?;
+    let home = socket
+        .parent()
+        .filter(|path| !path.as_os_str().is_empty())
+        .context("Invalid ghost-link home")?;
+    Ok(home.to_path_buf())
+}
+
 fn validate_root(path: &Path) -> Result<()> {
     ensure!(
         !path.as_os_str().is_empty() && path.parent().is_some(),
@@ -275,6 +324,37 @@ fn validate_root(path: &Path) -> Result<()> {
         "Unsafe store path"
     );
     Ok(())
+}
+
+fn validate_root_meta(root: &fs::Metadata) -> Result<()> {
+    #[cfg(unix)]
+    ensure!(
+        root.is_dir() && root.permissions().mode() & 0o022 == 0,
+        "Use a Ghost Link home writable only by its owner"
+    );
+    #[cfg(not(unix))]
+    ensure!(root.is_dir(), "Invalid store directory");
+    Ok(())
+}
+
+fn dir_exists_and_safe(path: &Path) -> Result<bool> {
+    match fs::symlink_metadata(path) {
+        Ok(meta) => {
+            ensure!(meta.file_type().is_dir(), "Unsafe store path");
+            Ok(true)
+        }
+        Err(err) if err.kind() == io::ErrorKind::NotFound => Ok(false),
+        Err(err) => Err(err).context("Could not inspect store directory"),
+    }
+}
+
+fn dir_has_entries(dir: &Path) -> Result<bool> {
+    Ok(fs::read_dir(dir)
+        .context("Could not list hosts")?
+        .next()
+        .transpose()
+        .context("Could not read host store entry")?
+        .is_some())
 }
 
 fn ensure_private_dir(path: &Path) -> Result<()> {
@@ -345,16 +425,22 @@ fn load_or_create_key(dir: &Path) -> Result<[u8; 32]> {
     }
 }
 
+fn read_key_readonly(path: &Path, meta: &fs::Metadata) -> Result<[u8; 32]> {
+    ensure!(meta.file_type().is_file(), "Unsafe client identity path");
+    ensure!(meta.len() == 32, "Invalid client identity");
+    let bytes = fs::read(path).context("Could not read client identity")?;
+    bytes
+        .try_into()
+        .map_err(|_| anyhow::anyhow!("Invalid client identity"))
+}
+
 fn read_existing_key(path: &Path, meta: &fs::Metadata) -> Result<[u8; 32]> {
     ensure!(meta.file_type().is_file(), "Unsafe client identity path");
     ensure!(meta.len() == 32, "Invalid client identity");
     #[cfg(unix)]
     fs::set_permissions(path, fs::Permissions::from_mode(0o600))
         .context("Could not secure client identity")?;
-    let bytes = fs::read(path).context("Could not read client identity")?;
-    bytes
-        .try_into()
-        .map_err(|_| anyhow::anyhow!("Invalid client identity"))
+    read_key_readonly(path, meta)
 }
 
 fn validate_ticket(ticket: &str) -> Result<()> {
@@ -725,6 +811,66 @@ mod tests {
             std::os::unix::fs::symlink(tmp.path().join("missing-target"), &dangling)?;
             assert!(store.lock_session("host123", "dangling").is_err());
         }
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn inspect_is_read_only_and_handles_missing_or_partial_stores() -> Result<()> {
+        let tmp = tempfile::tempdir()?;
+
+        // Nonexistent home: returns None without creating it.
+        let missing_home = tmp.path().join("missing-home");
+        assert!(Store::inspect_in(missing_home.clone())?.is_none());
+        assert!(!missing_home.exists());
+
+        // Home with daemon files only: returns None without creating desktop/.
+        let daemon_only = tmp.path().join("daemon-only");
+        fs::create_dir(&daemon_only)?;
+        #[cfg(unix)]
+        fs::set_permissions(&daemon_only, fs::Permissions::from_mode(0o700))?;
+        fs::write(daemon_only.join("identity"), [0xBBu8; 32])?;
+        assert!(Store::inspect_in(daemon_only.clone())?.is_none());
+        assert!(!daemon_only.join("desktop").exists());
+
+        // Empty desktop/hosts without identity: returns None without creating identity.
+        let empty_desktop = tmp.path().join("empty-desktop");
+        fs::create_dir_all(empty_desktop.join("desktop").join("hosts"))?;
+        #[cfg(unix)]
+        fs::set_permissions(&empty_desktop, fs::Permissions::from_mode(0o700))?;
+        assert!(Store::inspect_in(empty_desktop.clone())?.is_none());
+        assert!(!empty_desktop.join("desktop").join("identity").exists());
+
+        // Hosts present without identity: returns error without creating identity.
+        let hosts_no_id = tmp.path().join("hosts-no-id");
+        fs::create_dir_all(hosts_no_id.join("desktop").join("hosts"))?;
+        #[cfg(unix)]
+        fs::set_permissions(&hosts_no_id, fs::Permissions::from_mode(0o700))?;
+        let ticket = sample_ticket().await?;
+        fs::write(
+            hosts_no_id.join("desktop").join("hosts").join("prod"),
+            &ticket,
+        )?;
+        assert!(Store::inspect_in(hosts_no_id.clone()).is_err());
+        assert!(!hosts_no_id.join("desktop").join("identity").exists());
+
+        // Initialized store: reads without calling set_permissions.
+        let populated = tmp.path().join("populated");
+        let opened = Store::open_in(populated.clone())?;
+        opened.save("prod", &ticket)?;
+        let id_path = populated.join("desktop").join("identity");
+        #[cfg(unix)]
+        fs::set_permissions(&id_path, fs::Permissions::from_mode(0o640))?;
+
+        let inspected =
+            Store::inspect_in(populated)?.expect("populated store should inspect as Some");
+        assert_eq!(inspected.key(), opened.key());
+        assert_eq!(inspected.names()?, vec!["prod".to_string()]);
+        #[cfg(unix)]
+        assert_eq!(
+            fs::symlink_metadata(&id_path)?.permissions().mode() & 0o777,
+            0o640
+        );
+
         Ok(())
     }
 }

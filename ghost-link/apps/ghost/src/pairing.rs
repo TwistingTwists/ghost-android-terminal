@@ -1,3 +1,4 @@
+use crate::sanitize::sanitize_error;
 use anyhow::{Context, Result, ensure};
 use ghost_link::{Reader, Request, Writer, transport};
 use std::time::Duration;
@@ -8,7 +9,6 @@ const IO_TIMEOUT: Duration = Duration::from_secs(10);
 // Matches ghostd 0.23.22's 90-second approval window with a small transport buffer.
 const APPROVAL_TIMEOUT: Duration = Duration::from_secs(95);
 const MAX_TOKEN_LEN: usize = 256;
-const MAX_ERROR_DETAIL_LEN: usize = 200;
 
 struct Invitation<'a> {
     ticket: &'a str,
@@ -30,24 +30,31 @@ pub(crate) async fn pair(store: &crate::store::Store, alias: &str, invitation: &
     eprintln!("Client ID: {client_id}");
     eprintln!("Compare both full IDs with the host and approve pairing within 90 seconds.");
 
+    let secrets = [parsed.token, parsed.ticket];
+
     let node = transport::Node::client(store.key(), parsed.ticket)
         .await
-        .map_err(|err| sanitize_error("Could not start network client", err, parsed.token))?;
+        .map_err(|err| sanitize_error("Could not start network client", &err, &secrets))?;
 
     let result = async {
         let link = timeout(DIAL_TIMEOUT, node.dial(parsed.ticket))
             .await
             .map_err(|_| anyhow::anyhow!("Timed out connecting to host"))?
-            .map_err(|err| sanitize_error("Could not connect to host", err, parsed.token))?;
+            .map_err(|err| sanitize_error("Could not connect to host", &err, &secrets))?;
         let outcome = async {
             ensure!(link.peer() == parsed.host_id, "Host identity mismatch");
             let (mut input, mut out) = timeout(IO_TIMEOUT, link.outgoing())
                 .await
                 .map_err(|_| anyhow::anyhow!("Timed out opening pairing stream"))?
-                .map_err(|err| {
-                    sanitize_error("Could not open pairing stream", err, parsed.token)
-                })?;
-            exchange_pair(&mut input, &mut out, parsed.token, APPROVAL_TIMEOUT).await
+                .map_err(|err| sanitize_error("Could not open pairing stream", &err, &secrets))?;
+            exchange_pair(
+                &mut input,
+                &mut out,
+                parsed.token,
+                &secrets,
+                APPROVAL_TIMEOUT,
+            )
+            .await
         }
         .await;
         link.close();
@@ -104,6 +111,7 @@ async fn exchange_pair(
     input: &mut Reader,
     out: &mut Writer,
     token: &str,
+    secrets: &[&str],
     wait: Duration,
 ) -> Result<()> {
     timeout(
@@ -112,31 +120,15 @@ async fn exchange_pair(
     )
     .await
     .map_err(|_| anyhow::anyhow!("Timed out sending pairing request"))?
-    .map_err(|err| sanitize_error("Could not send pairing request", err, token))?;
+    .map_err(|err| sanitize_error("Could not send pairing request", &err, secrets))?;
 
     let reply = timeout(wait, ghost_link::response(input))
         .await
         .map_err(|_| anyhow::anyhow!("Timed out waiting for host approval"))?
-        .map_err(|err| sanitize_error("Host rejected pairing", err, token))?;
+        .map_err(|err| sanitize_error("Host rejected pairing", &err, secrets))?;
 
     ensure!(reply == "paired", "Unexpected pairing response from host");
     Ok(())
-}
-
-fn sanitize_error(prefix: &str, err: anyhow::Error, secret: &str) -> anyhow::Error {
-    let detail = err.to_string();
-    let trimmed = detail.trim();
-    let safe_chars = trimmed.bytes().all(|b| (0x20..=0x7e).contains(&b));
-    if trimmed.is_empty()
-        || !safe_chars
-        || trimmed.len() > MAX_ERROR_DETAIL_LEN
-        || (!secret.is_empty() && trimmed.contains(secret))
-        || trimmed.contains("ghost1.")
-    {
-        anyhow::anyhow!("{prefix}")
-    } else {
-        anyhow::anyhow!("{prefix}: {trimmed}")
-    }
 }
 
 #[cfg(test)]
@@ -206,7 +198,14 @@ mod tests {
 
         let mut input: Reader = Box::new(cr);
         let mut out: Writer = Box::new(cw);
-        exchange_pair(&mut input, &mut out, secret, Duration::from_secs(2)).await?;
+        exchange_pair(
+            &mut input,
+            &mut out,
+            secret,
+            &[secret],
+            Duration::from_secs(2),
+        )
+        .await?;
         server.await??;
 
         for bad_ok in [b"".as_slice(), b"ok".as_slice(), b"approved".as_slice()] {
@@ -225,9 +224,15 @@ mod tests {
             let mut input: Reader = Box::new(cr);
             let mut out: Writer = Box::new(cw);
             assert!(
-                exchange_pair(&mut input, &mut out, secret, Duration::from_secs(2))
-                    .await
-                    .is_err()
+                exchange_pair(
+                    &mut input,
+                    &mut out,
+                    secret,
+                    &[secret],
+                    Duration::from_secs(2)
+                )
+                .await
+                .is_err()
             );
             srv.await??;
         }
@@ -256,9 +261,15 @@ mod tests {
         });
         let mut input: Reader = Box::new(cr);
         let mut out: Writer = Box::new(cw);
-        let err = exchange_pair(&mut input, &mut out, secret, Duration::from_secs(2))
-            .await
-            .unwrap_err();
+        let err = exchange_pair(
+            &mut input,
+            &mut out,
+            secret,
+            &[secret],
+            Duration::from_secs(2),
+        )
+        .await
+        .unwrap_err();
         assert!(format!("{err:#}").contains("Invalid or expired invitation"));
         srv.await??;
 
@@ -279,9 +290,15 @@ mod tests {
             });
             let mut input: Reader = Box::new(cr);
             let mut out: Writer = Box::new(cw);
-            let err = exchange_pair(&mut input, &mut out, secret, Duration::from_secs(2))
-                .await
-                .unwrap_err();
+            let err = exchange_pair(
+                &mut input,
+                &mut out,
+                secret,
+                &[secret],
+                Duration::from_secs(2),
+            )
+            .await
+            .unwrap_err();
             let text = format!("{err:#}");
             assert!(!text.contains(secret));
             assert!(!text.contains('\x1b'));
@@ -301,9 +318,15 @@ mod tests {
         });
         let mut input: Reader = Box::new(cr);
         let mut out: Writer = Box::new(cw);
-        let err = exchange_pair(&mut input, &mut out, secret, Duration::from_millis(50))
-            .await
-            .unwrap_err();
+        let err = exchange_pair(
+            &mut input,
+            &mut out,
+            secret,
+            &[secret],
+            Duration::from_millis(50),
+        )
+        .await
+        .unwrap_err();
         assert!(format!("{err:#}").contains("Timed out waiting for host approval"));
         srv.abort();
         Ok(())

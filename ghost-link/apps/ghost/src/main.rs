@@ -1,31 +1,79 @@
 mod client;
+mod doctor;
 mod pairing;
+mod sanitize;
 mod store;
 
 use anyhow::{Result, ensure};
 use std::{
     io::{BufRead, IsTerminal, Read},
+    process::ExitCode,
     time::Duration,
 };
 
-const HELP:&str="Ghost Link desktop
+const HELP: &str = "Ghost Link desktop
   ghost pair NAME                 read a host invitation from stdin
   ghost ls                        list saved hosts
   ghost sessions NAME             list your live shells
+  ghost doctor [--json] [NAME]    check daemon, pairing, reachability, and path
   ghost NAME [--session ID]       open or resume a shell (default: main)
   ghost forget NAME               remove the local alias only
 
 On the host run ghostctl pair --text and compare both device IDs.
 Ctrl+] detaches. Exit ends the remote shell. Revoke access on the host with ghostctl revoke DEVICE.";
 
-fn main() -> Result<()> {
-    let runtime = tokio::runtime::Runtime::new()?;
-    let result = runtime.block_on(run());
-    runtime.shutdown_timeout(Duration::from_millis(100));
-    result
+const DOCTOR_HELP: &str = "Usage: ghost doctor [--json] [NAME]
+
+Check local ghostd status, saved desktop hosts, reachability, and route type.
+  --json    output a structured JSON report";
+
+#[derive(Debug, PartialEq, Eq)]
+struct DoctorArgs {
+    json: bool,
+    help: bool,
+    alias: Option<String>,
 }
 
-async fn run() -> Result<()> {
+fn parse_doctor_args(args: &[&str]) -> Result<DoctorArgs> {
+    let mut json = false;
+    let mut help = false;
+    let mut alias: Option<&str> = None;
+    for &arg in args {
+        match arg {
+            "-h" | "--help" => help = true,
+            "--json" => json = true,
+            _ if arg.starts_with('-') => anyhow::bail!("Unknown option '{arg}'"),
+            _ if alias.is_none() => alias = Some(arg),
+            _ => anyhow::bail!("Usage: ghost doctor [--json] [NAME]"),
+        }
+    }
+    Ok(DoctorArgs {
+        json,
+        help,
+        alias: alias.map(str::to_owned),
+    })
+}
+
+fn main() -> ExitCode {
+    let runtime = match tokio::runtime::Runtime::new() {
+        Ok(rt) => rt,
+        Err(err) => {
+            eprintln!("Error: {err:#}");
+            return ExitCode::FAILURE;
+        }
+    };
+    let code = match runtime.block_on(run()) {
+        Ok(code) => code,
+        Err(err) => {
+            eprintln!("Error: {err:#}");
+            ExitCode::FAILURE
+        }
+    };
+    runtime.shutdown_timeout(Duration::from_millis(100));
+    code
+}
+
+async fn run() -> Result<ExitCode> {
     let args = std::env::args().skip(1).collect::<Vec<_>>();
     let args = args.iter().map(String::as_str).collect::<Vec<_>>();
     match args.as_slice() {
@@ -43,11 +91,21 @@ async fn run() -> Result<()> {
                 println!("{id}")
             }
         }
+        ["doctor", rest @ ..] => {
+            let opts = parse_doctor_args(rest)?;
+            if opts.help {
+                println!("{DOCTOR_HELP}");
+                return Ok(ExitCode::SUCCESS);
+            }
+            if client::doctor(opts.alias.as_deref(), opts.json).await? {
+                return Ok(ExitCode::FAILURE);
+            }
+        }
         [alias] => client::shell(alias, "main").await?,
         [alias, "--session", name] => client::shell(alias, name).await?,
         _ => anyhow::bail!("{HELP}"),
     }
-    Ok(())
+    Ok(ExitCode::SUCCESS)
 }
 
 // Never take the invitation on argv. Use raw input so an interrupted paste
@@ -82,4 +140,42 @@ fn invitation() -> Result<String> {
         ensure!(text.len() <= 8192, "Invitation too long");
     }
     Ok(text.trim().to_owned())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parse_doctor_args_handles_flags_in_either_order_and_rejects_unknown_flags() {
+        assert_eq!(
+            parse_doctor_args(&[]).unwrap(),
+            DoctorArgs {
+                json: false,
+                help: false,
+                alias: None,
+            }
+        );
+        assert_eq!(
+            parse_doctor_args(&["--json", "prod"]).unwrap(),
+            DoctorArgs {
+                json: true,
+                help: false,
+                alias: Some("prod".to_owned()),
+            }
+        );
+        assert_eq!(
+            parse_doctor_args(&["prod", "--json"]).unwrap(),
+            DoctorArgs {
+                json: true,
+                help: false,
+                alias: Some("prod".to_owned()),
+            }
+        );
+        assert!(parse_doctor_args(&["-h"]).unwrap().help);
+        assert!(parse_doctor_args(&["--help"]).unwrap().help);
+        assert!(parse_doctor_args(&["--bogus"]).is_err());
+        assert!(parse_doctor_args(&["-x"]).is_err());
+        assert!(parse_doctor_args(&["prod", "extra"]).is_err());
+    }
 }
