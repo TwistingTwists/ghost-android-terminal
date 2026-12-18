@@ -1,5 +1,6 @@
 package dev.local.ghostterm.runtime
 
+import android.util.Log
 import dev.local.ghostterm.core.CellRange
 import dev.local.ghostterm.core.Frame
 import dev.local.ghostterm.core.Grid
@@ -57,13 +58,15 @@ internal object Native {
     const val Repainted = 4
     const val StateShift = 8
 
+    // JNI looks up the exact names exported by phonon_android.cpp. Kotlin appends a module
+    // suffix to internal members, so keep visibility on the enclosing object only.
     external fun supportsPhononDotprod(): Boolean
-    internal external fun openPhononBaseline(directory: String): Long
-    internal external fun openPhononDotprod(directory: String): Long
-    internal external fun transcribePcmBaseline(engine: Long, pcm: ShortArray, sampleRate: Int, englishOnly: Boolean): ByteArray?
-    internal external fun transcribePcmDotprod(engine: Long, pcm: ShortArray, sampleRate: Int, englishOnly: Boolean): ByteArray?
-    internal external fun closePhononBaseline(engine: Long)
-    internal external fun closePhononDotprod(engine: Long)
+    external fun openPhononBaseline(directory: String): Long
+    external fun openPhononDotprod(directory: String): Long
+    external fun transcribePcmBaseline(engine: Long, pcm: ShortArray, sampleRate: Int, englishOnly: Boolean): ByteArray?
+    external fun transcribePcmDotprod(engine: Long, pcm: ShortArray, sampleRate: Int, englishOnly: Boolean): ByteArray?
+    external fun closePhononBaseline(engine: Long)
+    external fun closePhononDotprod(engine: Long)
 }
 
 internal object PhononNative {
@@ -77,14 +80,25 @@ internal object PhononNative {
         }
     }
 
-    fun openPhonon(directory: String): Long =
-        if (usePhononDotprod) Native.openPhononDotprod(directory) else Native.openPhononBaseline(directory)
+    // Preload and close run outside the controller's coroutine. Keep linkage failures
+    // inside the adapter and return the same failure values as the native engine.
+    private inline fun <T> linked(fallback: T, call: () -> T): T = try {
+        call()
+    } catch (failure: UnsatisfiedLinkError) {
+        Log.e("GhostDictation", "Could not link Phonon", failure)
+        fallback
+    }
 
-    fun transcribePcm(engine: Long, pcm: ShortArray, sampleRate: Int, englishOnly: Boolean = true): ByteArray? =
+    fun openPhonon(directory: String): Long = linked(0L) {
+        if (usePhononDotprod) Native.openPhononDotprod(directory) else Native.openPhononBaseline(directory)
+    }
+
+    fun transcribePcm(engine: Long, pcm: ShortArray, sampleRate: Int, englishOnly: Boolean = true): ByteArray? = linked(null) {
         if (usePhononDotprod) Native.transcribePcmDotprod(engine, pcm, sampleRate, englishOnly)
         else Native.transcribePcmBaseline(engine, pcm, sampleRate, englishOnly)
+    }
 
-    fun closePhonon(engine: Long) {
+    fun closePhonon(engine: Long) = linked(Unit) {
         if (usePhononDotprod) Native.closePhononDotprod(engine) else Native.closePhononBaseline(engine)
     }
 }

@@ -172,3 +172,21 @@ remaining baseline debt separately. A review can end with no recommended change.
 
 See the [deep-module design notes](../refactor-deep-modules.md) and
 [workspace navigation contract](../workspace-navigation.md).
+
+## Composing a native speech engine
+
+A take uses the same Recorder and Transcriber contracts for every engine. The controller
+owns recording, review, cancellation and retry. DictationEngines holds the selected engine
+for the take. PhononModel serializes access to its handle. PhononNative selects the CPU
+variant and translates linkage errors into the failure values the model already handles.
+Keep JNI names and handles out of the UI and controller.
+
+Treat the compiled bridge as a separate contract. Kotlin can append the module name to
+an internal method even when its enclosing object is already internal. Keep the object
+internal and the external method names stable. R8 keep rules preserve what Kotlin emits.
+Semguard cannot check those names against C++ exports.
+
+For each new variant, check compiled signatures in PhononNativeTest and call the raw
+bindings in PhononBindingTest. Calling the adapter alone can hide a missing symbol
+because a missing model also returns zero. Test the signed build with installed weights
+to exercise a real handle, then test failure and retry through the controller.

@@ -105,6 +105,9 @@ adb -s "$serial" shell am start -W -n dev.local.ghostterm/.ui.MainActivity
 ## 7. Dictation, fullscreen and Reader
 
 - [ ] First dictation asks for the model download and microphone permission, then runs offline.
+- [ ] Upgrade with Phonon already installed and selected, with microphone permission granted.
+      Tap Dictate on the signed APK, speak, stop, discard and repeat. Check that the app process
+      survives and reaches review. First-use setup alone never opens the native speech engine.
 - [ ] Subtitles appear above the shortcuts while dictating; Stop reviews the text; Insert pastes it at
       the cursor without submitting it.
 - [ ] Fullscreen hides the system bars, keeps the shortcut row, and `Exit` or Back returns.

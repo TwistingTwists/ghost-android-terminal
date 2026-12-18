@@ -50,6 +50,22 @@ class DictationControllerTest {
     }
 
     @Test(timeout = 5_000)
+    fun failedModelLoadCanBeDismissedAndRetried() = runBlocking {
+        var current = Transcriber { _, _ -> error("Could not load Phonon 2.5.") }
+        val dictation = DictationController({ current }, oneChunk, TestCorrections(), this) {}
+
+        dictation.start(granted = true)
+        val failure = dictation.state.filterIsInstance<DictationState.Failure.Transcription>().first()
+        assertEquals("Could not load Phonon 2.5.", failure.message)
+        dictation.cancel()
+        assertEquals(DictationState.Idle, dictation.state.value)
+
+        current = Transcriber { _, _ -> "ls" }
+        dictation.start(granted = true)
+        assertEquals("ls", dictation.state.filterIsInstance<DictationState.Review>().first().text)
+    }
+
+    @Test(timeout = 5_000)
     fun leavingForegroundKeepsTheDraftButCancelsCapture() = runBlocking {
         val dictation = DictationController(Transcriber { _, _ -> "ls" }, oneChunk, TestCorrections(), this) {}
         dictation.start(true)
