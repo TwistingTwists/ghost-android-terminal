@@ -12,8 +12,24 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import dev.local.ghostterm.async.NoticeId
+import dev.local.ghostterm.async.PresentationToken
 import dev.local.ghostterm.core.input.*
 import kotlinx.coroutines.delay
+
+/**
+ * Begins presenting [id] on [controller] with a fresh [PresentationToken] and returns a
+ * cleanup lambda that releases only that token.
+ */
+internal fun bindPastePresentation(
+    controller: PasteController,
+    id: NoticeId,
+    nextToken: () -> PresentationToken = PresentationToken::next,
+): () -> Unit {
+    val token = nextToken()
+    controller.present(id, token)
+    return { controller.hide(token) }
+}
 
 /** A floating label leaves the terminal grid, cursor and scrollback untouched. */
 @Composable
@@ -31,30 +47,30 @@ internal fun PasteIndicator(controller: PasteController, modifier: Modifier) {
             PasteLine(step, tick)
         }
         status.notice?.let { notice ->
-            LaunchedEffect(controller, notice) {
-                delay(if (notice.result == PasteState.PathSent) 1400L else 6000L)
-                controller.dismiss(notice)
+            DisposableEffect(controller, notice.id) {
+                val release = bindPastePresentation(controller, notice.id)
+                onDispose(release)
             }
-            PasteLine(notice.result, 0)
+            PasteLine(notice.result, 0, notice.omitted)
         }
     }
 }
 
 @Composable
-private fun PasteLine(status: PasteState, tick: Int) {
+private fun PasteLine(status: PasteState, tick: Int, omitted: Int = 0) {
     val warning = status is PasteState.Finished && status != PasteState.PathSent
     Surface(shape = RoundedCornerShape(6.dp), color = Color(0xff20272b)) {
         Text(
-            pasteLabel(status, tick), Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+            pasteLabel(status, tick, omitted), Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
             color = if (warning) Color(0xffffcb83) else Color(0xffa8efcd),
             style = MaterialTheme.typography.labelMedium, fontFamily = FontFamily.Monospace,
         )
     }
 }
 
-internal fun pasteLabel(state: PasteState, tick: Int): String {
+internal fun pasteLabel(state: PasteState, tick: Int, omitted: Int = 0): String {
     val spinner = "|/-\\"[tick % 4]
-    return when (state) {
+    val base = when (state) {
         PasteState.EnterBlocked -> "! Enter skipped. Review before sending."
         PasteState.Preparing -> "$spinner Preparing image"
         is PasteState.Copying -> "$spinner Copying ${byteCount(state.bytes)}"
@@ -68,6 +84,7 @@ internal fun pasteLabel(state: PasteState, tick: Int): String {
         PasteState.Cancelled -> "- Paste cancelled"
         is PasteState.Failed -> "! ${state.reason}"
     }
+    return if (omitted > 0) "$base (+$omitted omitted)" else base
 }
 
 private fun byteCount(bytes: Long) = when {

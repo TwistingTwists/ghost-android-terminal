@@ -118,13 +118,23 @@ internal class SessionWork(private val scope: CoroutineScope) : AutoCloseable {
     }
 
     fun resetInput() {
-        focus.target?.let(::blur)
-        focus.reset()?.paste?.close()
+        val focused = focus.target
+        val previous = focus.reset()
+        previous?.paste?.let {
+            it.detach()
+            it.close()
+        }
+        if (focused != null) draft?.leaveForeground()
     }
 
     override fun close() {
-        focus.target?.let(::blur)
-        focus.close()?.paste?.close()
+        val focused = focus.target
+        val previous = focus.close()
+        previous?.paste?.let {
+            it.detach()
+            it.close()
+        }
+        if (focused != null) draft?.leaveForeground()
         draft?.cancel()
         draft = null
     }
