@@ -112,7 +112,6 @@ class NoticeQueue<T>(
 
     private val lock = Any()
     private val stateFlow = MutableStateFlow<NoticeReceipt<T>?>(null)
-    private val states: StateFlow<NoticeReceipt<T>?> = stateFlow.asStateFlow()
     private val waiting = ArrayDeque<Entry<T>>()
 
     private var isClosed = false
@@ -138,7 +137,7 @@ class NoticeQueue<T>(
         if (alreadyClosed) handle?.dispose()
     }
 
-    fun observe(): StateFlow<NoticeReceipt<T>?> = states
+    fun observe(): StateFlow<NoticeReceipt<T>?> = stateFlow.asStateFlow()
 
     /**
      * Admit [value] with visible lifetime [durationMs].
