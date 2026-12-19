@@ -1,6 +1,5 @@
 package dev.local.ghostterm.ui.components
 
-import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.clickable
@@ -28,13 +27,13 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -48,6 +47,10 @@ import dev.local.ghostterm.runtime.dictation.DictationEngine
 import dev.local.ghostterm.runtime.dictation.DictationEngines
 import dev.local.ghostterm.runtime.dictation.canSelectDictationEngine
 import dev.local.ghostterm.ui.input.terminalIo
+import dev.local.ghostterm.ui.notices.NoticeCandidate
+import dev.local.ghostterm.ui.notices.NoticeHostBar
+import dev.local.ghostterm.ui.notices.NoticeSourceOrder
+import dev.local.ghostterm.ui.notices.NoticeTone
 import kotlinx.coroutines.withContext
 
 /**
@@ -67,14 +70,15 @@ private sealed interface DictationDialog {
 
 @Composable
 internal fun DictationSettings(store: DictationStore, engines: DictationEngines, onDismiss: () -> Unit) {
-    val context = LocalContext.current.applicationContext
     val operation = settingsOperation("dictation-settings")
+    val sessionId by rememberSaveable { mutableLongStateOf(operation.beginDialogSession()) }
     var aliases by remember { mutableStateOf(emptyList<DictationAlias>()) }
     var dialog by remember { mutableStateOf<DictationDialog>(DictationDialog.Overview) }
     val busy = operation.busy
     val error = operation.error
 
     var importing by rememberSaveable { mutableStateOf<String?>(null) }
+    var exporting by rememberSaveable { mutableStateOf(false) }
     val pickArchive = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { archive ->
         val target = importing
         importing = null
@@ -93,10 +97,19 @@ internal fun DictationSettings(store: DictationStore, engines: DictationEngines,
     }
 
     val export = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/zip")) { uri ->
-        if (uri != null) runAction {
-            val count = store.export(uri)
-            Toast.makeText(context, "Exported $count dictations with audio.", Toast.LENGTH_SHORT).show()
+        exporting = false
+        if (uri != null) {
+            val exportSession = sessionId
+            runAction {
+                val count = store.export(uri)
+                operation.reportExported(count, exportSession)
+            }
         }
+    }
+
+    fun dismissSettings() {
+        operation.clearNotice()
+        onDismiss()
     }
 
     fun closeEditor() {
@@ -144,7 +157,7 @@ internal fun DictationSettings(store: DictationStore, engines: DictationEngines,
             dismissButton = { TextButton(enabled = !busy, onClick = { dialog = DictationDialog.Overview }) { Text("Cancel") } },
         )
         DictationDialog.Overview -> AlertDialog(
-            onDismissRequest = { if (!busy) onDismiss() },
+            onDismissRequest = { if (!busy) dismissSettings() },
             title = { Text("Dictation settings") },
             text = {
                 Column(Modifier.heightIn(max = 480.dp).verticalScroll(rememberScrollState())) {
@@ -175,18 +188,50 @@ internal fun DictationSettings(store: DictationStore, engines: DictationEngines,
                             operation.clearError()
                             dialog = DictationDialog.EditAlias(DictationAlias("", ""))
                         },
-                        onExport = { export.launch("ghost-terminal-dictation.zip") },
+                        onExport = {
+                            exporting = true
+                            export.launch("ghost-terminal-dictation.zip")
+                        },
                         onClear = {
                             operation.clearError()
                             dialog = DictationDialog.ConfirmClear
                         },
                     )
                     error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
+                    DictationExportNoticeBar(operation = operation, eligible = importing == null && !exporting)
                 }
             },
-            confirmButton = { TextButton(enabled = !busy, onClick = onDismiss) { Text("Done") } },
+            confirmButton = { TextButton(enabled = !busy, onClick = ::dismissSettings) { Text("Done") } },
         )
     }
+}
+
+@Composable
+private fun DictationExportNoticeBar(operation: SettingsOperation, eligible: Boolean) {
+    val exportReceipt by operation.observeNotice().collectAsStateWithLifecycle()
+    val candidates = remember(exportReceipt, operation) {
+        exportReceipt?.let { receipt ->
+            listOf(
+                NoticeCandidate(
+                    id = receipt.id,
+                    admittedAtMs = receipt.admittedAtMs,
+                    source = NoticeSourceOrder.ACTION_FEEDBACK,
+                    text = receipt.value.label(),
+                    tone = NoticeTone.Success,
+                    omitted = receipt.omitted,
+                    dismiss = { operation.dismissNotice(receipt.id) },
+                    present = operation::presentNotice,
+                    hide = operation::hideNotice,
+                ),
+            )
+        }.orEmpty()
+    }
+    NoticeHostBar(
+        liveChips = emptyList(),
+        receipts = candidates,
+        eligible = eligible,
+        modifier = Modifier.padding(top = 8.dp),
+    )
 }
 
 @Composable
