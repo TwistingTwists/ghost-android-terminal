@@ -1,34 +1,32 @@
-# Ghost Terminal graphite design
+# Ghost Terminal · Obsidian
 
-Extend the Ghost Terminal 0.1.14 top bar palette across the Android app. Use near-black for the terminal, graphite for the surrounding UI, and mint for primary actions, focus, and active status. [0.1.14 release notes](CHANGELOG.md#0114)
+Obsidian is the visual language for Ghost Terminal. It keeps the session and launch behavior of 0.24.7.
 
 ## Palette
 
 | Role | Color | Use |
 | --- | --- | --- |
-| Terminal | `#101214` | Default terminal canvas and fullscreen background |
-| Graphite | `#151819` | Screen backgrounds, top bar, and shortcut row |
-| Raised graphite | `#222725` | Cards, sheets, menus, dialogs, and input backgrounds |
-| Text | `#EAF0EE` | Primary labels and icons |
-| Muted text | `#BBC9C9` | Secondary labels, hints, and inactive status |
-| Mint | `#9FE4CA` | Primary actions, focus outlines, and active indicators |
-| On mint | `#143B31` | Text and icons on filled mint controls |
+| Terminal | `#101214` | Fallback canvas before the first terminal frame |
+| Ink | `#111112` | Screens, system bar backing, labels on primary buttons |
+| Surface | `#201E1D` | Remote access panel and menus |
+| Raised surface | `#242325` | Local actions and shortcut key faces |
+| Ivory | `#FFF7E9` | Primary labels and icons |
+| Muted text | `#C4BBB0` | Secondary labels and hints |
+| Champagne | `#F3CE93` | Primary actions, focus, cursor, selection handles and latched Ctrl |
+| Sage | `#C6D7BC` | Healthy status dots, always paired with a label |
 
-Share these color roles across Compose and the native Demo catalog screen. Use the app's error color and a text label for failures. Honor colors supplied by terminal applications.
+## Screen conventions
 
-## Apply the palette across the app
-
-- Give the **sessions drawer**, Alpine setup, **Control**, **Android bridge**, and the **Demo catalog** the same graphite backgrounds and controls. Use a graphite card and a mint **Active** label for the current session.
-- Use raised graphite for menus, dialogs, and input fields. Show focus with a mint outline. Give the shortcut row graphite keys and a mint label when **Ctrl** is latched.
-- Give **Reader** a graphite background and light text. Keep the snapshot metadata muted and **Back to live** easy to find.
-- Paint behind the Android status and navigation bars with the adjacent screen color. Use light system icons and fill the fullscreen cutout with the terminal background.
+- Use ObsidianTheme across the local and linked workspaces. Keep the native startup window and Demo catalog aligned through the Obsidian Android style.
+- On the chooser, pair the Ghost Link action with the ring motif. Group local shells and setup actions by environment. Only show SSH actions for ready guests.
+- Keep artwork outside the live terminal. Preserve application-supplied terminal colors and the full touch area around each inset key face.
+- Use a muted surface for secondary controls, including Reader metadata. Keep status and error text legible without relying on color.
 
 ## Sessions drawer
 
-- One navigation surface: the drawer lists running and exited sessions, the new-shell actions, SSH, Distros and Control. It replaces the connections sheet and the home session list.
-- 280 dp as a sheet over the terminal below 600 dp; a permanent column beside the terminal from 600 dp; hidden in fullscreen, where Open sidebar or a swipe from the middle 192 dp of the left edge brings it back with `Exit fullscreen` at its foot.
-- Keep the closing `✕` only when the drawer can be dismissed: a permanent column has nothing to close.
-- Group a list by state and drop an empty group's heading rather than showing a heading over nothing.
+- Keep the session list, new shell action and Terminal config reachable from the drawer.
+- Below 600 dp the drawer overlays the screen. From 600 dp it takes a permanent 300 dp column outside fullscreen. In fullscreen, Open sidebar or an edge swipe reveals the drawer and Exit fullscreen.
+- Only show the close button on a dismissible drawer.
 
 ## Acceptance checks
 

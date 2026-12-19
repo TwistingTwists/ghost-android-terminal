@@ -19,12 +19,9 @@ import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
-import androidx.compose.material3.darkColorScheme
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Color
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
@@ -33,6 +30,7 @@ import dev.local.ghostterm.link.GhostLibrary
 import dev.local.ghostterm.link.LinkWorkspace
 import dev.local.ghostterm.runtime.PermissionGrant
 import dev.local.ghostterm.runtime.phoneStorageGrant
+import dev.local.ghostterm.ui.theme.ObsidianTheme
 import dev.local.ghostterm.ui.terminal.LocalTerminalServices
 import dev.local.ghostterm.ui.workspace.SetupRequests
 import dev.local.ghostterm.ui.workspace.TerminalScreen
@@ -89,15 +87,7 @@ class MainActivity : ComponentActivity() {
             navigationBarStyle = SystemBarStyle.dark(android.graphics.Color.TRANSPARENT),
         )
         setContent {
-            MaterialTheme(colorScheme = darkColorScheme(
-                primary = Color(0xff85e8bd), onPrimary = Color(0xff143b31),
-                primaryContainer = Color(0xff29423b), onPrimaryContainer = Color(0xffc8ede1),
-                background = Color(0xff101214), surface = Color(0xff181b1f),
-                surfaceVariant = Color(0xff263034), onSurfaceVariant = Color(0xffa7b1bc),
-                surfaceContainerLow = Color(0xff171c20), surfaceContainer = Color(0xff1c2125),
-                surfaceContainerHigh = Color(0xff232b30), surfaceContainerHighest = Color(0xff232b30),
-                onBackground = Color(0xffe6e9ed), onSurface = Color(0xffe6e9ed),
-            )) {
+            ObsidianTheme {
                 Surface(Modifier.fillMaxSize()) {
                     CompositionLocalProvider(LocalTerminalServices provides graph, LocalSharedImages provides shares) {
                         SharePrompt(shares)

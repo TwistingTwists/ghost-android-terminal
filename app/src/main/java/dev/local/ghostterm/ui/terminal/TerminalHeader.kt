@@ -27,8 +27,6 @@ import androidx.compose.ui.unit.dp
 import dev.local.ghostterm.core.SessionId
 import dev.local.ghostterm.core.SessionInfo
 
-private val HeaderBackground = Color(0xff121518)
-
 /** Attached shells have a display identity but no local environment or child process. */
 internal data class TerminalPane(val id: SessionId, val title: String, val local: SessionInfo? = null, val destination: String = title) {
     constructor(session: SessionInfo) : this(session.id, session.title, session)
@@ -181,11 +179,11 @@ internal fun TerminalSelectionHeader(onCopy: () -> Unit, onCancel: () -> Unit) {
 @Composable
 private fun HeaderRow(modifier: Modifier = Modifier, content: @Composable RowScope.() -> Unit) {
     Row(
-        modifier.fillMaxWidth().background(HeaderBackground).padding(horizontal = 4.dp),
+        modifier.fillMaxWidth().background(MaterialTheme.colorScheme.surface).padding(horizontal = 4.dp),
         verticalAlignment = Alignment.CenterVertically,
         content = content,
     )
-    HorizontalDivider(color = Color(0xff282e2c))
+    HorizontalDivider(color = MaterialTheme.colorScheme.surfaceVariant)
 }
 
 @Composable

@@ -135,7 +135,7 @@ private fun ControlCard(content: @Composable () -> Unit) {
 }
 
 /**
- * The Control state card: the mint or hollow dot, the state in words, and the address in monospace.
+ * The Control state card: the sage or hollow dot, the state in words, and the address in monospace.
  * Same dot as every other row, so "on" reads the same here as a healthy session does elsewhere.
  */
 @Composable

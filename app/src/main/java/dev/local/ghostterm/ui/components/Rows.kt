@@ -52,7 +52,7 @@ internal fun RowStatus.label(): String = when (this) {
     RowStatus.Reconnecting -> "Reconnecting"
 }
 
-/** True for the states that earn the mint dot; every other state is warm or a hollow ring. */
+/** True for the states that earn the sage dot; every other state is warm or a hollow ring. */
 internal fun RowStatus.isHealthy(): Boolean =
     this == RowStatus.Ready || this == RowStatus.Running || this == RowStatus.Active
 
@@ -87,14 +87,14 @@ private val DistroShape = RoundedCornerShape(16.dp)
 private const val MIN_TARGET_DP = 48
 
 /**
- * The status dot: mint when healthy, warm while a link is being restored, installing or after a
+ * The status dot: sage when healthy, warm while a link is being restored, installing or after a
  * failure, and a hollow ring when the row is stopped, off or exited.
  * Decorative — the row always prints the same state as a word.
  */
 @Composable
 internal fun StatusDot(status: RowStatus, modifier: Modifier = Modifier) {
     val tint = when {
-        status.isHealthy() -> MaterialTheme.colorScheme.primary
+        status.isHealthy() -> MaterialTheme.colorScheme.tertiary
         status.isWarm() -> WarmDot
         else -> MaterialTheme.colorScheme.outline
     }
@@ -174,8 +174,6 @@ internal fun DistroRow(
                     )
                 }
                 if (bar) {
-                    // Material's default track is secondaryContainer, which this partial colour
-                    // scheme leaves at the baseline purple. Use the app's own slate and mint.
                     val track = MaterialTheme.colorScheme.surfaceVariant
                     val fill = MaterialTheme.colorScheme.primary
                     val barModifier = Modifier.fillMaxWidth().padding(top = 2.dp)

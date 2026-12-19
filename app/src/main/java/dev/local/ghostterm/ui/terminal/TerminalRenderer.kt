@@ -8,11 +8,13 @@ import android.graphics.Paint
 import android.graphics.Typeface
 import android.util.LruCache
 import android.util.TypedValue
+import androidx.compose.ui.graphics.toArgb
 import dev.local.ghostterm.R
 import dev.local.ghostterm.core.Cell
 import dev.local.ghostterm.core.CursorStyle
 import dev.local.ghostterm.core.Frame
 import dev.local.ghostterm.core.Grid
+import dev.local.ghostterm.ui.theme.Champagne
 import kotlin.math.ceil
 import kotlin.math.roundToInt
 
@@ -22,7 +24,7 @@ internal class TerminalRenderer(context: Context, fontSizeSp: Float) {
     private val system = textPaint(Typeface.DEFAULT)
     private val symbols = textPaint(context.resources.getFont(R.font.noto_sans_symbols2_regular))
     private val backgroundPaint = Paint()
-    private val cursorPaint = Paint().apply { color = 0xff9fe4ca.toInt() }
+    private val cursorPaint = Paint().apply { color = Champagne.toArgb() }
     private val glyphPaints = LruCache<String, Paint>(512)
     private val run = StringBuilder()
     private val advance = primary.measureText("M")

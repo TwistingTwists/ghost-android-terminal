@@ -1,13 +1,18 @@
 package dev.local.ghostterm.ui.workspace
 
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.layout.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import dev.local.ghostterm.core.DistroState
 import dev.local.ghostterm.core.Environment
 import dev.local.ghostterm.core.GuestPorts
@@ -22,19 +27,24 @@ internal fun SessionsScreen(state: WorkspaceState, actions: Workspace, openDrawe
                     WorkspaceGlyph(WorkspaceIcon.Menu)
                 }
             }
-            Text("Ghost Terminal", style = MaterialTheme.typography.titleLarge, modifier = Modifier.weight(1f).padding(start = 8.dp))
+            Text(
+                "Ghost Terminal", style = MaterialTheme.typography.titleMedium,
+                letterSpacing = 1.5.sp, color = MaterialTheme.colorScheme.primary,
+                modifier = Modifier.weight(1f).padding(start = 8.dp),
+            )
             IconButton(
                 onClick = { actions.show(WorkspaceTab.Config) },
                 modifier = Modifier.semantics { contentDescription = "Terminal settings" },
             ) { WorkspaceGlyph(WorkspaceIcon.Settings) }
         }
-        HorizontalDivider(color = MaterialTheme.colorScheme.surfaceVariant)
         Column(
             Modifier.widthIn(max = 560.dp).align(Alignment.CenterHorizontally)
                 .edgeToEdgeScroll(sides = WindowInsetsSides.Bottom)
                 .padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
+            RemoteLaunch(OpenLibrary.current)
+            Spacer(Modifier.height(2.dp))
             SectionLabel("On this phone")
             Surface(shape = MaterialTheme.shapes.large, color = MaterialTheme.colorScheme.surfaceContainerHigh) {
                 Column {
@@ -45,13 +55,48 @@ internal fun SessionsScreen(state: WorkspaceState, actions: Workspace, openDrawe
                     }
                 }
             }
-            SectionLabel("Remote access")
-            WorkspaceAction(WorkspaceIcon.Link, "Ghost Link & saved history", highlighted = true,
-                onClick = OpenLibrary.current)
-            for (guest in Environment.entries.filter { it != Environment.Android && state.distro(it).isReady }) {
+            val ready = Environment.entries.filter { it != Environment.Android && state.distro(it).isReady }
+            if (ready.isNotEmpty()) SectionLabel("SSH servers")
+            for (guest in ready) {
                 WorkspaceAction(WorkspaceIcon.Control, "Start ${guest.label} SSH server", "Port ${GuestPorts.ssh(guest)}") {
                     actions.openSsh(guest)
                 }
+            }
+        }
+    }
+}
+
+@Composable
+private fun RemoteLaunch(open: () -> Unit) {
+    val colors = MaterialTheme.colorScheme
+    Surface(
+        shape = MaterialTheme.shapes.extraLarge,
+        color = colors.surfaceContainer,
+        border = BorderStroke(1.dp, colors.primary.copy(alpha = 0.32f)),
+    ) {
+        Column(Modifier.fillMaxWidth().padding(18.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text("REMOTE ACCESS", style = MaterialTheme.typography.labelSmall,
+                        letterSpacing = 1.4.sp, color = colors.primary)
+                    Text("Ghost Link", style = MaterialTheme.typography.headlineMedium,
+                        letterSpacing = (-0.7).sp)
+                }
+                Canvas(Modifier.size(84.dp)) {
+                    val u = size.minDimension / 100
+                    repeat(14) { i ->
+                        drawCircle(
+                            color = colors.primary.copy(alpha = 0.26f + i * 0.055f),
+                            radius = (35f - i * 1.3f) * u,
+                            center = Offset((37f + i * 3.1f) * u, (63f - i * 2.6f) * u),
+                            style = Stroke(1.dp.toPx()),
+                        )
+                    }
+                }
+            }
+            Button(onClick = open, modifier = Modifier.fillMaxWidth().heightIn(min = 50.dp),
+                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 10.dp)) {
+                Text("Open hosts & saved history")
             }
         }
     }

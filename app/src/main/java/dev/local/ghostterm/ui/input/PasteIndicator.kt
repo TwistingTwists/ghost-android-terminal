@@ -8,7 +8,6 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -59,10 +58,10 @@ internal fun PasteIndicator(controller: PasteController, modifier: Modifier) {
 @Composable
 private fun PasteLine(status: PasteState, tick: Int, omitted: Int = 0) {
     val warning = status is PasteState.Finished && status != PasteState.PathSent
-    Surface(shape = RoundedCornerShape(6.dp), color = Color(0xff20272b)) {
+    Surface(shape = RoundedCornerShape(6.dp), color = MaterialTheme.colorScheme.surfaceContainerHighest) {
         Text(
             pasteLabel(status, tick, omitted), Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
-            color = if (warning) Color(0xffffcb83) else Color(0xffa8efcd),
+            color = if (warning) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary,
             style = MaterialTheme.typography.labelMedium, fontFamily = FontFamily.Monospace,
         )
     }

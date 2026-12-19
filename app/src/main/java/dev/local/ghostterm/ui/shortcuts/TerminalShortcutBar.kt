@@ -202,17 +202,31 @@ private fun ShortcutKey(
     onClick: () -> Unit,
 ) {
     val highlighted = emphasized || latched == true
-    val colors = ButtonDefaults.textButtonColors(
-        containerColor = if (highlighted) MaterialTheme.colorScheme.surfaceVariant else Color.Transparent,
-        contentColor = if (highlighted) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
-    )
+    val palette = MaterialTheme.colorScheme
+    val face = when {
+        latched == true -> palette.primary
+        emphasized -> palette.primaryContainer
+        else -> palette.surfaceContainerHigh
+    }
+    val ink = when {
+        latched == true -> palette.onPrimary
+        emphasized -> palette.onPrimaryContainer
+        else -> palette.onSurface
+    }
     TextButton(
         onClick = onClick,
-        modifier = modifier.heightIn(min = 48.dp).semantics {
+        modifier = modifier.heightIn(min = 48.dp).drawWithContent {
+            // The inset belongs to the painted key face. The full cell remains tappable.
+            val gap = 2.dp.toPx()
+            drawRoundRect(face, Offset(gap, gap), Size(size.width - 2 * gap, size.height - 2 * gap),
+                androidx.compose.ui.geometry.CornerRadius(10.dp.toPx()))
+            drawContent()
+        }.semantics {
             contentDescription = description
             if (latched != null) stateDescription = if (latched) "On" else "Off"
         },
-        colors = colors,
+        colors = ButtonDefaults.textButtonColors(contentColor = ink),
+        shape = MaterialTheme.shapes.small,
         contentPadding = PaddingValues(horizontal = 4.dp),
     ) {
         Text(label, fontFamily = FontFamily.Monospace, maxLines = 1, fontSize = labelSize,

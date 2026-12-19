@@ -1,0 +1,10 @@
+<resources>
+    <style name="Obsidian" parent="android:style/Theme.Material.NoActionBar">
+        <item name="android:windowBackground">#111112</item>
+        <item name="android:colorBackground">#111112</item>
+        <item name="android:colorAccent">#F3CE93</item>
+        <item name="android:colorButtonNormal">#242325</item>
+        <item name="android:textColorPrimary">#FFF7E9</item>
+        <item name="android:textColorSecondary">#C4BBB0</item>
+    </style>
+</resources>

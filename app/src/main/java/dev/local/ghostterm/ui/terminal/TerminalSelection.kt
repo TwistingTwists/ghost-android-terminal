@@ -10,8 +10,10 @@ import android.view.MenuItem
 import android.view.MotionEvent
 import android.view.View
 import android.view.ViewConfiguration
+import androidx.compose.ui.graphics.toArgb
 import dev.local.ghostterm.core.Frame
 import dev.local.ghostterm.core.SelectionEdit
+import dev.local.ghostterm.ui.theme.Champagne
 
 internal data class HandlePoint(val x: Float, val y: Float)
 
@@ -118,7 +120,7 @@ internal class TerminalSelectionController(
     private var offsetY = 0f
     private val touchSlop = ViewConfiguration.get(view.context).scaledTouchSlop
     private val radius = 7f * view.resources.displayMetrics.density
-    private val handlePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0xff9fe4ca.toInt() }
+    private val handlePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Champagne.toArgb() }
     private var menuColumn = 0
     private var menuRow = 0
     private var handleGesture = false

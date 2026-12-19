@@ -6,6 +6,7 @@ IDs, and notes. This file is only the index; write the entry before you release 
 <!-- changelog:index:start -->
 | Version | Released | Code | Notes |
 | --- | --- | --- | --- |
+| [0.24.8](changelog/0.24.8.md) | 2026-12-20 | 76 | Meet Obsidian, with warm dark surfaces and champagne accents. |
 | [0.24.7](changelog/0.24.7.md) | 2026-12-19 | 75 | Unified terminal notifications into overlay chips without resizing the PTY. |
 | [0.24.6](changelog/0.24.6.md) | 2026-12-19 | 74 | Keep using a paired shell over your hotspot with mobile data off. |
 | [0.24.5](changelog/0.24.5.md) | 2026-12-18 | 73 | Fix a crash when tapping the microphone with Phonon installed. |
