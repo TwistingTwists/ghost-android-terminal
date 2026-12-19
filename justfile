@@ -76,6 +76,12 @@ _require:
 test: _require
     ./gradlew :core:test :app:testDebugUnitTest --console=plain
     python3 tools/test_terminal_config_helper.py
+    python3 tools/test_benchmark_scroll.py
+
+# Measure a prepared foreground terminal. Run just benchmark-scroll --help for setup.
+[positional-arguments]
+benchmark-scroll *args:
+    python3 tools/benchmark-scroll "$@"
 
 # Build the debug APK.
 build: _require
@@ -121,6 +127,7 @@ guard:
 check: _require
     ./tools/check-release
     python3 tools/test_terminal_config_helper.py
+    python3 tools/test_benchmark_scroll.py
     ./gradlew :core:test :app:testDebugUnitTest --console=plain
     ./gradlew :app:assembleDebugAndroidTest --console=plain
     {{ deslop }} --lang kotlin

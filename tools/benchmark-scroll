@@ -1,0 +1,121 @@
+#!/usr/bin/env python3
+"""Measure dragged frames on a foreground Ghost Terminal, without typing in it.
+
+Use an Android 12+ device exposing MotionEvent eventTime in dumpsys input.
+In a disposable Android shell, run seq 1 100000 and hide the keyboard. Start
+at the prompt, with the default font. Verify numbered output moves throughout.
+The defaults suit a portrait 1080x1920 screen. Adjust --swipe to stay inside
+your terminal. Set ANDROID_SERIAL for adb if multiple devices are connected.
+
+Counts rendered app frames, including unrelated redraws. This cannot measure
+pixel motion, GPU presentation or finger-to-photon latency. For endurance,
+use --repeat 140 --alternate to scroll back and forth for about 10 minutes.
+"""
+import argparse
+import json
+import math
+import re
+import subprocess
+import time
+from pathlib import Path
+
+APP = "dev.local.ghostterm"
+DURATIONS = (1500, 750, 300)
+MS = 1_000_000
+
+
+def shell(command):
+    return subprocess.check_output(["adb", "shell", command], text=True, timeout=15)
+
+
+def check_focus():
+    if APP + "/" not in shell("dumpsys window | grep mCurrentFocus"):
+        raise RuntimeError("Open an idle Ghost Terminal shell with long numbered output first.")
+
+
+def drag_frames(dump, duration):
+    # The input dispatcher and HWUI both use monotonic ns. Anchor the requested
+    # duration at UP so missed early frames cannot pull fling frames into the sample.
+    ups = re.findall(r"MotionEvent\([^\n]*?eventTime=(\d+),[^\n]*?action=UP,", dump)
+    if not ups:
+        raise ValueError("No touchscreen UP timestamp. Check dumpsys input support.")
+    stop = int(ups[-1])
+    rows = {}
+    header = []
+    for line in dump.splitlines():
+        if line.startswith("Flags,"):
+            header = line.rstrip(",").split(",")
+        elif header and line.startswith("0,"):
+            row = dict(zip(header, map(int, line.rstrip(",").split(","))))
+            if stop - duration * MS <= row["HandleInputStart"] < stop:
+                rows[row["IntendedVsync"]] = row
+    if len(rows) < 2:
+        raise ValueError("Insufficient frames. Check output moved and gfxinfo framestats is available.")
+    return [rows[t] for t in sorted(rows)]
+
+
+def swipe(coords, duration):
+    check_focus()
+    gfx = f"dumpsys gfxinfo {APP} framestats"
+    # Sample mid-swipe on long runs to avoid losing early frames when the
+    # framestats ring wraps at 120 Hz. Keep only frame rows and the UP time.
+    command = f"input swipe {' '.join(map(str, coords))} {duration}"
+    if duration == 1500:
+        command = f"{command} & pid=$!; sleep 0.75; {gfx}; wait $pid"
+    dump = shell(f"{command} || exit 1; dumpsys input | grep MotionEvent | grep action=UP; sleep 0.08; {gfx}")
+    return drag_frames(dump, duration)
+
+
+def distribution(samples):
+    ordered = sorted(samples)
+    return {f"p{p}": round(ordered[math.ceil(len(ordered) * p / 100) - 1] / MS, 3)
+            for p in (50, 95, 99, 100)}
+
+
+def summarize(runs, duration):
+    frames = [row for run in runs for row in run]
+    gaps = [b["IntendedVsync"] - a["IntendedVsync"] for run in runs for a, b in zip(run, run[1:])]
+    return {
+        "frames": [len(run) for run in runs],
+        "fps": round(len(frames) * 1000 / (duration * len(runs)), 2),
+        "frame_gap_ms": distribution(gaps),
+        "ui_elapsed_ms": distribution([r["SyncQueued"] - r["HandleInputStart"] for r in frames]),
+        "input_elapsed_ms": distribution([r["AnimationStart"] - r["HandleInputStart"] for r in frames]),
+        "deadline_misses": sum(r["FrameCompleted"] > r["FrameDeadline"] for r in frames),
+    }
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("--swipe", nargs=4, type=int, default=[520, 310, 520, 1410], metavar=("X1", "Y1", "X2", "Y2"))
+    parser.add_argument("--repeat", type=int, default=3)
+    parser.add_argument("--alternate", action="store_true", help="reverse direction every pass")
+    parser.add_argument("--output", type=Path, help="write per-frame records and summary as JSON")
+    args = parser.parse_args()
+    if args.repeat < 1:
+        parser.error("--repeat must be positive")
+    device = shell(f"getprop ro.product.model; wm size; wm density; dumpsys package {APP} | grep versionName")
+    print(device, flush=True)
+    swipe(args.swipe, 750)
+    runs = {duration: [] for duration in DURATIONS}
+    for i in range(args.repeat):
+        coords = args.swipe
+        if args.alternate and i % 2:
+            coords = coords[2:] + coords[:2]
+        for duration in DURATIONS:
+            time.sleep(1.2 if duration == 1500 else 0.6)
+            runs[duration].append(swipe(coords, duration))
+    check_focus()
+    summary = {ms: summarize(samples, ms) for ms, samples in runs.items()}
+    for ms, values in summary.items():
+        print(f"{ms} ms  {json.dumps(values)}")
+    if args.output:
+        report = dict(device=device, swipe=args.swipe, alternate=args.alternate, summary=summary, runs=runs)
+        args.output.write_text(json.dumps(report, indent=2) + "\n")
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except (ValueError, RuntimeError, subprocess.SubprocessError, OSError, KeyError) as exc:
+        raise SystemExit(f"Benchmark failed, check device and Android version. {exc}")
