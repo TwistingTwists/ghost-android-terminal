@@ -6,6 +6,7 @@ IDs, and notes. This file is only the index; write the entry before you release 
 <!-- changelog:index:start -->
 | Version | Released | Code | Notes |
 | --- | --- | --- | --- |
+| [0.24.6](changelog/0.24.6.md) | 2026-12-19 | 74 | Keep using a paired shell over your hotspot with mobile data off. |
 | [0.24.5](changelog/0.24.5.md) | 2026-12-18 | 73 | Fix a crash when tapping the microphone with Phonon installed. |
 | [0.24.4](changelog/0.24.4.md) | 2026-12-17 | 72 | Add session-aware port forwarding with ghost tunnel from a remote shell. |
 | [0.24.3](changelog/0.24.3.md) | 2026-12-17 | 71 | Add generic TCP forwarding over Ghost Link with ghost forward and ghostctl. |
