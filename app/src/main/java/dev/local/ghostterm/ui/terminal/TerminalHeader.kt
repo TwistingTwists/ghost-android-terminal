@@ -74,7 +74,7 @@ internal fun TerminalSessionHeader(
             },
         ) { change, dx -> change.consume(); distance += dx }
     }) {
-        SessionIdentity(session, navigation, onRename)
+        SessionIdentity(session, navigation, onRename, showLocalStatus = false)
         HeaderButton("Fullscreen", HeaderIcon.Fullscreen, onFullscreen)
         Box(Modifier.size(48.dp).combinedClickable(enabled = onAdd != null, onClick = { onAdd?.invoke() }, onLongClick = {
             haptic.performHapticFeedback(HapticFeedbackType.LongPress)
@@ -115,7 +115,12 @@ internal fun TerminalSessionHeader(
 }
 
 @Composable
-private fun RowScope.SessionIdentity(session: TerminalPane, navigation: SessionNavigation, onRename: (() -> Unit)?) {
+private fun RowScope.SessionIdentity(
+    session: TerminalPane,
+    navigation: SessionNavigation,
+    onRename: (() -> Unit)?,
+    showLocalStatus: Boolean,
+) {
     val count = navigation.count
     IconButton(onClick = navigation.open, modifier = Modifier.semantics { contentDescription = "Sessions, $count" }) {
         Box(Modifier.size(26.dp).border(1.5.dp, MaterialTheme.colorScheme.primary, RoundedCornerShape(7.dp)),
@@ -129,14 +134,27 @@ private fun RowScope.SessionIdentity(session: TerminalPane, navigation: SessionN
     )
         .heightIn(min = 48.dp).padding(horizontal = 8.dp), verticalArrangement = Arrangement.Center) {
         Text(session.title, style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
-        val status = when {
-            session.local?.exitCode != null -> "Exited (${session.local.exitCode})"
-            session.local?.disconnected == true -> "Reconnecting"
-            else -> navigation.context
-        }
+        val status = sessionHeaderSubtitle(session, navigation.context, showLocalStatus = showLocalStatus)
         if (status != null) Text(status, style = MaterialTheme.typography.labelSmall, maxLines = 1,
             overflow = TextOverflow.Ellipsis, color = MaterialTheme.colorScheme.onSurfaceVariant)
     }
+}
+
+/**
+ * Resolves the header subtitle without duplicating live chip status.
+ *
+ * In the live header (`showLocalStatus = false`), local `"Exited (N)"` and `"Reconnecting"`
+ * labels are suppressed because `SessionOverlay.toLiveChip` renders them. In Reader mode
+ * (`showLocalStatus = true`), the header retains them.
+ */
+internal fun sessionHeaderSubtitle(
+    session: TerminalPane,
+    context: String?,
+    showLocalStatus: Boolean,
+): String? = when {
+    showLocalStatus && session.local?.exitCode != null -> "Exited (${session.local.exitCode})"
+    showLocalStatus && session.local?.disconnected == true -> "Reconnecting"
+    else -> context
 }
 
 /** Keep the session title and sidebar in the existing header slot. */
@@ -145,7 +163,7 @@ internal fun TerminalReaderHeader(
     session: TerminalPane, navigation: SessionNavigation, copy: () -> Unit, live: () -> Unit,
 ) {
     HeaderRow {
-        SessionIdentity(session, navigation, null)
+        SessionIdentity(session, navigation, null, showLocalStatus = true)
         TextButton(onClick = copy) { Text("Copy") }
         TextButton(onClick = live) { Text("Live") }
     }

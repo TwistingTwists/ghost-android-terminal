@@ -1,7 +1,25 @@
 package dev.local.ghostterm.link
 
+import dev.local.ghostterm.core.Environment
+import dev.local.ghostterm.core.ReadingPage
+import dev.local.ghostterm.core.SessionId
+import dev.local.ghostterm.core.SessionInfo
+import dev.local.ghostterm.reader.SavedPage
+import dev.local.ghostterm.ui.notices.NoticeSourceOrder
+import dev.local.ghostterm.ui.notices.NoticeTone
+import dev.local.ghostterm.ui.terminal.SessionWork
+import dev.local.ghostterm.ui.terminal.TerminalPane
+import dev.local.ghostterm.ui.terminal.sessionHeaderSubtitle
 import dev.local.ghostterm.ui.workspace.WorkspaceNavigation
 import dev.local.ghostterm.ui.workspace.WorkspaceTab
+import java.nio.file.Files
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicLong
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
 import org.junit.Assert.*
 import org.junit.Test
 
@@ -234,5 +252,207 @@ class LinkStatusTest {
         assertEquals(DraftState.Editing("ls -la"), tools.state)
         tools.clear()
         assertEquals(DraftState.Empty, tools.state)
+    }
+
+    @Test fun linkedConnectionChipProjectsStatesWithoutAttemptCountOrOverridingScreens() {
+        val copy = SavedPage("id", "Shell", 1L, ReadingPage(listOf("hi"), 0))
+        var retried = 0
+        val onRetry = { retried++; Unit }
+
+        // Initial connect with no frame -> Disconnected screen stays authoritative.
+        val initialNoFrame = resolveLinkedView(LinkStatus.Connecting, false, 0, false, false, false, false, null)
+        assertTrue(initialNoFrame is LinkedView.Disconnected)
+        assertNull(linkedConnectionChip(initialNoFrame, onRetry = onRetry))
+
+        // Initial connect with retained frame -> Progress chip, no retry action.
+        val initialWithFrame = resolveLinkedView(LinkStatus.Connecting, false, 0, false, false, true, false, copy)
+        val initialChip = requireNotNull(linkedConnectionChip(initialWithFrame, onRetry = onRetry))
+        assertEquals("link-connecting", initialChip.key)
+        assertEquals("Connecting…", initialChip.text)
+        assertEquals(NoticeTone.Progress, initialChip.tone)
+        assertNull(initialChip.action)
+        assertNull(initialChip.detail)
+
+        // Retained-frame recovery in backoff/foreground wait -> Warning chip, simple label, NO attempt count.
+        val recovering = resolveLinkedView(LinkStatus.Interrupted, false, 7, false, false, true, false, copy)
+        val recoveringChip = requireNotNull(linkedConnectionChip(recovering, onRetry = onRetry))
+        assertEquals("link-reconnecting", recoveringChip.key)
+        assertEquals("Reconnecting…", recoveringChip.text)
+        assertFalse(recoveringChip.text.contains("7"))
+        assertNull(recoveringChip.detail)
+        assertEquals(NoticeTone.Warning, recoveringChip.tone)
+        assertEquals(NoticeSourceOrder.CONNECTION, recoveringChip.source)
+        requireNotNull(recoveringChip.action).onClick()
+        assertEquals(1, retried)
+
+        // Active reconnect attempt with retained frame -> Progress chip, simple label, no retry button.
+        val reconnecting = resolveLinkedView(LinkStatus.Connecting, false, 7, false, false, true, false, copy)
+        val reconnectingChip = requireNotNull(linkedConnectionChip(reconnecting, onRetry = null))
+        assertEquals("link-reconnecting", reconnectingChip.key)
+        assertEquals("Reconnecting…", reconnectingChip.text)
+        assertFalse(reconnectingChip.text.contains("7"))
+        assertEquals(NoticeTone.Progress, reconnectingChip.tone)
+        assertNull(reconnectingChip.action)
+
+        // Background deadline -> foreground claim keeps schedule separate from chip label.
+        var clock = 0L
+        val schedule = RetrySchedule { clock }
+        schedule.failed(LinkStatus.Offline)
+        assertEquals(0L, schedule.remaining())
+        assertFalse(schedule.claim(visible = false))
+        assertTrue(schedule.phase is RecoveryPhase.WaitingForForeground)
+        val fgWaitChip = requireNotNull(linkedConnectionChip(recovering, onRetry = onRetry))
+        assertEquals("Reconnecting…", fgWaitChip.text)
+        assertNotNull(fgWaitChip.action)
+        assertTrue(schedule.claim(visible = true))
+        assertTrue(schedule.phase is RecoveryPhase.Retrying)
+
+        // No-frame disconnection & permanent failures -> Disconnected screen stays authoritative.
+        for (status in listOf(
+            LinkStatus.Offline,
+            LinkStatus.Interrupted,
+            LinkStatus.Unreachable,
+            LinkStatus.Denied,
+            LinkStatus.Busy,
+            LinkStatus.Limit,
+            LinkStatus.Invalid,
+            LinkStatus.Ended,
+            LinkStatus.Unavailable,
+        )) {
+            val view = resolveLinkedView(status, false, 3, false, false, false, false, null)
+            assertTrue(status.name, view is LinkedView.Disconnected)
+            assertNull(status.name, linkedConnectionChip(view, onRetry = onRetry))
+        }
+
+        // Pinned Reader (disconnected and reconnected with unread output) keeps its own UI.
+        val readerOffline = resolveLinkedView(LinkStatus.Interrupted, false, 2, true, false, true, false, copy)
+        assertTrue(readerOffline is LinkedView.Reading)
+        assertNull(linkedConnectionChip(readerOffline, onRetry = onRetry))
+
+        val readerUnread = resolveLinkedView(LinkStatus.Live, true, 2, true, false, true, false, copy)
+        assertTrue(readerUnread is LinkedView.Reading)
+        assertTrue((readerUnread as LinkedView.Reading).newOutput)
+        assertNull(linkedConnectionChip(readerUnread, onRetry = onRetry))
+
+        // Healthy -> clears chip completely.
+        val healthy = resolveLinkedView(LinkStatus.Live, false, 2, false, false, true, false, null)
+        assertTrue(healthy is LinkedView.Live)
+        assertNull((healthy as LinkedView.Live).paused)
+        assertNull(linkedConnectionChip(healthy, onRetry = onRetry))
+    }
+
+    @Test fun manualRetryRejectsConnectingStaleAndClosedTerminals() {
+        val tempDir = Files.createTempDirectory("link-retry-test").toFile()
+        val scope = CoroutineScope(SupervisorJob())
+        val nowMs = AtomicLong(1_000L)
+        val started = AtomicInteger(0)
+        val autoRetried = CountDownLatch(1)
+        val access = LinkAccess(ByteArray(32) { 3 })
+        val vault = Vault(tempDir)
+        val work = SessionWork(scope)
+        val host = Host("host-1", "Dev Box", "ticket-1")
+        val remote = Remote("remote-1", "Shell", host.id)
+        val connection = LinkConnection(
+            scope = scope,
+            access = access,
+            vault = vault,
+            cache = tempDir,
+            initial = Attach(host, remote, create = false, cached = null),
+            work = work,
+            clock = { nowMs.get() },
+            gapClock = { nowMs.get() },
+            startTerminal = { _, _, _, _, _ ->
+                if (started.incrementAndGet() == 3) autoRetried.countDown()
+            },
+        )
+        try {
+            val initial = connection.session
+            // Actively connecting session must reject manual retry.
+            assertEquals(LinkStatus.Connecting, initial.observe().value)
+            assertFalse(connection.retry(initial))
+            assertSame(initial, connection.session)
+            assertEquals(0, connection.attempt)
+
+            // Valid manual retry against current Offline terminal replaces it.
+            initial.offline()
+            assertTrue(connection.retry(initial))
+            val second = connection.session
+            assertNotSame(initial, second)
+            assertEquals(1, connection.attempt)
+
+            // Stale reference captured before recovery must return false and leave replacement intact.
+            assertFalse(connection.retry(initial))
+            assertSame(second, connection.session)
+            assertEquals(1, connection.attempt)
+
+            // Automatic retry races a stale menu/chip action: after auto-retry replaces `second`,
+            // invoking retry(second) must return false without tearing down the replacement.
+            connection.visible(true)
+            second.offline()
+            assertTrue(autoRetried.await(5, TimeUnit.SECONDS))
+            val autoReplacement = connection.session
+            assertNotSame(second, autoReplacement)
+            val attemptAfterAuto = connection.attempt
+            assertEquals(2, attemptAfterAuto)
+            assertFalse(connection.retry(second))
+            assertSame(autoReplacement, connection.session)
+            assertEquals(attemptAfterAuto, connection.attempt)
+
+            // Closed connection rejects retries even with the latest reference.
+            connection.close()
+            assertFalse(connection.retry(autoReplacement))
+            assertEquals(attemptAfterAuto, connection.attempt)
+        } finally {
+            connection.close()
+            access.close()
+            scope.cancel()
+            tempDir.deleteRecursively()
+        }
+    }
+
+    @Test fun draftInsertionRemainsGuardedWhenDisconnectedAndHeaderSuppressesDuplicateLiveStatus() {
+        val tempDir = Files.createTempDirectory("link-draft-test").toFile()
+        val terminal = RemoteTerminal(resume = null, previous = null, cache = tempDir)
+        try {
+            val tools = LinkTools()
+            tools.open()
+            tools.edit("echo hi")
+            tools.dismiss()
+            assertEquals(DraftState.Ready("echo hi"), tools.state)
+            assertFalse(terminal.insertDraft("echo hi"))
+            terminal.offline()
+            assertFalse(terminal.insertDraft("echo hi"))
+            // Draft text stays intact for later insertion once reconnected.
+            assertEquals(DraftState.Ready("echo hi"), tools.state)
+        } finally {
+            terminal.close()
+            tempDir.deleteRecursively()
+        }
+
+        val remotePane = TerminalPane(SessionId("r1"), "Shell", local = null, destination = "Shell · Dev")
+        assertEquals("Dev Box", sessionHeaderSubtitle(remotePane, "Dev Box", showLocalStatus = false))
+        assertEquals("Dev Box", sessionHeaderSubtitle(remotePane, "Dev Box", showLocalStatus = true))
+
+        val reconnectingLocal = TerminalPane(
+            SessionInfo(
+                id = SessionId("l1"),
+                environment = Environment.Alpine,
+                title = "Local",
+                disconnected = true,
+            ),
+        )
+        assertNull(sessionHeaderSubtitle(reconnectingLocal, context = null, showLocalStatus = false))
+        assertEquals("Reconnecting", sessionHeaderSubtitle(reconnectingLocal, context = null, showLocalStatus = true))
+
+        val exitedLocal = TerminalPane(
+            SessionInfo(
+                id = SessionId("l2"),
+                environment = Environment.Alpine,
+                title = "Build",
+                exitCode = 130,
+            ),
+        )
+        assertNull(sessionHeaderSubtitle(exitedLocal, context = null, showLocalStatus = false))
+        assertEquals("Exited (130)", sessionHeaderSubtitle(exitedLocal, context = null, showLocalStatus = true))
     }
 }
