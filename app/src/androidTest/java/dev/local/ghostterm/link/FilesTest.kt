@@ -1,13 +1,105 @@
 package dev.local.ghostterm.link
 
+import androidx.activity.ComponentActivity
+import androidx.compose.material3.Text
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.test.assertCountEquals
+import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.junit4.createAndroidComposeRule
+import androidx.compose.ui.test.onAllNodesWithText
+import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.performClick
 import androidx.test.platform.app.InstrumentationRegistry
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import dev.local.ghostterm.async.NoticeScheduler
+import dev.local.ghostterm.ui.notices.NoticeHostBar
 import java.io.File
+import java.io.IOException
+import java.util.ArrayDeque
+import kotlin.coroutines.CoroutineContext
 import kotlinx.coroutines.*
 import org.junit.Assert.*
 import org.junit.Assume.assumeTrue
+import org.junit.Rule
 import org.junit.Test
 
 class FilesTest {
+    @get:Rule val ui = createAndroidComposeRule<ComponentActivity>()
+
+    private class FakeClock(var nowMs: Long = 100L) : () -> Long {
+        override fun invoke(): Long = nowMs
+        fun advance(deltaMs: Long) {
+            nowMs += deltaMs
+        }
+    }
+
+    private class FakeScheduler(private val clock: FakeClock) : NoticeScheduler {
+        private class Entry(val fireAtMs: Long, val task: () -> Unit, var cancelled: Boolean = false)
+        private val entries = mutableListOf<Entry>()
+
+        override fun schedule(delayMs: Long, task: () -> Unit): AutoCloseable {
+            val entry = Entry(clock.nowMs + delayMs, task)
+            entries.add(entry)
+            return AutoCloseable { entry.cancelled = true }
+        }
+
+        fun advanceAndFire(deltaMs: Long) {
+            clock.advance(deltaMs)
+            while (true) {
+                val next = entries
+                    .filter { !it.cancelled && it.fireAtMs <= clock.nowMs }
+                    .minByOrNull { it.fireAtMs } ?: break
+                next.cancelled = true
+                next.task()
+            }
+        }
+    }
+
+    private class ManualDispatcher : CoroutineDispatcher() {
+        private val queue = ArrayDeque<Runnable>()
+        val isEmpty: Boolean get() = queue.isEmpty()
+        override fun dispatch(context: CoroutineContext, block: Runnable) {
+            queue.addLast(block)
+        }
+        fun drain() {
+            while (queue.isNotEmpty()) queue.removeFirst().run()
+        }
+    }
+
+    private fun pump(main: ManualDispatcher, io: ManualDispatcher) {
+        while (!main.isEmpty || !io.isEmpty) {
+            main.drain()
+            io.drain()
+        }
+    }
+
+    private class FakeIo : HostTransferIo {
+        var pendingOffer: FileOffer? = null
+        var readyOffer: FileOffer? = null
+        var offeredRemote: FileOffer? = null
+        var checkCalls = 0
+        var prepareImpl: suspend (TransferTarget) -> FileOffer = { error("unexpected prepare") }
+        var transferImpl: suspend (FileOffer, (Long) -> Unit) -> Unit = { _, _ -> }
+        var exportImpl: (TransferTarget) -> Unit = {}
+        var discardImpl: (FileOffer) -> Unit = {}
+
+        override fun pending(): FileOffer? {
+            checkCalls += 1
+            return pendingOffer
+        }
+        override fun ready(offer: FileOffer): Boolean = readyOffer == offer
+        override fun offered(): FileOffer? = offeredRemote
+        override suspend fun prepare(source: TransferTarget): FileOffer = prepareImpl(source)
+        override suspend fun transfer(offer: FileOffer, onProgress: (Long) -> Unit) = transferImpl(offer, onProgress)
+        override fun export(destination: TransferTarget) = exportImpl(destination)
+        override fun discard(offer: FileOffer) = discardImpl(offer)
+    }
+
+    private fun testOffer(name: String, sending: Boolean, size: Long = 100L) =
+        FileOffer("""{"name":"$name","size":$size,"hash":"${"a".repeat(64)}"}""", sending)
+
     @Test fun onlyOffersAndPausedCopiesCanTransfer() {
         val hash = "a".repeat(64)
         val file = FileOffer("""{"name":"sample","size":4,"hash":"$hash"}""", false)
@@ -68,6 +160,194 @@ class FilesTest {
             } finally {
                 root.deleteRecursively()
             }
+        }
+    }
+
+    @Test fun openFilesDialogPreservesRetryAndShowsPauseAndSaveAsActions() {
+        val main = ManualDispatcher()
+        val ioDispatcher = ManualDispatcher()
+        val scope = CoroutineScope(SupervisorJob() + main)
+        val clock = FakeClock()
+        val scheduler = FakeScheduler(clock)
+        val host = Host("host-b", "Buildbox", "ticket")
+        val io = FakeIo()
+        val transfer = HostTransfer(scope, io, ioDispatcher, clock, scheduler)
+        val gate = CompletableDeferred<Unit>()
+        var open by mutableStateOf(true)
+        try {
+            val offer = testOffer("report.pdf", sending = false, size = 50L)
+            io.pendingOffer = offer
+            io.readyOffer = offer
+
+            ui.setContent {
+                Text("Linked terminal active")
+                if (open) {
+                    HostFilesDialog(host = host, task = transfer, picker = null, onClose = { open = false })
+                }
+            }
+            ui.waitForIdle()
+            pump(main, ioDispatcher)
+            ui.waitForIdle()
+
+            // Single dialog instance mounted over linked surface without detaching it.
+            ui.onAllNodesWithText("Files · Buildbox").assertCountEquals(1)
+            ui.onNodeWithText("Save as…").assertIsDisplayed()
+            ui.onNodeWithText("Linked terminal active").assertExists()
+
+            // Transition to Copying and verify Pause action invokes pauseAttempt cleanly.
+            io.readyOffer = null
+            io.pendingOffer = null
+            io.offeredRemote = offer
+            io.transferImpl = { _, onProgress ->
+                onProgress(20L)
+                gate.await()
+            }
+            transfer.discard()
+            pump(main, ioDispatcher)
+            transfer.refresh(null, null)
+            pump(main, ioDispatcher)
+            transfer.transfer()
+            pump(main, ioDispatcher)
+            ui.waitForIdle()
+
+            ui.onNodeWithText("Pause").assertIsDisplayed().performClick()
+            pump(main, ioDispatcher)
+            assertTrue(transfer.state is TransferState.Paused)
+
+            // Failure state stays preserved across close + reopen (checkOnOpen does not overwrite).
+            io.transferImpl = { _, _ -> throw IOException("network lost") }
+            transfer.transfer()
+            pump(main, ioDispatcher)
+            assertTrue(transfer.state is TransferState.Failed)
+            val checksBeforeReopen = io.checkCalls
+
+            ui.runOnUiThread { open = false }
+            ui.waitForIdle()
+            ui.runOnUiThread { open = true }
+            ui.waitForIdle()
+            pump(main, ioDispatcher)
+            assertEquals(checksBeforeReopen, io.checkCalls)
+            assertTrue(transfer.state is TransferState.Failed)
+        } finally {
+            gate.complete(Unit)
+            transfer.close()
+            scope.cancel()
+        }
+    }
+
+    @Test fun visibleToHiddenHandoffKeepsRemainingTimeWithoutDuplicateReceipt() {
+        val main = ManualDispatcher()
+        val ioDispatcher = ManualDispatcher()
+        val scope = CoroutineScope(SupervisorJob() + main)
+        val clock = FakeClock()
+        val scheduler = FakeScheduler(clock)
+        val host = Host("host-a", "Laptop", "ticket")
+        val io = FakeIo()
+        val transfer = HostTransfer(scope, io, ioDispatcher, clock, scheduler)
+        var dialogOpen by mutableStateOf(true)
+        try {
+            val offer = testOffer("notes.txt", sending = true, size = 10L)
+            io.offeredRemote = offer
+            transfer.checkOnOpen()
+            pump(main, ioDispatcher)
+            transfer.transfer()
+            pump(main, ioDispatcher)
+            val receiptId = requireNotNull(transfer.observeNotice().value).id
+
+            ui.setContent {
+                val receipt by transfer.observeNotice().collectAsStateWithLifecycle()
+                if (dialogOpen) {
+                    HostFilesDialog(host = host, task = transfer, picker = null, onClose = { dialogOpen = false })
+                } else {
+                    val current = receipt
+                    if (current != null) {
+                        NoticeHostBar(
+                            liveChips = emptyList(),
+                            receipts = listOf(toTransferNoticeCandidate(host, transfer, current, onOpenHost = null)),
+                            eligible = true,
+                        )
+                    }
+                }
+            }
+            ui.waitForIdle()
+            ui.onAllNodesWithText("Sent notes.txt").assertCountEquals(1)
+
+            // Present for 2.5s inside dialog, then hide.
+            scheduler.advanceAndFire(2_500L)
+            assertEquals(receiptId, transfer.observeNotice().value?.id)
+            ui.runOnUiThread { dialogOpen = false }
+            ui.waitForIdle()
+
+            // Background bar resumes the exact same receipt with 3.5s remaining.
+            ui.onAllNodesWithText("Sent notes.txt").assertCountEquals(1)
+            assertEquals(receiptId, transfer.observeNotice().value?.id)
+
+            scheduler.advanceAndFire(3_400L)
+            assertEquals(receiptId, transfer.observeNotice().value?.id)
+            scheduler.advanceAndFire(200L)
+            ui.waitForIdle()
+            assertNull(transfer.observeNotice().value)
+            ui.onAllNodesWithText("Sent notes.txt").assertCountEquals(0)
+        } finally {
+            transfer.close()
+            scope.cancel()
+        }
+    }
+
+    @Test fun multiHostTransfersListSwitchesToSingleHostDialog() {
+        val main = ManualDispatcher()
+        val ioDispatcher = ManualDispatcher()
+        val scope = CoroutineScope(SupervisorJob() + main)
+        val clock = FakeClock()
+        val scheduler = FakeScheduler(clock)
+        val hostA = Host("host-a", "Alpha", "t-a")
+        val hostB = Host("host-b", "Beta", "t-b")
+        val ioA = FakeIo().apply {
+            pendingOffer = testOffer("a.bin", sending = false)
+            readyOffer = pendingOffer
+        }
+        val ioB = FakeIo().apply {
+            pendingOffer = testOffer("b.bin", sending = false)
+            readyOffer = pendingOffer
+        }
+        val transferA = HostTransfer(scope, ioA, ioDispatcher, clock, scheduler)
+        val transferB = HostTransfer(scope, ioB, ioDispatcher, clock, scheduler)
+        var selectedHostId by mutableStateOf<String?>(null)
+        try {
+            transferA.checkOnOpen()
+            transferB.checkOnOpen()
+            pump(main, ioDispatcher)
+            val entries = listOf(HostTransferEntry(hostA, transferA), HostTransferEntry(hostB, transferB))
+
+            ui.setContent {
+                if (selectedHostId == null) {
+                    TransfersListDialog(
+                        entries = entries,
+                        receipts = emptyList(),
+                        onOpenHost = { selectedHostId = it },
+                        onClose = {},
+                    )
+                } else {
+                    val chosen = entries.first { it.host.id == selectedHostId }
+                    HostFilesDialog(
+                        host = chosen.host,
+                        task = chosen.transfer,
+                        picker = null,
+                        onClose = { selectedHostId = null },
+                    )
+                }
+            }
+            ui.waitForIdle()
+            ui.onNodeWithText("Alpha").assertIsDisplayed()
+            ui.onNodeWithText("Beta").assertIsDisplayed()
+            ui.onAllNodesWithText("Open")[1].performClick()
+            ui.waitForIdle()
+            ui.onNodeWithText("Files · Beta").assertIsDisplayed()
+            ui.onNodeWithText("Save as…").assertIsDisplayed()
+        } finally {
+            transferA.close()
+            transferB.close()
+            scope.cancel()
         }
     }
 }

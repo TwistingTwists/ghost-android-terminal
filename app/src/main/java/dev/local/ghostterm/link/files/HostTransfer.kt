@@ -210,14 +210,13 @@ internal class HostTransfer(
         parentScope = scope,
         scheduler = scheduler,
     )
-    private val noticeState: StateFlow<NoticeReceipt<TransferNotice>?> = notices.observe()
 
     var state by mutableStateOf<TransferState>(TransferState.Idle())
         private set
 
     val isClosed: Boolean get() = synchronized(stateLock) { closed }
 
-    fun observeNotice(): StateFlow<NoticeReceipt<TransferNotice>?> = noticeState
+    fun observeNotice(): StateFlow<NoticeReceipt<TransferNotice>?> = notices.observe()
     fun presentNotice(id: NoticeId, token: PresentationToken): Boolean = notices.present(id, token)
     fun hideNotice(token: PresentationToken) = notices.hide(token)
     fun dismissNotice(id: NoticeId) = notices.dismiss(id)
@@ -310,7 +309,7 @@ internal class HostTransfer(
     }
 
     private fun dismissOffered(file: FileOffer) {
-        val current = noticeState.value ?: return
+        val current = notices.observe().value ?: return
         val offered = current.value as? TransferNotice.Offered ?: return
         if (offered.offer == file) notices.dismiss(current.id)
     }

@@ -5,6 +5,7 @@ import android.security.keystore.KeyPermanentlyInvalidatedException
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.LocalActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -49,7 +50,7 @@ internal fun GhostLibrary(window: WorkspaceWindow, workspace: Workspace, links: 
     val error = resetError.ifEmpty { identity.message }
     // CaptureActivity stops MainActivity. Receive its result outside the unlocked subtree.
     var invitation by remember { mutableStateOf<String?>(null) }
-    val picker = rememberFilePicker()
+    val picker = rememberLinkFilePicker(links)
     val scan = rememberLauncherForActivityResult(ScanContract()) { invitation = it.contents }
     LifecycleStartEffect(vault) {
         if (links.access == null) links.request(LockAction.Open)
@@ -124,6 +125,25 @@ internal fun GhostLibrary(window: WorkspaceWindow, workspace: Workspace, links: 
                 }
             }
         }
+    }
+}
+
+@Composable
+private fun rememberLinkFilePicker(links: LinkWorkspace): FilePicker {
+    val openLauncher = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        links.deliverPickedUri(uri)
+    }
+    val saveLauncher = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/octet-stream")) { uri ->
+        links.deliverPickedUri(uri)
+    }
+    val currentOpen by rememberUpdatedState(openLauncher)
+    val currentSave by rememberUpdatedState(saveLauncher)
+    return remember(links) {
+        FilePicker(
+            controller = links.filePicker,
+            onLaunchOpen = { currentOpen.launch(arrayOf("*/*")) },
+            onLaunchSave = { name -> currentSave.launch(name) },
+        )
     }
 }
 

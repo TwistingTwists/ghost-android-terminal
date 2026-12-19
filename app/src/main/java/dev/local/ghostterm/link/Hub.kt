@@ -13,19 +13,23 @@ import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.google.zxing.DecodeHintType
 import com.google.zxing.client.android.Intents
 import com.journeyapps.barcodescanner.ScanOptions
+import dev.local.ghostterm.async.NoticeReceipt
 import dev.local.ghostterm.reader.Reader
 import dev.local.ghostterm.reader.ReaderSource
 import dev.local.ghostterm.reader.SavedPage
 import dev.local.ghostterm.ui.components.edgeToEdgeScroll
 import dev.local.ghostterm.ui.input.terminalIo
+import dev.local.ghostterm.ui.notices.NoticeHostBar
 import dev.local.ghostterm.ui.workspace.Workspace
 import dev.local.ghostterm.ui.workspace.WorkspaceWindow
 import java.text.DateFormat
 import java.util.Date
 import java.util.UUID
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
@@ -54,10 +58,13 @@ internal fun Hub(
     val links = CurrentLinks.current
     var epoch by remember { mutableIntStateOf(0) }
     var hosts by remember { mutableStateOf(emptyList<Host>()) }
+    var hostsLoaded by remember { mutableStateOf(false) }
     var remotes by remember { mutableStateOf(emptyList<Remote>()) }
     var pages by remember { mutableStateOf(emptyList<SavedPage>()) }
     var error by remember { mutableStateOf("") }
     var confirm by remember { mutableStateOf<Pair<String, () -> Unit>?>(null) }
+    val transferEntries by links.transfersSnapshot.collectAsStateWithLifecycle()
+    val transferReceipts = collectTransferReceipts(transferEntries)
     val scope = rememberCoroutineScope()
     fun change(block: () -> Unit) {
         scope.launch {
@@ -70,32 +77,47 @@ internal fun Hub(
     LaunchedEffect(epoch) {
         val shouldRestore = epoch == 0 && links.connection == null && vault.hasResume()
         restoring = shouldRestore
-        val currentHosts = hosts
-        val currentRemotes = remotes
-        val loaded = withContext(terminalIo) {
-            val savedPages = vault.pages()
-            runCatching {
-                val savedHosts = vault.hosts()
-                val savedRemotes = vault.remotes()
-                val attach = if (shouldRestore) vault.restore(savedHosts, savedRemotes, savedPages) else null
-                HubSnapshot(savedHosts, savedRemotes, savedPages, attach, null)
-            }.getOrElse {
-                HubSnapshot(currentHosts, currentRemotes, savedPages, null, "Can’t unlock saved hosts on this device.")
-            }
-        }
+        val loaded = loadHubSnapshot(vault, shouldRestore, hosts, remotes)
         pages = loaded.pages
         hosts = loaded.hosts
         remotes = loaded.remotes
-        loaded.error?.let { error = it }
+        if (loaded.error == null) hostsLoaded = true else error = loaded.error
         if (shouldRestore && links.connection == null) {
             if (loaded.restored == null) vault.resume(null) else links.select(loaded.restored)
         }
         restoring = false
     }
+    val knownHostIds = remember(hosts) { hosts.mapTo(mutableSetOf()) { it.id } }
+    val isHostActive: (String) -> Boolean = { hostId -> !hostsLoaded || hostId in knownHostIds }
+    LaunchedEffect(hostsLoaded, knownHostIds) {
+        if (hostsLoaded) links.pruneFilesForHosts(true, knownHostIds)
+    }
+    val openHostFiles: (String) -> Unit = { hostId -> links.openFiles(hostId, hostsLoaded, knownHostIds) }
+    val activeTransferIds = activeTransferHostIds(transferEntries, transferReceipts, isHostActive)
+    val openTransfers: () -> Unit = {
+        if (activeTransferIds.size == 1) openHostFiles(activeTransferIds.single()) else links.openFilesList()
+    }
+    val filesCovered = links.selectedFilesHostId != null || links.filesListOpen || links.pickerActive
     BackHandler(onBack = dismiss)
     if (restoring) return
+    HubFilesOverlay(links, hosts, hostsLoaded, knownHostIds, transferEntries, transferReceipts, openHostFiles)
     links.connection?.let { a ->
-        LinkedScreen(a, window, workspace, vault, hosts, remotes, local = dismiss, onPruned = { epoch++ }) { next ->
+        LinkedScreen(
+            connection = a,
+            window = window,
+            workspace = workspace,
+            vault = vault,
+            hosts = hosts,
+            remotes = remotes,
+            local = dismiss,
+            onPruned = { epoch++ },
+            transfers = transferEntries,
+            hiddenFilesHostId = links.selectedFilesHostId,
+            filesCovered = filesCovered,
+            isHostActive = isHostActive,
+            onOpenFiles = openHostFiles,
+            onOpenTransfers = openTransfers,
+        ) { next ->
             if (next == null) vault.resume(null)
             links.select(next)
             epoch++
@@ -132,51 +154,203 @@ internal fun Hub(
     }
     Column(Modifier.fillMaxSize().edgeToEdgeScroll().padding(16.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            TextButton(onClick = dismiss) { Text("‹ Terminal") }
-            Spacer(Modifier.weight(1f))
-            Button(onClick = { pairing = true }) { Text("Pair host") }
-        }
-        Text("Ghost Link", style = MaterialTheme.typography.headlineMedium)
-        if (error.isNotEmpty()) Text(error, color = MaterialTheme.colorScheme.error)
-        if (hosts.isEmpty()) Text("Pair your Mac or Linux machine to keep a shell running there while you’re away.",
-            color = MaterialTheme.colorScheme.onSurfaceVariant)
-        hosts.forEach { host ->
-            HostCard(host, remotes.filter { it.host == host.id },
-                connect = { remote, create ->
-                    if (create) scope.launch {
-                        runCatching { withContext(terminalIo) { vault.remember(remote) } }
-                            .onSuccess { links.select(Attach(host, remote, true, null)); epoch++ }
-                            .onFailure { error = "Couldn’t save the shell shortcut." }
-                    } else links.select(Attach(host, remote, false, pages.find { it.id == remote.id }))
-                },
-                recover = { shell ->
-                    change {
-                        require(vault.remotes().none { it.id == shell.id } && vault.hosts().none { it.id == shell.id })
-                        vault.remember(shell)
-                    }
-                },
-                forget = { confirm = "Forget this host and its saved copies? Remote shells keep running." to {
+        HubMainContent(
+            hosts = hosts,
+            remotes = remotes,
+            pages = pages,
+            links = links,
+            vault = vault,
+            access = access,
+            transferEntries = transferEntries,
+            transferReceipts = transferReceipts,
+            error = error,
+            filesCovered = filesCovered,
+            recordingDialog = recordingDialog,
+            confirmOpen = confirm != null,
+            isHostActive = isHostActive,
+            openHostFiles = openHostFiles,
+            openTransfers = openTransfers,
+            dismiss = dismiss,
+            onPair = { pairing = true },
+            onOpenRecorder = { recordingDialog = true },
+            onChange = ::change,
+            onRefresh = { epoch++ },
+            onError = { error = it },
+            onConfirm = { question, act -> confirm = question to act },
+            onRead = { reading = it },
+            lock = lock,
+        )
+    }
+}
+
+@Composable
+private fun ColumnScope.HubMainContent(
+    hosts: List<Host>,
+    remotes: List<Remote>,
+    pages: List<SavedPage>,
+    links: LinkWorkspace,
+    vault: Vault,
+    access: LinkAccess,
+    transferEntries: List<HostTransferEntry>,
+    transferReceipts: List<Pair<HostTransferEntry, NoticeReceipt<TransferNotice>>>,
+    error: String,
+    filesCovered: Boolean,
+    recordingDialog: Boolean,
+    confirmOpen: Boolean,
+    isHostActive: (String) -> Boolean,
+    openHostFiles: (String) -> Unit,
+    openTransfers: () -> Unit,
+    dismiss: () -> Unit,
+    onPair: () -> Unit,
+    onOpenRecorder: () -> Unit,
+    onChange: (() -> Unit) -> Unit,
+    onRefresh: () -> Unit,
+    onError: (String) -> Unit,
+    onConfirm: (String, () -> Unit) -> Unit,
+    onRead: (SavedPage) -> Unit,
+    lock: @Composable () -> Unit,
+) {
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        TextButton(onClick = dismiss) { Text("‹ Terminal") }
+        Spacer(Modifier.weight(1f))
+        Button(onClick = onPair) { Text("Pair host") }
+    }
+    Text("Ghost Link", style = MaterialTheme.typography.headlineMedium)
+    val hubLiveChips = transferEntries.mapNotNull { transferLiveChip(it, openHostFiles, isHostActive) }
+    val hubReceipts = transferReceipts
+        .filterNot { it.first.host.id == links.selectedFilesHostId }
+        .filter { isHostActive(it.first.host.id) }
+        .map { (entry, receipt) -> toTransferNoticeCandidate(entry.host, entry.transfer, receipt, openHostFiles) }
+    NoticeHostBar(
+        liveChips = hubLiveChips,
+        receipts = hubReceipts,
+        eligible = !filesCovered && !recordingDialog && !confirmOpen,
+        onOpenTransfers = openTransfers,
+    )
+    if (error.isNotEmpty()) Text(error, color = MaterialTheme.colorScheme.error)
+    if (hosts.isEmpty()) Text("Pair your Mac or Linux machine to keep a shell running there while you’re away.",
+        color = MaterialTheme.colorScheme.onSurfaceVariant)
+    HubHostList(hosts, remotes, pages, links, vault, access, openHostFiles, onChange, onRefresh, onError, onConfirm)
+    HorizontalDivider()
+    TextButton(onClick = onOpenRecorder) { Text("Connection recorder") }
+    lock()
+    HorizontalDivider()
+    SavedHistorySection(
+        pages = pages,
+        onClear = { onConfirm("Clear all saved terminal history?") { onChange { vault.clear() } } },
+        onRead = onRead,
+    )
+}
+
+@Composable
+private fun HubHostList(
+    hosts: List<Host>,
+    remotes: List<Remote>,
+    pages: List<SavedPage>,
+    links: LinkWorkspace,
+    vault: Vault,
+    access: LinkAccess,
+    openHostFiles: (String) -> Unit,
+    onChange: (() -> Unit) -> Unit,
+    onRefresh: () -> Unit,
+    onError: (String) -> Unit,
+    onConfirm: (String, () -> Unit) -> Unit,
+) {
+    val scope = rememberCoroutineScope()
+    hosts.forEach { host ->
+        HostCard(
+            host = host,
+            sessions = remotes.filter { it.host == host.id },
+            openFiles = { openHostFiles(host.id) },
+            connect = { remote, create ->
+                if (create) scope.launch {
+                    runCatching { withContext(terminalIo) { vault.remember(remote) } }
+                        .onSuccess { links.select(Attach(host, remote, true, null)); onRefresh() }
+                        .onFailure { onError("Couldn’t save the shell shortcut.") }
+                } else links.select(Attach(host, remote, false, pages.find { it.id == remote.id }))
+            },
+            recover = { shell ->
+                onChange {
+                    require(vault.remotes().none { it.id == shell.id } && vault.hosts().none { it.id == shell.id })
+                    vault.remember(shell)
+                }
+            },
+            forget = {
+                onConfirm("Forget this host and its saved copies? Remote shells keep running.") {
                     scope.launch {
-                        runCatching { links.forget(host) }.onFailure { error = "Couldn’t forget this host." }
-                        epoch++
+                        runCatching { links.forget(host) }.onFailure { onError("Couldn’t forget this host.") }
+                        onRefresh()
                     }
-                } },
-                end = { remote -> confirm = "Terminate ${remote.label} on ${host.label}?" to {
-                    change {
+                }
+            },
+            end = { remote ->
+                onConfirm("Terminate ${remote.label} on ${host.label}?") {
+                    onChange {
                         access.call(host.ticket, "terminate", remote.id, -1, -1)
                         vault.forget(remote.id)
                     }
-                } }, remove = { remote -> confirm = "Remove this shortcut and its saved copy?" to { change { vault.forget(remote.id) } } })
+                }
+            },
+            remove = { remote ->
+                onConfirm("Remove this shortcut and its saved copy?") {
+                    onChange { vault.forget(remote.id) }
+                }
+            },
+        )
+    }
+}
+
+private suspend fun loadHubSnapshot(
+    vault: Vault,
+    shouldRestore: Boolean,
+    currentHosts: List<Host>,
+    currentRemotes: List<Remote>,
+): HubSnapshot = withContext(terminalIo) {
+    val savedPages = vault.pages()
+    runCatching {
+        val savedHosts = vault.hosts()
+        val savedRemotes = vault.remotes()
+        val attach = if (shouldRestore) vault.restore(savedHosts, savedRemotes, savedPages) else null
+        HubSnapshot(savedHosts, savedRemotes, savedPages, attach, null)
+    }.getOrElse { error ->
+        if (error is CancellationException) throw error
+        HubSnapshot(currentHosts, currentRemotes, savedPages, null, "Can’t unlock saved hosts on this device.")
+    }
+}
+
+@Composable
+private fun HubFilesOverlay(
+    links: LinkWorkspace,
+    hosts: List<Host>,
+    hostsLoaded: Boolean,
+    knownHostIds: Set<String>,
+    transferEntries: List<HostTransferEntry>,
+    transferReceipts: List<Pair<HostTransferEntry, NoticeReceipt<TransferNotice>>>,
+    openHostFiles: (String) -> Unit,
+) {
+    val selectedHostId = links.selectedFilesHostId
+    if (selectedHostId != null) {
+        if (hostsLoaded && selectedHostId !in knownHostIds) return
+        val selectedHost = hosts.find { it.id == selectedHostId }
+            ?: transferEntries.find { it.host.id == selectedHostId }?.host
+            ?: return
+        val task = remember(links, selectedHost.id) {
+            links.existingTransfer(selectedHost.id)?.takeUnless { it.isClosed } ?: links.transfer(selectedHost)
         }
-        HorizontalDivider()
-        TextButton(onClick = { recordingDialog = true }) { Text("Connection recorder") }
-        lock()
-        HorizontalDivider()
-        SavedHistorySection(
-            pages = pages,
-            onClear = { confirm = "Clear all saved terminal history?" to { change { vault.clear() } } },
-            onRead = { reading = it },
+        if (!task.isClosed) {
+            HostFilesDialog(
+                host = selectedHost,
+                task = task,
+                picker = CurrentPicker.current,
+                onClose = links::closeFiles,
+            )
+        }
+    } else if (links.filesListOpen) {
+        TransfersListDialog(
+            entries = transferEntries,
+            receipts = transferReceipts,
+            onOpenHost = openHostFiles,
+            onClose = links::closeFilesList,
         )
     }
 }
@@ -198,7 +372,7 @@ private fun SavedHistorySection(pages: List<SavedPage>, onClear: () -> Unit, onR
 }
 
 @Composable
-private fun HostCard(host: Host, sessions: List<Remote>, connect: (Remote, Boolean) -> Unit,
+private fun HostCard(host: Host, sessions: List<Remote>, openFiles: () -> Unit, connect: (Remote, Boolean) -> Unit,
     recover: (Remote) -> Unit, forget: () -> Unit, end: (Remote) -> Unit, remove: (Remote) -> Unit) {
     var creating by remember(host.id) { mutableStateOf(false) }
     if (creating) NewShellDialog(host, sessions.size, { creating = false }) { remote ->
@@ -231,7 +405,7 @@ private fun HostCard(host: Host, sessions: List<Remote>, connect: (Remote, Boole
             HorizontalDivider(Modifier.padding(vertical = 4.dp), color = MaterialTheme.colorScheme.surfaceVariant)
             FlowRow(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                 TextButton(onClick = { creating = true }) { Text("+ New shell") }
-                HostFiles(host)
+                HostFilesButton(host, onOpen = openFiles)
                 TextButton(onClick = { preview.request(host) }) {
                     Text(if (preview.hidden) "Manage preview" else "Preview port")
                 }
