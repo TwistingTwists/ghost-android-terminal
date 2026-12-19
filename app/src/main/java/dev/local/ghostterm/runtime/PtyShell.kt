@@ -1,8 +1,6 @@
 package dev.local.ghostterm.runtime
 
-import dev.local.ghostterm.core.Cell
 import dev.local.ghostterm.core.CellRange
-import dev.local.ghostterm.core.CursorStyle
 import java.io.File
 import dev.local.ghostterm.core.Foreground
 import dev.local.ghostterm.core.LocalHistory
@@ -19,8 +17,6 @@ import dev.local.ghostterm.core.SessionCommand
 import dev.local.ghostterm.core.Shell
 import dev.local.ghostterm.core.TerminalKey
 import dev.local.ghostterm.vt.LiveVt
-import java.nio.ByteBuffer
-import java.nio.ByteOrder
 import kotlin.concurrent.thread
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -128,7 +124,7 @@ internal class PtyShell private constructor(
     private var fd: Int,
     private var pid: Int,
     private val vt: LiveVt,
-    private var grid: Grid,
+    @Volatile private var grid: Grid,
 ) : Shell {
     private val lock = Any()
     private var wakeFd = -1 // Published and retired under lock by the pump thread.
@@ -328,11 +324,14 @@ internal class PtyShell private constructor(
         true
     }
 
-    override fun resize(grid: Grid) = synchronized(lock) {
-        if (this.grid != grid && vt.isOpen && !stopping && !exited) {
-            this.grid = grid
-            vt.resize(grid)
-            publish()
+    override fun resize(grid: Grid) {
+        if (grid == this.grid) return
+        synchronized(lock) {
+            if (this.grid != grid && vt.isOpen && !stopping && !exited) {
+                this.grid = grid
+                vt.resize(grid)
+                publish()
+            }
         }
     }
 
@@ -405,6 +404,21 @@ internal class PtyShell private constructor(
         }
     }
 
+    override fun previewHistory(expected: Frame, lines: Int): Frame? = synchronized(lock) {
+        if (stopping || gate !is FrameGate.Live || latest.value !== expected) return null
+        vt.moveHistory(expected, lines, commit = false)
+    }
+
+    override fun moveHistory(expected: Frame, lines: Int, allowed: () -> Boolean): Frame? = synchronized(lock) {
+        if (stopping || gate !is FrameGate.Live || latest.value !== expected || !allowed()) return null
+        val moved = vt.moveHistory(expected, lines) ?: return null
+        if (moved !== expected) {
+            frames++
+            latest.value = moved
+        }
+        latest.value
+    }
+
     override fun scrollAt(lines: Int, x: Float, y: Float) = synchronized(lock) {
         if (lines == 0 || !vt.isOpen || stopping) return@synchronized
         if (!exited && !holding && vt.scrollInput(lines, x, y)) return@synchronized
@@ -474,45 +488,4 @@ internal class PtyShell private constructor(
         if (shouldPublish) publish()
         synchronized(revealSignal) { revealSignal.notifyAll() }
     }
-}
-
-internal fun decodeTerminalFrame(data: ByteArray): Frame {
-    val chars = ByteBuffer.wrap(data).order(ByteOrder.nativeOrder()).asCharBuffer()
-    fun number() = chars.get().code
-    fun color(): Int = 0xff000000.toInt() or (number() shl 8) or number()
-    val columns = number()
-    val rows = number()
-    val x = number()
-    val y = number()
-    val cursorStyle = CursorStyle.entries.getOrElse(number()) { CursorStyle.Bar }
-    val cursorBlinking = number() != 0
-    val background = color()
-    fun endpoint(): Pair<Int, Int>? {
-        val column = number()
-        val row = number()
-        return if (column < columns && row < rows) column to row else null
-    }
-    val selectionStart = endpoint()
-    val selectionEnd = endpoint()
-    val links = List(number()) { ByteArray(number()) { number().toByte() }.decodeToString() }
-    val continuedRows = mutableSetOf<Int>()
-    var lastRowWraps = false
-    val cells = List(rows) { row ->
-        val wrap = number()
-        if (wrap and 2 != 0) continuedRows.add(row)
-        if (row == rows - 1) lastRowWraps = wrap and 1 != 0
-        List(columns) {
-            val fg = color()
-            val bg = color()
-            val style = number()
-            val span = number()
-            val link = links.getOrNull(number() - 1)
-            val length = number()
-            val text = if (length == 0) "" else CharArray(length).also { chars.get(it) }.concatToString()
-            Cell(text, fg, bg, style, span, link)
-        }
-    }
-    val cursor = if (x < columns && y < rows) x to y else null
-    return Frame(cells, background, cursor, cursorStyle, cursorBlinking,
-        selectionStart, selectionEnd, continuedRows, lastRowWraps)
 }

@@ -18,7 +18,7 @@ internal class RemoteTerminal(
     fun observeImages(): StateFlow<GhostLinkImageStore?> = images
     private var recorder: LinkRecorder? = null
     private var vt: LiveVt? = null
-    private var grid = Grid(80, 24)
+    @Volatile private var grid = Grid(80, 24)
     private var closed = false
     private var refreshing = false
     override val history = LocalHistory(::capture, ::refresh)
@@ -174,16 +174,19 @@ internal class RemoteTerminal(
         if (!live() || !validDraft(text)) return false
         return paste(text)
     }
-    @Synchronized override fun resize(grid: Grid) {
-        val live = vt ?: return
-        val activeSockets = sockets ?: return
-        if (!live() || grid == this.grid) return
-        if (grid.columns !in 2..300 || grid.rows !in 2..150) return
-        this.grid = grid
-        live.resize(grid)
-        deliver {
-            activeSockets.send(ByteBuffer.allocate(9).put(3).putInt(4).putShort(grid.columns.toShort()).putShort(grid.rows.toShort()).array())
-            publish(live)
+    override fun resize(grid: Grid) {
+        if (grid == this.grid) return
+        synchronized(this) {
+            val live = vt ?: return
+            val activeSockets = sockets ?: return
+            if (!live() || grid == this.grid) return
+            if (grid.columns !in 2..300 || grid.rows !in 2..150) return
+            this.grid = grid
+            live.resize(grid)
+            deliver {
+                activeSockets.send(ByteBuffer.allocate(9).put(3).putInt(4).putShort(grid.columns.toShort()).putShort(grid.rows.toShort()).array())
+                publish(live)
+            }
         }
     }
 
@@ -239,6 +242,25 @@ internal class RemoteTerminal(
         preview.clear()
         live.scroll(lines)
         publish(live)
+    }
+    @Synchronized override fun previewHistory(expected: Frame, lines: Int): Frame? {
+        if (!live() || latest.value !== expected) return null
+        return vt?.moveHistory(expected, lines, commit = false)
+    }
+
+    @Synchronized override fun moveHistory(expected: Frame, lines: Int, allowed: () -> Boolean): Frame? {
+        if (latest.value !== expected || !allowed()) return null
+        if (!live()) {
+            if (lines != 0) offlineScroll.value = true
+            return null
+        }
+        val moved = vt?.moveHistory(expected, lines) ?: return null
+        if (moved !== expected) {
+            preview.clear()
+            frames++
+            latest.value = moved
+        }
+        return latest.value
     }
     @Synchronized override fun scrollAt(lines: Int, x: Float, y: Float) {
         val live = vt

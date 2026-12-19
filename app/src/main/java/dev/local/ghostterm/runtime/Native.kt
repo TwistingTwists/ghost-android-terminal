@@ -1,13 +1,19 @@
 package dev.local.ghostterm.runtime
 
+import android.os.Trace
 import android.util.Log
+import dev.local.ghostterm.core.Cell
 import dev.local.ghostterm.core.CellRange
+import dev.local.ghostterm.core.CursorStyle
 import dev.local.ghostterm.core.Frame
 import dev.local.ghostterm.core.Grid
 import dev.local.ghostterm.core.KeyModifiers
+import dev.local.ghostterm.core.ScrollBounds
 import dev.local.ghostterm.core.SelectionEdit
 import dev.local.ghostterm.core.TerminalKey
 import dev.local.ghostterm.vt.VtBackend
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
 
 internal object Native {
     init { System.loadLibrary("ghostterm") }
@@ -107,6 +113,7 @@ internal object HistoryNative {
     init { System.loadLibrary("ghostterm") }
 
     external fun primary(handle: Long): Boolean
+    external fun move(handle: Long, generation: Long, offset: Int, lines: Int, commit: Boolean = true): ByteArray?
     external fun history(handle: Long, before: Boolean): ByteArray
     external fun redraw(handle: Long)
     external fun feed(handle: Long, bytes: ByteArray)
@@ -134,7 +141,23 @@ internal object NativeVtBackend : VtBackend {
     override fun selectRange(handle: Long, range: CellRange): Boolean =
         Native.selectRange(handle, range.start.first, range.start.second, range.end.first, range.end.second)
     override fun selectionText(handle: Long): String? = Native.selectionText(handle)?.decodeToString()
-    override fun frame(handle: Long): Frame? = Native.frame(handle)?.let(::decodeTerminalFrame)
+    override fun frame(handle: Long): Frame? = Native.frame(handle)?.let { decodeTerminalFrame(it) }
+
+    override fun moveHistory(handle: Long, expected: Frame, lines: Int, commit: Boolean): Frame? {
+        val bounds = expected.scrollBounds ?: return null
+        Trace.beginSection(if (commit) "Ghost.history.extract" else "Ghost.history.preview")
+        val data = try {
+            HistoryNative.move(handle, bounds.generation, bounds.offset, lines, commit) ?: return null
+        } finally {
+            Trace.endSection()
+        }
+        Trace.beginSection("Ghost.history.decode")
+        return try {
+            decodeTerminalFrame(data, expected)
+        } finally {
+            Trace.endSection()
+        }
+    }
     override fun events(handle: Long): Int = Native.events(handle)
     override fun resync(handle: Long): Int = Native.resync(handle)
     override fun counters(handle: Long): LongArray = Native.counters(handle)
@@ -142,4 +165,64 @@ internal object NativeVtBackend : VtBackend {
     override fun history(handle: Long, before: Boolean): List<String> =
         HistoryNative.history(handle, before).decodeToString().takeIf { it.isNotEmpty() }?.lines().orEmpty()
     override fun redraw(handle: Long) = HistoryNative.redraw(handle)
+}
+
+private val ascii = Array(128) { it.toChar().toString() }
+
+/** Mirrors encode_frame. A partial packet only includes the newly exposed cells. */
+private fun decodeTerminalFrame(data: ByteArray, previous: Frame? = null): Frame {
+    val chars = ByteBuffer.wrap(data).order(ByteOrder.nativeOrder()).asCharBuffer()
+    fun number() = chars.get().code
+    fun number32() = (number() shl 16) or number()
+    fun color(): Int = 0xff000000.toInt() or (number() shl 8) or number()
+    val columns = number()
+    val rows = number()
+    val x = number()
+    val y = number()
+    val cursorStyle = CursorStyle.entries.getOrElse(number()) { CursorStyle.Bar }
+    val cursorBlinking = number() != 0
+    val background = color()
+    fun endpoint(): Pair<Int, Int>? {
+        val column = number()
+        val row = number()
+        return if (column < columns && row < rows) column to row else null
+    }
+    val selectionStart = endpoint()
+    val selectionEnd = endpoint()
+    val offset = number32()
+    val maxOffset = number32()
+    val generation = (number32().toLong() shl 32) or (number32().toLong() and 0xffffffffL)
+    val bounds = if (offset >= 0) ScrollBounds(offset, maxOffset, generation) else null
+    val displacement = number().toShort().toInt()
+    val source = if (displacement == 0) null else requireNotNull(previous).rows
+    val links = List(number()) { ByteArray(number()) { number().toByte() }.decodeToString() }
+    val continuedRows = mutableSetOf<Int>()
+    var lastRowWraps = false
+    var blank: Cell? = null
+    val cells = List(rows) { row ->
+        val wrap = number()
+        if (wrap and 2 != 0) continuedRows.add(row)
+        if (row == rows - 1) lastRowWraps = wrap and 1 != 0
+        source?.getOrNull(row + displacement) ?: List(columns) {
+            val fg = color()
+            val bg = color()
+            val style = number()
+            val span = number()
+            val link = links.getOrNull(number() - 1)
+            val length = number()
+            val text = when (length) {
+                0 -> ""
+                1 -> chars.get().let { ascii.getOrNull(it.code) ?: it.toString() }
+                else -> CharArray(length).also { chars.get(it) }.concatToString()
+            }
+            val empty = blank
+            if (text.isEmpty() && link == null && span == 1 && style == 0 && bg == background) {
+                if (empty != null && empty.foreground == fg) empty
+                else Cell("", fg, bg, 0, 1).also { blank = it }
+            } else Cell(text, fg, bg, style, span, link)
+        }
+    }
+    val cursor = if (x < columns && y < rows) x to y else null
+    return Frame(cells, background, cursor, cursorStyle, cursorBlinking,
+        selectionStart, selectionEnd, continuedRows, lastRowWraps, bounds)
 }

@@ -20,6 +20,7 @@ internal interface VtBackend {
     fun bracketedPaste(handle: Long): Boolean
     fun resize(handle: Long, grid: Grid)
     fun scroll(handle: Long, lines: Int)
+    fun moveHistory(handle: Long, expected: Frame, lines: Int, commit: Boolean = true): Frame? = null
     fun scrollInput(handle: Long, lines: Int, x: Float, y: Float): Boolean
     fun tapInput(handle: Long, x: Float, y: Float, modifiers: KeyModifiers): Boolean
     fun selectCell(handle: Long, column: Int, row: Int, edit: SelectionEdit): Boolean
@@ -148,6 +149,13 @@ internal class LiveVt internal constructor(
     @Synchronized fun bracketedPaste(): Boolean = backend.bracketedPaste(requireHandle())
     @Synchronized fun resize(grid: Grid) = backend.resize(requireHandle(), grid)
     @Synchronized fun scroll(lines: Int) = backend.scroll(requireHandle(), lines)
+    @Synchronized fun moveHistory(expected: Frame, lines: Int, commit: Boolean = true): Frame? {
+        val bounds = expected.scrollBounds ?: return null
+        val delta = lines.coerceIn(-bounds.offset, bounds.maxOffset - bounds.offset)
+        val handle = requireHandle()
+        if (delta == 0) return expected
+        return backend.moveHistory(handle, expected, delta, commit)
+    }
     @Synchronized fun scrollInput(lines: Int, x: Float, y: Float): Boolean = backend.scrollInput(requireHandle(), lines, x, y)
     @Synchronized fun tapInput(x: Float, y: Float, modifiers: KeyModifiers): Boolean =
         backend.tapInput(requireHandle(), x, y, modifiers)

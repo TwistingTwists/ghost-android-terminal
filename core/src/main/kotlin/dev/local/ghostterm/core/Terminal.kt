@@ -27,6 +27,9 @@ data class CellRange(val start: Pair<Int, Int>, val end: Pair<Int, Int>)
 enum class SelectionEdit { Begin, MoveStart, MoveEnd, Clear }
 
 enum class CursorStyle { Bar, Block, Underline, Hollow }
+/** Top row measured from the oldest retained line. Only rows in the same generation may overlap. */
+data class ScrollBounds(val offset: Int, val maxOffset: Int, val generation: Long = 0)
+
 data class Frame(
     val rows: List<List<Cell>>,
     val background: Int,
@@ -37,6 +40,7 @@ data class Frame(
     val selectionEnd: Pair<Int, Int>? = null,
     val continuedRows: Set<Int> = emptySet(),
     val lastRowWraps: Boolean = false,
+    val scrollBounds: ScrollBounds? = null,
 ) {
     fun text(): String = rows.joinToString("\n") { row ->
         row.joinToString("") { if (it.columns == 0) "" else it.text.ifEmpty { " " } }.trimEnd()
@@ -123,6 +127,10 @@ interface TerminalSession {
     fun selectionText(): String?
     fun scroll(lines: Int)
     fun scrollAt(lines: Int, x: Float, y: Float)
+    /** Local history only. Return null for stale frames, the same frame at a bound. Never send input. */
+    fun moveHistory(expected: Frame, lines: Int, allowed: () -> Boolean = { true }): Frame? = null
+    /** Read a neighboring window without publishing or changing the underlying viewport. */
+    fun previewHistory(expected: Frame, lines: Int): Frame? = null
     fun tap(x: Float, y: Float, modifiers: KeyModifiers): Boolean
 
     /**
