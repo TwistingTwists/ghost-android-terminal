@@ -1,21 +1,10 @@
 package dev.local.ghostterm.ui.workspace
 
-import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.PaddingValues
-import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
-import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Surface
-import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
-import androidx.compose.runtime.Composable
-import androidx.compose.ui.Alignment
-import androidx.compose.ui.Modifier
-import androidx.compose.ui.unit.dp
 import dev.local.ghostterm.core.SessionInfo
+import dev.local.ghostterm.ui.notices.LiveChip
+import dev.local.ghostterm.ui.notices.NoticeAction
+import dev.local.ghostterm.ui.notices.NoticeSourceOrder
+import dev.local.ghostterm.ui.notices.NoticeTone
 
 /**
  * What the app says over a terminal it cannot take input for.
@@ -52,46 +41,26 @@ internal fun SessionOverlay.text(): String = when (this) {
 }
 
 /**
- * The overlay itself: a status chip over the terminal, in the app's own colours, with the reason
- * underneath when there is one. It only reads state, so it can never repaint the grid. An ended
- * session offers [onNewSession], because keeping its last frame is all the app can do for it.
+ * Projects a local [SessionOverlay] onto a shared [LiveChip] so it renders through
+ * [dev.local.ghostterm.ui.notices.TerminalNoticeOverlay] without double-rendering a banner.
  */
-@Composable
-internal fun SessionOverlayBanner(
-    overlay: SessionOverlay,
-    modifier: Modifier = Modifier,
-    onNewSession: (() -> Unit)? = null,
-) {
-    Surface(
-        modifier = modifier,
-        shape = MaterialTheme.shapes.medium,
-        color = MaterialTheme.colorScheme.surfaceContainerHigh,
-        tonalElevation = 3.dp,
-    ) {
-        Row(
-            Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(10.dp),
-        ) {
-            if (overlay is SessionOverlay.Reconnecting) {
-                CircularProgressIndicator(Modifier.size(14.dp), strokeWidth = 2.dp)
-            }
-            Column {
-                Text(overlay.text(), style = MaterialTheme.typography.labelLarge)
-                val reason = (overlay as? SessionOverlay.Reconnecting)?.reason
-                if (reason != null) {
-                    Text(
-                        reason,
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                }
-                if (overlay is SessionOverlay.Ended && onNewSession != null) {
-                    TextButton(onClick = onNewSession, contentPadding = PaddingValues(horizontal = 0.dp)) {
-                        Text("New session", style = MaterialTheme.typography.labelLarge)
-                    }
-                }
-            }
-        }
-    }
+internal fun SessionOverlay.toLiveChip(onNewSession: (() -> Unit)? = null): LiveChip = when (this) {
+    is SessionOverlay.Reconnecting -> LiveChip(
+        key = "local-session-reconnecting",
+        text = text(),
+        detail = reason?.takeIf { it.isNotBlank() },
+        progress = null,
+        tone = NoticeTone.Progress,
+        action = null,
+        source = NoticeSourceOrder.CONNECTION,
+    )
+    is SessionOverlay.Ended -> LiveChip(
+        key = "local-session-ended-$exitCode",
+        text = text(),
+        detail = null,
+        progress = null,
+        tone = NoticeTone.Warning,
+        action = onNewSession?.let { NoticeAction("New session", it) },
+        source = NoticeSourceOrder.CONNECTION,
+    )
 }

@@ -27,14 +27,20 @@ import dev.local.ghostterm.ui.terminal.TerminalReaderHeader
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import dev.local.ghostterm.ui.components.FeedbackBanner
-import dev.local.ghostterm.ui.input.SharedImageBar
+import dev.local.ghostterm.core.input.PasteController
+import dev.local.ghostterm.core.input.PasteNotice
+import dev.local.ghostterm.core.input.PasteState
 import dev.local.ghostterm.ui.input.ImageLibrary
-import dev.local.ghostterm.ui.input.PasteIndicator
+import dev.local.ghostterm.ui.input.SharedImageBar
 import dev.local.ghostterm.ui.input.TerminalPaste
+import dev.local.ghostterm.ui.input.pasteLabel
 import dev.local.ghostterm.ui.input.rememberTerminalPaste
 import dev.local.ghostterm.ui.notices.LiveChip
 import dev.local.ghostterm.ui.notices.NoticeCandidate
+import dev.local.ghostterm.ui.notices.NoticeSourceOrder
+import dev.local.ghostterm.ui.notices.NoticeTone
 import dev.local.ghostterm.ui.notices.TerminalNoticeOverlay
+import kotlinx.coroutines.delay
 import dev.local.ghostterm.ui.shortcuts.BarModel
 import dev.local.ghostterm.ui.shortcuts.TerminalShortcut
 import dev.local.ghostterm.ui.shortcuts.TerminalShortcutBar
@@ -171,15 +177,7 @@ internal fun FocusTerminal(
                     },
                 )
                 if (!pane.reading) {
-                    notice?.let {
-                        SessionOverlayBanner(
-                            it,
-                            Modifier.align(Alignment.TopCenter).padding(top = 8.dp),
-                            onNewSession = onNewSession,
-                        )
-                    }
                     DictationSubtitle(dictationState, Modifier.align(Alignment.BottomCenter).padding(12.dp))
-                    PasteIndicator(pasteController, Modifier.align(Alignment.BottomEnd).padding(8.dp))
                 }
                 TerminalNotices(
                     dictationState = dictationState,
@@ -187,6 +185,9 @@ internal fun FocusTerminal(
                     noticeCovered = noticeCovered || pane.reading || library || workspace.covered,
                     immersive = immersive,
                     barVisible = barRows.visible,
+                    sessionOverlay = notice,
+                    onNewSession = onNewSession,
+                    pasteController = pasteController,
                     liveChips = liveChips,
                     notices = notices,
                     onOpenTransfers = onOpenTransfers,
@@ -242,10 +243,14 @@ private fun TerminalNotices(
     noticeCovered: Boolean,
     immersive: Boolean,
     barVisible: Boolean,
+    sessionOverlay: SessionOverlay?,
+    onNewSession: (() -> Unit)?,
+    pasteController: PasteController,
     liveChips: List<LiveChip>,
     notices: List<NoticeCandidate>,
     onOpenTransfers: (() -> Unit)?,
 ) {
+    val pasteStatus by pasteController.observe().collectAsStateWithLifecycle()
     val dictationDialogOpen = when (dictationState) {
         DictationState.Idle -> activeModelInstallation is ModelInstallation.Installing ||
             activeModelInstallation is ModelInstallation.Failed
@@ -257,13 +262,35 @@ private fun TerminalNotices(
         -> true
         is DictationState.Saving -> dictationState.failed
     }
+    val eligible = !noticeCovered && !dictationDialogOpen
+    val pasteActive = pasteStatus.active
+    var pasteTick by remember(pasteController) { mutableIntStateOf(0) }
+    if (pasteActive != null && eligible) {
+        LaunchedEffect(pasteController) {
+            while (true) {
+                delay(120)
+                pasteTick = (pasteTick + 1) % 4
+            }
+        }
+    }
+    val combinedLiveChips = remember(liveChips, sessionOverlay, onNewSession, pasteActive, pasteTick) {
+        buildList(liveChips.size + 2) {
+            addAll(liveChips)
+            sessionOverlay?.let { add(it.toLiveChip(onNewSession)) }
+            pasteActive?.let { add(pasteLiveChip(it, pasteTick)) }
+        }
+    }
+    val pasteNotice = pasteStatus.notice
+    val combinedReceipts = remember(notices, pasteController, pasteNotice?.id, pasteNotice?.result, pasteNotice?.omitted) {
+        if (pasteNotice == null) notices else notices + pasteNoticeCandidate(pasteController, pasteNotice)
+    }
     val dictationTranscriptVisible =
         (dictationState as? DictationState.Recording)?.subtitle?.isNotBlank() == true
     val reserveEdge = immersive && !barVisible
     TerminalNoticeOverlay(
-        liveChips = liveChips,
-        receipts = notices,
-        eligible = !noticeCovered && !dictationDialogOpen,
+        liveChips = combinedLiveChips,
+        receipts = combinedReceipts,
+        eligible = eligible,
         reserveTopStart = reserveEdge,
         reserveTopEnd = false,
         reserveBottomCenter = dictationTranscriptVisible,
@@ -271,6 +298,33 @@ private fun TerminalNotices(
         onOpenTransfers = onOpenTransfers,
     )
 }
+
+private fun pasteLiveChip(state: PasteState.Active, tick: Int): LiveChip = LiveChip(
+    key = "local-paste-active",
+    text = pasteLabel(state, tick),
+    progress = null,
+    tone = NoticeTone.Progress,
+    source = NoticeSourceOrder.PASTE,
+)
+
+private fun pasteNoticeCandidate(
+    controller: PasteController,
+    notice: PasteNotice,
+): NoticeCandidate = NoticeCandidate(
+    id = notice.id,
+    admittedAtMs = notice.receipt.admittedAtMs,
+    source = NoticeSourceOrder.PASTE,
+    text = pasteLabel(notice.result, 0),
+    tone = when (notice.result) {
+        PasteState.PathSent -> NoticeTone.Success
+        is PasteState.Failed -> NoticeTone.Error
+        else -> NoticeTone.Warning
+    },
+    omitted = notice.omitted,
+    dismiss = { controller.dismiss(notice.id) },
+    present = { id, token -> controller.present(id, token) },
+    hide = { token -> controller.hide(token) },
+)
 
 @Composable
 private fun BoxScope.FullscreenOverlay(feedback: Feedback, barVisible: Boolean, open: () -> Unit) {
