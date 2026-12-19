@@ -218,4 +218,46 @@ class SingleFlightTest {
         finished.await()
         assertEquals(0, cancelCalls)
     }
+
+    @Test fun closeAndJoinCancelsWaitsSkipsOnCancelAndIsIdempotent() = runBlocking {
+        val started = CompletableDeferred<Unit>()
+        val gate = CompletableDeferred<Unit>()
+        var unwound = false
+        var cancelCalls = 0
+        var finishCalls = 0
+        val runner = SingleFlight(this, Dispatchers.IO)
+
+        assertTrue(runner.launch(
+            onCancel = { cancelCalls++ },
+            onFinish = { finishCalls++ },
+        ) {
+            started.complete(Unit)
+            try {
+                gate.await()
+            } finally {
+                unwound = true
+            }
+        })
+        started.await()
+        runner.closeAndJoin()
+        assertTrue(unwound)
+        assertTrue(runner.closed)
+        assertFalse(runner.active)
+        assertEquals(0, cancelCalls)
+        assertEquals(1, finishCalls)
+        assertFalse(runner.launch { fail("closed runner must reject launch") })
+
+        // Repeated closeAndJoin is safe.
+        runner.closeAndJoin()
+        assertEquals(0, cancelCalls)
+        assertEquals(1, finishCalls)
+    }
+
+    @Test fun closeAndJoinWhenIdleClosesAndRejectsFutureLaunches() = runBlocking {
+        val runner = SingleFlight(this)
+        runner.closeAndJoin()
+        assertTrue(runner.closed)
+        assertFalse(runner.active)
+        assertFalse(runner.launch { fail("closed runner must reject launch") })
+    }
 }
