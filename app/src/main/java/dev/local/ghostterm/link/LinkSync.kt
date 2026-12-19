@@ -9,16 +9,46 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 
 internal data class SyncHeader(val flags: Int, val offset: Long, val generation: String, val grid: Grid) {
+    val cursorLost: Boolean get() = flags and FLAG_CURSOR_LOST != 0
+    val historyTruncated: Boolean get() = flags and FLAG_HISTORY_TRUNCATED != 0
+    val hasGap: Boolean get() = flags and FLAG_GAP_MASK != 0
+
     companion object {
         const val SIZE = 56
+        const val FLAG_CURSOR_LOST = 0x01
+        const val FLAG_HISTORY_TRUNCATED = 0x02
+        const val FLAG_GAP_MASK = FLAG_CURSOR_LOST or FLAG_HISTORY_TRUNCATED
+
         fun decode(bytes: ByteArray): SyncHeader {
             val input = ByteBuffer.wrap(bytes)
-            val flags = input.get().toInt()
+            val flags = input.get().toInt() and 0xFF
             val offset = input.long
             val generation = ByteArray(43).also { input.get(it) }.decodeToString()
             require(offset >= 0 && generation.matches(Regex("[A-Za-z0-9_-]{43}")))
             return SyncHeader(flags, offset, generation, Grid(input.short.toInt(), input.short.toInt()))
         }
+    }
+}
+
+/**
+ * Immutable sync metadata produced when [LinkProgress.replayed] commits a snapshot.
+ * Legacy tag-4 snapshots carry no [SyncHeader] and commit no gap metadata.
+ */
+internal data class CommittedSync(
+    val generation: String,
+    val offset: Long,
+    val flags: Int,
+) {
+    val cursorLost: Boolean get() = flags and SyncHeader.FLAG_CURSOR_LOST != 0
+    val historyTruncated: Boolean get() = flags and SyncHeader.FLAG_HISTORY_TRUNCATED != 0
+    val hasGap: Boolean get() = cursorLost || historyTruncated
+
+    companion object {
+        fun from(header: SyncHeader): CommittedSync = CommittedSync(
+            generation = header.generation,
+            offset = header.offset,
+            flags = header.flags,
+        )
     }
 }
 
@@ -101,18 +131,26 @@ internal data class IncomingScreen(val engine: DetachedVt, val grid: Grid, val p
  * Screen parser sync lifecycle for one [RemoteTerminal] attempt.
  *
  * ```
- *   Awaiting --[prepare()]--> Replaying(header, prior) --[replayed()]--> Live(header)
- *      ^                         |                                          |  ^   |
- *      +----[abortReplay()]------+----[abortReplay() when prior=Live]-------+  |   |
- *                                                                              |   |
- *                                  [prepare() on full/delta refresh]-----------+   |
- *                                                                                  v
- *                                                                         [park()] -> Frozen
+ *   Awaiting --[prepare()]--> Replaying(header, syncMode, unread, prior) --[replayed()]--> Live(header)
+ *      ^                         |                                                            |  ^   |
+ *      +----[abortReplay()]------+----[abortReplay() when prior=Live]-------------------------+  |   |
+ *                                                                                                |   |
+ *                                  [prepare() on full/delta refresh]-----------------------------+   |
+ *                                                                                                    v
+ *                                                                                           [park()] -> Frozen
  * ```
+ *
+ * [Replaying] stages the header, mode label, and pending unread flag without mutating
+ * live metrics or unread state until [LinkProgress.replayed] commits the replay.
  */
 internal sealed interface ScreenSync {
     data object Awaiting : ScreenSync
-    data class Replaying(val header: SyncHeader?, val prior: ScreenSync) : ScreenSync
+    data class Replaying(
+        val header: SyncHeader?,
+        val syncMode: String,
+        val unread: Boolean?,
+        val prior: ScreenSync,
+    ) : ScreenSync
     data class Live(val header: SyncHeader?) : ScreenSync
     data object Frozen : ScreenSync
 }
@@ -126,9 +164,22 @@ internal class LinkProgress(
     private var screen: ScreenSync = ScreenSync.Awaiting
     private val cursor get() = (screen as? ScreenSync.Live)?.header
 
-    fun replayed() {
+    fun replayed(): CommittedSync? {
         val replay = checkNotNull(screen as? ScreenSync.Replaying)
         screen = ScreenSync.Live(replay.header)
+        val header = replay.header
+        if (header == null) {
+            metrics.value = metrics.value.copy(sync = replay.syncMode)
+            return null
+        }
+        metrics.value = metrics.value.copy(
+            sync = replay.syncMode,
+            local = header.offset,
+            server = header.offset,
+            gap = header.hasGap,
+        )
+        replay.unread?.let { unread.value = it }
+        return CommittedSync.from(header)
     }
 
     fun abortReplay() {
@@ -182,8 +233,12 @@ internal class LinkProgress(
             val payload = bytes.copyOfRange(4, bytes.size)
             resume?.close()
             val next = createEngine(initial.columns, initial.rows)
-            metrics.value = metrics.value.copy(sync = "Full screen · legacy host")
-            screen = ScreenSync.Replaying(null, prior)
+            screen = ScreenSync.Replaying(
+                header = null,
+                syncMode = "Full screen · legacy host",
+                unread = null,
+                prior = prior,
+            )
             return IncomingScreen(next, initial, payload)
         }
         val delta = tag == 12
@@ -193,10 +248,13 @@ internal class LinkProgress(
             resume?.close()
             createEngine(header.grid.columns, header.grid.rows)
         }
-        screen = ScreenSync.Replaying(header, prior)
         val mode = if (delta) "Incremental · ${payload.size} B" else "Full screen"
-        metrics.value = metrics.value.copy(sync = mode, local = header.offset, server = header.offset, gap = header.flags and 3 != 0)
-        unread.value = delta && payload.isNotEmpty()
+        screen = ScreenSync.Replaying(
+            header = header,
+            syncMode = mode,
+            unread = delta && payload.isNotEmpty(),
+            prior = prior,
+        )
         return IncomingScreen(next, header.grid, payload)
     }
 }

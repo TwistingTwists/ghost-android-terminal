@@ -7,8 +7,13 @@ import dev.local.ghostterm.vt.LiveVt
 import java.nio.ByteBuffer
 import kotlinx.coroutines.flow.StateFlow
 
-internal class RemoteTerminal(private val resume: ResumeScreen? = null, previous: Frame? = null, private val cache: java.io.File? = null) : RemoteDisplay(resume, previous), AutoCloseable {
-    private val sockets = LinkSockets()
+internal class RemoteTerminal(
+    private val resume: ResumeScreen? = null,
+    previous: Frame? = null,
+    private val cache: java.io.File? = null,
+    private val onCommittedSync: (RemoteTerminal, CommittedSync) -> Unit = { _, _ -> },
+) : RemoteDisplay(resume, previous), AutoCloseable {
+    private var sockets: LinkSockets? = null
     private val images = kotlinx.coroutines.flow.MutableStateFlow<GhostLinkImageStore?>(null)
     fun observeImages(): StateFlow<GhostLinkImageStore?> = images
     private var recorder: LinkRecorder? = null
@@ -19,10 +24,14 @@ internal class RemoteTerminal(private val resume: ResumeScreen? = null, previous
     override val history = LocalHistory(::capture, ::refresh)
     fun freezeHistory() = history.freeze()
     fun start(access: LinkAccess, host: Host, remote: Remote, create: Boolean) {
+        val activeSockets = synchronized(this) {
+            if (closed) return
+            LinkSockets().also { sockets = it }
+        }
         recorder = access.recorder
         recorder?.event(if (create) LinkEvent.Creating else LinkEvent.Attaching)
         val request = if (create) remote.id else resume?.request(remote.id) ?: remote.id
-        sockets.start(access, host, request, create, ::dropped) { tag, bytes ->
+        activeSockets.start(access, host, request, create, ::dropped) { tag, bytes ->
             when (tag) {
                 2 -> output(bytes)
                 4, 11, 12 -> snapshot(tag, bytes, access, host, remote)
@@ -66,42 +75,49 @@ internal class RemoteTerminal(private val resume: ResumeScreen? = null, previous
         status.value = reason
     }
 
-    @Synchronized private fun snapshot(tag: Int, bytes: ByteArray, access: LinkAccess, host: Host, remote: Remote) {
-        if (closed || (status.value != LinkStatus.Live && status.value != LinkStatus.Connecting)) return
-        val (next, initial, payload) = progress.prepare(tag, bytes)
-        var attached: LiveVt? = null
-        var committed = false
-        try {
-            // DetachedVt has no fd: terminal queries in a replay cannot generate input on the new connection.
-            next.feed(payload)
-            next.scroll(0)
-            if (vt != null && initial != grid) next.resize(grid)
-            val first = checkNotNull(next.frame())
-            val live = next.attach(sockets.inputFd())
-            attached = live
-            val previous = vt
-            if (previous == null) grid = initial
-            vt = live
-            progress.replayed()
-            committed = true
-            previous?.close()
-            preview.clear()
-            latest.value = first
-            frames++
-            if (status.value != LinkStatus.Live) recorder?.event(LinkEvent.Live)
-            if (status.value == LinkStatus.Connecting) {
-                images.value = progress.imageGeneration()?.let { GhostLinkImageStore(access, host, remote.id, it, cache?.takeIf { progress.resumableImages() }) }
-            }
-            status.value = LinkStatus.Live
-            if (refreshing) history.dismiss()
-            refreshing = false
-        } finally {
-            if (!committed) {
-                progress.abortReplay()
-                if (attached != null && vt !== attached) attached.close()
-                next.close()
+    private fun snapshot(tag: Int, bytes: ByteArray, access: LinkAccess, host: Host, remote: Remote) {
+        val committedSync = synchronized(this) {
+            if (closed || (status.value != LinkStatus.Live && status.value != LinkStatus.Connecting)) return
+            val activeSockets = sockets ?: return
+            val (next, initial, payload) = progress.prepare(tag, bytes)
+            var attached: LiveVt? = null
+            var committed = false
+            var sync: CommittedSync? = null
+            try {
+                // DetachedVt has no fd: terminal queries in a replay cannot generate input on the new connection.
+                next.feed(payload)
+                next.scroll(0)
+                if (vt != null && initial != grid) next.resize(grid)
+                val first = checkNotNull(next.frame())
+                val live = next.attach(activeSockets.inputFd())
+                attached = live
+                val previous = vt
+                if (previous == null) grid = initial
+                vt = live
+                sync = progress.replayed()
+                committed = true
+                previous?.close()
+                preview.clear()
+                latest.value = first
+                frames++
+                if (status.value != LinkStatus.Live) recorder?.event(LinkEvent.Live)
+                if (status.value == LinkStatus.Connecting) {
+                    images.value = progress.imageGeneration()?.let { GhostLinkImageStore(access, host, remote.id, it, cache?.takeIf { progress.resumableImages() }) }
+                }
+                status.value = LinkStatus.Live
+                if (refreshing) history.dismiss()
+                refreshing = false
+                sync
+            } finally {
+                if (!committed) {
+                    progress.abortReplay()
+                    if (attached != null && vt !== attached) attached.close()
+                    next.close()
+                }
             }
         }
+        // Forward after releasing this terminal's monitor so link-level locking cannot invert.
+        committedSync?.let { onCommittedSync(this, it) }
     }
 
     @Synchronized private fun output(bytes: ByteArray) {
@@ -134,9 +150,10 @@ internal class RemoteTerminal(private val resume: ResumeScreen? = null, previous
     }
 
     @Synchronized private fun refresh(): Boolean {
-        if (live() && !refreshing) {
+        val activeSockets = sockets
+        if (live() && !refreshing && activeSockets != null) {
             refreshing = true
-            deliver { sockets.send(byteArrayOf(8, 0, 0, 0, 0)) }
+            deliver { activeSockets.send(byteArrayOf(8, 0, 0, 0, 0)) }
         }
         // The reader remains visible until snapshot() commits a complete replacement.
         return false
@@ -159,12 +176,13 @@ internal class RemoteTerminal(private val resume: ResumeScreen? = null, previous
     }
     @Synchronized override fun resize(grid: Grid) {
         val live = vt ?: return
+        val activeSockets = sockets ?: return
         if (!live() || grid == this.grid) return
         if (grid.columns !in 2..300 || grid.rows !in 2..150) return
         this.grid = grid
         live.resize(grid)
         deliver {
-            sockets.send(ByteBuffer.allocate(9).put(3).putInt(4).putShort(grid.columns.toShort()).putShort(grid.rows.toShort()).array())
+            activeSockets.send(ByteBuffer.allocate(9).put(3).putInt(4).putShort(grid.columns.toShort()).putShort(grid.rows.toShort()).array())
             publish(live)
         }
     }
@@ -251,6 +269,7 @@ internal class RemoteTerminal(private val resume: ResumeScreen? = null, previous
         closed = true
         vt?.close()
         vt = null
-        sockets.close()
+        sockets?.close()
+        sockets = null
     }
 }
