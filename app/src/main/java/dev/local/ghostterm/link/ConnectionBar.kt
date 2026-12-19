@@ -7,20 +7,9 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import kotlinx.coroutines.flow.distinctUntilChanged
-import kotlinx.coroutines.flow.map
 
 @Composable
 internal fun ConnectionBar(session: RemoteTerminal, debug: Boolean, attempts: Int, recovery: Long) {
-    val gap by remember(session) { session.observeMetrics().map { it.gap }.distinctUntilChanged() }
-        .collectAsStateWithLifecycle(false)
-    var dismissed by remember(session) { mutableStateOf(false) }
-    if (gap && !dismissed) {
-        Surface(color = MaterialTheme.colorScheme.tertiaryContainer) {
-            Text("Earlier output may be missing · Dismiss", Modifier.fillMaxWidth().clickable { dismissed = true }
-                .padding(horizontal = 14.dp, vertical = 8.dp), style = MaterialTheme.typography.labelMedium)
-        }
-    }
     if (!debug) return
     val status by key(session) { session.observe().collectAsStateWithLifecycle() }
     val slow by key(session) { session.observeSlow().collectAsStateWithLifecycle() }

@@ -8,6 +8,9 @@ import dev.local.ghostterm.core.Grid
 import dev.local.ghostterm.core.KeyModifiers
 import dev.local.ghostterm.core.SelectionEdit
 import dev.local.ghostterm.core.TerminalKey
+import dev.local.ghostterm.ui.notices.NoticePresentationSlot
+import dev.local.ghostterm.ui.notices.NoticeSourceOrder
+import dev.local.ghostterm.ui.notices.NoticeTone
 import dev.local.ghostterm.ui.terminal.SessionWork
 import dev.local.ghostterm.vt.DetachedVt
 import dev.local.ghostterm.vt.VtBackend
@@ -26,6 +29,7 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNotSame
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
@@ -435,6 +439,153 @@ class LinkGapTest {
             }
         } finally {
             pool.shutdownNow()
+        }
+    }
+
+    @Test fun linkGapCandidateMapsAllThreeGapBitCombinationsAndNullReceipt() {
+        Harness().use { harness ->
+            assertNull(linkGapCandidate(null, harness.host.id, harness.connection))
+
+            harness.nowMs.set(2_000L)
+            harness.commit(flags = SyncHeader.FLAG_CURSOR_LOST, offset = 10L)
+            val cursorReceipt = checkNotNull(harness.connection.observeGap().value)
+            val cursorCandidate = checkNotNull(linkGapCandidate(cursorReceipt, harness.host.id, harness.connection))
+            assertEquals(NoticeSourceOrder.GAP, cursorCandidate.source)
+            assertEquals(NoticeTone.Warning, cursorCandidate.tone)
+            assertEquals(harness.host.id, cursorCandidate.hostId)
+            assertEquals(2_000L, cursorCandidate.admittedAtMs)
+            assertEquals("Earlier output may be missing", cursorCandidate.text)
+            assertEquals("Cursor expired or session changed", cursorCandidate.detail)
+            cursorCandidate.dismiss()
+
+            harness.commit(flags = SyncHeader.FLAG_HISTORY_TRUNCATED, offset = 20L)
+            val truncReceipt = checkNotNull(harness.connection.observeGap().value)
+            val truncCandidate = checkNotNull(linkGapCandidate(truncReceipt, harness.host.id, harness.connection))
+            assertEquals("History truncated", truncCandidate.text)
+            assertEquals("Earlier output may be missing", truncCandidate.detail)
+            truncCandidate.dismiss()
+
+            harness.commit(flags = SyncHeader.FLAG_GAP_MASK, offset = 30L)
+            val bothReceipt = checkNotNull(harness.connection.observeGap().value)
+            val bothCandidate = checkNotNull(linkGapCandidate(bothReceipt, harness.host.id, harness.connection))
+            assertEquals("Output gap · cursor lost & truncated", bothCandidate.text)
+            assertEquals("Earlier output may be missing", bothCandidate.detail)
+
+            assertEquals(
+                3,
+                setOf(cursorCandidate.text, truncCandidate.text, bothCandidate.text).size,
+            )
+        }
+    }
+
+    @Test fun earlyDismissalAdvancesOnceWithoutAdvancingNextHeadOrResettingSuppression() {
+        Harness().use { harness ->
+            harness.commit(flags = SyncHeader.FLAG_CURSOR_LOST, offset = 75L)
+            harness.commit(flags = SyncHeader.FLAG_HISTORY_TRUNCATED, offset = 76L)
+            val firstReceipt = checkNotNull(harness.connection.observeGap().value)
+            val firstCandidate = checkNotNull(linkGapCandidate(firstReceipt, harness.host.id, harness.connection))
+
+            // Repeated dismissal of the first receipt must advance only once.
+            firstCandidate.dismiss()
+            val secondReceipt = checkNotNull(harness.connection.observeGap().value)
+            assertNotEquals(firstReceipt.id, secondReceipt.id)
+            assertEquals(LinkGapNotice(cursorLost = false, truncated = true), secondReceipt.value)
+
+            firstCandidate.dismiss()
+            assertEquals(secondReceipt.id, checkNotNull(harness.connection.observeGap().value).id)
+
+            val secondCandidate = checkNotNull(linkGapCandidate(secondReceipt, harness.host.id, harness.connection))
+            secondCandidate.dismiss()
+            assertNull(harness.connection.observeGap().value)
+
+            // Same (generation, offset) truncation refresh after early dismissal stays suppressed.
+            harness.commit(flags = SyncHeader.FLAG_HISTORY_TRUNCATED, offset = 76L)
+            assertNull(harness.connection.observeGap().value)
+        }
+    }
+
+    @Test fun fullSixSecondVisibleTimeSurvivesPauseAndResumeInSettingsOrReader() {
+        Harness().use { harness ->
+            harness.nowMs.set(10_000L)
+            harness.commit(flags = SyncHeader.FLAG_HISTORY_TRUNCATED, offset = 41L)
+            val slot = NoticePresentationSlot()
+            val initial = checkNotNull(linkGapCandidate(harness.connection.observeGap().value, harness.host.id, harness.connection))
+
+            val firstToken = checkNotNull(slot.update(initial, eligible = true))
+            assertEquals(6_000L, harness.scheduler.tasks.single().delayMs)
+
+            // Visible for 2,000 ms, then covered by settings / pinned Reader for 30,000 ms.
+            harness.nowMs.set(12_000L)
+            assertNull(slot.update(initial, eligible = false))
+            assertTrue(harness.scheduler.tasks.single().cancelled)
+            val paused = checkNotNull(harness.connection.observeGap().value)
+            assertEquals(4_000L, paused.remainingMs)
+
+            harness.nowMs.set(42_000L)
+            val resumed = checkNotNull(linkGapCandidate(paused, harness.host.id, harness.connection))
+            val secondToken = checkNotNull(slot.update(resumed, eligible = true))
+            assertNotEquals(firstToken, secondToken)
+            assertEquals(2, harness.scheduler.tasks.size)
+            assertEquals(4_000L, harness.scheduler.tasks.last().delayMs)
+
+            // Full remaining 4,000 ms expires cleanly.
+            harness.nowMs.set(46_000L)
+            harness.scheduler.fireLatest()
+            assertNull(harness.connection.observeGap().value)
+        }
+    }
+
+    @Test fun collectorRecreationAndRotationHandoffIgnoreLateHideFromOldSlot() {
+        Harness().use { harness ->
+            harness.nowMs.set(1_000L)
+            harness.commit(flags = SyncHeader.FLAG_CURSOR_LOST, offset = 55L)
+            val oldSlot = NoticePresentationSlot()
+            val newSlot = NoticePresentationSlot()
+            val candidate = checkNotNull(linkGapCandidate(harness.connection.observeGap().value, harness.host.id, harness.connection))
+
+            val oldToken = checkNotNull(oldSlot.update(candidate, eligible = true))
+            harness.nowMs.set(2_500L)
+            val newToken = checkNotNull(newSlot.update(candidate, eligible = true))
+            assertNotEquals(oldToken, newToken)
+            assertTrue(harness.scheduler.tasks[0].cancelled)
+            assertFalse(harness.scheduler.tasks[1].cancelled)
+            assertEquals(4_500L, harness.scheduler.tasks[1].delayMs)
+
+            // Late hide from the recreated collector / previous Activity must not pause the new slot.
+            oldSlot.release()
+            assertFalse(harness.scheduler.tasks[1].cancelled)
+            assertEquals(candidate.id, checkNotNull(harness.connection.observeGap().value).id)
+
+            harness.nowMs.set(7_000L)
+            harness.scheduler.fireLatest()
+            assertNull(harness.connection.observeGap().value)
+        }
+    }
+
+    @Test fun activeGapReceiptSurvivesReconnectAndSecondCommittedLossEmitsNewWarning() {
+        Harness().use { harness ->
+            val oldTerminal = harness.connection.session
+            harness.commit(flags = SyncHeader.FLAG_CURSOR_LOST, offset = 10L, terminal = oldTerminal)
+            val first = checkNotNull(harness.connection.observeGap().value)
+
+            oldTerminal.offline()
+            harness.connection.retry()
+            val newTerminal = harness.connection.session
+            assertNotSame(oldTerminal, newTerminal)
+
+            // Active gap receipt survives transport replacement intact.
+            val afterReconnect = checkNotNull(harness.connection.observeGap().value)
+            assertEquals(first.id, afterReconnect.id)
+            assertEquals(first.value, afterReconnect.value)
+
+            // After dismissal/expiry, a second committed loss produces a new receipt.
+            harness.connection.dismissGap(afterReconnect.id)
+            assertNull(harness.connection.observeGap().value)
+
+            harness.commit(flags = SyncHeader.FLAG_CURSOR_LOST, offset = 10L, terminal = newTerminal)
+            val second = checkNotNull(harness.connection.observeGap().value)
+            assertNotEquals(first.id, second.id)
+            assertEquals(LinkGapNotice(cursorLost = true, truncated = false), second.value)
         }
     }
 
