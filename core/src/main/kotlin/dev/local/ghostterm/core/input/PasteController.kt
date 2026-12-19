@@ -1,17 +1,54 @@
 package dev.local.ghostterm.core.input
 
+import dev.local.ghostterm.async.NoticeId
+import dev.local.ghostterm.async.NoticeQueue
+import dev.local.ghostterm.async.NoticeReceipt
+import dev.local.ghostterm.async.NoticeScheduler
+import dev.local.ghostterm.async.PresentationToken
+import dev.local.ghostterm.async.monotonicMillis
 import kotlinx.coroutines.*
+import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 
-/** UI-thread admission and submission, with one FIFO shared by pastes and terminal edits. */
+/**
+ * UI-thread admission and submission, with one FIFO shared by pastes and terminal edits.
+ *
+ * ```
+ *   Open --[detach()]--> Open (generation++; queued writes invalidated, admitted copies finish)
+ *   Open --[interrupt()]--> Open (cancels active/queued children; emits Cancelled)
+ *   Open --[close()]--> Closed (status.close() clears active & receipts BEFORE lifetime.cancel())
+ *   Open --[parent cancelled]--> Closed (status closes via parent Job completion)
+ * ```
+ */
 class PasteController(
     parent: CoroutineScope,
     private val io: CoroutineDispatcher,
     val capabilities: PasteCapabilities,
     private val images: ImageStore?,
+    clock: () -> Long = ::monotonicMillis,
+    scheduler: NoticeScheduler? = null,
+    maxWaiting: Int = NoticeQueue.DEFAULT_MAX_WAITING,
     private val capture: () -> PasteTarget?,
 ) : AutoCloseable {
+    /** Keeps existing 5-arg and trailing-lambda callers source-compatible. */
+    constructor(
+        parent: CoroutineScope,
+        io: CoroutineDispatcher,
+        capabilities: PasteCapabilities,
+        images: ImageStore?,
+        capture: () -> PasteTarget?,
+    ) : this(
+        parent = parent,
+        io = io,
+        capabilities = capabilities,
+        images = images,
+        clock = ::monotonicMillis,
+        scheduler = null,
+        maxWaiting = NoticeQueue.DEFAULT_MAX_WAITING,
+        capture = capture,
+    )
+
     init {
         require(!capabilities.images || images != null) { "Image paste requires an image store." }
     }
@@ -24,9 +61,18 @@ class PasteController(
     fun detach() { generation++ }
 
     private val queue = Mutex()
-    private val status = PasteStatusMachine()
+    private val status = PasteStatusMachine(
+        parentScope = scope,
+        clock = clock,
+        scheduler = scheduler,
+        maxWaiting = maxWaiting,
+    )
 
-    fun observe() = status.observe()
+    fun observe(): StateFlow<PasteStatus> = status.states
+    fun observeReceipt(): StateFlow<NoticeReceipt<PasteState.Finished>?> = status.observeReceipt()
+    fun present(id: NoticeId, token: PresentationToken): Boolean = status.present(id, token)
+    fun hide(token: PresentationToken) = status.hide(token)
+    fun dismiss(id: NoticeId) = status.dismiss(id)
     fun dismiss(notice: PasteNotice) = status.dismiss(notice)
 
     /** True means admitted, including requests waiting behind another paste. */
@@ -113,5 +159,8 @@ class PasteController(
         }
     }
 
-    override fun close() = lifetime.cancel()
+    override fun close() {
+        status.close()
+        lifetime.cancel()
+    }
 }
