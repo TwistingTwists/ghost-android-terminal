@@ -72,13 +72,36 @@ internal fun DictationSubtitle(state: DictationState, modifier: Modifier = Modif
 internal fun dictationDescription(description: String?, recording: Boolean): String =
     description ?: if (recording) "Stop dictation" else "Dictate"
 
+internal data class DictationAction(
+    val trigger: () -> Unit,
+    val covered: Boolean,
+)
+
+internal fun isDictationModalOpen(
+    state: DictationState,
+    installation: ModelInstallation,
+    offerSetup: Boolean,
+    importing: Boolean,
+): Boolean = importing || when (state) {
+    DictationState.Idle -> installation is ModelInstallation.Installing ||
+        installation is ModelInstallation.Failed ||
+        (installation == ModelInstallation.Absent && offerSetup)
+    DictationState.Starting, is DictationState.Recording -> false
+    DictationState.Transcribing,
+    DictationState.PermissionDenied,
+    is DictationState.Review,
+    is DictationState.Failure,
+    -> true
+    is DictationState.Saving -> state.failed
+}
+
 @Composable
 internal fun terminalDictationAction(
     dictation: Dictation,
     engines: DictationEngines,
     state: DictationState,
     takeEngine: DictationEngine?,
-): () -> Unit {
+): DictationAction {
     val context = LocalContext.current
     val permission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission(), dictation::start)
     val active by engines.active.collectAsStateWithLifecycle()
@@ -191,14 +214,17 @@ internal fun terminalDictationAction(
         }
     }
 
-    return {
-        if (state is DictationState.Recording) dictation.stop()
-        else if (installation == ModelInstallation.Installed) {
-            val grant = PermissionGrant.Microphone
-            if (grant.granted(context)) dictation.start(granted = true)
-            else grant.launch({ permission.launch(it.single()) }, context::startActivity)
-        } else offerSetup = true
-    }
+    return DictationAction(
+        trigger = {
+            if (state is DictationState.Recording) dictation.stop()
+            else if (installation == ModelInstallation.Installed) {
+                val grant = PermissionGrant.Microphone
+                if (grant.granted(context)) dictation.start(granted = true)
+                else grant.launch({ permission.launch(it.single()) }, context::startActivity)
+            } else offerSetup = true
+        },
+        covered = isDictationModalOpen(state, installation, offerSetup, importing != null),
+    )
 }
 
 @Composable

@@ -22,8 +22,11 @@ import dev.local.ghostterm.reader.Reader
 import dev.local.ghostterm.reader.ReaderSource
 import dev.local.ghostterm.reader.SavedPage
 import dev.local.ghostterm.ui.components.edgeToEdgeScroll
+import dev.local.ghostterm.ui.input.LocalSharedImages
+import dev.local.ghostterm.ui.input.noticeCandidate
 import dev.local.ghostterm.ui.input.terminalIo
 import dev.local.ghostterm.ui.notices.NoticeHostBar
+import dev.local.ghostterm.ui.terminal.feedbackNoticeCandidate
 import dev.local.ghostterm.ui.workspace.Workspace
 import dev.local.ghostterm.ui.workspace.WorkspaceWindow
 import java.text.DateFormat
@@ -117,6 +120,7 @@ internal fun Hub(
             isHostActive = isHostActive,
             onOpenFiles = openHostFiles,
             onOpenTransfers = openTransfers,
+            hubFeedback = links.hubFeedback,
         ) { next ->
             if (next == null) vault.resume(null)
             links.select(next)
@@ -210,27 +214,54 @@ private fun ColumnScope.HubMainContent(
     onRead: (SavedPage) -> Unit,
     lock: @Composable () -> Unit,
 ) {
+    val scope = rememberCoroutineScope()
     Row(verticalAlignment = Alignment.CenterVertically) {
         TextButton(onClick = dismiss) { Text("‹ Terminal") }
         Spacer(Modifier.weight(1f))
         Button(onClick = onPair) { Text("Pair host") }
     }
     Text("Ghost Link", style = MaterialTheme.typography.headlineMedium)
+    var newShellHost by remember { mutableStateOf<Host?>(null) }
+    val shares = LocalSharedImages.current
+    val sharedReceipt = shares?.observeNotice()?.collectAsStateWithLifecycle()?.value
+    val shareDialogOpen = shares?.dialogOpen == true
+    val hubFeedback = links.hubFeedback
+    val hubFeedbackReceipt by hubFeedback.observe().collectAsStateWithLifecycle()
     val hubLiveChips = transferEntries.mapNotNull { transferLiveChip(it, openHostFiles, isHostActive) }
-    val hubReceipts = transferReceipts
+    val transferNoticeCandidates = transferReceipts
         .filterNot { it.first.host.id == links.selectedFilesHostId }
         .filter { isHostActive(it.first.host.id) }
         .map { (entry, receipt) -> toTransferNoticeCandidate(entry.host, entry.transfer, receipt, openHostFiles) }
+    val hubReceipts = remember(transferNoticeCandidates, hubFeedback, hubFeedbackReceipt, shares, sharedReceipt) {
+        buildList(transferNoticeCandidates.size + 2) {
+            addAll(transferNoticeCandidates)
+            hubFeedbackReceipt?.let { add(feedbackNoticeCandidate(hubFeedback, it)) }
+            shares?.noticeCandidate(sharedReceipt)?.let(::add)
+        }
+    }
     NoticeHostBar(
         liveChips = hubLiveChips,
         receipts = hubReceipts,
-        eligible = !filesCovered && !recordingDialog && !confirmOpen,
+        eligible = !filesCovered && !recordingDialog && !confirmOpen && newShellHost == null && !shareDialogOpen,
         onOpenTransfers = openTransfers,
     )
     if (error.isNotEmpty()) Text(error, color = MaterialTheme.colorScheme.error)
     if (hosts.isEmpty()) Text("Pair your Mac or Linux machine to keep a shell running there while you’re away.",
         color = MaterialTheme.colorScheme.onSurfaceVariant)
-    HubHostList(hosts, remotes, pages, links, vault, access, openHostFiles, onChange, onRefresh, onError, onConfirm)
+    HubHostList(hosts, remotes, pages, links, vault, access, openHostFiles, { newShellHost = it }, onChange, onRefresh, onError, onConfirm)
+    newShellHost?.let { target ->
+        NewShellDialog(target, remotes.count { it.host == target.id }, { newShellHost = null }) { remote ->
+            newShellHost = null
+            scope.launch {
+                runCatching { withContext(terminalIo) { vault.remember(remote) } }
+                    .onSuccess { links.select(Attach(target, remote, true, null)); onRefresh() }
+                    .onFailure {
+                        if (it is CancellationException) throw it
+                        onError("Couldn’t save the shell shortcut.")
+                    }
+            }
+        }
+    }
     HorizontalDivider()
     TextButton(onClick = onOpenRecorder) { Text("Connection recorder") }
     lock()
@@ -251,6 +282,7 @@ private fun HubHostList(
     vault: Vault,
     access: LinkAccess,
     openHostFiles: (String) -> Unit,
+    onNewShell: (Host) -> Unit,
     onChange: (() -> Unit) -> Unit,
     onRefresh: () -> Unit,
     onError: (String) -> Unit,
@@ -262,6 +294,7 @@ private fun HubHostList(
             host = host,
             sessions = remotes.filter { it.host == host.id },
             openFiles = { openHostFiles(host.id) },
+            onNewShell = { onNewShell(host) },
             connect = { remote, create ->
                 if (create) scope.launch {
                     runCatching { withContext(terminalIo) { vault.remember(remote) } }
@@ -372,13 +405,8 @@ private fun SavedHistorySection(pages: List<SavedPage>, onClear: () -> Unit, onR
 }
 
 @Composable
-private fun HostCard(host: Host, sessions: List<Remote>, openFiles: () -> Unit, connect: (Remote, Boolean) -> Unit,
+private fun HostCard(host: Host, sessions: List<Remote>, openFiles: () -> Unit, onNewShell: () -> Unit, connect: (Remote, Boolean) -> Unit,
     recover: (Remote) -> Unit, forget: () -> Unit, end: (Remote) -> Unit, remove: (Remote) -> Unit) {
-    var creating by remember(host.id) { mutableStateOf(false) }
-    if (creating) NewShellDialog(host, sessions.size, { creating = false }) { remote ->
-        creating = false
-        connect(remote, true)
-    }
     val discovery = rememberDiscovery(host, sessions)
     val preview = CurrentPreview.current
     Card(
@@ -404,7 +432,7 @@ private fun HostCard(host: Host, sessions: List<Remote>, openFiles: () -> Unit, 
             }
             HorizontalDivider(Modifier.padding(vertical = 4.dp), color = MaterialTheme.colorScheme.surfaceVariant)
             FlowRow(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                TextButton(onClick = { creating = true }) { Text("+ New shell") }
+                TextButton(onClick = onNewShell) { Text("+ New shell") }
                 HostFilesButton(host, onOpen = openFiles)
                 TextButton(onClick = { preview.request(host) }) {
                     Text(if (preview.hidden) "Manage preview" else "Preview port")

@@ -9,6 +9,9 @@ import dev.local.ghostterm.async.NoticeScheduler
 import dev.local.ghostterm.async.PresentationToken
 import dev.local.ghostterm.async.coroutineNoticeScheduler
 import dev.local.ghostterm.async.monotonicMillis
+import dev.local.ghostterm.core.Feedback
+import dev.local.ghostterm.core.FeedbackNotice
+import dev.local.ghostterm.core.FeedbackTone
 import dev.local.ghostterm.reader.SavedPage
 import dev.local.ghostterm.ui.terminal.SessionWork
 import dev.local.ghostterm.ui.terminal.TerminalServices
@@ -49,7 +52,7 @@ internal data class LinkGapNotice(
  *                                               close T outside syncLock; preserve lastCommitted & gapQueue
  *     --[close()]-----------------------------> Closed (isClosed = true, shell = Closed, activeTerminal = null,
  *                                               lastCommitted = null) under syncLock;
- *                                               close gapQueue & active terminal outside syncLock
+ *                                               close gapQueue, feedback & active terminal outside syncLock
  * ```
  *
  * [lastCommitted] is independent of [gapQueue] dismissal so dismissing a warning never causes
@@ -71,7 +74,8 @@ internal class LinkConnection(
     var attachment by mutableStateOf(initial)
         private set
     private val recorder = access.recorder
-    fun bind(services: TerminalServices, images: GhostLinkImageStore?) = work.bind(session, images, services)
+    fun bind(services: TerminalServices, images: GhostLinkImageStore?) =
+        work.bind(session, images, services, feedbackQueue)
     private val resume = ResumeScreen()
     private val schedule = RetrySchedule(clock)
     private val foreground = MutableStateFlow(false)
@@ -80,6 +84,11 @@ internal class LinkConnection(
     private var isClosed = false
     private var lastCommitted: CommittedSync? = null
     private val gapQueue = NoticeQueue<LinkGapNotice>(
+        clock = gapClock,
+        parentScope = scope,
+        scheduler = gapScheduler,
+    )
+    private val feedbackQueue = Feedback(
         clock = gapClock,
         parentScope = scope,
         scheduler = gapScheduler,
@@ -110,6 +119,10 @@ internal class LinkConnection(
     fun hideGap(token: PresentationToken) = gapQueue.hide(token)
     fun dismissGap(id: NoticeId) = gapQueue.dismiss(id)
 
+    fun observeFeedback(): StateFlow<NoticeReceipt<FeedbackNotice>?> = feedbackQueue.observe()
+    fun reportFeedback(message: String, tone: FeedbackTone = FeedbackTone.Error): NoticeId? =
+        feedbackQueue.report(message, tone)
+
     /**
      * Thread-safe entry point invoked by [RemoteTerminal] after a snapshot commits.
      * Never reads or writes Compose snapshot state so IO reader threads stay isolated from UI state.
@@ -117,7 +130,7 @@ internal class LinkConnection(
     fun acceptCommittedSync(terminal: RemoteTerminal, sync: CommittedSync) {
         synchronized(syncLock) {
             if (isClosed || activeTerminal !== terminal) return
-            val emit = shouldEmitGapLocked(sync)
+            val emit = shouldEmitLinkGap(lastCommitted, sync)
             lastCommitted = sync
             if (emit) {
                 gapQueue.post(
@@ -125,19 +138,10 @@ internal class LinkConnection(
                         cursorLost = sync.cursorLost,
                         truncated = sync.historyTruncated,
                     ),
-                    GAP_NOTICE_DURATION_MS,
+                    LINK_GAP_NOTICE_DURATION_MS,
                 )
             }
         }
-    }
-
-    private fun shouldEmitGapLocked(sync: CommittedSync): Boolean {
-        if (sync.cursorLost) return true
-        if (!sync.historyTruncated) return false
-        val previous = lastCommitted ?: return true
-        return !previous.historyTruncated ||
-            previous.generation != sync.generation ||
-            previous.offset != sync.offset
     }
 
     fun matches(next: Attach) = attachment.remote.id == next.remote.id && attachment.host.id == next.host.id
@@ -296,6 +300,7 @@ internal class LinkConnection(
             current
         }
         gapQueue.close()
+        feedbackQueue.close()
         schedule.stop()
         monitor?.cancel()
         work.resetInput()
@@ -303,8 +308,29 @@ internal class LinkConnection(
         resume.close()
         recorder.event(LinkEvent.Detached)
     }
+}
 
-    companion object {
-        const val GAP_NOTICE_DURATION_MS = 6_000L
+private const val LINK_GAP_NOTICE_DURATION_MS = 6_000L
+
+private fun shouldEmitLinkGap(previous: CommittedSync?, sync: CommittedSync): Boolean {
+    if (sync.cursorLost) return true
+    if (!sync.historyTruncated) return false
+    if (previous == null) return true
+    return !previous.historyTruncated ||
+        previous.generation != sync.generation ||
+        previous.offset != sync.offset
+}
+
+internal inline fun LinkConnection.perform(
+    fallback: String = "Terminal action failed.",
+    tone: FeedbackTone = FeedbackTone.Error,
+    action: () -> Unit,
+) {
+    try {
+        action()
+    } catch (cancelled: CancellationException) {
+        throw cancelled
+    } catch (error: Exception) {
+        reportFeedback(error.message ?: fallback, tone)
     }
 }

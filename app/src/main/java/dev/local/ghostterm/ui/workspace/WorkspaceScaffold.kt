@@ -15,9 +15,11 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import dev.local.ghostterm.core.Feedback
 import dev.local.ghostterm.ui.components.DictationSettings
-import dev.local.ghostterm.ui.components.FeedbackBanner
+import dev.local.ghostterm.ui.notices.NoticeHostBar
 import dev.local.ghostterm.ui.terminal.LocalTerminalServices
+import dev.local.ghostterm.ui.terminal.feedbackNoticeCandidate
 import kotlinx.coroutines.launch
 
 private val DrawerColumnWidth = 300.dp
@@ -51,6 +53,8 @@ internal fun WorkspaceScaffold(
     setFullscreen: (Boolean) -> Unit,
     tab: WorkspaceTab,
     show: (WorkspaceTab) -> Unit,
+    managementFeedback: Feedback? = null,
+    managementCovered: Boolean = false,
     content: @Composable (WorkspaceNavigation) -> Unit,
 ) {
     BoxWithConstraints(Modifier.fillMaxSize()) {
@@ -98,13 +102,17 @@ internal fun WorkspaceScaffold(
             }
         }
     }
-    WorkspaceSettings(tab, management) { show(WorkspaceTab.Sessions) }
+    WorkspaceSettings(tab, management, managementFeedback, managementCovered) { show(WorkspaceTab.Sessions) }
 }
 
 /** A separate window takes keyboard and Back focus without disposing the terminal. */
 @Composable
 private fun WorkspaceSettings(
-    tab: WorkspaceTab, management: @Composable (WorkspaceTab) -> Unit, back: () -> Unit,
+    tab: WorkspaceTab,
+    management: @Composable (WorkspaceTab) -> Unit,
+    managementFeedback: Feedback?,
+    managementCovered: Boolean,
+    back: () -> Unit,
 ) {
     if (tab == WorkspaceTab.Sessions) return
     val services = LocalTerminalServices.current
@@ -122,7 +130,16 @@ private fun WorkspaceSettings(
                     TextButton(onClick = back) { Text("‹ Terminal") }
                     Text(tab.name, style = MaterialTheme.typography.titleLarge, modifier = Modifier.padding(start = 8.dp))
                 }
-                FeedbackBanner(services.feedback)
+                managementFeedback?.let { feedback ->
+                    val receipt by feedback.observe().collectAsStateWithLifecycle()
+                    val eligible = (tab == WorkspaceTab.Distros || tab == WorkspaceTab.Control) && !managementCovered
+                    NoticeHostBar(
+                        liveChips = emptyList(),
+                        receipts = receipt?.let { listOf(feedbackNoticeCandidate(feedback, it)) }.orEmpty(),
+                        eligible = eligible,
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp),
+                    )
+                }
                 management(tab)
             }
         }

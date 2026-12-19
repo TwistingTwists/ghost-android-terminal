@@ -13,10 +13,12 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import dev.local.ghostterm.bridge.CatalogBridgeService.Target
 import dev.local.ghostterm.core.DistroState
 import dev.local.ghostterm.core.Environment
-import dev.local.ghostterm.core.Feedback
 import dev.local.ghostterm.core.SessionInfo
 import dev.local.ghostterm.runtime.PhoneStorage
-import dev.local.ghostterm.ui.components.FeedbackBanner
+import dev.local.ghostterm.ui.input.LocalSharedImages
+import dev.local.ghostterm.ui.input.noticeCandidate
+import dev.local.ghostterm.ui.notices.NoticeHostBar
+import dev.local.ghostterm.ui.terminal.feedbackNoticeCandidate
 
 internal class WorkspaceWindow(
     val copy: (label: String, text: String, sensitive: Boolean) -> Unit,
@@ -32,14 +34,21 @@ internal class WorkspaceWindow(
 internal fun WorkspaceScreen(
     actions: Workspace,
     window: WorkspaceWindow,
-    feedback: Feedback,
     terminal: @Composable (WorkspaceState, SessionInfo, WorkspaceNavigation) -> Unit,
 ) {
     val state by actions.observe().collectAsStateWithLifecycle()
+    val shares = LocalSharedImages.current
+    val shareDialogOpen = shares?.dialogOpen == true
+    val workspaceDialogOpen = state.askForPhoneStorage ||
+        state.pendingClose != null ||
+        state.choosing ||
+        state.pendingRename != null
     LaunchedEffect(actions) { actions.enter() }
     WorkspaceScaffold(
         fullscreen = state.fullscreen, setFullscreen = actions::setFullscreen,
         tab = state.tab, show = actions::show,
+        managementFeedback = actions.managementFeedback,
+        managementCovered = workspaceDialogOpen || shareDialogOpen,
         management = { tab ->
             if (tab == WorkspaceTab.Distros) DistrosScreen(state, actions)
             else ControlScreen(state, actions, window)
@@ -50,9 +59,24 @@ internal fun WorkspaceScreen(
     ) { navigation ->
         val session = state.current
         if (session != null) terminal(state, session, navigation)
-        else Column(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Top + WindowInsetsSides.Horizontal)).imePadding()) {
-            FeedbackBanner(feedback)
-            SessionsScreen(state, actions, navigation.drawerButton)
+        else {
+            val feedbackReceipt by actions.workspaceFeedback.observe().collectAsStateWithLifecycle()
+            val sharedReceipt = shares?.observeNotice()?.collectAsStateWithLifecycle()?.value
+            val receipts = remember(actions.workspaceFeedback, feedbackReceipt, shares, sharedReceipt) {
+                buildList(2) {
+                    feedbackReceipt?.let { add(feedbackNoticeCandidate(actions.workspaceFeedback, it)) }
+                    shares?.noticeCandidate(sharedReceipt)?.let(::add)
+                }
+            }
+            Column(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Top + WindowInsetsSides.Horizontal)).imePadding()) {
+                NoticeHostBar(
+                    liveChips = emptyList(),
+                    receipts = receipts,
+                    eligible = !navigation.covered && !workspaceDialogOpen && !shareDialogOpen,
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp),
+                )
+                SessionsScreen(state, actions, navigation.drawerButton)
+            }
         }
     }
     dialogs(state, actions)

@@ -80,7 +80,7 @@ internal abstract class WorkspaceNavigationFixture {
 
     private fun render(sessions: Sessions = graph.sessions, content: @Composable (Workspace) -> Unit) {
         val workspace = ui.runOnUiThread {
-            Workspace(sessions, graph.distros, graph.control, graph.phoneStorage, graph.feedback, {}, {}, ui.activity.lifecycle, null, androidx.lifecycle.ViewModelProvider(ui.activity)[SetupRequests::class.java])
+            Workspace(sessions, graph.distros, graph.control, graph.phoneStorage, {}, {}, ui.activity.lifecycle, null, androidx.lifecycle.ViewModelProvider(ui.activity)[SetupRequests::class.java])
         }
         ui.setContent {
             CompositionLocalProvider(LocalHistoryStore provides vault, LocalTerminalServices provides graph) {
@@ -109,9 +109,8 @@ internal abstract class WorkspaceNavigationFixture {
 
     protected fun local(sessions: Sessions = graph.sessions) {
         localId = graph.sessions.open(Environment.Android, title = "Phone")
-        val app = graph
         render(sessions) { workspace ->
-            WorkspaceScreen(workspace, window, app.feedback) { state, session, navigation ->
+            WorkspaceScreen(workspace, window) { state, session, navigation ->
                 TerminalScreen(state, session, workspace, window, navigation)
             }
         }

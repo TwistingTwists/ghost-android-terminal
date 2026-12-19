@@ -1,6 +1,10 @@
 package dev.local.ghostterm.ui.terminal
 
+import dev.local.ghostterm.async.NoticeScheduler
+import dev.local.ghostterm.async.coroutineNoticeScheduler
+import dev.local.ghostterm.async.monotonicMillis
 import dev.local.ghostterm.core.Environment
+import dev.local.ghostterm.core.Feedback
 import dev.local.ghostterm.core.SessionInfo
 import dev.local.ghostterm.runtime.dictation.DictationEngine
 import dev.local.ghostterm.core.SessionId
@@ -70,7 +74,7 @@ internal class InputFocus<T : Any> {
 
 internal class InputBinding(
     val terminal: TerminalSession, val paste: PasteController, val dictation: Dictation,
-    val engine: () -> DictationEngine?, val focus: () -> Unit, val blur: () -> Unit,
+    val feedback: Feedback, val engine: () -> DictationEngine?, val focus: () -> Unit, val blur: () -> Unit,
 )
 
 private class BoundInput(
@@ -78,28 +82,48 @@ private class BoundInput(
     val ordered: TerminalSession,
     val paste: PasteController,
     val store: ImageStore?,
+    val feedback: Feedback,
     val binding: InputBinding,
 )
 
-/** Main-thread ownership. One draft per shell, but input belongs to a single attachment. */
-internal class SessionWork(private val scope: CoroutineScope) : AutoCloseable {
+/**
+ * Main-thread ownership. One draft and local feedback queue per shell; input belongs to a single attachment.
+ *
+ * ```
+ *   Open(feedback open) --[bind(..., feedback)]--> Bound(InputBinding using caller's feedback or local)
+ *     |                                              (local shell uses SessionWork.feedback;
+ *     |                                               linked shell passes LinkConnection.feedback)
+ *     +--[close()]--> Closed (closes local feedback first, detaches/closes paste, cancels draft)
+ * ```
+ */
+internal class SessionWork(
+    private val scope: CoroutineScope,
+    clock: () -> Long = ::monotonicMillis,
+    scheduler: NoticeScheduler = coroutineNoticeScheduler(scope),
+) : AutoCloseable {
+    val feedback = Feedback(clock = clock, parentScope = scope, scheduler = scheduler)
     private var draft: Dictation? = null
     private val focus = InputFocus<BoundInput>()
     private var takeEngine: DictationEngine? = null
 
-    fun bind(session: TerminalSession, images: ImageStore?, services: TerminalServices): InputBinding {
+    fun bind(
+        session: TerminalSession,
+        images: ImageStore?,
+        services: TerminalServices,
+        feedback: Feedback = this.feedback,
+    ): InputBinding {
         check(!focus.closed) { "Session input is closed." }
-        focus.bound?.takeIf { it.source === session && it.store === images }?.let { return it.binding }
+        focus.bound?.takeIf { it.source === session && it.store === images && it.feedback === feedback }?.let { return it.binding }
         resetInput()
         val capabilities = if (images == null) PasteCapabilities.TextOnly else PasteCapabilities.TextAndImages
         val controller = PasteController(scope, terminalIo, capabilities, images, session::capturePaste)
         val ordered = OrderedTerminal(session, controller)
         lateinit var attached: BoundInput
         val binding = InputBinding(
-            ordered, controller, dictation(services), { takeEngine },
+            ordered, controller, dictation(services), feedback, { takeEngine },
             { focus.focus(attached) }, { blur(attached) },
         )
-        attached = BoundInput(session, ordered, controller, images, binding)
+        attached = BoundInput(session, ordered, controller, images, feedback, binding)
         focus.bind(attached)
         return binding
     }
@@ -128,6 +152,7 @@ internal class SessionWork(private val scope: CoroutineScope) : AutoCloseable {
     }
 
     override fun close() {
+        feedback.close()
         val focused = focus.target
         val previous = focus.close()
         previous?.paste?.let {

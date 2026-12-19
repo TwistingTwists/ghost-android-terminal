@@ -12,9 +12,9 @@ import androidx.compose.ui.unit.dp
 import dev.local.ghostterm.core.Environment
 import dev.local.ghostterm.ui.components.edgeToEdgeScroll
 import dev.local.ghostterm.ui.input.terminalIo
-import dev.local.ghostterm.ui.terminal.LocalTerminalServices
 import dev.local.ghostterm.ui.terminal.SessionNavigation
 import dev.local.ghostterm.ui.workspace.*
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
@@ -23,11 +23,11 @@ import kotlinx.coroutines.withContext
 internal fun LinkedWorkspace(
     attachment: Attach, vault: Vault, state: WorkspaceState,
     fullscreen: MutableState<Boolean>, hosts: List<Host>, remotes: List<Remote>,
+    onError: (String) -> Unit,
     detach: () -> Unit, local: (WorkspaceTab) -> Unit, readHistory: (Boolean) -> Unit, show: (Attach) -> Unit,
     content: @Composable (WorkspaceNavigation, SessionNavigation) -> Unit,
 ) {
     val (host, remote) = attachment
-    val services = LocalTerminalServices.current
     val scope = rememberCoroutineScope()
     var tab by rememberSaveable { mutableStateOf(WorkspaceTab.Sessions) }
     var editing by remember { mutableStateOf(false) }
@@ -35,8 +35,12 @@ internal fun LinkedWorkspace(
     val shells = remotes.filter { it.host == host.id }.ifEmpty { listOf(remote) }
     fun change(block: () -> Attach) {
         scope.launch {
-            services.feedback.perform("Couldn’t update remote session.") {
+            try {
                 show(withContext(terminalIo) { block() })
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                onError(error.message ?: "Couldn’t update remote session.")
             }
         }
     }
@@ -73,6 +77,7 @@ internal fun LinkedWorkspace(
             open = navigation.openDrawer,
             context = "Ghost Link · ${host.label}",
             readHistory = readHistory,
+            modalCovered = editing || creating != null,
         ))
     }
     if (editing) RenameRemote(remote, { editing = false }) { renamed ->

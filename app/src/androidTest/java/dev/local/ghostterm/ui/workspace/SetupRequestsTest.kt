@@ -25,8 +25,8 @@ class SetupRequestsTest {
         ActivityScenario.launch(ComponentActivity::class.java).use { scenario ->
             scenario.onActivity {
                 val requests = ViewModelProvider(it)[SetupRequests::class.java]
-                requests.start(Environment.Alpine, false, distros, Feedback())
-                requests.start(Environment.Alpine, false, distros, Feedback())
+                requests.start(Environment.Alpine, false, distros, requests.managementFeedback)
+                requests.start(Environment.Alpine, false, distros, requests.managementFeedback)
                 result.complete(DistroState.Ready)
             }
             repeat(2) {

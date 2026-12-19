@@ -13,6 +13,7 @@ import androidx.lifecycle.compose.LifecycleEventEffect
 import androidx.lifecycle.compose.LifecycleStartEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import dev.local.ghostterm.async.NoticeReceipt
+import dev.local.ghostterm.core.Feedback
 import dev.local.ghostterm.core.SessionId
 import dev.local.ghostterm.reader.Reader
 import dev.local.ghostterm.reader.ReaderSource
@@ -45,6 +46,7 @@ internal fun LinkedScreen(
     isHostActive: (String) -> Boolean = { true },
     onOpenFiles: ((String) -> Unit)? = null,
     onOpenTransfers: (() -> Unit)? = null,
+    hubFeedback: Feedback? = null,
     show: (Attach?) -> Unit,
 ) {
     // Fullscreen belongs to the linked workspace. Only the connection subtree follows the shell ID.
@@ -52,7 +54,8 @@ internal fun LinkedScreen(
     key(connection) {
         LinkedAttachment(
             connection, window, workspace, vault, fullscreen, hosts, remotes, local, onPruned,
-            transfers, hiddenFilesHostId, filesCovered, isHostActive, onOpenFiles, onOpenTransfers, show,
+            transfers, hiddenFilesHostId, filesCovered, isHostActive, onOpenFiles, onOpenTransfers,
+            hubFeedback, show,
         )
     }
 }
@@ -67,6 +70,7 @@ private fun LinkedAttachment(
     isHostActive: (String) -> Boolean,
     onOpenFiles: ((String) -> Unit)?,
     onOpenTransfers: (() -> Unit)?,
+    hubFeedback: Feedback?,
     show: (Attach?) -> Unit,
 ) {
     val attachment = connection.attachment
@@ -105,17 +109,17 @@ private fun LinkedAttachment(
         destination()
     }
     val detach = { leave { show(null) } }
-    RememberShortcut(status, view.holding, vault, remote) { show(null) }
+    RememberShortcut(status, view.holding, vault, remote, connection::reportFeedback, hubFeedback) { show(null) }
     BackHandler(onBack = detach)
     (view as? LinkedView.Live)?.recoveryCopy?.let { SaveRecoveryCopy(vault, it) }
     val scope = rememberCoroutineScope()
-    val services = LocalTerminalServices.current
     LinkedWorkspace(
         attachment, vault, state, fullscreen, hosts, remotes,
+        onError = { connection.reportFeedback(it) },
         detach = detach, local = { destination -> leave { workspace.show(destination); local() } },
         readHistory = { privateMode ->
             scope.launch(terminalIo) {
-                services.feedback.perform {
+                connection.perform {
                     if (privateMode) vault.privateMode(remote.id, true)
                     session.freezeHistory()
                 }
@@ -197,16 +201,32 @@ private fun SaveRecoveryCopy(vault: Vault, saved: SavedPage) {
 }
 
 @Composable
-private fun RememberShortcut(status: LinkStatus, holding: Boolean, vault: Vault, remote: Remote, onEnd: () -> Unit) {
-    val feedback = LocalTerminalServices.current.feedback
+private fun RememberShortcut(
+    status: LinkStatus,
+    holding: Boolean,
+    vault: Vault,
+    remote: Remote,
+    onSaveError: (String) -> Unit,
+    hubFeedback: Feedback?,
+    onEnd: () -> Unit,
+) {
     LaunchedEffect(status, holding) {
         when {
-            status == LinkStatus.Live || status.retry -> feedback.perform("Couldn’t save this shell for next time.") {
+            status == LinkStatus.Live || status.retry -> try {
                 withContext(terminalIo) { vault.resume(remote.id, holding) }
+            } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                onSaveError(error.message ?: "Couldn’t save this shell for next time.")
             }
             status == LinkStatus.Ended || status == LinkStatus.Unavailable -> {
-                feedback.perform("Couldn’t remove the ended shell.") {
+                try {
                     withContext(terminalIo) { vault.removeShortcuts(listOf(remote)) }
+                } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                    throw cancelled
+                } catch (error: Exception) {
+                    val msg = error.message ?: "Couldn’t remove the ended shell."
+                    if (hubFeedback != null) hubFeedback.report(msg) else onSaveError(msg)
                 }
                 onEnd()
             }
@@ -304,7 +324,7 @@ private fun LiveScreen(
             displayFrame = { frame -> preview?.takeIf { it.base === frame }?.display ?: frame },
             debugAction = TerminalMenuAction(if (debug) "Hide connection details" else "Show connection details") {
                 scope.launch(terminalIo) {
-                    services.feedback.perform { services.config.set("link.debug", (!debug).toString()) }
+                    connection.perform { services.config.set("link.debug", (!debug).toString()) }
                 }
             },
             statusBar = { ConnectionBar(session, debug, connection.attempt, connection.recovery) },
@@ -317,7 +337,7 @@ private fun LiveScreen(
         onSystemBars = window.systemBars,
         liveChips = combinedLiveChips,
         notices = combinedNotices,
-        noticeCovered = recordingDialog || previewOpen || draftOpen || filesCovered,
+        noticeCovered = recordingDialog || previewOpen || draftOpen || filesCovered || sessions.modalCovered,
         reserveTopEnd = tools.state is DraftState.Ready,
         onOpenTransfers = openTransfersAction,
     )

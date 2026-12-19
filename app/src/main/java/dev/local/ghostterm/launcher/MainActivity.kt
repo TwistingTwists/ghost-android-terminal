@@ -69,7 +69,6 @@ class MainActivity : ComponentActivity() {
             distros = graph.distros,
             control = graph.control,
             phoneStorage = graph.phoneStorage,
-            feedback = graph.feedback,
             keepRunning = ::keepRunning,
             launchStoragePermission = ::requestPhoneStorage,
             lifecycle = lifecycle,
@@ -103,7 +102,7 @@ class MainActivity : ComponentActivity() {
                     CompositionLocalProvider(LocalTerminalServices provides graph, LocalSharedImages provides shares) {
                         SharePrompt(shares)
                         GhostLibrary(platform, workspace, links) {
-                            WorkspaceScreen(workspace, platform, graph.feedback) { state, session, navigation ->
+                            WorkspaceScreen(workspace, platform) { state, session, navigation ->
                                 TerminalScreen(state, session, workspace, platform, navigation)
                             }
                         }
@@ -145,17 +144,17 @@ class MainActivity : ComponentActivity() {
             )
         } catch (_: ActivityNotFoundException) {
             workspace.storageRequestFinished()
-            graph.feedback.report("Android storage settings are unavailable.")
+            workspace.activeFeedback().report("Android storage settings are unavailable.")
         }
     }
 
-    private fun openAccessibilitySettings() = graph.feedback.perform("Operation failed.") {
+    private fun openAccessibilitySettings() = setups.managementFeedback.perform("Operation failed.") {
         startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
     }
 
     private fun startStore(target: CatalogBridgeService.Target) {
         if (PermissionGrant.Notifications.granted(this)) {
-            graph.feedback.perform("Operation failed.") { CatalogBridgeService.startSession(target) }
+            setups.managementFeedback.perform("Operation failed.") { CatalogBridgeService.startSession(target) }
         } else {
             requestNotifications()
         }
