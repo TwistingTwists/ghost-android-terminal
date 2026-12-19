@@ -148,7 +148,7 @@ private fun SessionItem(
         info.environment.label.takeIf { !row.name.startsWith(it) }).joinToString(" · ")
     Box {
         Row(Modifier.fillMaxWidth().animateContentSize().heightIn(min = 64.dp)
-            .background(if (selected) Color(0xff20332e) else Color.Transparent, RoundedCornerShape(14.dp))
+            .background(if (selected) MaterialTheme.colorScheme.primaryContainer else Color.Transparent, RoundedCornerShape(14.dp))
             .pointerInput(row.id) {
                 var distance = 0f
                 detectHorizontalDragGestures(
