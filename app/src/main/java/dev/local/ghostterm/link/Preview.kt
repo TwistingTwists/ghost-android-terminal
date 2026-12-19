@@ -10,6 +10,7 @@ import androidx.compose.ui.text.input.KeyboardType
 import dev.local.ghostterm.io.SocketPair
 import dev.local.ghostterm.io.socketPairFlow
 import dev.local.ghostterm.ui.input.terminalIo
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.launch
 
@@ -18,7 +19,8 @@ internal val CurrentPreview = staticCompositionLocalOf<PreviewController> { erro
 internal data class PreviewRequest(val host: Host, val port: String, val path: String)
 
 /**
- * Port preview tunnel lifecycle.
+ * Port preview tunnel lifecycle. Browser-launch errors live strictly on the active [Serving]
+ * attempt and never enter shared notification state alongside preview credentials or URIs.
  *
  * ```
  *   Closed --[request()/intercept()]--> Configuring(request)
@@ -30,48 +32,91 @@ internal data class PreviewRequest(val host: Host, val port: String, val path: S
  *     |                              [ready()]      [ended()]
  *     |                                  v             |
  *     |                       Serving(attempt, url,    |
- *     |                               hidden)          |
+ *     |                               hidden,          |
+ *     |                               browserError?)   |
  *     |                          |        |            |
- *     |                     [hide()]  [ended()]        |
- *     |                          |        v            v
- *     |                          |      Stopped(request, message) --[start()]--> Connecting
- *     +---------[close()]--------+------------------------------------------------+
+ *     |   [hide(): hidden=true,  |    [ended():        |
+ *     |    browserError=null]    |     browserError=null]
+ *     |                          v        v            v
+ *     |                          |      Stopped(request, message) --[start(): fresh attempt]--> Connecting
+ *     +----[close(): clear]------+----------------------------------------------------------------+
  * ```
  */
-private sealed class PreviewState(open val request: PreviewRequest?, val message: String = "", val hidden: Boolean = false) {
-    data object Closed : PreviewState(null)
-    class Configuring(override val request: PreviewRequest) : PreviewState(request)
-    sealed class Running(val attempt: Any, override val request: PreviewRequest, message: String, hidden: Boolean) :
-        PreviewState(request, message, hidden) {
-        abstract fun withHidden(value: Boolean): Running
+private sealed class PreviewState<out U : Any>(
+    open val request: PreviewRequest?,
+    val message: String = "",
+    val hidden: Boolean = false,
+) {
+    data object Closed : PreviewState<Nothing>(null)
+    class Configuring(override val request: PreviewRequest) : PreviewState<Nothing>(request)
+    sealed class Running<out U : Any>(
+        val attempt: Any,
+        override val request: PreviewRequest,
+        message: String,
+        hidden: Boolean,
+    ) : PreviewState<U>(request, message, hidden) {
+        abstract fun withHidden(value: Boolean): Running<U>
     }
     class Connecting(attempt: Any, request: PreviewRequest, hidden: Boolean = false) :
-        Running(attempt, request, "Connecting…", hidden) {
+        Running<Nothing>(attempt, request, "Connecting…", hidden) {
         override fun withHidden(value: Boolean) = if (hidden == value) this else Connecting(attempt, request, value)
     }
-    class Serving(attempt: Any, request: PreviewRequest, val url: Uri, message: String, hidden: Boolean = false) :
-        Running(attempt, request, message, hidden) {
-        override fun withHidden(value: Boolean) = if (hidden == value) this else Serving(attempt, request, url, message, value)
+    class Serving<U : Any>(
+        attempt: Any,
+        request: PreviewRequest,
+        val url: U,
+        message: String,
+        hidden: Boolean = false,
+        val browserError: String? = null,
+    ) : Running<U>(attempt, request, message, hidden) {
+        override fun withHidden(value: Boolean): Serving<U> =
+            if (value) {
+                if (hidden && browserError == null) this else Serving(attempt, request, url, message, true, null)
+            } else {
+                if (!hidden) this else Serving(attempt, request, url, message, false, browserError)
+            }
+
+        fun withBrowserError(error: String?): Serving<U> =
+            if (browserError == error) this else Serving(attempt, request, url, message, hidden, error)
     }
-    class Stopped(request: PreviewRequest, message: String) : PreviewState(request, message)
+    class Stopped(request: PreviewRequest, message: String) : PreviewState<Nothing>(request, message)
 }
 
 internal typealias PreviewOpener = (
     CoroutineScope, LinkAccess, PreviewRequest, (Long, String, Uri) -> Unit, (String) -> Unit,
 ) -> AutoCloseable
 
-internal class PreviewController(private val open: PreviewOpener = ::openPreview) {
-    private var state by mutableStateOf<PreviewState>(PreviewState.Closed)
+internal typealias PreviewTransportOpener<U> = (
+    CoroutineScope, LinkAccess, PreviewRequest, (Long, String, U) -> Unit, (String) -> Unit,
+) -> AutoCloseable
+
+internal class PreviewMachine<U : Any>(
+    private val open: PreviewTransportOpener<U>,
+    private val portOf: (U) -> Int,
+) {
+    private var state by mutableStateOf<PreviewState<U>>(PreviewState.Closed)
     private var transport: AutoCloseable? = null
     val current get() = state.request
-    val running get() = state is PreviewState.Running
+    val running get() = state is PreviewState.Running<*>
     val status get() = state.message
     val hidden get() = state.hidden
+    val browserError: String? get() = (state as? PreviewState.Serving<U>)?.browserError
+    val currentAttempt: Any? get() = (state as? PreviewState.Serving<U>)?.attempt
 
-    fun hide() { (state as? PreviewState.Running)?.let { state = it.withHidden(true) } }
-    fun browserUrl() = (state as? PreviewState.Serving)?.url
+    fun hide() {
+        (state as? PreviewState.Running<U>)?.let { state = it.withHidden(true) }
+    }
+
+    fun browserUrl(): U? = (state as? PreviewState.Serving<U>)?.url
+
+    fun reportBrowserError(attempt: Any, message: String?) {
+        val serving = state as? PreviewState.Serving<U> ?: return
+        if (serving.attempt !== attempt) return
+        state = serving.withBrowserError(message)
+    }
+
     fun request(host: Host) {
-        (state as? PreviewState.Running)?.let { state = it.withHidden(false) }
+        (state as? PreviewState.Running<U>)?.let { state = it.withHidden(false) }
         if (current == null) state = PreviewState.Configuring(PreviewRequest(host, "", "/"))
     }
 
@@ -91,39 +136,67 @@ internal class PreviewController(private val open: PreviewOpener = ::openPreview
             if (current.attempt !== attempt) return@ready
             val until = java.text.DateFormat.getTimeInstance(java.text.DateFormat.SHORT)
                 .format(java.util.Date(System.currentTimeMillis() + seconds * 1000))
-            val description = "Phone port ${uri.port} · until $until\nUsername: ghost\nPassword: $code\nUse this code only for this preview. Don’t save it."
+            val description = "Phone port ${portOf(uri)} · until $until\nUsername: ghost\nPassword: $code\nUse this code only for this preview. Don’t save it."
             state = PreviewState.Serving(attempt, request, uri, description, current.hidden)
         }) { message ->
-            if ((state as? PreviewState.Running)?.attempt === attempt) {
+            if ((state as? PreviewState.Running<*>)?.attempt === attempt) {
                 transport = null
                 state = PreviewState.Stopped(request, message)
             }
         }
     }
 
-    fun intercept(host: Host, uri: Uri): Boolean {
-        if (!uri.scheme.equals("http", true) || uri.userInfo != null ||
-            uri.host?.lowercase() !in setOf("localhost", "127.0.0.1", "[::1]")) return false
-        (state as? PreviewState.Running)?.let { state = it.withHidden(false) }
+    fun intercept(host: Host, scheme: String?, userInfo: String?, hostName: String?, encodedPath: String?, encodedQuery: String?, encodedFragment: String?, port: Int): Boolean {
+        if (!scheme.equals("http", true) || userInfo != null ||
+            hostName?.lowercase() !in setOf("localhost", "127.0.0.1", "[::1]")) return false
+        (state as? PreviewState.Running<U>)?.let { state = it.withHidden(false) }
         if (current != null) return true
         val path = buildString {
-            append(uri.encodedPath?.ifEmpty { "/" } ?: "/")
-            uri.encodedQuery?.let { append('?').append(it) }
-            uri.encodedFragment?.let { append('#').append(it) }
+            append(encodedPath?.ifEmpty { "/" } ?: "/")
+            encodedQuery?.let { append('?').append(it) }
+            encodedFragment?.let { append('#').append(it) }
         }
-        state = PreviewState.Configuring(PreviewRequest(host, uri.port.takeIf { it > 0 }?.toString() ?: "80", path))
+        state = PreviewState.Configuring(PreviewRequest(host, port.takeIf { it > 0 }?.toString() ?: "80", path))
         return true
     }
 }
 
+internal class PreviewController(open: PreviewOpener = ::openPreview) {
+    private val machine = PreviewMachine<Uri>(open = open, portOf = { it.port })
+    val current get() = machine.current
+    val running get() = machine.running
+    val status get() = machine.status
+    val hidden get() = machine.hidden
+    val browserError: String? get() = machine.browserError
+    val currentAttempt: Any? get() = machine.currentAttempt
+
+    fun hide() = machine.hide()
+    fun browserUrl(): Uri? = machine.browserUrl()
+    fun reportBrowserError(attempt: Any, message: String?) = machine.reportBrowserError(attempt, message)
+    fun request(host: Host) = machine.request(host)
+    fun close() = machine.close()
+    fun start(scope: CoroutineScope, access: LinkAccess, port: String) = machine.start(scope, access, port)
+
+    fun intercept(host: Host, uri: Uri): Boolean = machine.intercept(
+        host = host,
+        scheme = uri.scheme,
+        userInfo = uri.userInfo,
+        hostName = uri.host,
+        encodedPath = uri.encodedPath,
+        encodedQuery = uri.encodedQuery,
+        encodedFragment = uri.encodedFragment,
+        port = uri.port,
+    )
+}
+
 @Composable
 internal fun PreviewDialog(controller: PreviewController, access: LinkAccess, open: (Uri) -> Unit) {
-    val context = androidx.compose.ui.platform.LocalContext.current
     val links = CurrentLinks.current
     val request = controller.current ?: return
     var port by remember(request) { mutableStateOf(request.port) }
     val running = controller.running
     val status = controller.status
+    val browserError = controller.browserError
     val valid = port.toIntOrNull()?.let { it in 1..65535 } == true
     if (controller.hidden) return
     AlertDialog(
@@ -141,15 +214,27 @@ internal fun PreviewDialog(controller: PreviewController, access: LinkAccess, op
                     if (access.biometric) Text("Use split screen. Biometric lock stops previews when Ghost leaves the screen.")
                 }
                 if (status.isNotEmpty()) Text(status)
+                if (!browserError.isNullOrEmpty()) {
+                    Text(browserError, color = MaterialTheme.colorScheme.error)
+                }
             }
         },
         confirmButton = {
             if (running) {
-                controller.browserUrl()?.let { uri -> TextButton(onClick = {
-                    try { open(uri) } catch (_: RuntimeException) {
-                        android.widget.Toast.makeText(context, "No browser available", android.widget.Toast.LENGTH_SHORT).show()
-                    }
-                }) { Text("Open in browser") } }
+                val attempt = controller.currentAttempt
+                val uri = controller.browserUrl()
+                if (attempt != null && uri != null) {
+                    TextButton(onClick = {
+                        try {
+                            open(uri)
+                            controller.reportBrowserError(attempt, null)
+                        } catch (cancelled: CancellationException) {
+                            throw cancelled
+                        } catch (_: RuntimeException) {
+                            controller.reportBrowserError(attempt, "No browser available")
+                        }
+                    }) { Text("Open in browser") }
+                }
             }
             else TextButton(enabled = valid, onClick = { links.startPreview(port) }) { Text("Start preview") }
         },
