@@ -299,7 +299,10 @@ private fun HubHostList(
                 if (create) scope.launch {
                     runCatching { withContext(terminalIo) { vault.remember(remote) } }
                         .onSuccess { links.select(Attach(host, remote, true, null)); onRefresh() }
-                        .onFailure { onError("Couldn’t save the shell shortcut.") }
+                        .onFailure {
+                            if (it is CancellationException) throw it
+                            onError("Couldn’t save the shell shortcut.")
+                        }
                 } else links.select(Attach(host, remote, false, pages.find { it.id == remote.id }))
             },
             recover = { shell ->
@@ -311,7 +314,10 @@ private fun HubHostList(
             forget = {
                 onConfirm("Forget this host and its saved copies? Remote shells keep running.") {
                     scope.launch {
-                        runCatching { links.forget(host) }.onFailure { onError("Couldn’t forget this host.") }
+                        runCatching { links.forget(host) }.onFailure {
+                            if (it is CancellationException) throw it
+                            onError("Couldn’t forget this host.")
+                        }
                         onRefresh()
                     }
                 }
