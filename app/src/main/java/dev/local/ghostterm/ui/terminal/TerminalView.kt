@@ -20,6 +20,7 @@ import dev.local.ghostterm.core.SelectionEdit
 import dev.local.ghostterm.core.TerminalKey
 import dev.local.ghostterm.ui.input.CompositionEdit
 import dev.local.ghostterm.ui.input.TerminalComposition
+import dev.local.ghostterm.ui.terminal.scroll.TouchScroll
 
 /** A remote TUI can receive a mouse click and still need the on-screen keyboard. */
 internal fun tapShowsKeyboard(revealOnTap: Boolean, consumed: Boolean, remote: Boolean = false): Boolean =
@@ -46,10 +47,10 @@ internal class TerminalView(context: Context) : View(context) {
         currentPort = { port },
     )
     private val composition = TerminalComposition()
-    private var cursorVisible = true
-    private var scrollOffset = 0f
-    private var multiTouch = false
-    private var scaleFontSize = fontSizeSp
+    private val cursor = CursorBlink(this) { !inputSuspended && frame?.cursor != null && frame?.cursorBlinking == true }
+    private val gestures = TerminalGestures(
+        this, selection, TouchScroll(this, ::presentFrame), { renderer }, { frozen }, { fontSizeSp }, { !inputSuspended },
+    )
     private var keyboardRequested = false
 
     fun captureLastDrawn(): FrozenScreen? {
@@ -59,6 +60,7 @@ internal class TerminalView(context: Context) : View(context) {
 
     fun read(screen: FrozenScreen, copy: (String) -> Unit) {
         if (frozen === screen) return
+        gestures.scroll.stop()
         selection.clear()
         inputGeneration++
         frozen = screen
@@ -66,7 +68,7 @@ internal class TerminalView(context: Context) : View(context) {
         inputSuspended = true
         composition.reset()
         hideKeyboard()
-        resetCursorBlink()
+        cursor.reset()
         port = TerminalPort(selection = TerminalPort.Selection(
             onSelect = { x, y, edit -> screen.select(x, y, edit).also { invalidate() } },
             onSelectRange = { _, range ->
@@ -98,11 +100,14 @@ internal class TerminalView(context: Context) : View(context) {
         }
         val imageSupportChanged = if (port != null) {
             val changed = (this.port.input.onImage == null) != (port.input.onImage == null)
+            if (this.port.viewport.history !== port.viewport.history) gestures.scroll.stop()
             this.port = port
             changed
         } else false
         if (display != null) {
             if (fontSizeSp != display.fontSizeSp) {
+                gestures.scroll.stop()
+                renderer.release()
                 fontSizeSp = display.fontSizeSp
                 renderer = TerminalRenderer(context, display.fontSizeSp)
                 invalidate()
@@ -110,33 +115,26 @@ internal class TerminalView(context: Context) : View(context) {
             if (inputSuspended != display.inputSuspended) {
                 inputSuspended = display.inputSuspended
                 if (inputSuspended) {
+                    gestures.scroll.stop()
                     composition.reset()
                     selection.stopDrag()
                 }
-                resetCursorBlink()
+                cursor.reset()
             }
-            if (frame !== display.frame) {
-                val resetBlink = frame?.cursor != display.frame?.cursor ||
-                    frame?.cursorBlinking != display.frame?.cursorBlinking ||
-                    frame?.cursorStyle != display.frame?.cursorStyle
-                frame = display.frame
-                if (resetBlink) resetCursorBlink()
-                invalidate()
-            }
+            if (gestures.scroll.accept(this.port.viewport.history, display.frame)) presentFrame(display.frame)
         }
         if (imageSupportChanged && hasFocus()) {
             context.getSystemService(InputMethodManager::class.java)?.restartInput(this)
         }
     }
 
-    private val cursorBlink = object : Runnable {
-        override fun run() {
-            if (shouldBlink()) {
-                cursorVisible = !cursorVisible
-                invalidate()
-                postDelayed(this, CURSOR_BLINK_MS)
-            }
-        }
+    private fun presentFrame(next: Frame?) {
+        if (frame === next) return
+        val resetBlink = frame?.cursor != next?.cursor || frame?.cursorBlinking != next?.cursorBlinking ||
+            frame?.cursorStyle != next?.cursorStyle
+        frame = next
+        if (resetBlink) cursor.reset()
+        invalidate()
     }
 
     private val showRequestedKeyboard = Runnable {
@@ -145,79 +143,6 @@ internal class TerminalView(context: Context) : View(context) {
             showKeyboard()
         }
     }
-
-    private val scaleGesture = ScaleGestureDetector(context, object : ScaleGestureDetector.SimpleOnScaleGestureListener() {
-        override fun onScaleBegin(detector: ScaleGestureDetector): Boolean {
-            scaleFontSize = fontSizeSp
-            return true
-        }
-
-        override fun onScale(detector: ScaleGestureDetector): Boolean {
-            scaleFontSize = (scaleFontSize * detector.scaleFactor).coerceIn(7f, 26f)
-            port.viewport.onFontSizeChange(scaleFontSize)
-            return true
-        }
-    })
-
-    private val gesture = GestureDetector(context, object : GestureDetector.SimpleOnGestureListener() {
-        override fun onDown(event: MotionEvent): Boolean {
-            scrollOffset = 0f
-            return true
-        }
-
-        override fun onSingleTapUp(event: MotionEvent): Boolean {
-            if (frozen != null) {
-                clearReaderSelection()
-                return true
-            }
-            val meta = KeyEvent.normalizeMetaState(event.metaState)
-            val ctrl = port.input.isCtrlLatched() || meta and KeyEvent.META_CTRL_ON != 0
-            val hadSelection = selection.selected
-            if (hadSelection) {
-                port.selection.onSelect(0, 0, SelectionEdit.Clear)
-                selection.clear()
-                if (!ctrl) return true
-            }
-            val tool = event.getToolType(0)
-            val touch = tool == MotionEvent.TOOL_TYPE_FINGER || tool == MotionEvent.TOOL_TYPE_STYLUS
-            val link = if ((ctrl || touch) && event.x >= 0 && event.y >= 0) {
-                val (cellWidth, cellHeight) = renderer.cellSize()
-                frame?.linkAt((event.x / cellWidth).toInt(), (event.y / cellHeight).toInt())
-            } else null
-            val modifiers = KeyModifiers(meta and KeyEvent.META_SHIFT_ON != 0, ctrl, meta and KeyEvent.META_ALT_ON != 0)
-            if (link != null) port.viewport.onOpenLink(link)
-            else if (!hadSelection) {
-                val consumed = port.viewport.onTap(event.x, event.y, modifiers)
-                if (port.viewport.keyboardOnTap(consumed)) {
-                    performClick()
-                } else if (!consumed) {
-                    // reveal_on_tap = false keeps the soft keyboard down, not the hardware one.
-                    requestFocus()
-                }
-            }
-            return true
-        }
-
-        override fun onLongPress(event: MotionEvent) = selection.onLongPress(event)
-
-        override fun onScroll(first: MotionEvent?, last: MotionEvent, dx: Float, dy: Float): Boolean {
-            frozen?.let {
-                it.pan(dx, dy, width, height)
-                invalidate()
-                return true
-            }
-            val (_, cellHeight) = renderer.cellSize()
-            scrollOffset += dy
-            val lines = (scrollOffset / cellHeight).toInt()
-            if (lines != 0) {
-                scrollOffset -= lines * cellHeight
-                // Keep the whole swipe in the pane where the finger landed.
-                val start = first ?: last
-                port.viewport.onTouchScroll(lines, start.x, start.y)
-            }
-            return true
-        }
-    })
 
     init {
         isFocusableInTouchMode = true
@@ -235,43 +160,33 @@ internal class TerminalView(context: Context) : View(context) {
     override fun onAttachedToWindow() {
         super.onAttachedToWindow()
         if (keyboardRequested && hasWindowFocus()) post(showRequestedKeyboard)
-        resetCursorBlink()
+        cursor.reset()
     }
 
     override fun onDetachedFromWindow() {
+        gestures.scroll.stop()
+        renderer.release()
         selection.clear()
-        removeCallbacks(cursorBlink)
+        removeCallbacks(cursor)
         removeCallbacks(showRequestedKeyboard)
         super.onDetachedFromWindow()
     }
 
     override fun onWindowFocusChanged(hasWindowFocus: Boolean) {
         super.onWindowFocusChanged(hasWindowFocus)
-        if (!hasWindowFocus) selection.stopDrag()
+        if (!hasWindowFocus) gestures.stop()
         if (hasWindowFocus && keyboardRequested) post(showRequestedKeyboard)
-        resetCursorBlink()
+        cursor.reset()
     }
 
     override fun onWindowVisibilityChanged(visibility: Int) {
         super.onWindowVisibilityChanged(visibility)
-        if (visibility != VISIBLE) selection.stopDrag()
-        resetCursorBlink()
-    }
-
-    private fun shouldBlink() =
-        !inputSuspended && isAttachedToWindow && windowVisibility == VISIBLE && hasWindowFocus() &&
-            frame?.cursor != null && frame?.cursorBlinking == true
-
-    private fun resetCursorBlink() {
-        removeCallbacks(cursorBlink)
-        if (!cursorVisible) {
-            cursorVisible = true
-            invalidate()
-        }
-        if (shouldBlink()) postDelayed(cursorBlink, CURSOR_BLINK_MS)
+        if (visibility != VISIBLE) gestures.stop()
+        cursor.reset()
     }
 
     override fun onSizeChanged(width: Int, height: Int, oldWidth: Int, oldHeight: Int) {
+        gestures.scroll.stop()
         frozen?.pan(0f, 0f, width, height) ?: reportGrid()
     }
 
@@ -294,30 +209,19 @@ internal class TerminalView(context: Context) : View(context) {
             painted = null
             if (screen == null) canvas.drawColor(0xff101214.toInt())
             else {
-                renderer.draw(canvas, screen, cursorVisible)
+                val motion = gestures.scroll
+                renderer.draw(canvas, screen, cursor.visible, motion.translationY, motion.edge, motion.preview)
                 selection.drawHandles(canvas, screen)
                 painted = screen
                 paintedRenderer = renderer
-                paintedCursor = cursorVisible
+                paintedCursor = cursor.visible
             }
         } finally {
             canvas.restoreToCount(saved)
         }
     }
 
-    override fun onTouchEvent(event: MotionEvent): Boolean {
-        if (selection.onTouchEvent(event) { gesture.onTouchEvent(it) }) return true
-        if (event.actionMasked == MotionEvent.ACTION_DOWN) multiTouch = false
-        if (event.pointerCount > 1 && !multiTouch) {
-            multiTouch = true
-            val cancel = MotionEvent.obtain(event)
-            cancel.action = MotionEvent.ACTION_CANCEL
-            gesture.onTouchEvent(cancel)
-            cancel.recycle()
-        }
-        if (frozen == null) scaleGesture.onTouchEvent(event)
-        return multiTouch || gesture.onTouchEvent(event)
-    }
+    override fun onTouchEvent(event: MotionEvent) = gestures.touch(event)
 
     override fun performClick(): Boolean {
         if (frozen != null) return false
@@ -387,7 +291,7 @@ internal class TerminalView(context: Context) : View(context) {
 
             override fun performEditorAction(actionCode: Int): Boolean {
                 if (!active()) return false
-                resetCursorBlink()
+                cursor.reset()
                 port.input.onKey(TerminalKey.Enter, KeyModifiers())
                 return true
             }
@@ -395,17 +299,19 @@ internal class TerminalView(context: Context) : View(context) {
     }
 
     private fun sendImeEdit(edit: CompositionEdit) {
-        if (edit.backspaces > 0 || edit.deletes > 0) resetCursorBlink()
+        gestures.scroll.stop()
+        if (edit.backspaces > 0 || edit.deletes > 0) cursor.reset()
         repeat(edit.backspaces) { port.input.onKey(TerminalKey.Backspace, KeyModifiers()) }
         repeat(edit.deletes) { port.input.onKey(TerminalKey.Delete, KeyModifiers()) }
         if (edit.text.isNotEmpty()) {
-            resetCursorBlink()
+            cursor.reset()
             port.input.onInput(edit.text.replace("\n", "\r"))
         }
     }
 
     override fun onKeyDown(code: Int, event: KeyEvent): Boolean {
-        resetCursorBlink()
+        gestures.scroll.stop()
+        cursor.reset()
         if (frozen != null) return super.onKeyDown(code, event)
         return when (val action = translateKeyDown(code, event.isShiftPressed, event.isCtrlPressed, event.isAltPressed, event.unicodeChar)) {
             HardwareKeyAction.Paste -> { port.input.onPaste(); true }
@@ -414,8 +320,140 @@ internal class TerminalView(context: Context) : View(context) {
             null -> super.onKeyDown(code, event)
         }
     }
+}
 
-    private companion object {
-        const val CURSOR_BLINK_MS = 600L
+/** Only the visible, focused terminal needs a blink timer. */
+private class CursorBlink(private val view: View, private val enabled: () -> Boolean) : Runnable {
+    var visible = true
+        private set
+
+    private fun schedule(): Boolean {
+        if (!enabled() || !view.isAttachedToWindow || view.windowVisibility != View.VISIBLE || !view.hasWindowFocus()) return false
+        return view.postDelayed(this, 600L)
+    }
+
+    fun reset() {
+        view.removeCallbacks(this)
+        if (!visible) {
+            visible = true
+            view.invalidate()
+        }
+        schedule()
+    }
+
+    override fun run() {
+        if (!schedule()) return
+        visible = !visible
+        view.invalidate()
+    }
+}
+
+/** Route each touch sequence to selection, pinch, Reader pan, local history or terminal input. */
+private class TerminalGestures(
+    private val view: TerminalView,
+    private val selection: TerminalSelectionController,
+    val scroll: TouchScroll,
+    private val renderer: () -> TerminalRenderer,
+    private val frozen: () -> FrozenScreen?,
+    private val fontSize: () -> Float,
+    private val interactive: () -> Boolean,
+) {
+    private var multiTouch = false
+    private var scaleFontSize = 0f
+    private val port get() = view.port
+
+    fun stop() {
+        scroll.stop()
+        selection.stopDrag()
+    }
+
+    private val scaleGesture = ScaleGestureDetector(view.context, object : ScaleGestureDetector.SimpleOnScaleGestureListener() {
+        override fun onScaleBegin(detector: ScaleGestureDetector): Boolean {
+            scaleFontSize = fontSize()
+            return true
+        }
+
+        override fun onScale(detector: ScaleGestureDetector): Boolean {
+            scaleFontSize = (scaleFontSize * detector.scaleFactor).coerceIn(7f, 26f)
+            port.viewport.onFontSizeChange(scaleFontSize)
+            return true
+        }
+    })
+
+    private val gesture = GestureDetector(view.context, object : GestureDetector.SimpleOnGestureListener() {
+        override fun onDown(event: MotionEvent): Boolean {
+            scroll.down(interactive() && !selection.selected &&
+                port.viewport.history != null && view.frame?.scrollBounds != null)
+            return true
+        }
+
+        override fun onSingleTapUp(event: MotionEvent): Boolean {
+            if (frozen() != null) {
+                view.clearReaderSelection()
+                return true
+            }
+            if (scroll.consumesTap) return true
+            val meta = KeyEvent.normalizeMetaState(event.metaState)
+            val ctrl = port.input.isCtrlLatched() || meta and KeyEvent.META_CTRL_ON != 0
+            val hadSelection = selection.selected
+            if (hadSelection) {
+                port.selection.onSelect(0, 0, SelectionEdit.Clear)
+                selection.clear()
+                if (!ctrl) return true
+            }
+            val tool = event.getToolType(0)
+            val touch = tool == MotionEvent.TOOL_TYPE_FINGER || tool == MotionEvent.TOOL_TYPE_STYLUS
+            val link = if ((ctrl || touch) && event.x >= 0 && event.y >= 0) {
+                val (cellWidth, cellHeight) = renderer().cellSize()
+                view.frame?.linkAt((event.x / cellWidth).toInt(), (event.y / cellHeight).toInt())
+            } else null
+            val modifiers = KeyModifiers(meta and KeyEvent.META_SHIFT_ON != 0, ctrl, meta and KeyEvent.META_ALT_ON != 0)
+            if (link != null) port.viewport.onOpenLink(link)
+            else if (!hadSelection) {
+                val consumed = port.viewport.onTap(event.x, event.y, modifiers)
+                if (port.viewport.keyboardOnTap(consumed)) {
+                    view.performClick()
+                } else if (!consumed) {
+                    // reveal_on_tap = false keeps the soft keyboard down, not the hardware one.
+                    view.requestFocus()
+                }
+            }
+            return true
+        }
+
+        override fun onLongPress(event: MotionEvent) {
+            scroll.stop()
+            selection.onLongPress(event)
+        }
+
+        override fun onFling(first: MotionEvent?, last: MotionEvent, vx: Float, vy: Float) = scroll.fling(vy)
+
+        override fun onScroll(first: MotionEvent?, last: MotionEvent, dx: Float, dy: Float): Boolean {
+            frozen()?.let {
+                it.pan(dx, dy, view.width, view.height)
+                view.invalidate()
+                return true
+            }
+            val viewport = port.viewport
+            scroll.drag(dy, renderer().rowHeight, viewport.history, first ?: last, viewport.onTouchScroll)
+            return true
+        }
+    })
+
+    fun touch(event: MotionEvent): Boolean {
+        if (event.actionMasked == MotionEvent.ACTION_CANCEL || event.pointerCount > 1) scroll.stop()
+        if (selection.selected && selection.onTouchEvent(event) { gesture.onTouchEvent(it) }) return true
+        if (event.actionMasked == MotionEvent.ACTION_DOWN) multiTouch = false
+        if (event.pointerCount > 1 && !multiTouch) {
+            multiTouch = true
+            val cancel = MotionEvent.obtain(event)
+            cancel.action = MotionEvent.ACTION_CANCEL
+            gesture.onTouchEvent(cancel)
+            cancel.recycle()
+        }
+        if (frozen() == null) scaleGesture.onTouchEvent(event)
+        val handled = multiTouch || gesture.onTouchEvent(event)
+        if (event.actionMasked == MotionEvent.ACTION_UP) scroll.up()
+        return handled
     }
 }

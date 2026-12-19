@@ -8,6 +8,7 @@ import dev.local.ghostterm.core.Grid
 import dev.local.ghostterm.core.KeyModifiers
 import dev.local.ghostterm.core.SelectionEdit
 import dev.local.ghostterm.core.TerminalKey
+import dev.local.ghostterm.ui.terminal.scroll.HistoryScroll
 
 /** Immutable display state bound atomically onto [TerminalView]. */
 internal data class TerminalDisplay(
@@ -32,6 +33,7 @@ internal data class TerminalPort(
 
     data class Viewport(
         val onGrid: (Grid) -> Unit = {},
+        val history: HistoryScroll? = null,
         val onTouchScroll: (Int, Float, Float) -> Unit = { _, _, _ -> },
         val onTap: (Float, Float, KeyModifiers) -> Boolean = { _, _, _ -> false },
         val onOpenLink: (Uri) -> Unit = {},

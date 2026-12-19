@@ -51,6 +51,7 @@ import dev.local.ghostterm.ui.terminal.SessionNavigation
 import dev.local.ghostterm.ui.terminal.TerminalDisplay
 import dev.local.ghostterm.ui.terminal.TerminalPane
 import dev.local.ghostterm.ui.terminal.TerminalPort
+import dev.local.ghostterm.ui.terminal.scroll.HistoryScroll
 import dev.local.ghostterm.ui.terminal.InputBinding
 import dev.local.ghostterm.ui.terminal.feedbackNoticeCandidate
 import androidx.lifecycle.compose.LifecycleStartEffect
@@ -82,6 +83,9 @@ internal fun FocusTerminal(
     val services = LocalTerminalServices.current
     val feedback = binding.feedback
     val session = binding.terminal
+    val history = remember(session) {
+        HistoryScroll({ session.frame.value }, session::previewHistory, session::moveHistory)
+    }
     val pasteController = binding.paste
     val pane = rememberViewport(session, workspace, showKeyboardOnOpen, onKeyboardRequested, onSystemBars)
     val snapshot = pane.snapshot
@@ -164,7 +168,7 @@ internal fun FocusTerminal(
                                     inputSuspended = !interactive || notice != null || navigation.inputPaused,
                                 ),
                                 port = terminalPort(
-                                    interactive, pane, session, workspace, input, feedback, paste,
+                                    interactive, pane, session, history, workspace, input, feedback, paste,
                                     onCopy, onOpenLink, onFontSizeChange,
                                     revealOnTap = configState.config.bar.revealOnTap,
                                     remote = info.local == null,
@@ -344,6 +348,7 @@ private fun terminalPort(
     interactive: Boolean,
     pane: TerminalViewport,
     session: dev.local.ghostterm.core.TerminalSession,
+    history: HistoryScroll,
     workspace: WorkspaceNavigation,
     input: TerminalInput,
     feedback: Feedback,
@@ -366,6 +371,7 @@ private fun terminalPort(
     ),
     viewport = TerminalPort.Viewport(
         onGrid = { grid -> pane.resize(session, grid, workspace.covered) },
+        history = history,
         onTouchScroll = { lines, x, y -> if (!pane.reading) session.scrollAt(lines, x, y) },
         onTap = { x, y, modifiers -> !pane.reading && input.tap(x, y, modifiers) },
         onOpenLink = { uri ->

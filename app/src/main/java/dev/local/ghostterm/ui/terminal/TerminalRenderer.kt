@@ -5,9 +5,13 @@ package dev.local.ghostterm.ui.terminal
 import android.content.Context
 import android.graphics.Canvas
 import android.graphics.Paint
+import android.graphics.RenderNode
 import android.graphics.Typeface
+import android.os.Build
+import android.os.Trace
 import android.util.LruCache
 import android.util.TypedValue
+import androidx.annotation.RequiresApi
 import androidx.compose.ui.graphics.toArgb
 import dev.local.ghostterm.R
 import dev.local.ghostterm.core.Cell
@@ -16,6 +20,7 @@ import dev.local.ghostterm.core.Frame
 import dev.local.ghostterm.core.Grid
 import dev.local.ghostterm.ui.theme.Champagne
 import kotlin.math.ceil
+import kotlin.math.floor
 import kotlin.math.roundToInt
 
 internal class TerminalRenderer(context: Context, fontSizeSp: Float) {
@@ -33,6 +38,10 @@ internal class TerminalRenderer(context: Context, fontSizeSp: Float) {
     private val cellHeight = ceil(metrics.descent - metrics.ascent).toInt().coerceAtLeast(1)
     private val baselineOffset = (cellHeight - (metrics.descent - metrics.ascent)) / 2 - metrics.ascent
 
+    private val recordings = if (Build.VERSION.SDK_INT >= 29) RowRecordings() else null
+    private val timings = ScrollTimings.create(context)
+    val rowHeight get() = cellHeight
+
     fun cellSize(): Pair<Int, Int> = cellWidth to cellHeight
 
     fun gridFor(width: Int, height: Int): Grid = Grid(
@@ -42,16 +51,114 @@ internal class TerminalRenderer(context: Context, fontSizeSp: Float) {
         cellHeight.coerceAtMost(200),
     )
 
-    fun draw(canvas: Canvas, frame: Frame, cursorVisible: Boolean) {
-        canvas.drawColor(frame.background)
-        frame.rows.forEachIndexed { y, row ->
-            val top = (y * cellHeight).toFloat()
-            drawBackgroundRuns(canvas, row, top, frame.background)
-            drawTextRuns(canvas, row, top + baselineOffset)
+    fun draw(
+        canvas: Canvas, frame: Frame, cursorVisible: Boolean,
+        translationY: Float = 0f, edge: List<Cell>? = null, preview: Frame? = null,
+    ): Int {
+        Trace.beginSection("Ghost.draw")
+        var drawn = 0
+        var hits = 0
+        val checkpoint = canvas.save()
+        try {
+            timings?.start()
+            canvas.drawColor(frame.background)
+            val rows = frame.rows
+            val shift = if (edge == null && preview == null) 0f else translationY
+            if (shift != 0f) {
+                canvas.clipRect(0, 0, canvas.width, rows.size * cellHeight)
+                canvas.translate(0f, shift)
+            }
+            val first = floor(-shift / cellHeight).toInt()
+            val end = rows.size + ceil(-shift / cellHeight).toInt()
+            val offset = frame.scrollBounds?.offset ?: 0
+            val predicted = preview?.scrollBounds?.offset ?: offset
+            val hardware = canvas.isHardwareAccelerated && Build.VERSION.SDK_INT >= 29
+            var reused = 0
+            if (hardware) recordings?.prepare(rows.size)
+            for (index in first until end) {
+                val row = rows.getOrNull(index)
+                    ?: preview?.rows?.getOrNull(index + offset - predicted)
+                    ?: edge ?: continue
+                val top = (index * cellHeight).toFloat()
+                if (hardware && recordings != null) {
+                    if (recordings.draw(canvas, row, frame.background, offset + index, top)) reused++
+                } else {
+                    paintRow(canvas, row, frame.background, top)
+                }
+            }
+            if (cursorVisible) frame.cursor?.let { (x, y) ->
+                drawCursor(canvas, x, y, rows[y][x].columns.coerceAtLeast(1), frame.cursorStyle)
+            }
+            if (Build.VERSION.SDK_INT >= 29 && Trace.isEnabled()) {
+                Trace.setCounter("Ghost.rowsPainted", (end - first - reused).toLong())
+                Trace.setCounter("Ghost.scrollPx", offset.toLong() * cellHeight - shift.roundToInt())
+            }
+            drawn = end - first
+            hits = reused
+            return reused
+        } finally {
+            canvas.restoreToCount(checkpoint)
+            timings?.finish(canvas, hits, drawn)
+            Trace.endSection()
         }
-        if (cursorVisible) frame.cursor?.let { (x, y) ->
-            drawCursor(canvas, x, y, frame.rows[y][x].columns.coerceAtLeast(1), frame.cursorStyle)
+    }
+
+    fun release() {
+        if (Build.VERSION.SDK_INT >= 29) recordings?.clear()
+    }
+
+    private fun paintRow(canvas: Canvas, row: List<Cell>, background: Int, top: Float) {
+        drawBackgroundRuns(canvas, row, top, background)
+        drawTextRuns(canvas, row, top + baselineOffset)
+    }
+
+    // The ring follows absolute VT row numbers. A changed row, even at an identical
+    // offset after eviction or resize, must match in full before reuse. Record drawing
+    // commands only, never allocate a bitmap or a hardware layer per row.
+    @RequiresApi(29)
+    private inner class RowRecordings {
+        private var slots = emptyArray<Recording>()
+
+        fun prepare(height: Int) {
+            if (slots.size == height + 1) return
+            clear()
+            slots = Array(height + 1) { Recording() }
         }
+
+        fun clear() {
+            for (slot in slots) slot.node.discardDisplayList()
+            slots = emptyArray()
+        }
+
+        fun draw(canvas: Canvas, row: List<Cell>, background: Int, index: Int, top: Float): Boolean {
+            val slot = slots[Math.floorMod(index, slots.size)]
+            val node = slot.node
+            val cached = node.hasDisplayList() && slot.background == background &&
+                (slot.cells === row || slot.cells == row)
+            if (!cached) {
+                node.setPosition(0, 0, row.size * cellWidth, cellHeight)
+                val target = node.beginRecording()
+                try {
+                    paintRow(target, row, background, 0f)
+                } finally {
+                    node.endRecording()
+                }
+                slot.background = background
+            }
+            slot.cells = row
+            canvas.save()
+            canvas.translate(0f, top)
+            canvas.drawRenderNode(node)
+            canvas.restore()
+            return cached
+        }
+    }
+
+    @RequiresApi(29)
+    private class Recording {
+        val node = RenderNode("Terminal row").apply { setClipToBounds(false) }
+        var cells: List<Cell>? = null
+        var background = 0
     }
 
     private fun drawBackgroundRuns(canvas: Canvas, row: List<Cell>, top: Float, defaultBackground: Int) {

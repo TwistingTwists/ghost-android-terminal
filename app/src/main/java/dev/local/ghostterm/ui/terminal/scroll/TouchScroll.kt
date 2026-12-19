@@ -1,0 +1,113 @@
+package dev.local.ghostterm.ui.terminal.scroll
+
+import android.view.MotionEvent
+import android.view.View
+import android.widget.OverScroller
+import dev.local.ghostterm.core.Frame
+import dev.local.ghostterm.ui.input.terminalIo
+import kotlinx.coroutines.MainScope
+import kotlin.math.roundToInt
+
+/**
+ * Owns the display-clock callback. Only local history has inertia.
+ *
+ * ```
+ * Stopped --[down]--> Application --[up]--> Stopped
+ *         +---------> History --[up]--> Stopped
+ *                        ^  |
+ *                        +--+ [fling ticks until edge or stop]
+ * Any --[cancel, detach, resize]--> Stopped
+ * ```
+ */
+internal class TouchScroll(private val view: View, show: (Frame) -> Unit) : Runnable {
+    private val camera = HistoryMotion(MainScope(), terminalIo, show, view::invalidate)
+    private val scroller = OverScroller(view.context)
+    private var lastY = 0f
+    private var travelScale = 1f
+    private var wheel = 0f
+    private var route = Route.Stopped
+    private var caughtFling = false
+
+    private enum class Route { Stopped, History, Application }
+
+    val translationY get() = camera.translationY
+    val edge get() = camera.edge
+    val preview get() = camera.preview
+    val consumesTap get() = caughtFling
+
+    fun down(local: Boolean) {
+        caughtFling = !scroller.isFinished || camera.active
+        stop()
+        route = if (local) Route.History else Route.Application
+        wheel = 0f
+    }
+
+    fun drag(dy: Float, height: Int, history: HistoryScroll?, start: MotionEvent, input: (Int, Float, Float) -> Unit) {
+        when (route) {
+            Route.History -> {
+                if (history == null) return stop()
+                if (!camera.active) camera.start(history, height)
+                camera.move(dy)
+            }
+            Route.Application -> {
+                wheel += dy
+                val lines = (wheel / height).toInt()
+                if (lines == 0) return
+                wheel -= lines * height
+                input(lines, start.x, start.y)
+            }
+            Route.Stopped -> Unit
+        }
+    }
+
+    fun fling(velocityY: Float): Boolean {
+        if (!camera.active || route != Route.History || !velocityY.isFinite()) return false
+        scroller.fling(0, 0, 0, -velocityY.roundToInt(), 0, 0, Int.MIN_VALUE, Int.MAX_VALUE)
+        val projected = scroller.finalY
+        if (projected in -15..15) {
+            scroller.forceFinished(true)
+            return false
+        }
+        animate(camera.alignedTravel(projected) / projected)
+        return true
+    }
+
+    private fun animate(scale: Float) {
+        travelScale = scale
+        lastY = 0f
+        view.postOnAnimation(this)
+    }
+
+    override fun run() {
+        if (route != Route.History || scroller.isFinished) return
+        if (!camera.active || !scroller.computeScrollOffset()) return finish()
+        val y = scroller.currY * travelScale
+        if (y != lastY && !camera.move(y - lastY)) return finish()
+        lastY = y
+        if (scroller.isFinished) finish() else view.postOnAnimation(this)
+    }
+
+    fun up() {
+        if (!scroller.isFinished) return
+        val correction = camera.alignedTravel(0)
+        val distance = correction.roundToInt()
+        if (distance == 0) return finish()
+        scroller.startScroll(0, 0, 0, distance, 90)
+        animate(correction / distance)
+    }
+
+    private fun finish() {
+        scroller.forceFinished(true)
+        route = Route.Stopped
+        camera.settle()
+    }
+
+    fun stop() {
+        route = Route.Stopped
+        view.removeCallbacks(this)
+        scroller.forceFinished(true)
+        camera.cancel()
+    }
+
+    fun accept(source: HistoryScroll?, frame: Frame?): Boolean = camera.accept(source, frame)
+}

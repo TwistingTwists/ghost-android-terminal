@@ -55,6 +55,7 @@ Application / ViewModel owners (survive Activity & Compose recreation)
     +-- ShareState            Empty -> Staging -> Pending <-> Replacing -> Pasting
     +-- KeyboardGate.Phase    Ready -> Suppressed(height) -> Restoring(height) -> Ready
     +-- TerminalFocus.Phase   Idle <-> Captured
+    +-- HistoryMotion         Idle -> Moving -> Settling -> Idle
     +-- OperationState        Idle -> Running -> Idle | Failed
     +-- DictationDialog       Overview <-> EditAlias | ConfirmClear
     +-- LibraryState          Browsing(deleteFailed) <-> ConfirmDelete(file)
@@ -88,6 +89,7 @@ Application / ViewModel owners (survive Activity & Compose recreation)
 | `HistoryPrivacy.Mode`, `HistoryCheckpoints` | `Vault` | `app/src/main/java/dev/local/ghostterm/reader/{HistoryPrivacy,HistoryCheckpoints}.kt` |
 | `ModelInstallation` | `ModelInstaller` | `app/src/main/java/dev/local/ghostterm/runtime/dictation/ModelInstaller.kt` |
 | `KeyboardGate.Phase`, `TerminalFocus.Phase` | `TerminalViewport` | `app/src/main/java/dev/local/ghostterm/ui/workspace/{KeyboardGate,TerminalViewport}.kt` |
+| `HistoryMotion` | `TouchScroll` in `TerminalView` | `app/src/main/java/dev/local/ghostterm/ui/terminal/scroll/HistoryMotion.kt` |
 | `AccessState` | `LinkWorkspace` / `LinkGate` | `app/src/main/java/dev/local/ghostterm/link/recovery/LinkWorkspace.kt` |
 | `ShareState` | `SharedImages` | `app/src/main/java/dev/local/ghostterm/ui/input/SharedImages.kt` |
 | `PreviewState` | `PreviewController` | `app/src/main/java/dev/local/ghostterm/link/Preview.kt` |
