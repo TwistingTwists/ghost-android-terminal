@@ -38,19 +38,36 @@ import kotlinx.coroutines.withContext
 @Composable
 internal fun LinkedScreen(
     connection: LinkConnection, window: WorkspaceWindow, workspace: Workspace, vault: Vault,
-    hosts: List<Host>, remotes: List<Remote>, local: () -> Unit, onPruned: () -> Unit, show: (Attach?) -> Unit,
+    hosts: List<Host>, remotes: List<Remote>, local: () -> Unit, onPruned: () -> Unit,
+    transfers: List<HostTransferEntry> = emptyList(),
+    hiddenFilesHostId: String? = null,
+    filesCovered: Boolean = false,
+    isHostActive: (String) -> Boolean = { true },
+    onOpenFiles: ((String) -> Unit)? = null,
+    onOpenTransfers: (() -> Unit)? = null,
+    show: (Attach?) -> Unit,
 ) {
     // Fullscreen belongs to the linked workspace. Only the connection subtree follows the shell ID.
     val fullscreen = rememberSaveable { mutableStateOf(false) }
     key(connection) {
-        LinkedAttachment(connection, window, workspace, vault, fullscreen, hosts, remotes, local, onPruned, show)
+        LinkedAttachment(
+            connection, window, workspace, vault, fullscreen, hosts, remotes, local, onPruned,
+            transfers, hiddenFilesHostId, filesCovered, isHostActive, onOpenFiles, onOpenTransfers, show,
+        )
     }
 }
 
 @Composable
 private fun LinkedAttachment(
     connection: LinkConnection, window: WorkspaceWindow, workspace: Workspace, vault: Vault, fullscreen: MutableState<Boolean>,
-    hosts: List<Host>, remotes: List<Remote>, local: () -> Unit, onPruned: () -> Unit, show: (Attach?) -> Unit,
+    hosts: List<Host>, remotes: List<Remote>, local: () -> Unit, onPruned: () -> Unit,
+    transfers: List<HostTransferEntry>,
+    hiddenFilesHostId: String?,
+    filesCovered: Boolean,
+    isHostActive: (String) -> Boolean,
+    onOpenFiles: ((String) -> Unit)?,
+    onOpenTransfers: (() -> Unit)?,
+    show: (Attach?) -> Unit,
 ) {
     val attachment = connection.attachment
     val (host, remote) = attachment
@@ -159,8 +176,11 @@ private fun LinkedAttachment(
                     linkedConnectionChip(view, onRetry = onRetry)
                 }
                 Box(Modifier.fillMaxSize()) {
-                    LiveScreen(connection, title, window, workspace, navigation, sessions, tools, view.paused,
-                        connectionChip, onRetry, detach, keyboard) { keyboard = false }
+                    LiveScreen(
+                        connection, title, window, workspace, navigation, sessions, tools, view.paused,
+                        connectionChip, onRetry, transfers, hiddenFilesHostId, filesCovered, isHostActive,
+                        onOpenFiles, onOpenTransfers, detach, keyboard,
+                    ) { keyboard = false }
                     RecoveryTools(tools, session, view.paused == null)
                 }
             }
@@ -207,8 +227,10 @@ private fun saveBeforeDetach(session: RemoteTerminal, vault: Vault, id: String, 
 private fun LiveScreen(
     connection: LinkConnection, destination: String, window: WorkspaceWindow, workspace: Workspace,
     navigation: WorkspaceNavigation, sessions: SessionNavigation, tools: LinkTools,
-    paused: String?, connectionChip: LiveChip?, reconnect: (() -> Unit)?, detach: () -> Unit,
-    keyboard: Boolean, keyboardRequested: () -> Unit,
+    paused: String?, connectionChip: LiveChip?, reconnect: (() -> Unit)?,
+    transfers: List<HostTransferEntry>, hiddenFilesHostId: String?, filesCovered: Boolean,
+    isHostActive: (String) -> Boolean, onOpenFiles: ((String) -> Unit)?, onOpenTransfers: (() -> Unit)?,
+    detach: () -> Unit, keyboard: Boolean, keyboardRequested: () -> Unit,
 ) {
     val session = connection.session
     val (host, remote) = connection.attachment
@@ -233,6 +255,29 @@ private fun LiveScreen(
     val gapCandidate = remember(gapReceipt, host.id, connection) {
         linkGapCandidate(gapReceipt, host.id, connection)
     }
+    val transferReceipts = collectTransferReceipts(transfers)
+    val transferLiveChips = transfers.mapNotNull { entry ->
+        transferLiveChip(entry, onOpenFiles, isHostActive)
+    }
+    val transferNoticeCandidates = remember(transferReceipts, hiddenFilesHostId, onOpenFiles, isHostActive) {
+        transferReceipts
+            .filterNot { it.first.host.id == hiddenFilesHostId }
+            .filter { isHostActive(it.first.host.id) }
+            .map { (entry, receipt) ->
+                toTransferNoticeCandidate(entry.host, entry.transfer, receipt, onOpenFiles)
+            }
+    }
+    val combinedLiveChips = buildList {
+        connectionChip?.let(::add)
+        addAll(transferLiveChips)
+    }
+    val combinedNotices = remember(gapCandidate, transferNoticeCandidates) {
+        buildList {
+            gapCandidate?.let(::add)
+            addAll(transferNoticeCandidates)
+        }
+    }
+    val openTransfersAction = onOpenTransfers
     val previewOpen = ports.current != null && !ports.hidden
     val draftOpen = tools.state is DraftState.Editing
     FocusTerminal(
@@ -247,6 +292,7 @@ private fun LiveScreen(
             context = sessions.context,
             linkActions = listOfNotNull(
                 reconnect?.let { TerminalMenuAction("Reconnect", it) },
+                onOpenFiles?.let { open -> TerminalMenuAction("Files") { open(host.id) } },
                 TerminalMenuAction(if (ports.hidden) "Manage preview" else "Preview port") { ports.request(host) },
                 TerminalMenuAction("Connection recorder") { recordingDialog = true },
                 TerminalMenuAction("Draft command") { tools.open() },
@@ -269,10 +315,11 @@ private fun LiveScreen(
         onPaste = window.clip,
         onOpenLink = { uri -> if (!ports.intercept(host, uri)) window.openInBrowser(uri) },
         onSystemBars = window.systemBars,
-        liveChips = listOfNotNull(connectionChip),
-        notices = listOfNotNull(gapCandidate),
-        noticeCovered = recordingDialog || previewOpen || draftOpen,
+        liveChips = combinedLiveChips,
+        notices = combinedNotices,
+        noticeCovered = recordingDialog || previewOpen || draftOpen || filesCovered,
         reserveTopEnd = tools.state is DraftState.Ready,
+        onOpenTransfers = openTransfersAction,
     )
 }
 

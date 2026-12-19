@@ -1,6 +1,7 @@
 package dev.local.ghostterm.link
 
 import android.app.Application
+import android.net.Uri
 import androidx.compose.runtime.*
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
@@ -10,6 +11,174 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.withContext
+
+/** Operation requested from the system document picker. */
+internal enum class FilePickOp {
+    OPEN_SOURCE,
+    SAVE_DESTINATION,
+}
+
+/**
+ * Single-slot system document picker state bound to an access lifetime and initiating host.
+ *
+ * ```
+ *   Idle --[beginPick(hostId, op)]--> Picking(accessToken, hostId, op)
+ *   Picking --[deliver(uri != null)]--> Ready(accessToken, hostId, op, uri)  (if access & host still valid; else Idle)
+ *   Picking --[deliver(uri == null)]--> Idle
+ *   Picking / Ready --[invalidate(hostId | lock | forget)]--> Idle
+ *   Ready --[consume(accessToken, hostId, op)]--> Idle  (returns uri once)
+ * ```
+ */
+internal sealed interface PickerState<out T : Any> {
+    data object Idle : PickerState<Nothing>
+    data class Picking(val accessToken: Long, val hostId: String, val op: FilePickOp) : PickerState<Nothing>
+    data class Ready<out T : Any>(
+        val accessToken: Long,
+        val hostId: String,
+        val op: FilePickOp,
+        val target: T,
+    ) : PickerState<T>
+}
+
+/**
+ * Retains picker requests and Files dialog selection across configuration changes.
+ * Parameterized on [T] so lifecycle rules are testable on the JVM without Android [Uri] stubs.
+ */
+internal class FilePickerController<T : Any> {
+    private val hostGenerations = mutableMapOf<String, Long>()
+    private var unlocked = false
+    private var activeHostGeneration = 0L
+
+    var accessToken: Long = 0L
+        private set
+    var state by mutableStateOf<PickerState<T>>(PickerState.Idle)
+        private set
+    var selectedFilesHostId by mutableStateOf<String?>(null)
+        private set
+    var filesListOpen by mutableStateOf(false)
+        private set
+
+    val pickerActive: Boolean get() = state is PickerState.Picking
+
+    fun onUnlock() {
+        unlocked = true
+        accessToken += 1L
+        activeHostGeneration = 0L
+        state = PickerState.Idle
+        selectedFilesHostId = null
+        filesListOpen = false
+    }
+
+    fun onLock() {
+        unlocked = false
+        accessToken += 1L
+        activeHostGeneration = 0L
+        state = PickerState.Idle
+        selectedFilesHostId = null
+        filesListOpen = false
+    }
+
+    /** Enforces one outstanding request per launcher and discards any stale Ready target. */
+    fun beginPick(hostId: String, op: FilePickOp): Boolean {
+        if (!unlocked || hostId.isBlank() || state is PickerState.Picking) return false
+        activeHostGeneration = hostGenerations[hostId] ?: 0L
+        state = PickerState.Picking(accessToken, hostId, op)
+        return true
+    }
+
+    /** Delivers a launcher result only if access, request state, and host generation still match. */
+    fun deliver(target: T?, hostExists: ((String) -> Boolean)? = null): Boolean {
+        val current = state as? PickerState.Picking ?: return false
+        if (target == null) {
+            state = PickerState.Idle
+            return false
+        }
+        val genMatches = activeHostGeneration == (hostGenerations[current.hostId] ?: 0L)
+        val valid = unlocked &&
+            current.accessToken == accessToken &&
+            genMatches &&
+            (hostExists?.invoke(current.hostId) ?: true)
+        return if (valid) {
+            state = PickerState.Ready(current.accessToken, current.hostId, current.op, target)
+            true
+        } else {
+            state = PickerState.Idle
+            false
+        }
+    }
+
+    /** Returns the ready target at most once when access, host, operation, and generation match. */
+    fun consume(hostId: String, op: FilePickOp): T? {
+        val current = state as? PickerState.Ready<T> ?: return null
+        val genMatches = activeHostGeneration == (hostGenerations[hostId] ?: 0L)
+        val valid = unlocked &&
+            current.accessToken == accessToken &&
+            current.hostId == hostId &&
+            current.op == op &&
+            genMatches
+        state = PickerState.Idle
+        return if (valid) current.target else null
+    }
+
+    fun invalidateHost(hostId: String) {
+        val requestHost = when (val current = state) {
+            is PickerState.Picking -> current.hostId
+            is PickerState.Ready -> current.hostId
+            PickerState.Idle -> null
+        }
+        if (requestHost == hostId) {
+            activeHostGeneration = 0L
+            state = PickerState.Idle
+        }
+    }
+
+    fun onHostForgotten(hostId: String) {
+        hostGenerations[hostId] = (hostGenerations[hostId] ?: 0L) + 1L
+        invalidateHost(hostId)
+        if (selectedFilesHostId == hostId) selectedFilesHostId = null
+    }
+
+    fun openFiles(hostId: String, hostsLoaded: Boolean = false, knownHostIds: Set<String> = emptySet()): Boolean {
+        if (!unlocked || hostId.isBlank()) return false
+        if (hostsLoaded && hostId !in knownHostIds) return false
+        filesListOpen = false
+        selectedFilesHostId = hostId
+        return true
+    }
+
+    fun openFilesList(): Boolean {
+        if (!unlocked) return false
+        selectedFilesHostId = null
+        filesListOpen = true
+        return true
+    }
+
+    fun closeFiles() {
+        selectedFilesHostId = null
+    }
+
+    fun closeFilesList() {
+        filesListOpen = false
+    }
+
+    /** Prunes missing hosts only once the vault has finished loading so rotation preserves state. */
+    fun pruneMissingHosts(hostsLoaded: Boolean, knownHostIds: Set<String>) {
+        if (!hostsLoaded) return
+        val selected = selectedFilesHostId
+        if (selected != null && selected !in knownHostIds) {
+            selectedFilesHostId = null
+        }
+        val requestHost = when (val current = state) {
+            is PickerState.Picking -> current.hostId
+            is PickerState.Ready -> current.hostId
+            PickerState.Idle -> null
+        }
+        if (requestHost != null && requestHost !in knownHostIds) {
+            activeHostGeneration = 0L
+            state = PickerState.Idle
+        }
+    }
+}
 
 /** Read-only snapshot entry for an existing [HostTransfer] owner. Observing never allocates. */
 internal data class HostTransferEntry(
@@ -48,12 +217,27 @@ internal class LinkWorkspace(app: Application) : AndroidViewModel(app) {
     var connection by mutableStateOf<LinkConnection?>(null)
         private set
     val preview = PreviewController()
+    internal val filePicker = FilePickerController<Uri>()
     private val transferOwners = mutableMapOf<String, HostTransferEntry>()
     private val transferEntries = MutableStateFlow<List<HostTransferEntry>>(emptyList())
     /** Read-only snapshot of existing host transfer owners, including idle owners holding receipts. */
     val transfersSnapshot: StateFlow<List<HostTransferEntry>> = transferEntries.asStateFlow()
     private val drafts = mutableMapOf<Pair<String, String>, SessionWork>()
     private var pairing: Pairing? = null
+
+    val pickerActive: Boolean get() = filePicker.pickerActive
+    val selectedFilesHostId: String? get() = filePicker.selectedFilesHostId
+    val filesListOpen: Boolean get() = filePicker.filesListOpen
+
+    fun openFiles(hostId: String, hostsLoaded: Boolean = false, knownHostIds: Set<String> = emptySet()): Boolean =
+        filePicker.openFiles(hostId, hostsLoaded, knownHostIds)
+
+    fun openFilesList(): Boolean = filePicker.openFilesList()
+    fun closeFiles() = filePicker.closeFiles()
+    fun closeFilesList() = filePicker.closeFilesList()
+    fun pruneFilesForHosts(hostsLoaded: Boolean, knownHostIds: Set<String>) =
+        filePicker.pruneMissingHosts(hostsLoaded, knownHostIds)
+    fun deliverPickedUri(uri: Uri?): Boolean = filePicker.deliver(uri)
 
     private fun publishTransfers() {
         transferEntries.value = transferOwners.values.sortedBy { it.host.id }
@@ -100,6 +284,7 @@ internal class LinkWorkspace(app: Application) : AndroidViewModel(app) {
         lock()
         socket.setUnlockedAccess(next)
         identity = AccessState.Unlocked(next)
+        filePicker.onUnlock()
     }
 
     fun select(next: Attach?) {
@@ -132,6 +317,7 @@ internal class LinkWorkspace(app: Application) : AndroidViewModel(app) {
     }
 
     suspend fun forget(host: Host) {
+        filePicker.onHostForgotten(host.id)
         if (preview.current?.host?.id == host.id) preview.close()
         val removed = transferOwners.remove(host.id)
         if (removed != null) {
@@ -144,6 +330,7 @@ internal class LinkWorkspace(app: Application) : AndroidViewModel(app) {
     fun lock() {
         val active = access
         identity = AccessState.Locked
+        filePicker.onLock()
         val existingTransfers = transferOwners.values.toList()
         transferOwners.clear()
         if (existingTransfers.isNotEmpty()) publishTransfers()
