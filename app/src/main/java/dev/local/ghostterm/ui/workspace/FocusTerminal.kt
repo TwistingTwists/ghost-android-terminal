@@ -22,6 +22,7 @@ import dev.local.ghostterm.core.TerminalInput
 import dev.local.ghostterm.core.TerminalKey
 import dev.local.ghostterm.core.config.effectiveBar
 import dev.local.ghostterm.core.dictation.DictationState
+import dev.local.ghostterm.runtime.ModelInstallation
 import dev.local.ghostterm.ui.terminal.TerminalReaderHeader
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.semantics.clearAndSetSemantics
@@ -31,6 +32,9 @@ import dev.local.ghostterm.ui.input.ImageLibrary
 import dev.local.ghostterm.ui.input.PasteIndicator
 import dev.local.ghostterm.ui.input.TerminalPaste
 import dev.local.ghostterm.ui.input.rememberTerminalPaste
+import dev.local.ghostterm.ui.notices.LiveChip
+import dev.local.ghostterm.ui.notices.NoticeCandidate
+import dev.local.ghostterm.ui.notices.TerminalNoticeOverlay
 import dev.local.ghostterm.ui.shortcuts.BarModel
 import dev.local.ghostterm.ui.shortcuts.TerminalShortcut
 import dev.local.ghostterm.ui.shortcuts.TerminalShortcutBar
@@ -63,6 +67,10 @@ internal fun FocusTerminal(
     onPaste: () -> ClipData?,
     onOpenLink: (Uri) -> Unit,
     onSystemBars: (fullscreen: Boolean) -> Unit,
+    liveChips: List<LiveChip> = emptyList(),
+    notices: List<NoticeCandidate> = emptyList(),
+    noticeCovered: Boolean = false,
+    onOpenTransfers: (() -> Unit)? = null,
 ) = key(info.id) {
     val services = LocalTerminalServices.current
     val feedback = services.feedback
@@ -80,6 +88,8 @@ internal fun FocusTerminal(
         onStopOrDispose { binding.blur() }
     }
     val dictationState by dictation.state.collectAsStateWithLifecycle()
+    val activeDictationEngine by services.dictationEngines.active.collectAsStateWithLifecycle()
+    val activeModelInstallation by activeDictationEngine.model.installation.collectAsStateWithLifecycle()
     val configState by services.config.observe().collectAsStateWithLifecycle()
     val input = remember(session) { TerminalInput(session) }
     val ctrl by input.ctrlLatched.collectAsStateWithLifecycle()
@@ -171,6 +181,16 @@ internal fun FocusTerminal(
                     DictationSubtitle(dictationState, Modifier.align(Alignment.BottomCenter).padding(12.dp))
                     PasteIndicator(pasteController, Modifier.align(Alignment.BottomEnd).padding(8.dp))
                 }
+                TerminalNotices(
+                    dictationState = dictationState,
+                    activeModelInstallation = activeModelInstallation,
+                    noticeCovered = noticeCovered || pane.reading || library || workspace.covered,
+                    immersive = immersive,
+                    barVisible = barRows.visible,
+                    liveChips = liveChips,
+                    notices = notices,
+                    onOpenTransfers = onOpenTransfers,
+                )
             }
             ShortcutRail(barRows, immersive, workspace, input, keyboardVisible, ctrl, pane, dictationState, onDictation)
         }
@@ -212,6 +232,43 @@ private fun ShortcutRail(
                 TerminalShortcut.ExitFullscreen -> workspace.setFullscreen(false)
             }
         },
+    )
+}
+
+@Composable
+private fun TerminalNotices(
+    dictationState: DictationState,
+    activeModelInstallation: ModelInstallation,
+    noticeCovered: Boolean,
+    immersive: Boolean,
+    barVisible: Boolean,
+    liveChips: List<LiveChip>,
+    notices: List<NoticeCandidate>,
+    onOpenTransfers: (() -> Unit)?,
+) {
+    val dictationDialogOpen = when (dictationState) {
+        DictationState.Idle -> activeModelInstallation is ModelInstallation.Installing ||
+            activeModelInstallation is ModelInstallation.Failed
+        DictationState.Starting, is DictationState.Recording -> false
+        DictationState.Transcribing,
+        DictationState.PermissionDenied,
+        is DictationState.Review,
+        is DictationState.Failure,
+        -> true
+        is DictationState.Saving -> dictationState.failed
+    }
+    val dictationTranscriptVisible =
+        (dictationState as? DictationState.Recording)?.subtitle?.isNotBlank() == true
+    val reserveEdge = immersive && !barVisible
+    TerminalNoticeOverlay(
+        liveChips = liveChips,
+        receipts = notices,
+        eligible = !noticeCovered && !dictationDialogOpen,
+        reserveTopStart = reserveEdge,
+        reserveTopEnd = false,
+        reserveBottomCenter = dictationTranscriptVisible,
+        respectBottomCutout = reserveEdge,
+        onOpenTransfers = onOpenTransfers,
     )
 }
 
