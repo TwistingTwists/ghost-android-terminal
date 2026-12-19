@@ -221,7 +221,9 @@ class PasteBehaviorTest {
         controller.observe().first { it.active is PasteState.Copying }
         assertTrue(keyboard())
         controller.close()
-        assertEquals(PasteState.Cancelled, outcome())
+        assertNull(controller.observe().value.active)
+        assertNull(controller.observe().value.notice)
+        assertNull(controller.observeReceipt().value)
         assertTrue(writes.isEmpty())
         assertFalse(keyboard())
     }
@@ -326,7 +328,9 @@ class PasteBehaviorTest {
         withTimeout(2000) { released.await() }
         assertEquals(0L, closed.count)
         assertEquals(1, grantsReleased)
-        assertEquals(PasteState.Cancelled, outcome())
+        assertNull(controller.observe().value.active)
+        assertNull(controller.observe().value.notice)
+        assertNull(controller.observeReceipt().value)
         assertTrue(files().isEmpty())
         assertTrue(writes.isEmpty())
     }

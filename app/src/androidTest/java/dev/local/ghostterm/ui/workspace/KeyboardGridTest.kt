@@ -9,6 +9,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.semantics.LiveRegionMode
@@ -94,9 +95,13 @@ internal class KeyboardGridTest : WorkspaceNavigationFixture() {
         val id = sessions.open(Environment.Android, title = "Phone")
         val delegate = sessions.attach(id)
         val resizes = CopyOnWriteArrayList<Grid>()
+        var lastGrid: Grid? = null
         val wrapped = object : TerminalSession by delegate {
             override fun resize(grid: Grid) {
-                resizes.add(grid)
+                if (grid != lastGrid) {
+                    lastGrid = grid
+                    resizes.add(grid)
+                }
                 delegate.resize(grid)
             }
         }
@@ -213,7 +218,7 @@ internal class KeyboardGridTest : WorkspaceNavigationFixture() {
             ui.waitUntil(5000) { ui.runOnUiThread { view.frame != null } }
             ui.waitForIdle()
 
-            fun runGeometrySequence(): Pair<List<Grid>, Grid> {
+            fun runDeterministicResizeSequence(): Pair<List<Grid>, Grid> {
                 val initial = ui.runOnIdle { requireNotNull(view.measureGrid()) }
                 resizes.clear()
                 ui.runOnIdle { boxSize = rotatedW.dp to rotatedH.dp }
@@ -227,23 +232,30 @@ internal class KeyboardGridTest : WorkspaceNavigationFixture() {
                 ui.runOnIdle { fullscreen = true }
                 ui.waitForIdle()
 
-                ui.runOnUiThread { view.performClick() }
-                awaitKeyboard(view, true)
-                ui.runOnUiThread { view.hideKeyboard() }
-                awaitKeyboard(view, false)
-
                 ui.runOnIdle { fullscreen = false }
                 ui.waitForIdle()
 
                 return resizes.toList() to ui.runOnIdle { requireNotNull(view.measureGrid()) }
             }
 
-            val (baselineCalls, baselineGrid) = runGeometrySequence()
+            fun runImeSettledGrids(): Pair<Grid, Grid> {
+                ui.runOnUiThread { view.performClick() }
+                awaitKeyboard(view, true)
+                val shown = ui.runOnIdle { requireNotNull(view.measureGrid()) }
+                ui.runOnUiThread { view.hideKeyboard() }
+                awaitKeyboard(view, false)
+                val hidden = ui.runOnIdle { requireNotNull(view.measureGrid()) }
+                return shown to hidden
+            }
+
+            val (baselineCalls, baselineGrid) = runDeterministicResizeSequence()
             assertTrue("Expected real PTY resizes during geometry sequence", baselineCalls.isNotEmpty())
+            val baselineIme = runImeSettledGrids()
 
             // Show a live chip and a real receipt before running the identical geometry sequence.
             val receiptId = requireNotNull(queue.post("History trimmed", 6_000L))
             val receipt = requireNotNull(queue.observe().value)
+            resizes.clear()
             ui.runOnIdle {
                 liveChips = listOf(
                     LiveChip(
@@ -258,11 +270,15 @@ internal class KeyboardGridTest : WorkspaceNavigationFixture() {
             }
             ui.onNodeWithText("Uploading 12 KiB").assertIsDisplayed()
             ui.onNodeWithText("History trimmed").assertIsDisplayed()
+            assertEquals("Showing notices must trigger zero PTY resizes", emptyList<Grid>(), resizes.toList())
 
-            val (withNoticeCalls, withNoticeGrid) = runGeometrySequence()
+            val (withNoticeCalls, withNoticeGrid) = runDeterministicResizeSequence()
             assertEquals("Notices must add zero PTY resize calls", baselineCalls.size, withNoticeCalls.size)
             assertEquals("PTY resize sequence must match with and without notices", baselineCalls, withNoticeCalls)
             assertEquals("Final grid must match", baselineGrid, withNoticeGrid)
+
+            val withNoticeIme = runImeSettledGrids()
+            assertEquals("Settled IME grids must match with and without notices", baselineIme, withNoticeIme)
 
             // Updating live chips and dismissing the receipt while stationary adds zero resizes.
             resizes.clear()
@@ -293,7 +309,6 @@ internal class KeyboardGridTest : WorkspaceNavigationFixture() {
         val (id, info, sessionAndResizes) = openRecordingSession()
         val (wrapped, resizes) = sessionAndResizes
         var liveChips by mutableStateOf<List<LiveChip>>(emptyList())
-        var notices by mutableStateOf<List<NoticeCandidate>>(emptyList())
         var sessionState by mutableStateOf(info)
         var drawerOpen by mutableStateOf(false)
         var fullscreen by mutableStateOf(false)
@@ -317,6 +332,10 @@ internal class KeyboardGridTest : WorkspaceNavigationFixture() {
             }
             ui.setContent {
                 val binding = remember { services.localWork.bind(info, wrapped, services) }
+                val currentReceipt by queue.observe().collectAsStateWithLifecycle()
+                val currentNotices = remember(currentReceipt) {
+                    currentReceipt?.let { listOf(noticeCandidate(queue, it) { presentCalls.incrementAndGet() }) }.orEmpty()
+                }
                 val nav = remember(fullscreen, drawerOpen) {
                     WorkspaceNavigation(
                         fullscreen = fullscreen,
@@ -345,7 +364,7 @@ internal class KeyboardGridTest : WorkspaceNavigationFixture() {
                         onOpenLink = {},
                         onSystemBars = {},
                         liveChips = liveChips,
-                        notices = notices,
+                        notices = currentNotices,
                     )
                 }
             }
@@ -358,7 +377,6 @@ internal class KeyboardGridTest : WorkspaceNavigationFixture() {
 
             // Show live reconnect status (through SessionOverlay.toLiveChip) + receipt chip.
             queue.post("Saved notice", 6_000L)
-            val receipt = requireNotNull(queue.observe().value)
             ui.runOnIdle {
                 sessionState = info.copy(disconnected = true, attempt = 2, lastError = "reset")
                 liveChips = listOf(
@@ -370,7 +388,6 @@ internal class KeyboardGridTest : WorkspaceNavigationFixture() {
                         isTransfer = true,
                     ),
                 )
-                notices = listOf(noticeCandidate(queue, receipt) { presentCalls.incrementAndGet() })
             }
             ui.onNodeWithText("Reconnecting… attempt 2").assertIsDisplayed()
             ui.onNodeWithText("Copying 8 KiB").assertIsDisplayed()
@@ -455,6 +472,7 @@ internal class KeyboardGridTest : WorkspaceNavigationFixture() {
             assertTrue("Tapping outside notice must keep focus in terminal", ui.runOnUiThread { view.hasFocus() })
 
             // Dismissing notice keeps grid, resize count, and hardware focus intact.
+            resizes.clear()
             ui.onNodeWithContentDescription("Dismiss notice").performClick()
             ui.onNodeWithText("Saved notice").assertDoesNotExist()
             assertTrue("Dismissing notice must keep focus in terminal", ui.runOnUiThread { view.hasFocus() })

@@ -18,7 +18,9 @@ Application / ViewModel owners (survive Activity & Compose recreation)
 |   +-- ParserState           (core) escape sequence boundary scanner
 |   +-- DictationState        (core) audio capture & transcription draft
 |   +-- DistroState           (core) Linux guest installation
-|   +-- PasteState            (core) FIFO text/image paste pipeline
+|   +-- NoticeQueue<T>        (async) Empty -> Pending <-> Showing -> Empty | Closed
+|   +-- PasteState            (core) PasteStatusMachine over private NoticeQueue
+|   +-- Feedback              (core) origin-scoped NoticeQueue with burst coalescing
 |
 +-- Ghost Link (LinkWorkspace)
 |   +-- AccessState           Locked -> Authorizing -> Unlocked | Failed | Invalidated
@@ -30,6 +32,8 @@ Application / ViewModel owners (survive Activity & Compose recreation)
 |   +-- PreviewState          Closed -> Configuring -> Connecting -> Serving -> Stopped
 |   +-- TransferState         Idle -> Preparing/Checking -> Offered -> Copying <-> Paused
 |   |                                                                  -> Verified -> Exporting
+|   +-- FilePickerController  Idle -> Picking(access, host, op) -> Ready | Invalidated -> Idle
+|   +-- HubFeedbackState      Locked (closed) <-> Unlocked(Feedback)
 |   +-- LinkConnection
 |       +-- ShellPhase        New -> Dispatched -> Attached -> AttachOnly -> Ended | Closed
 |       +-- RecoveryPhase     Connecting -> Healthy <-> Degraded
@@ -38,7 +42,8 @@ Application / ViewModel owners (survive Activity & Compose recreation)
 |       +-- ReaderMode        Following <-> Holding
 |       +-- LinkedView        Live | Reading(live, newOutput) | Disconnected
 |       +-- ResumeScreen.Slot Empty <-> Holding(engine, cursor)
-|       +-- ScreenSync        Awaiting -> Replaying(prior) -> Live -> Frozen
+|       +-- ScreenSync        Awaiting -> Replaying(prior, stagedHeader) -> Live -> Frozen
+|       +-- LinkGapNotice     private NoticeQueue committed on replayed() under syncLock
 |
 +-- History and model storage
 |   +-- HistoryPrivacy.Mode   Public -> MakingPrivate -> Private -> EnablingSave -> Public
@@ -94,3 +99,7 @@ Application / ViewModel owners (survive Activity & Compose recreation)
 | `OperationState` | `SettingsOperation` | `app/src/main/java/dev/local/ghostterm/ui/components/SettingsOperation.kt` |
 | `DictationDialog` | `DictationSettings` | `app/src/main/java/dev/local/ghostterm/ui/components/DictationSettings.kt` |
 | `LibraryState` | `ImageLibrary` | `app/src/main/java/dev/local/ghostterm/ui/input/ImageLibrary.kt` |
+| `NoticeQueue<T>` | Per-owner private instance | `core/src/main/kotlin/dev/local/ghostterm/async/NoticeQueue.kt` |
+| `Feedback` | `SessionWork` / `LinkConnection` / `HubFeedbackState` / `SetupRequests` | `core/src/main/kotlin/dev/local/ghostterm/core/Feedback.kt` |
+| `FilePickerController` | `LinkWorkspace` | `app/src/main/java/dev/local/ghostterm/link/recovery/LinkWorkspace.kt` |
+| `NoticePresentationSlot` | `TerminalNoticeOverlay` / `NoticeHostBar` | `app/src/main/java/dev/local/ghostterm/ui/notices/NoticeSelection.kt` |
