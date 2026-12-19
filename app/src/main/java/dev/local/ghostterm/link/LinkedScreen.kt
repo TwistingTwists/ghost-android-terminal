@@ -12,12 +12,16 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LifecycleEventEffect
 import androidx.lifecycle.compose.LifecycleStartEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import dev.local.ghostterm.async.NoticeReceipt
 import dev.local.ghostterm.core.SessionId
 import dev.local.ghostterm.reader.Reader
 import dev.local.ghostterm.reader.ReaderSource
 import dev.local.ghostterm.reader.SavedPage
 import dev.local.ghostterm.ui.components.edgeToEdgeScroll
 import dev.local.ghostterm.ui.input.terminalIo
+import dev.local.ghostterm.ui.notices.NoticeCandidate
+import dev.local.ghostterm.ui.notices.NoticeSourceOrder
+import dev.local.ghostterm.ui.notices.NoticeTone
 import dev.local.ghostterm.ui.terminal.LocalTerminalServices
 import dev.local.ghostterm.ui.terminal.SessionNavigation
 import dev.local.ghostterm.ui.terminal.TerminalMenuAction
@@ -218,6 +222,12 @@ private fun LiveScreen(
     var recordingDialog by remember { mutableStateOf(false) }
     if (recordingDialog) RecordingDialog(window, session) { recordingDialog = false }
     val images by key(session) { session.observeImages().collectAsStateWithLifecycle() }
+    val gapReceipt by connection.observeGap().collectAsStateWithLifecycle()
+    val gapCandidate = remember(gapReceipt, host.id, connection) {
+        linkGapCandidate(gapReceipt, host.id, connection)
+    }
+    val previewOpen = ports.current != null && !ports.hidden
+    val draftOpen = tools.state is DraftState.Editing
     FocusTerminal(
         info = TerminalPane(SessionId(remote.id), remote.label, destination = destination),
         binding = connection.bind(services, images),
@@ -252,5 +262,38 @@ private fun LiveScreen(
         onPaste = window.clip,
         onOpenLink = { uri -> if (!ports.intercept(host, uri)) window.openInBrowser(uri) },
         onSystemBars = window.systemBars,
+        notices = listOfNotNull(gapCandidate),
+        noticeCovered = recordingDialog || previewOpen || draftOpen,
     )
+}
+
+internal fun linkGapCandidate(
+    receipt: NoticeReceipt<LinkGapNotice>?,
+    hostId: String,
+    connection: LinkConnection,
+): NoticeCandidate? {
+    receipt ?: return null
+    val (text, detail) = linkGapCopy(receipt.value)
+    return NoticeCandidate(
+        id = receipt.id,
+        admittedAtMs = receipt.admittedAtMs,
+        source = NoticeSourceOrder.GAP,
+        hostId = hostId,
+        text = text,
+        detail = detail,
+        tone = NoticeTone.Warning,
+        omitted = receipt.omitted,
+        dismiss = { connection.dismissGap(receipt.id) },
+        present = connection::presentGap,
+        hide = connection::hideGap,
+    )
+}
+
+private fun linkGapCopy(notice: LinkGapNotice): Pair<String, String> = when {
+    notice.cursorLost && notice.truncated ->
+        "Output gap · cursor lost & truncated" to "Earlier output may be missing"
+    notice.cursorLost ->
+        "Earlier output may be missing" to "Cursor expired or session changed"
+    else ->
+        "History truncated" to "Earlier output may be missing"
 }
