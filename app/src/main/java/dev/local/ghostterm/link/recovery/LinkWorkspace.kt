@@ -6,7 +6,16 @@ import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import dev.local.ghostterm.ui.input.terminalIo
 import dev.local.ghostterm.ui.terminal.SessionWork
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.withContext
+
+/** Read-only snapshot entry for an existing [HostTransfer] owner. Observing never allocates. */
+internal data class HostTransferEntry(
+    val host: Host,
+    val transfer: HostTransfer,
+)
 
 /**
  * Biometric and unlocked identity lifecycle for [LinkWorkspace].
@@ -39,9 +48,16 @@ internal class LinkWorkspace(app: Application) : AndroidViewModel(app) {
     var connection by mutableStateOf<LinkConnection?>(null)
         private set
     val preview = PreviewController()
-    private val transfers = mutableMapOf<String, HostTransfer>()
+    private val transferOwners = mutableMapOf<String, HostTransferEntry>()
+    private val transferEntries = MutableStateFlow<List<HostTransferEntry>>(emptyList())
+    /** Read-only snapshot of existing host transfer owners, including idle owners holding receipts. */
+    val transfersSnapshot: StateFlow<List<HostTransferEntry>> = transferEntries.asStateFlow()
     private val drafts = mutableMapOf<Pair<String, String>, SessionWork>()
     private var pairing: Pairing? = null
+
+    private fun publishTransfers() {
+        transferEntries.value = transferOwners.values.sortedBy { it.host.id }
+    }
 
     fun pairing() = pairing ?: Pairing(viewModelScope, checkNotNull(access), vault).also { pairing = it }
     fun endPairing() {
@@ -103,25 +119,39 @@ internal class LinkWorkspace(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    fun transfer(host: Host): HostTransfer = transfers.getOrPut(host.id) {
-        HostTransfer(viewModelScope, getApplication<Application>(), checkNotNull(access), host)
+    /** Returns an existing transfer owner for [hostId] without allocating a new one. */
+    fun existingTransfer(hostId: String): HostTransfer? = transferOwners[hostId]?.transfer
+
+    fun transfer(host: Host): HostTransfer {
+        val existing = transferOwners[host.id]
+        if (existing != null && !existing.transfer.isClosed) return existing.transfer
+        val created = HostTransfer(viewModelScope, getApplication<Application>(), checkNotNull(access), host)
+        transferOwners[host.id] = HostTransferEntry(host, created)
+        publishTransfers()
+        return created
     }
 
     suspend fun forget(host: Host) {
         if (preview.current?.host?.id == host.id) preview.close()
-        transfers.remove(host.id)?.stop()
+        val removed = transferOwners.remove(host.id)
+        if (removed != null) {
+            publishTransfers()
+            removed.transfer.closeAndJoin()
+        }
         withContext(terminalIo) { vault.forget(host.id) }
     }
 
     fun lock() {
         val active = access
         identity = AccessState.Locked
+        val existingTransfers = transferOwners.values.toList()
+        transferOwners.clear()
+        if (existingTransfers.isNotEmpty()) publishTransfers()
+        existingTransfers.forEach { it.transfer.close() }
         if (active == null) return
         endPairing()
         preview.close()
         select(null)
-        transfers.values.forEach { it.cancel() }
-        transfers.clear()
         socket.setUnlockedAccess(null)
         active.close()
     }
