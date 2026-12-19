@@ -1,0 +1,679 @@
+package dev.local.ghostterm.link
+
+import dev.local.ghostterm.async.NoticeScheduler
+import dev.local.ghostterm.async.PresentationToken
+import java.io.IOException
+import java.util.ArrayDeque
+import kotlin.coroutines.CoroutineContext
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.runBlocking
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotEquals
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertSame
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class HostTransferTest {
+    private class FakeTarget(val name: String) : TransferTarget
+
+    private class FakeClock(var nowMs: Long = 100L) : () -> Long {
+        override fun invoke(): Long = nowMs
+        fun advance(deltaMs: Long) {
+            nowMs += deltaMs
+        }
+    }
+
+    private class FakeScheduler(private val clock: FakeClock) : NoticeScheduler {
+        private class Scheduled(val fireAtMs: Long, val task: () -> Unit, var cancelled: Boolean = false)
+        private val tasks = mutableListOf<Scheduled>()
+
+        override fun schedule(delayMs: Long, task: () -> Unit): AutoCloseable {
+            val entry = Scheduled(clock.nowMs + delayMs, task)
+            tasks.add(entry)
+            return AutoCloseable { entry.cancelled = true }
+        }
+
+        fun advanceAndFire(deltaMs: Long) {
+            clock.advance(deltaMs)
+            while (true) {
+                val next = tasks
+                    .filter { !it.cancelled && it.fireAtMs <= clock.nowMs }
+                    .minByOrNull { it.fireAtMs } ?: break
+                next.cancelled = true
+                next.task()
+            }
+        }
+    }
+
+    private class ManualDispatcher : CoroutineDispatcher() {
+        private val queue = ArrayDeque<Runnable>()
+
+        override fun dispatch(context: CoroutineContext, block: Runnable) {
+            queue.addLast(block)
+        }
+
+        fun drain() {
+            while (queue.isNotEmpty()) {
+                queue.removeFirst().run()
+            }
+        }
+    }
+
+    private class FakeIo : HostTransferIo {
+        var pendingOffer: FileOffer? = null
+        var readyOffer: FileOffer? = null
+        var offeredRemote: FileOffer? = null
+        var prepareImpl: suspend (TransferTarget) -> FileOffer = { error("unexpected prepare") }
+        var transferImpl: suspend (FileOffer, (Long) -> Unit) -> Unit = { _, _ -> }
+        var exportImpl: (TransferTarget) -> Unit = {}
+        var discardImpl: (FileOffer) -> Unit = {}
+
+        var checkCalls = 0
+        var exportCalls = 0
+        var discardCalls = 0
+        var transferCalls = 0
+
+        override fun pending(): FileOffer? {
+            checkCalls += 1
+            return pendingOffer
+        }
+
+        override fun ready(offer: FileOffer): Boolean = readyOffer == offer
+        override fun offered(): FileOffer? = offeredRemote
+        override suspend fun prepare(source: TransferTarget): FileOffer = prepareImpl(source)
+        override suspend fun transfer(offer: FileOffer, onProgress: (Long) -> Unit) {
+            transferCalls += 1
+            transferImpl(offer, onProgress)
+        }
+
+        override fun export(destination: TransferTarget) {
+            exportCalls += 1
+            exportImpl(destination)
+        }
+
+        override fun discard(offer: FileOffer) {
+            discardCalls += 1
+            discardImpl(offer)
+        }
+    }
+
+    private class Harness {
+        val clock = FakeClock()
+        val scheduler = FakeScheduler(clock)
+        val main = ManualDispatcher()
+        val ioDispatcher = ManualDispatcher()
+        val scope = CoroutineScope(SupervisorJob() + main)
+        val io = FakeIo()
+        val transfer = HostTransfer(
+            scope = scope,
+            io = io,
+            ioDispatcher = ioDispatcher,
+            clock = clock,
+            scheduler = scheduler,
+        )
+
+        fun drainAll() {
+            while (true) {
+                main.drain()
+                ioDispatcher.drain()
+                main.drain()
+                // One extra check in case io completion resumed main which scheduled more work.
+                val before = transfer.state
+                ioDispatcher.drain()
+                main.drain()
+                if (transfer.state === before) break
+            }
+        }
+
+        fun closeScope() {
+            scope.cancel()
+            main.drain()
+            ioDispatcher.drain()
+        }
+    }
+
+    private fun sampleOffer(
+        name: String = "notes.txt",
+        size: Long = 100L,
+        sending: Boolean = true,
+        hashChar: Char = 'a',
+    ): FileOffer {
+        val hash = hashChar.toString().repeat(64)
+        return FileOffer("""{"name":"$name","size":$size,"hash":"$hash"}""", sending)
+    }
+
+    @Test
+    fun checkOnOpenRefreshesOnlyWhenIdleAndEmitsNoReceipt() {
+        val h = Harness()
+        try {
+            val remote = sampleOffer(name = "incoming.bin", sending = false)
+            h.io.offeredRemote = remote
+
+            assertTrue(h.transfer.checkOnOpen())
+            assertTrue(h.transfer.state is TransferState.Checking)
+            h.drainAll()
+
+            assertTrue(h.transfer.state is TransferState.Offered)
+            assertEquals(remote, h.transfer.state.file)
+            assertNull(h.transfer.observeNotice().value)
+
+            // Calling checkOnOpen() again when Offered must not overwrite or re-run I/O.
+            val beforeChecks = h.io.checkCalls
+            assertFalse(h.transfer.checkOnOpen())
+            assertEquals(beforeChecks, h.io.checkCalls)
+
+            // Paused must not be overwritten by checkOnOpen().
+            val gate = CompletableDeferred<Unit>()
+            h.io.transferImpl = { _, _ -> gate.await() }
+            h.transfer.transfer()
+            h.drainAll()
+            assertTrue(h.transfer.state is TransferState.Copying)
+            h.transfer.pause()
+            h.drainAll()
+            assertTrue(h.transfer.state is TransferState.Paused)
+            assertFalse(h.transfer.checkOnOpen())
+            assertNull(h.transfer.observeNotice().value)
+
+            // Verified must not be overwritten by checkOnOpen().
+            h.io.transferImpl = { _, _ -> }
+            h.transfer.transfer()
+            h.drainAll()
+            assertTrue(h.transfer.state is TransferState.Verified)
+            assertFalse(h.transfer.checkOnOpen())
+            assertNull(h.transfer.observeNotice().value)
+
+            // Failed(retry) must not be overwritten by checkOnOpen().
+            h.io.pendingOffer = remote
+            h.io.readyOffer = remote
+            h.io.exportImpl = { throw IOException("disk full") }
+            assertTrue(h.transfer.refreshTarget(null, FakeTarget("dest")))
+            h.drainAll()
+            val failed = h.transfer.state as TransferState.Failed
+            assertFalse(failed.fromCheck)
+            assertTrue(failed.retry is TransferState.Verified)
+            assertFalse(h.transfer.checkOnOpen())
+            assertSame(failed, h.transfer.state)
+        } finally {
+            h.closeScope()
+        }
+    }
+
+    @Test
+    fun checkFailureMarksFromCheckAndEmitsNoReceipt() {
+        val h = Harness()
+        try {
+            h.io.offeredRemote = null
+            h.io.pendingOffer = null
+            val failingIo = object : HostTransferIo by h.io {
+                override fun offered(): FileOffer? = throw IOException("network down")
+            }
+            val transfer = HostTransfer(h.scope, failingIo, h.ioDispatcher, h.clock, h.scheduler)
+
+            assertTrue(transfer.checkOnOpen())
+            h.main.drain()
+            h.ioDispatcher.drain()
+            h.main.drain()
+
+            val failed = transfer.state as TransferState.Failed
+            assertTrue(failed.fromCheck)
+            assertTrue(failed.retry is TransferState.Idle)
+            assertNull(transfer.observeNotice().value)
+            assertFalse(transfer.checkOnOpen())
+        } finally {
+            h.closeScope()
+        }
+    }
+
+    @Test
+    fun prepareShowsWorkingThenOfferedReceiptAndNeverAutoSends() {
+        val h = Harness()
+        try {
+            val prepared = sampleOffer(name = "draft.pdf", size = 4096L, sending = true)
+            val gate = CompletableDeferred<Unit>()
+            h.io.prepareImpl = {
+                gate.await()
+                prepared
+            }
+
+            assertTrue(h.transfer.refreshTarget(FakeTarget("src"), null))
+            h.main.drain()
+            assertSame(TransferState.Preparing, h.transfer.state)
+            assertNull(h.transfer.observeNotice().value)
+
+            gate.complete(Unit)
+            h.drainAll()
+
+            assertTrue(h.transfer.state is TransferState.Offered)
+            assertEquals(prepared, h.transfer.state.file)
+            assertEquals(0, h.io.transferCalls)
+            val receipt = requireNotNull(h.transfer.observeNotice().value)
+            assertEquals(TransferNotice.Offered(prepared), receipt.value)
+            assertEquals(HostTransfer.NOTICE_DURATION_MS, receipt.remainingMs)
+        } finally {
+            h.closeScope()
+        }
+    }
+
+    @Test
+    fun zeroByteCopyUsesFallbackProgressWithoutNaN() {
+        val h = Harness()
+        try {
+            val empty = sampleOffer(name = "empty.txt", size = 0L, sending = true)
+            h.io.offeredRemote = empty
+            assertTrue(h.transfer.checkOnOpen())
+            h.drainAll()
+
+            val gate = CompletableDeferred<Unit>()
+            lateinit var emitProgress: (Long) -> Unit
+            h.io.transferImpl = { _, onProgress ->
+                emitProgress = onProgress
+                gate.await()
+            }
+
+            h.transfer.transfer()
+            h.main.drain()
+            h.ioDispatcher.drain()
+            val copying = h.transfer.state as TransferState.Copying
+            assertNull(copying.progress)
+            assertEquals(0L, copying.bytes)
+
+            emitProgress(0L)
+            h.drainAll()
+            val afterUpdate = h.transfer.state as TransferState.Copying
+            assertNull(afterUpdate.progress)
+            assertEquals(0L, afterUpdate.bytes)
+
+            // Non-zero offer bounds progress to 0f..1f.
+            val nonZero = sampleOffer(name = "data.bin", size = 50L, sending = true)
+            assertEquals(0.4f, TransferState.Copying(nonZero, bytes = 20L).progress)
+            assertEquals(1.0f, TransferState.Copying(nonZero, bytes = 99L).progress)
+
+            gate.complete(Unit)
+            h.drainAll()
+        } finally {
+            h.closeScope()
+        }
+    }
+
+    @Test
+    fun pauseAndResumeRejectStaleAttemptId() {
+        val h = Harness()
+        try {
+            val file = sampleOffer(name = "archive.tar", size = 1000L, sending = true)
+            h.io.offeredRemote = file
+            assertTrue(h.transfer.checkOnOpen())
+            h.drainAll()
+
+            val gate1 = CompletableDeferred<Unit>()
+            h.io.transferImpl = { _, _ -> gate1.await() }
+            h.transfer.transfer()
+            h.main.drain()
+            val firstCopy = h.transfer.state as TransferState.Copying
+            assertTrue(firstCopy.attemptId > 0L)
+
+            assertTrue(h.transfer.pauseAttempt(firstCopy.attemptId))
+            h.drainAll()
+            assertTrue(h.transfer.state is TransferState.Paused)
+            assertNull(h.transfer.observeNotice().value)
+
+            val gate2 = CompletableDeferred<Unit>()
+            h.io.transferImpl = { _, _ -> gate2.await() }
+            h.transfer.transfer()
+            h.main.drain()
+            val secondCopy = h.transfer.state as TransferState.Copying
+            assertNotEquals(firstCopy.attemptId, secondCopy.attemptId)
+
+            // Stale pause click targeting the first attempt must NOT cancel the second copy.
+            assertFalse(h.transfer.pauseAttempt(firstCopy.attemptId))
+            h.drainAll()
+            assertTrue(h.transfer.state is TransferState.Copying)
+            assertEquals(secondCopy.attemptId, (h.transfer.state as TransferState.Copying).attemptId)
+
+            gate2.complete(Unit)
+            h.drainAll()
+            assertTrue(h.transfer.state is TransferState.Idle)
+            assertEquals(TransferNotice.Sent(file.name), h.transfer.observeNotice().value?.value)
+        } finally {
+            h.closeScope()
+        }
+    }
+
+    @Test
+    fun sendEmitsSentOnceAndReplacesMatchingOfferedNotice() {
+        val h = Harness()
+        try {
+            val file = sampleOffer(name = "report.txt", size = 200L, sending = true)
+            h.io.prepareImpl = { file }
+            assertTrue(h.transfer.refreshTarget(FakeTarget("src"), null))
+            h.drainAll()
+            assertEquals(TransferNotice.Offered(file), h.transfer.observeNotice().value?.value)
+
+            h.io.transferImpl = { _, _ -> }
+            h.transfer.transfer()
+            h.drainAll()
+
+            assertTrue(h.transfer.state is TransferState.Idle)
+            val sent = requireNotNull(h.transfer.observeNotice().value)
+            assertEquals(TransferNotice.Sent(file.name), sent.value)
+
+            // Dismissing leaves queue empty (no second Sent or lingering Offered).
+            h.transfer.dismissNotice(sent.id)
+            assertNull(h.transfer.observeNotice().value)
+        } finally {
+            h.closeScope()
+        }
+    }
+
+    @Test
+    fun receiveStaysVerifiedWithoutTransientSuccessReceipt() {
+        val h = Harness()
+        try {
+            val incoming = sampleOffer(name = "photo.jpg", size = 512L, sending = false)
+            h.io.offeredRemote = incoming
+            assertTrue(h.transfer.checkOnOpen())
+            h.drainAll()
+
+            h.io.transferImpl = { _, _ -> }
+            h.transfer.transfer()
+            h.drainAll()
+
+            assertTrue(h.transfer.state is TransferState.Verified)
+            assertEquals(incoming, h.transfer.state.file)
+            assertNull(h.transfer.observeNotice().value)
+        } finally {
+            h.closeScope()
+        }
+    }
+
+    @Test
+    fun exportFailurePreservesRetryAndSuccessEmitsExportedOnlyAfterWrite() {
+        val h = Harness()
+        try {
+            val incoming = sampleOffer(name = "backup.bin", size = 128L, sending = false)
+            h.io.pendingOffer = incoming
+            h.io.readyOffer = incoming
+            assertTrue(h.transfer.checkOnOpen())
+            h.drainAll()
+            assertTrue(h.transfer.state is TransferState.Verified)
+
+            h.io.exportImpl = { throw IOException("no space left") }
+            assertTrue(h.transfer.refreshTarget(null, FakeTarget("dest-fail")))
+            h.drainAll()
+
+            val failed = h.transfer.state as TransferState.Failed
+            assertFalse(failed.fromCheck)
+            assertTrue(failed.retry is TransferState.Verified)
+            val failNotice = requireNotNull(h.transfer.observeNotice().value)
+            assertTrue(failNotice.value is TransferNotice.Failed)
+            h.transfer.dismissNotice(failNotice.id)
+
+            // Retry succeeds; Exported appears only after export finishes.
+            val gate = CompletableDeferred<Unit>()
+            h.io.exportImpl = {
+                check(gate.isCompleted) { "Export must not emit before write finishes" }
+            }
+            assertTrue(h.transfer.refreshTarget(null, FakeTarget("dest-ok")))
+            h.main.drain()
+            assertSame(TransferState.Exporting, h.transfer.state)
+            assertNull(h.transfer.observeNotice().value)
+
+            gate.complete(Unit)
+            h.drainAll()
+            assertTrue(h.transfer.state is TransferState.Idle)
+            assertEquals(2, h.io.exportCalls)
+            assertEquals(TransferNotice.Exported(incoming.name), h.transfer.observeNotice().value?.value)
+        } finally {
+            h.closeScope()
+        }
+    }
+
+    @Test
+    fun discardPauseAndCancelEmitNoSuccessReceiptAndRestorePriorState() {
+        val h = Harness()
+        try {
+            val file = sampleOffer(name = "clip.bin", size = 256L, sending = true)
+            h.io.prepareImpl = { file }
+            assertTrue(h.transfer.refreshTarget(FakeTarget("src"), null))
+            h.drainAll()
+            assertTrue(h.transfer.state is TransferState.Offered)
+            assertEquals(TransferNotice.Offered(file), h.transfer.observeNotice().value?.value)
+
+            // Cancel during discard restores Offered.
+            val discardGate = CompletableDeferred<Unit>()
+            h.io.discardImpl = {
+                if (!discardGate.isCompleted) {
+                    throw kotlinx.coroutines.CancellationException("cancelled")
+                }
+            }
+            h.transfer.discard()
+            h.drainAll()
+            assertTrue(h.transfer.state is TransferState.Offered)
+
+            // Completed discard moves to Idle, dismisses Offered, and emits no success receipt.
+            discardGate.complete(Unit)
+            h.io.discardImpl = {}
+            h.transfer.discard()
+            h.drainAll()
+            assertTrue(h.transfer.state is TransferState.Idle)
+            assertNull(h.transfer.observeNotice().value)
+
+            // Cancel during prepare restores Idle with no receipt.
+            val prepGate = CompletableDeferred<Unit>()
+            h.io.prepareImpl = {
+                prepGate.await()
+                file
+            }
+            assertTrue(h.transfer.refreshTarget(FakeTarget("src2"), null))
+            h.main.drain()
+            assertSame(TransferState.Preparing, h.transfer.state)
+            h.transfer.cancel()
+            h.drainAll()
+            assertTrue(h.transfer.state is TransferState.Idle)
+            assertNull(h.transfer.observeNotice().value)
+        } finally {
+            h.closeScope()
+        }
+    }
+
+    @Test
+    fun lateProgressAfterCompletionOrCancelOrCloseIsIgnored() {
+        val h = Harness()
+        try {
+            val file = sampleOffer(name = "stream.bin", size = 1000L, sending = true)
+            h.io.offeredRemote = file
+            assertTrue(h.transfer.checkOnOpen())
+            h.drainAll()
+
+            lateinit var lateCallback: (Long) -> Unit
+            h.io.transferImpl = { _, onProgress ->
+                lateCallback = onProgress
+                onProgress(200L)
+            }
+            h.transfer.transfer()
+            h.drainAll()
+            assertTrue(h.transfer.state is TransferState.Idle)
+
+            // Fire late progress after completion.
+            lateCallback(999L)
+            h.drainAll()
+            assertTrue(h.transfer.state is TransferState.Idle)
+
+            // Cancel scenario.
+            h.io.offeredRemote = file
+            assertTrue(h.transfer.checkOnOpen())
+            h.drainAll()
+            val gate = CompletableDeferred<Unit>()
+            h.io.transferImpl = { _, onProgress ->
+                lateCallback = onProgress
+                gate.await()
+            }
+            h.transfer.transfer()
+            h.main.drain()
+            h.ioDispatcher.drain()
+            assertTrue(h.transfer.state is TransferState.Copying)
+            h.transfer.pause()
+            h.drainAll()
+            assertTrue(h.transfer.state is TransferState.Paused)
+            lateCallback(500L)
+            h.drainAll()
+            assertTrue(h.transfer.state is TransferState.Paused)
+
+            // Close scenario.
+            h.transfer.transfer()
+            h.main.drain()
+            assertTrue(h.transfer.state is TransferState.Copying)
+            h.transfer.close()
+            lateCallback(800L)
+            h.drainAll()
+            assertTrue(h.transfer.isClosed)
+            assertNull(h.transfer.observeNotice().value)
+        } finally {
+            h.closeScope()
+        }
+    }
+
+    @Test
+    fun visibleToHiddenHandoffPreservesReceiptIdentityAndRemainingTime() {
+        val h = Harness()
+        try {
+            val file = sampleOffer(name = "handoff.txt", size = 100L, sending = true)
+            h.io.offeredRemote = file
+            assertTrue(h.transfer.checkOnOpen())
+            h.drainAll()
+            h.transfer.transfer()
+            h.drainAll()
+
+            val initial = requireNotNull(h.transfer.observeNotice().value)
+            val id = initial.id
+            assertEquals(6_000L, initial.remainingMs)
+
+            // Visible dialog presents the receipt.
+            val dialogToken = PresentationToken.next()
+            assertTrue(h.transfer.presentNotice(id, dialogToken))
+            h.scheduler.advanceAndFire(2_500L)
+            assertEquals(id, h.transfer.observeNotice().value?.id)
+
+            // Hiding hands off the exact same NoticeId with 3,500 ms remaining.
+            h.transfer.hideNotice(dialogToken)
+            val pending = requireNotNull(h.transfer.observeNotice().value)
+            assertEquals(id, pending.id)
+            assertFalse(pending.presenting)
+            assertEquals(3_500L, pending.remainingMs)
+
+            // Hidden chip takes over the same receipt identity.
+            val chipToken = PresentationToken.next()
+            assertTrue(h.transfer.presentNotice(id, chipToken))
+            h.scheduler.advanceAndFire(3_499L)
+            assertEquals(id, h.transfer.observeNotice().value?.id)
+            h.scheduler.advanceAndFire(1L)
+            assertNull(h.transfer.observeNotice().value)
+        } finally {
+            h.closeScope()
+        }
+    }
+
+    @Test
+    fun forgettingHostClosesVisibleAndWaitingReceiptsWithoutAffectingSiblingHost() = runBlocking {
+        val hA = Harness()
+        val hB = Harness()
+        try {
+            val fileA1 = sampleOffer(name = "a1.txt", sending = true, hashChar = 'a')
+            val fileA2 = sampleOffer(name = "a2.txt", sending = true, hashChar = 'b')
+            val fileB = sampleOffer(name = "b1.txt", sending = true, hashChar = 'c')
+
+            // Host A gets a visible head receipt (Sent) AND a waiting receipt (Offered).
+            hA.io.offeredRemote = fileA1
+            assertTrue(hA.transfer.checkOnOpen())
+            hA.drainAll()
+            hA.transfer.transfer()
+            hA.drainAll()
+            val headA = requireNotNull(hA.transfer.observeNotice().value)
+            val tokenA = PresentationToken.next()
+            assertTrue(hA.transfer.presentNotice(headA.id, tokenA))
+
+            hA.io.prepareImpl = { fileA2 }
+            assertTrue(hA.transfer.refreshTarget(FakeTarget("a2"), null))
+            hA.drainAll()
+
+            // Host B has an active transfer and receipt.
+            hB.io.offeredRemote = fileB
+            assertTrue(hB.transfer.checkOnOpen())
+            hB.drainAll()
+            hB.transfer.transfer()
+            hB.drainAll()
+            val headB = requireNotNull(hB.transfer.observeNotice().value)
+            assertEquals(TransferNotice.Sent(fileB.name), headB.value)
+
+            // Forget host A: closeAndJoin suppresses both visible and waiting receipts and rejects stale actions.
+            hA.transfer.closeAndJoin()
+            assertTrue(hA.transfer.isClosed)
+            assertNull(hA.transfer.observeNotice().value)
+            assertFalse(hA.transfer.checkOnOpen())
+            assertFalse(hA.transfer.refreshTarget(FakeTarget("late"), null))
+            hA.transfer.transfer()
+            hA.transfer.discard()
+            assertFalse(hA.transfer.presentNotice(headA.id, PresentationToken.next()))
+
+            // Host B is completely unaffected.
+            assertFalse(hB.transfer.isClosed)
+            assertEquals(headB.id, hB.transfer.observeNotice().value?.id)
+
+            // Re-adding host A creates a fresh owner that works independently.
+            val freshA = HostTransfer(hA.scope, hA.io, hA.ioDispatcher, hA.clock, hA.scheduler)
+            hA.io.offeredRemote = fileA2
+            assertTrue(freshA.checkOnOpen())
+            hA.drainAll()
+            assertTrue(freshA.state is TransferState.Offered)
+            assertEquals(fileA2, freshA.state.file)
+        } finally {
+            hA.closeScope()
+            hB.closeScope()
+        }
+    }
+
+    @Test
+    fun closeInvalidatesProtectedWorkAndReceiptsBeforeCancellation() {
+        val h = Harness()
+        try {
+            val file = sampleOffer(name = "secret.bin", size = 100L, sending = true)
+            h.io.offeredRemote = file
+            assertTrue(h.transfer.checkOnOpen())
+            h.drainAll()
+            h.transfer.transfer()
+            h.drainAll()
+            val receipt = requireNotNull(h.transfer.observeNotice().value)
+            assertEquals(TransferNotice.Sent(file.name), receipt.value)
+
+            // Start another transfer that will still be running when lock() calls close().
+            h.io.offeredRemote = file
+            assertTrue(h.transfer.checkOnOpen())
+            h.drainAll()
+            val gate = CompletableDeferred<Unit>()
+            h.io.transferImpl = { _, _ -> gate.await() }
+            h.transfer.transfer()
+            h.main.drain()
+            assertTrue(h.transfer.state is TransferState.Copying)
+
+            // Simulate lock(): close() invalidates receipts and prevents late outcome resurrection.
+            h.transfer.close()
+            assertTrue(h.transfer.isClosed)
+            assertNull(h.transfer.observeNotice().value)
+
+            gate.complete(Unit)
+            h.drainAll()
+            assertNull(h.transfer.observeNotice().value)
+            assertFalse(h.transfer.presentNotice(receipt.id, PresentationToken.next()))
+            assertFalse(h.transfer.checkOnOpen())
+        } finally {
+            h.closeScope()
+        }
+    }
+}
