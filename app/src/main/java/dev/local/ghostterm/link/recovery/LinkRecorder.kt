@@ -2,7 +2,7 @@ package dev.local.ghostterm.link
 
 import android.os.SystemClock
 
-internal enum class NetworkKind { Unknown, Offline, Wifi, Cellular, Ethernet, VPN, Other }
+internal enum class NetworkKind { Unknown, NoDefault, Wifi, Cellular, Ethernet, VPN, Other }
 internal enum class LinkEvent {
     Foreground, Background, AddressChanged, RouteChanged, Creating, Attaching, Live,
     HeartbeatLate, HeartbeatBack, ManualRetry, Detached, InputPaused, InputResumed,
@@ -126,11 +126,7 @@ internal class LinkRecorder(private val clock: () -> Long = { SystemClock.elapse
 
     @Synchronized fun path(metrics: LinkMetrics) {
         if (!recording) return
-        val path = when (metrics.route) {
-            "Relay" -> "Relay"
-            "Direct" -> "Direct"
-            else -> "Unknown"
-        }
+        val path = metrics.route.name
         val rtt = metrics.ms?.let { "${it}ms" } ?: "unknown"
         append("$path rtt=$rtt direct=${metrics.direct} relay=${metrics.relays} " +
             "sent=${metrics.packets} lost=${metrics.lost}")

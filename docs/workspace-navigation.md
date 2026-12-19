@@ -47,13 +47,15 @@ input reaching the shell. Changing a destination or drawer width must never call
 start, close, retry or detach. Active input, history and scrollback have different
 lifetimes from navigation. No Iroh protocol change is needed.
 
-Ghost Link disables new shells for all hosts while offline. Confirmation checks
-the current route before saving or switching. If the route disappears before
-dispatch, the next attempt still creates the shell. After dispatch, retries
-attach to the same ID because the host may already have created it.
+Ghost Link treats default network changes as transport hints. A phone can host
+a reachable Mac on a hotspot without a default network. Pairing, creating,
+attaching, refreshing and retrying remain available. A live terminal accepts
+input while the transport is healthy or briefly delayed. If it drops, the
+foreground session retries after backoff. After dispatch, retries attach to the
+same ID because the host may already have created the shell.
 
 LinkedScreen checks saved shortcuts once when the session list becomes visible
-or the app returns to the foreground while online. Leaving the list open does
+or the app returns to the foreground. Leaving the list open does
 not trigger polling. Settings and reading pause permanent sidebar checks.
 Opening the drawer over a reader explicitly requests the list again.
 
@@ -74,18 +76,18 @@ Verify the critical path with an isolated paired Iroh shell as well as UI tests.
 10. Opening settings hides terminal input. Closing restores the previous keyboard state.
 11. Widths immediately below and at 600 dp select the correct layout without a second drawer.
 12. A restored linked session works even when there are no local shells.
-13. Going offline with a new shell dialog open preserves the current attachment
-    and shortcuts. After reconnecting, confirming creates one live shell.
+13. With no default network, confirming a new shell dispatches one create.
+    A disconnected background session retries on foreground and keeps its PID.
 
 ## Device checks
 
-Run `just check-device` for the standard suite. The offline case checks all four
+Run `just check-device` for the standard suite. The invalid ticket case checks all four
 settings destinations against the connection recorder without a host.
 
 On a portrait phone emulator, run the suite once with gesture navigation and
 once with three-button navigation. The two `systemEdgeSwipes` tests inject
 Android shell swipes from x=5 at the vertical center and 64 dp above and below
-it, in a local fullscreen shell and on the offline linked screen. The band fits
+it, in a local fullscreen shell and on the disconnected linked screen. The band fits
 within Android’s 200 dp exclusion limit. The local test checks that a swipe
 144 dp above center leaves the drawer closed. With gesture navigation, also swipe
 above the band with the keyboard down and check that Back exits fullscreen.

@@ -49,15 +49,11 @@ private fun LinkedAttachment(
 ) {
     val attachment = connection.attachment
     val (host, remote) = attachment
-    val access = CurrentAccess.current
-    val route by access.observeRoute().collectAsStateWithLifecycle()
-    val available = route != null
     val attempt = connection.attempt
     val pinned = connection.pinned
     val state by workspace.observe().collectAsStateWithLifecycle()
     val tools = remember { LinkTools() }
     val session = connection.session
-    val slow by key(session) { session.observeSlow().collectAsStateWithLifecycle() }
     val unread by key(session) { session.observeUnread().collectAsStateWithLifecycle() }
     val status by key(session) { session.observe().collectAsStateWithLifecycle() }
     val page by key(session) { session.history.observe().collectAsStateWithLifecycle() }
@@ -67,8 +63,6 @@ private fun LinkedAttachment(
     val reading = remember(connection, session, page, status, pinned, title) { connection.reading() }
     val view = resolveLinkedView(
         status = status,
-        available = available,
-        slow = slow,
         unread = unread,
         attempt = attempt,
         pinned = pinned,
@@ -89,13 +83,13 @@ private fun LinkedAttachment(
         destination()
     }
     val detach = { leave { show(null) } }
-    if (!connection.pendingCreate) RememberShortcut(status, view.holding, vault, remote) { show(null) }
+    RememberShortcut(status, view.holding, vault, remote) { show(null) }
     BackHandler(onBack = detach)
     (view as? LinkedView.Live)?.recoveryCopy?.let { SaveRecoveryCopy(vault, it) }
     val scope = rememberCoroutineScope()
     val services = LocalTerminalServices.current
     LinkedWorkspace(
-        attachment, vault, state, fullscreen, hosts, remotes, online = available,
+        attachment, vault, state, fullscreen, hosts, remotes,
         detach = detach, local = { destination -> leave { workspace.show(destination); local() } },
         readHistory = { privateMode ->
             scope.launch(terminalIo) {
@@ -107,7 +101,7 @@ private fun LinkedAttachment(
         },
         show = { next -> if (next.remote.id == remote.id) show(next) else leave { show(next) } },
     ) { navigation, sessions ->
-        if (navigation.shouldCheckShortcuts(available, reading = view is LinkedView.Reading)) {
+        if (navigation.sessionsVisible(reading = view is LinkedView.Reading)) {
             CheckShortcuts(hosts, remotes.filterNot { it.id == remote.id }, vault, onPruned)
         }
         when (view) {
@@ -121,7 +115,7 @@ private fun LinkedAttachment(
                         saved = view.page,
                         status = view.message,
                         store = vault,
-                        refresh = if (!available || busy) null else ({
+                        refresh = if (busy) null else ({
                             when {
                                 view.newOutput -> returnLive()
                                 view.live && view.hasLivePage -> session.history.refresh()
@@ -155,7 +149,7 @@ private fun LinkedAttachment(
                 DisposableEffect(Unit) { onDispose { keyboard = keyboardVisible } }
                 Box(Modifier.fillMaxSize()) {
                     LiveScreen(connection, title, window, workspace, navigation, sessions, tools, view.paused,
-                        if (available && !busy) ({ connection.retry() }) else null, detach, keyboard) { keyboard = false }
+                        if (!busy) ({ connection.retry() }) else null, detach, keyboard) { keyboard = false }
                     RecoveryTools(tools, session, view.paused == null, if (navigation.fullscreen) view.paused else null)
                 }
             }

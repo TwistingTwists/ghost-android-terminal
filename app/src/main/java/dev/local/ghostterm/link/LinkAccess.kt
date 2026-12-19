@@ -29,19 +29,16 @@ internal class LinkAccess(private val seed: ByteArray, val biometric: Boolean = 
         schedule = { task, delay -> handler.postDelayed(task, delay) },
         cancel = { handler.removeCallbacks(it) },
     )
-    private val route = kotlinx.coroutines.flow.MutableStateFlow<Long?>(0L)
-    fun observeRoute(): kotlinx.coroutines.flow.StateFlow<Long?> = route
     fun networkKind(kind: NetworkKind) = recorder.network(kind)
     fun addressesChanged() {
         recorder.event(LinkEvent.AddressChanged)
         networkChanged()
     }
 
+    // Android tracks the default network. Only the transport knows if a peer is reachable.
     fun updateRoute(handle: Long?) {
-        if (route.value == handle) return
         recorder.event(LinkEvent.RouteChanged)
-        recorder.network(if (handle == null) NetworkKind.Offline else NetworkKind.Unknown)
-        route.value = handle
+        recorder.network(if (handle == null) NetworkKind.NoDefault else NetworkKind.Unknown)
         networkChanged()
     }
     init { require(seed.size == 32) }

@@ -34,12 +34,12 @@ internal fun ConnectionBar(session: RemoteTerminal, debug: Boolean, attempts: In
     val latency = stats.ms?.let { "$it ms" } ?: "…"
     Surface(color = MaterialTheme.colorScheme.surfaceContainerHigh) {
         Column(Modifier.fillMaxWidth().clickable { expanded = !expanded }.padding(horizontal = 12.dp, vertical = 7.dp)) {
-            Text("● $label   ·   ${stats.route}   ·   $latency    ↑ ${size(stats.sent)}    ↓ ${size(stats.received)}",
+            Text("● $label   ·   ${stats.route.label}   ·   $latency    ↑ ${size(stats.sent)}    ↓ ${size(stats.received)}",
                 style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary)
             if (expanded) {
                 Text("Paths   ·   ${stats.direct} direct   ·   ${stats.relays} relay   ·   ${stats.switches} switches",
                     style = MaterialTheme.typography.bodySmall)
-                if (stats.route == "Relay") Text(
+                if (stats.route == SelectedPath.Relay) Text(
                     if (stats.direct == 0) "No direct path open. Iroh is using a relay."
                     else "Iroh selected the relay while a direct path is also open.",
                     style = MaterialTheme.typography.bodySmall)

@@ -72,7 +72,7 @@ class LinkRecorderTest {
     @Test fun noFreeTextOrPerKeyLogAndOnlyRecentDelays() {
         recorder.start()
         val secret = "alice@host /private/path password"
-        recorder.path(LinkMetrics(route = secret, sync = secret, ms = 20, packets = 80, lost = 3))
+        recorder.path(LinkMetrics(sync = secret, ms = 20, packets = 80, lost = 3))
         repeat(257) { index ->
             recorder.input()
             now += if (index == 0) 999L else 10L

@@ -1,6 +1,22 @@
 # Ghost Link
 
-A remote shell for Ghost Terminal 0.23.23. Hosts from 0.23.9 onward support incremental sync and shell discovery. The Android app talks to a Rust host over authenticated Iroh QUIC streams. SSH, tmux and an HTTP server are optional. Existing SSH commands keep their own configuration. See the [host changelog](CHANGELOG.md).
+A remote shell for Ghost Terminal. Hosts from 0.23.9 onward support incremental sync and shell discovery. The Android app talks to a Rust host over authenticated Iroh QUIC streams. SSH, tmux and an HTTP server are optional. Existing SSH commands keep their own configuration. See the [host changelog](CHANGELOG.md).
+
+## Working over a phone hotspot
+
+A paired phone can attach to a reachable Mac with mobile data off. Leave the
+hotspot on and keep the Mac connected. Open connection details to see the selected
+path and latency. A direct private IP is consistent with hotspot traffic, though
+VPNs also use private addresses. A relay path needs connectivity to the relay.
+
+Ghost Link 0.24.6 advertises the host endpoint ID and private UDP addresses over
+mDNS. Other devices on the local network can see that information. Clients only
+listen. Discovery cannot authorize a phone or replace a saved host identity.
+Update both sides to recover a stale ticket this way. If multicast is blocked,
+use a fresh full invitation while connected to the hotspot. Short codes may need
+internet. A network that blocks direct UDP can prevent offline use entirely.
+
+Restarting ghostd ends its running shells. Finish them before upgrading.
 
 ## Desktop shells (GT-22)
 
@@ -132,9 +148,9 @@ Choose **Connection recorder → Start recording** in Ghost Link or Terminal opt
 
 Ghost Link keeps the Iroh endpoint open while the phone identity is unlocked. Android network changes tell Iroh to check its routes. The existing connection can migrate between Wi-Fi, mobile data and a relay. A missing route or a delayed reply on its own does not interrupt typing.
 
-Heartbeats run every six seconds and on route changes, with one outstanding probe at a time. **Show connection details** reports a delayed reply after six seconds. If Android also has no default network, Ghost pauses input until a route or reply returns. While the stream is live, keys can arrive late on that same stream.
+Heartbeats run every six seconds and on route changes, with one outstanding probe at a time. **Show connection details** reports a delayed reply after six seconds. Input pauses when the stream disconnects. While the stream is live, keys can arrive late on that same stream.
 
-Automatic reconnect starts when the stream fails. Ghost retries once immediately, then waits 1, 2, 4, 8, 16 and finally 30 seconds between attempts. It waits for the foreground and a network before dialing. The fast retry resets after 15 seconds of uninterrupted healthy service. Use **Terminal options → Reconnect** for an immediate manual attempt.
+Automatic reconnect starts when the stream fails. Ghost retries once immediately, then waits 1, 2, 4, 8, 16 and finally 30 seconds between attempts. Retries wait for the foreground even when Android reports no default network. The fast retry resets after 15 seconds of uninterrupted healthy service. Use **Terminal options → Reconnect** for an immediate manual attempt.
 
 The last frame stays visible during retries. Status appears in the header or a small fullscreen label. Scroll to pin the local copy. Choose **Terminal options → Draft command** to edit a single command locally. It lives in memory for this shell view. Check the prompt before using **Insert**, then press Enter to run. Ghost never automatically replays keystrokes, pasted commands or shell creation. Only the read-only discovery request can use QUIC early data.
 

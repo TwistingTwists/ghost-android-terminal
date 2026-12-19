@@ -53,17 +53,35 @@ class TravelTest {
     }
 
     @Test fun trackSelectedRouteIndependentlyOfAvailablePaths() {
-        fun sample(selected: Int, direct: Int) = ByteBuffer.allocate(43)
-            .put(selected.toByte()).putLong(80).putLong(4).putLong(10)
-            .put(direct.toByte()).put(1).putLong(123).putLong(2).array()
-        val relay = LinkMetrics().update(sample(2, 0))
-        assertEquals("Relay", relay.route)
+        val progress = LinkProgress(null)
+        fun sample(selected: Int, direct: Int): LinkMetrics {
+            val frame = ByteBuffer.allocate(43)
+                .put(selected.toByte()).putLong(80).putLong(4).putLong(10)
+                .put(direct.toByte()).put(1).putLong(123).putLong(2).array()
+            progress.sample(13, frame)
+            return progress.observeMetrics().value
+        }
+        val relay = sample(2, 0)
+        assertEquals(SelectedPath.Relay, relay.route)
         assertEquals(0, relay.direct)
         assertEquals(123L, relay.packets)
         assertEquals(2L, relay.lost)
-        val both = relay.update(sample(2, 1))
+        val both = sample(2, 1)
         assertEquals(1, both.direct)
         assertEquals(0, both.switches)
-        assertEquals(1, both.update(sample(1, 1)).switches)
+        val direct = sample(1, 1)
+        assertEquals(1, direct.switches)
+        val privatePath = sample(3, 1)
+        assertEquals("Direct · private IP", privatePath.route.label)
+        assertEquals(80L, privatePath.ms)
+        assertEquals(2, privatePath.switches)
+        val recorder = LinkRecorder { 0L }
+        recorder.start()
+        recorder.path(privatePath)
+        assertTrue(recorder.report().contains("DirectPrivate rtt=80ms"))
+        val unknown = sample(99, 1)
+        assertNull(unknown.ms)
+        assertEquals(SelectedPath.Unknown, unknown.route)
+        assertEquals(2, unknown.switches)
     }
 }

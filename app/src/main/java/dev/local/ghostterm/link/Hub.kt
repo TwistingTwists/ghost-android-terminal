@@ -13,7 +13,6 @@ import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.google.zxing.DecodeHintType
 import com.google.zxing.client.android.Intents
 import com.journeyapps.barcodescanner.ScanOptions
@@ -50,8 +49,6 @@ internal fun Hub(
     if (recordingDialog) RecordingDialog(window, null) { recordingDialog = false }
     var restoring by remember { mutableStateOf(false) }
     val vault = Library.vault(LocalContext.current)
-    val route by access.observeRoute().collectAsStateWithLifecycle()
-    val online = route != null
     var pairing by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(false) }
     var reading by remember { mutableStateOf<SavedPage?>(null) }
     val links = CurrentLinks.current
@@ -108,13 +105,12 @@ internal fun Hub(
     reading?.let { page ->
         val remote = remotes.find { it.id == page.id }
         val host = hosts.find { it.id == remote?.host }
-        val available = online
         Reader(
             source = ReaderSource.SavedHistory(
                 saved = page,
-                status = if (available) "Saved copy" else "Offline",
+                status = "Saved copy",
                 store = vault,
-                refresh = if (!available || remote == null || host == null) null else ({
+                refresh = if (remote == null || host == null) null else ({
                     reading = null
                     links.select(Attach(host, remote, false, page))
                 }),
@@ -128,7 +124,7 @@ internal fun Hub(
         PairHost(invitation, consumed, scan) { links.endPairing(); pairing = false; epoch++ }
         return
     }
-    if (online) CheckShortcuts(hosts, remotes) { epoch++ }
+    CheckShortcuts(hosts, remotes) { epoch++ }
     confirm?.let { (question, act) ->
         AlertDialog(onDismissRequest = { confirm = null }, title = { Text(question) },
             confirmButton = { TextButton(onClick = { confirm = null; act() }) { Text("Confirm", color = MaterialTheme.colorScheme.error) } },
@@ -139,15 +135,14 @@ internal fun Hub(
         Row(verticalAlignment = Alignment.CenterVertically) {
             TextButton(onClick = dismiss) { Text("‹ Terminal") }
             Spacer(Modifier.weight(1f))
-            Button(enabled = online, onClick = { pairing = true }) { Text("Pair host") }
+            Button(onClick = { pairing = true }) { Text("Pair host") }
         }
         Text("Ghost Link", style = MaterialTheme.typography.headlineMedium)
-        if (!online) Text("Offline · saved history is available below")
         if (error.isNotEmpty()) Text(error, color = MaterialTheme.colorScheme.error)
         if (hosts.isEmpty()) Text("Pair your Mac or Linux machine to keep a shell running there while you’re away.",
             color = MaterialTheme.colorScheme.onSurfaceVariant)
         hosts.forEach { host ->
-            HostCard(host, online, remotes.filter { it.host == host.id },
+            HostCard(host, remotes.filter { it.host == host.id },
                 connect = { remote, create ->
                     if (create) scope.launch {
                         runCatching { withContext(terminalIo) { vault.remember(remote) } }
@@ -203,10 +198,10 @@ private fun SavedHistorySection(pages: List<SavedPage>, onClear: () -> Unit, onR
 }
 
 @Composable
-private fun HostCard(host: Host, online: Boolean, sessions: List<Remote>, connect: (Remote, Boolean) -> Unit,
+private fun HostCard(host: Host, sessions: List<Remote>, connect: (Remote, Boolean) -> Unit,
     recover: (Remote) -> Unit, forget: () -> Unit, end: (Remote) -> Unit, remove: (Remote) -> Unit) {
     var creating by remember(host.id) { mutableStateOf(false) }
-    if (creating) NewShellDialog(host, sessions.size, online, { creating = false }) { remote ->
+    if (creating) NewShellDialog(host, sessions.size, { creating = false }) { remote ->
         creating = false
         connect(remote, true)
     }
@@ -222,25 +217,25 @@ private fun HostCard(host: Host, online: Boolean, sessions: List<Remote>, connec
             sessions.forEach { remote ->
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Text(remote.label, Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
-                    TextButton(enabled = online, onClick = { connect(remote, false) }) { Text("Attach") }
+                    TextButton(onClick = { connect(remote, false) }) { Text("Attach") }
                     var menu by remember(remote.id) { mutableStateOf(false) }
                     Box {
                         TextButton(onClick = { menu = true }) { Text("More") }
                         DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
                             DropdownMenuItem(text = { Text("Remove shortcut") }, onClick = { menu = false; remove(remote) })
-                            DropdownMenuItem(enabled = online, text = { Text("Terminate shell") }, onClick = { menu = false; end(remote) })
+                            DropdownMenuItem(text = { Text("Terminate shell") }, onClick = { menu = false; end(remote) })
                         }
                     }
                 }
             }
             HorizontalDivider(Modifier.padding(vertical = 4.dp), color = MaterialTheme.colorScheme.surfaceVariant)
             FlowRow(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                TextButton(enabled = online, onClick = { creating = true }) { Text("+ New shell") }
+                TextButton(onClick = { creating = true }) { Text("+ New shell") }
                 HostFiles(host)
-                TextButton(enabled = online || preview.hidden, onClick = { preview.request(host) }) {
+                TextButton(onClick = { preview.request(host) }) {
                     Text(if (preview.hidden) "Manage preview" else "Preview port")
                 }
-                TextButton(enabled = online && !discovery.loading, onClick = discovery.search) {
+                TextButton(enabled = !discovery.loading, onClick = discovery.search) {
                     Text(if (discovery.loading) "Checking…" else "Find running shells")
                 }
                 if (discovery.hasResults) TextButton(onClick = discovery.hide) { Text("Hide") }
@@ -252,8 +247,7 @@ private fun HostCard(host: Host, online: Boolean, sessions: List<Remote>, connec
 }
 
 @Composable
-internal fun NewShellDialog(host: Host, count: Int, online: Boolean, dismiss: () -> Unit, start: (Remote) -> Unit) {
-    val route = CurrentAccess.current.observeRoute()
+internal fun NewShellDialog(host: Host, count: Int, dismiss: () -> Unit, start: (Remote) -> Unit) {
     var name by remember(host.id) { mutableStateOf("Shell ${count + 1}") }
     var privateHistory by remember(host.id) { mutableStateOf(false) }
     AlertDialog(onDismissRequest = dismiss,
@@ -268,8 +262,8 @@ internal fun NewShellDialog(host: Host, count: Int, online: Boolean, dismiss: ()
                 }
             }
         },
-        confirmButton = { TextButton(enabled = online && name.isNotBlank(), onClick = {
-            if (route.value != null) start(Remote(UUID.randomUUID().toString(), name.trim(), host.id, privateHistory))
+        confirmButton = { TextButton(enabled = name.isNotBlank(), onClick = {
+            start(Remote(UUID.randomUUID().toString(), name.trim(), host.id, privateHistory))
         }) { Text("Start shell") } },
         dismissButton = { TextButton(onClick = dismiss) { Text("Cancel") } })
 }

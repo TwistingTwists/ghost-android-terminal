@@ -209,7 +209,6 @@ class LinkTest {
                 delay(1800)
                 terminal.send("echo ROUTE-\$\$\r".encodeToByteArray())
                 waitFor(terminal, "ROUTE-$pid")
-                owner.updateRoute(1L)
                 if (args.getString("stall") == "true") {
                     // Pause only the disposable daemon for 4.7 s. A delayed PONG
                     // used to disable input or replace this very attachment.
@@ -232,7 +231,7 @@ class LinkTest {
             owner.recorder.stop()
             val recording = owner.recorder.report()
             assertTrue(recording.contains("Input to next output"))
-            assertTrue(recording.contains("Network Offline"))
+            assertTrue(recording.contains("Network NoDefault"))
             assertTrue(recording.contains(" rtt="))
             for (privateText in listOf(device, host.ticket, remote.id, "SHELL-", "ROUTE-", "echo", "stty")) {
                 assertFalse(recording.contains(privateText))

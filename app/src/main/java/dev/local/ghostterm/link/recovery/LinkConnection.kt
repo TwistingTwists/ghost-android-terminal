@@ -24,7 +24,6 @@ internal class LinkConnection(
     private val foreground = MutableStateFlow(false)
     private var monitor: Job? = null
     private var shell by mutableStateOf(if (initial.create) ShellPhase.New else ShellPhase.AttachOnly)
-    val pendingCreate get() = shell == ShellPhase.New
     private val closed get() = shell == ShellPhase.Closed
     var attempt by mutableIntStateOf(0)
         private set
@@ -72,17 +71,13 @@ internal class LinkConnection(
         val (host, remote) = attachment
         vault.begin(remote.id)
         val terminal = session
-        // Only an offline skip can preserve create. A lost response may mean the shell already exists.
-        if (access.observeRoute().value == null) terminal.offline() else {
-            shell = shell.dispatch()
-            terminal.start(access, host, remote, shell == ShellPhase.Dispatched)
-        }
+        // A lost acknowledgement can mean the host already created the shell.
+        shell = shell.dispatch()
+        terminal.start(access, host, remote, shell == ShellPhase.Dispatched)
         monitor = scope.launch(start = CoroutineStart.LAZY) {
             launch { terminal.observeScroll().collect { if (it) pin() } }
             launch {
-                combine(terminal.observe(), access.observeRoute(), terminal.observeSlow()) { status, route, slow ->
-                    inputReady(status, route != null, slow)
-                }.distinctUntilChanged().collect {
+                terminal.observe().map { it == LinkStatus.Live }.distinctUntilChanged().collect {
                     recorder.event(if (it) LinkEvent.InputResumed else LinkEvent.InputPaused)
                 }
             }
@@ -103,12 +98,9 @@ internal class LinkConnection(
                             if (remaining == 0L) break
                             delay(remaining)
                         }
-                        combine(foreground, access.observeRoute()) { visible, route ->
-                            schedule.claim(visible, route != null)
-                        }.first { it }
+                        foreground.first { schedule.claim(it) }
                         if (session === terminal) reconnect()
                     }
-                    status != LinkStatus.Connecting -> schedule.stop()
                 }
             }
         }
@@ -116,7 +108,7 @@ internal class LinkConnection(
     }
 
     fun retry(resumeLive: Boolean = false) {
-        if (closed || shell == ShellPhase.Ended) return
+        if (closed || shell == ShellPhase.Ended || session.observe().value == LinkStatus.Connecting) return
         recorder.event(LinkEvent.ManualRetry)
         reconnect(resumeLive)
     }

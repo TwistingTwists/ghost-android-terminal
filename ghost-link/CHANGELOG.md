@@ -1,5 +1,10 @@
 # Ghost Link host releases
 
+## 0.24.6 · 2026-12-19
+
+- Advertise the host on the local network using mDNS so paired clients can find it when its IP or port changes. Invitations use the current endpoint addresses. The host still checks the paired identity before granting access.
+- Finish any open shells before restarting ghostd. Existing pairings remain valid.
+
 ## 0.24.4 · 2026-12-17
 
 - Add session-aware port forwarding (GT-26) with `ghost tunnel PORT` inside a remote Ghost Link shell, authenticating the shell's `GHOST_LINK_SESSION` and `GHOST_LINK_GENERATION` locally with `ghostd` and reusing `ghost/forward/1`.

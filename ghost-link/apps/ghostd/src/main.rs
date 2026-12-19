@@ -331,8 +331,10 @@ async fn main() -> Result<()> {
         .try_into()
         .map_err(|_| anyhow::anyhow!("Invalid identity"))?;
     let emulator = std::env::args().nth(1).as_deref() == Some("--emulator");
-    let ep = Node::bind(&key, emulator).await?;
-    let ticket = ep.ticket(emulator).await?;
+    let ep = Node::host(&key, emulator).await?;
+    if !emulator {
+        ep.online().await;
+    }
     let devices = dir.join("devices");
     fs::create_dir_all(&devices)?;
     let mut trusted = HashMap::new();
@@ -368,7 +370,9 @@ async fn main() -> Result<()> {
             _=cleanup.tick()=>state.lock().unwrap().prune_ended(),
             stream=listener.accept()=>{
                 let (r,w)=stream?.0.into_split();
-                tokio::spawn(run(state.clone(),"local".into(),ticket.clone(),Box::new(r),Box::new(w)));
+                // An invitation must reflect interfaces acquired since startup.
+                let ticket = ep.ticket(emulator)?;
+                tokio::spawn(run(state.clone(),"local".into(),ticket,Box::new(r),Box::new(w)));
             }
             result=&mut accepting=>{
                 accepting = Box::pin(ep.accept());

@@ -7,14 +7,14 @@ import dev.local.ghostterm.reader.SavedPage
  *
  * ```
  *   New --[dispatch()]--> Dispatched --[observe(Live)]--> Attached
- *    |                       |                               |
- *    | [observe(Offline)]    +-[dispatch()/non-Connecting]-->+--> AttachOnly
- *    +--> New                                                      |
+ *                            |                               |
+ *                            +-[dispatch()/non-Connecting]-->+--> AttachOnly
+ *                                                                  |
  *                             [observe(Ended/Unavailable)] --------+--> Ended
  *                             [close()] ------------------------------> Closed
  * ```
  *
- * An offline skip is the only failure that permits sending Create later.
+ * Once Create has been dispatched, every retry attaches to the same ID.
  */
 internal enum class ShellPhase {
     New, Dispatched, AttachOnly, Attached, Ended, Closed;
@@ -44,11 +44,9 @@ internal enum class ShellPhase {
  *      |                                                 v
  *      |                                      Backoff(deadline, since)
  *      |                                                 | [deadline elapsed]
- *      |                           +---------------------+---------------------+
- *      |                           v                                           v
- *      |              WaitingForForeground(since) <---------------> WaitingForRoute(since)
- *      |                           |                                           |
- *      |                           +------------[visible & online]-------------+
+ *      |                                                 v
+ *      |                                   WaitingForForeground(since)
+ *      |                                                 | [visible]
  *      |                                                 v
  *      +-------------[connecting()]--------------- Retrying(since)
  *
@@ -62,12 +60,11 @@ internal sealed interface RecoveryPhase {
     data object Degraded : RecoveryPhase
     data class Backoff(val deadline: Long, override val since: Long) : RecoveryPhase
     data class WaitingForForeground(override val since: Long) : RecoveryPhase
-    data class WaitingForRoute(override val since: Long) : RecoveryPhase
     data class Retrying(override val since: Long) : RecoveryPhase
     data object Stopped : RecoveryPhase
 }
 
-/** One deadline per failure. Network and visibility events can only release it once. */
+/** One deadline per failure. Foreground visibility can release it once. */
 internal class RetrySchedule(private val now: () -> Long) {
     private val backoff = LinkRetry()
     var phase: RecoveryPhase = RecoveryPhase.Connecting()
@@ -95,26 +92,24 @@ internal class RetrySchedule(private val now: () -> Long) {
         check(phase != RecoveryPhase.Stopped) { "Recovery has stopped" }
         val time = now()
         val since = phase.since ?: time
-        val delay = if (status == LinkStatus.Offline) 0L else backoff.disconnected(time)
+        val delay = backoff.disconnected(time)
         phase = RecoveryPhase.Backoff(time + delay, since)
         return delay
     }
 
     fun remaining(): Long = ((phase as? RecoveryPhase.Backoff)?.deadline?.minus(now()) ?: 0L).coerceAtLeast(0L)
 
-    fun claim(visible: Boolean, online: Boolean): Boolean {
+    fun claim(visible: Boolean): Boolean {
         val since = when (val current = phase) {
             is RecoveryPhase.Backoff -> {
                 if (now() < current.deadline) return false
                 current.since
             }
-            is RecoveryPhase.WaitingForRoute -> current.since
             is RecoveryPhase.WaitingForForeground -> current.since
             else -> return false
         }
         phase = when {
             !visible -> RecoveryPhase.WaitingForForeground(since)
-            !online -> RecoveryPhase.WaitingForRoute(since)
             else -> RecoveryPhase.Retrying(since)
         }
         return phase is RecoveryPhase.Retrying
@@ -189,8 +184,6 @@ internal sealed interface LinkedView {
 
 internal fun resolveLinkedView(
     status: LinkStatus,
-    available: Boolean,
-    slow: Boolean,
     unread: Boolean,
     attempt: Int,
     pinned: Boolean,
@@ -201,10 +194,8 @@ internal fun resolveLinkedView(
 ): LinkedView {
     val live = status == LinkStatus.Live
     val busy = status == LinkStatus.Connecting
-    val ready = inputReady(status, available, slow)
     val holding = pinned || keepReading || (live && hasLivePage)
     val message = when {
-        !available && (!live || slow) -> "Offline · waiting for network"
         live && pinned -> "Reconnected · reading saved copy"
         live -> "Local history"
         busy && attempt > 0 -> "Reconnecting…"
@@ -224,15 +215,11 @@ internal fun resolveLinkedView(
         )
         !live && !stayOnScreen -> LinkedView.Disconnected(
             message = message,
-            canRetry = !busy && available && status != LinkStatus.Ended,
+            canRetry = !busy && status != LinkStatus.Ended && status != LinkStatus.Unavailable,
         )
         else -> LinkedView.Live(
             message = message,
-            paused = when {
-                ready -> null
-                !available -> "Offline · input paused"
-                else -> "Reconnecting…"
-            },
+            paused = if (live) null else "Reconnecting…",
             recoveryCopy = if (stayOnScreen) reading else null,
         )
     }

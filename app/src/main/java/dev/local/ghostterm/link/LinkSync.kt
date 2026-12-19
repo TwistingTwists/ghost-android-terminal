@@ -69,8 +69,12 @@ internal class ResumeScreen : AutoCloseable {
     }
 }
 
+internal enum class SelectedPath(val label: String) {
+    Unknown("Finding path"), Direct("Direct"), Relay("Relay"), DirectPrivate("Direct · private IP")
+}
+
 internal data class LinkMetrics(
-    val route: String = "Finding path", val ms: Long? = null,
+    val route: SelectedPath = SelectedPath.Unknown, val ms: Long? = null,
     val direct: Int = 0, val relays: Int = 0, val switches: Int = 0,
     val packets: Long = 0, val lost: Long = 0,
     val sent: Long = 0, val received: Long = 0, val sync: String = "Connecting",
@@ -78,11 +82,16 @@ internal data class LinkMetrics(
 ) {
     fun update(bytes: ByteArray): LinkMetrics {
         val buffer = ByteBuffer.wrap(bytes)
-        val path = when (buffer.get().toInt()) { 1 -> "Direct"; 2 -> "Relay"; else -> "Finding path" }
-        return copy(route = path, ms = buffer.long.takeIf { path != "Finding path" }, sent = buffer.long, received = buffer.long,
-            direct = buffer.get().toInt(), relays = buffer.get().toInt(),
+        val path = when (buffer.get().toInt()) {
+            1 -> SelectedPath.Direct
+            2 -> SelectedPath.Relay
+            3 -> SelectedPath.DirectPrivate
+            else -> SelectedPath.Unknown
+        }
+        return copy(route = path, ms = buffer.long.takeIf { path != SelectedPath.Unknown }, sent = buffer.long, received = buffer.long,
+            direct = buffer.get().toInt() and 255, relays = buffer.get().toInt() and 255,
             packets = buffer.long, lost = buffer.long,
-            switches = switches + if (ms != null && path != route && path != "Finding path") 1 else 0)
+            switches = switches + if (ms != null && path != route && path != SelectedPath.Unknown) 1 else 0)
     }
 }
 

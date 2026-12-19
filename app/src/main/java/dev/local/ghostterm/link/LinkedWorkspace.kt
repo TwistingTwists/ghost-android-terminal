@@ -22,7 +22,7 @@ import kotlinx.coroutines.withContext
 @Composable
 internal fun LinkedWorkspace(
     attachment: Attach, vault: Vault, state: WorkspaceState,
-    fullscreen: MutableState<Boolean>, hosts: List<Host>, remotes: List<Remote>, online: Boolean,
+    fullscreen: MutableState<Boolean>, hosts: List<Host>, remotes: List<Remote>,
     detach: () -> Unit, local: (WorkspaceTab) -> Unit, readHistory: (Boolean) -> Unit, show: (Attach) -> Unit,
     content: @Composable (WorkspaceNavigation, SessionNavigation) -> Unit,
 ) {
@@ -45,7 +45,7 @@ internal fun LinkedWorkspace(
             Attach(target, shell, false, vault.pages().find { it.id == shell.id })
         }
     }
-    val add: (() -> Unit)? = if (online) ({ creating = host }) else null
+    val add = { creating = host }
     WorkspaceScaffold(
         title = "Ghost Link", create = add,
         management = { destination ->
@@ -54,7 +54,7 @@ internal fun LinkedWorkspace(
         fullscreen = fullscreen.value, setFullscreen = { fullscreen.value = it },
         tab = tab, show = { tab = it },
         rows = { dismiss ->
-            RemoteRows(hosts, remotes, remote, online,
+            RemoteRows(hosts, remotes, remote,
                 select = { target, shell -> dismiss(); switch(target, shell) },
                 create = { dismiss(); creating = it })
             TextButton(onClick = detach) { Text("Detach") }
@@ -83,7 +83,7 @@ internal fun LinkedWorkspace(
         }
     }
     creating?.let { target ->
-        NewShellDialog(target, remotes.count { it.host == target.id }, online, { creating = null }) { shell ->
+        NewShellDialog(target, remotes.count { it.host == target.id }, { creating = null }) { shell ->
             creating = null
             change {
                 vault.remember(shell)
@@ -115,7 +115,7 @@ private fun PhoneStatus(state: WorkspaceState, destination: WorkspaceTab, manage
 
 @Composable
 private fun RemoteRows(
-    hosts: List<Host>, remotes: List<Remote>, current: Remote, online: Boolean,
+    hosts: List<Host>, remotes: List<Remote>, current: Remote,
     select: (Host, Remote) -> Unit, create: (Host) -> Unit,
 ) {
     hosts.sortedBy { it.id != current.host }.forEach { host ->
@@ -123,7 +123,7 @@ private fun RemoteRows(
         Row(verticalAlignment = Alignment.CenterVertically) {
             Text(host.label, Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis,
                 style = MaterialTheme.typography.titleMedium)
-            if (host.id != current.host) TextButton(enabled = online, onClick = { create(host) }) { Text("+ New") }
+            if (host.id != current.host) TextButton(onClick = { create(host) }) { Text("+ New") }
         }
         remotes.filter { it.host == host.id }.forEach { shell ->
             ListItem(

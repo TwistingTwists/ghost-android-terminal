@@ -7,7 +7,7 @@ import org.junit.Test
 
 class LinkStatusTest {
     @Test fun onlyAnUnsentCreateCanCreate() {
-        val sent = ShellPhase.New.observe(LinkStatus.Offline).dispatch()
+        val sent = ShellPhase.New.dispatch()
         assertEquals(ShellPhase.Dispatched, sent)
         assertEquals(ShellPhase.AttachOnly, sent.observe(LinkStatus.Interrupted).dispatch())
         assertEquals(ShellPhase.AttachOnly, sent.dispatch())
@@ -24,16 +24,16 @@ class LinkStatusTest {
         assertEquals(held, held.interrupted(null, false).live())
 
         val copy = dev.local.ghostterm.reader.SavedPage("id", "Shell", 1L, dev.local.ghostterm.core.ReadingPage(listOf("hi"), 0))
-        val recovering = resolveLinkedView(LinkStatus.Interrupted, true, false, false, 1, false, false, true, false, copy)
+        val recovering = resolveLinkedView(LinkStatus.Interrupted, false, 1, false, false, true, false, copy)
         assertTrue(recovering is LinkedView.Live)
         assertEquals(copy, (recovering as LinkedView.Live).recoveryCopy)
-        val disconnectedWhileReading = resolveLinkedView(LinkStatus.Interrupted, true, false, false, 1, true, false, true, false, copy)
+        val disconnectedWhileReading = resolveLinkedView(LinkStatus.Interrupted, false, 1, true, false, true, false, copy)
         assertTrue(disconnectedWhileReading is LinkedView.Reading)
         assertFalse((disconnectedWhileReading as LinkedView.Reading).live)
-        val reconnectedUnread = resolveLinkedView(LinkStatus.Live, true, false, true, 1, true, false, true, false, copy)
+        val reconnectedUnread = resolveLinkedView(LinkStatus.Live, true, 1, true, false, true, false, copy)
         assertTrue(reconnectedUnread is LinkedView.Reading)
         assertTrue((reconnectedUnread as LinkedView.Reading).newOutput)
-        val ended = resolveLinkedView(LinkStatus.Ended, true, false, false, 1, false, false, false, false, null)
+        val ended = resolveLinkedView(LinkStatus.Ended, false, 1, false, false, false, false, null)
         assertTrue(ended is LinkedView.Disconnected)
         assertFalse((ended as LinkedView.Disconnected).canRetry)
     }
@@ -102,12 +102,11 @@ class LinkStatusTest {
     @Test fun discoveryFollowsTheVisibleShellList() {
         fun screen(wide: Boolean, open: Boolean = false, tab: WorkspaceTab = WorkspaceTab.Sessions) =
             WorkspaceNavigation(false, {}, wide, open, tab, {}, {})
-        assertFalse(screen(false).shouldCheckShortcuts(online = true, reading = false))
-        assertTrue(screen(false, open = true).shouldCheckShortcuts(online = true, reading = true))
-        assertTrue(screen(true).shouldCheckShortcuts(online = true, reading = false))
-        assertFalse(screen(true).shouldCheckShortcuts(online = false, reading = false))
-        assertFalse(screen(true).shouldCheckShortcuts(online = true, reading = true))
-        assertFalse(screen(true, tab = WorkspaceTab.Config).shouldCheckShortcuts(online = true, reading = false))
+        assertFalse(screen(false).sessionsVisible(reading = false))
+        assertTrue(screen(false, open = true).sessionsVisible(reading = true))
+        assertTrue(screen(true).sessionsVisible(reading = false))
+        assertFalse(screen(true).sessionsVisible(reading = true))
+        assertFalse(screen(true, tab = WorkspaceTab.Config).sessionsVisible(reading = false))
     }
 
     @Test fun onlyAValidDiscoveryReplyCanConfirmMissingShells() {
@@ -126,21 +125,21 @@ class LinkStatusTest {
         }
     }
 
-    @Test fun retryNeedsOneElapsedDeadlineAndBothGates() {
+    @Test fun retryNeedsOneElapsedDeadlineAndForegroundVisibility() {
         var clock = 0L
         val schedule = RetrySchedule { clock }
-        assertFalse(schedule.claim(true, true))
+        assertFalse(schedule.claim(true))
         assertEquals(0L, schedule.failed(LinkStatus.Interrupted))
-        assertTrue(schedule.claim(true, true))
-        assertFalse(schedule.claim(true, true))
+        assertTrue(schedule.claim(true))
+        assertFalse(schedule.claim(true))
         assertEquals(1000L, schedule.failed(LinkStatus.Unreachable))
         clock = 999
         assertEquals(1L, schedule.remaining())
-        assertFalse(schedule.claim(true, true))
+        assertFalse(schedule.claim(true))
         clock++
-        assertFalse(schedule.claim(false, true))
-        assertFalse(schedule.claim(true, false))
-        assertTrue(schedule.claim(true, true))
+        assertFalse(schedule.claim(false))
+        assertTrue(schedule.phase is RecoveryPhase.WaitingForForeground)
+        assertTrue(schedule.claim(true))
         schedule.live(false)
         assertEquals(1000L, schedule.recoveryMs)
         schedule.live(true)
@@ -150,7 +149,7 @@ class LinkStatusTest {
         assertTrue(schedule.phase is RecoveryPhase.Connecting)
         assertEquals(1000L, schedule.phase.since)
         schedule.stop()
-        assertFalse(schedule.claim(true, true))
+        assertFalse(schedule.claim(true))
         schedule.live(false)
         schedule.connecting()
         assertEquals(RecoveryPhase.Stopped, schedule.phase)
@@ -179,15 +178,6 @@ class LinkStatusTest {
         assertEquals(4000L, retry.disconnected(40000))
         retry.healthChanged(44000, slow = false)
         assertEquals(0L, retry.disconnected(59000))
-    }
-
-    @Test fun neitherSlowRepliesNorRouteHintsAloneBlockInput() {
-        assertTrue(inputReady(LinkStatus.Live, available = true, slow = true))
-        assertTrue(inputReady(LinkStatus.Live, available = false, slow = false))
-        assertFalse(inputReady(LinkStatus.Live, available = false, slow = true))
-        for (status in LinkStatus.entries.filterNot { it == LinkStatus.Live }) {
-            assertFalse(inputReady(status, available = true, slow = false))
-        }
     }
 
     @Test fun closingAccessErasesTheSeedAndBlocksNewCalls() {

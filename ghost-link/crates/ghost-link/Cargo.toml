@@ -11,10 +11,12 @@ anyhow = "1"
 blake3 = "1.8"
 tokio = { workspace = true, features = ["fs"] }
 iroh = { workspace = true, optional = true }
+n0-future = {version="0.3", optional=true}
+iroh-mdns-address-lookup = { version = "=0.6.1", optional = true }
 serde = {version="1",features=["derive"]}
 serde_json = "1"
 base64 = "0.22"
 getrandom = "0.3"
 
 [features]
-iroh = ["dep:iroh"]
+iroh = ["dep:iroh", "dep:iroh-mdns-address-lookup", "dep:n0-future"]

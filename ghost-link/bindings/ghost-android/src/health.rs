@@ -41,13 +41,12 @@ pub async fn monitor(
 }
 
 pub fn metrics(link: &Link) -> Vec<u8> {
-    let (path, ms, up, down, sent, lost) = link.metrics();
-    let (direct, relay) = link.path_counts();
-    let mut record = vec![path];
-    for n in [ms, up, down] {
+    let (path, up, down, sent, lost) = link.metrics();
+    let mut record = vec![path.route.code()];
+    for n in [path.rtt_ms.unwrap_or(0), up, down] {
         record.extend(n.to_be_bytes());
     }
-    record.extend([direct, relay]);
+    record.extend([path.direct_paths, path.relay_paths]);
     record.extend(sent.to_be_bytes());
     record.extend(lost.to_be_bytes());
     record

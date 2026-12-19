@@ -8,8 +8,8 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class LinkRetentionTest {
-    @Test fun recreationKeepsOneOfflineAttemptUntilExplicitDetachAndLock() {
-        val host = Host("a".repeat(64), "Test", "unused")
+    @Test fun recreationKeepsOneDispatchedAttemptUntilExplicitDetachAndLock() {
+        val host = Host("a".repeat(64), "Test", "x".repeat(4097))
         val remote = Remote(UUID.randomUUID().toString(), "Shell", host.id)
         val request = Attach(host, remote, true, null)
         lateinit var first: LinkConnection
@@ -29,6 +29,7 @@ class LinkRetentionTest {
                 assertNull(links.access)
                 val current = requireNotNull(links.identity as? AccessState.Authorizing)
                 links.unlock(current, LinkAccess(ByteArray(32)).apply { updateRoute(null) })
+                requireNotNull(links.access).recorder.start()
                 links.select(request)
                 first = requireNotNull(links.connection)
                 terminal = first.session
@@ -44,7 +45,9 @@ class LinkRetentionTest {
                 links.select(request.copy(remote = remote.copy(label = "Renamed")))
                 assertSame(terminal, links.connection?.session)
                 assertEquals("Renamed", first.attachment.remote.label)
-                assertTrue(first.pendingCreate)
+                val events = requireNotNull(links.access).recorder.report()
+                assertEquals(1, Regex("Creating").findAll(events).count())
+                assertFalse("Attaching" in events)
                 assertEquals(0, first.attempt)
                 assertSame(transfer, links.transfer(host))
                 assertSame(approval, links.pairing())

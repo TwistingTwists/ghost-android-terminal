@@ -49,7 +49,3 @@ internal class LinkRetry {
         return wait
     }
 }
-
-// Android may briefly lose its default route while QUIC still has a working path.
-internal fun inputReady(status: LinkStatus, available: Boolean, slow: Boolean) =
-    status == LinkStatus.Live && (available || !slow)

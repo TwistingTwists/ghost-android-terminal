@@ -61,12 +61,13 @@ internal abstract class WorkspaceNavigationFixture {
     protected val vault by lazy { Vault(dir) }
     protected var access: LinkAccess? = null
     private var localId: SessionId? = null
+    protected lateinit var connection: LinkConnection
     protected var showLinked by mutableStateOf(true)
     private var mounted by mutableStateOf(true)
     protected var exits = 0
     protected var localDestination: WorkspaceTab? = null
     protected val width = mutableStateOf(380.dp)
-    protected val host = Host("offline", "Laptop", "unused")
+    protected val host = Host("offline", "Laptop", "x".repeat(4097))
     protected val remote = Remote("saved", "Work", host.id)
 
     @After fun release() {
@@ -138,7 +139,7 @@ internal abstract class WorkspaceNavigationFixture {
                         work.close()
                     }
                 }
-                SideEffect { link.update(current) }
+                SideEffect { connection = link; link.update(current) }
                 if (showLinked) LinkedScreen(link, window, workspace, vault, hosts, shells,
                     local = { localDestination = workspace.observe().value.tab; exits++ }, onPruned = {}) { next ->
                     if (next == null) exits++ else {
@@ -218,7 +219,7 @@ internal class WorkspaceNavigationBehaviorTest : WorkspaceNavigationFixture() {
         usePhoneWidth()
         linked()
         checkSystemSwipes()
-        text("Offline · waiting for network").assertExists()
+        ui.waitUntil(5000) { ui.onAllNodesWithText(LinkStatus.Invalid.message).fetchSemanticsNodes().isNotEmpty() }
     }
 
     @Test fun badgeAndNameOpenTheSameSessions() {
@@ -427,23 +428,23 @@ internal class WorkspaceNavigationBehaviorTest : WorkspaceNavigationFixture() {
     @Test fun offlineWithNoLocalShellsCanManageThePhone() {
         val shells = EmptySessions()
         linked(sessions = shells, hosts = listOf(host, Host("other", "Desktop", "unused")))
-        text("Offline · waiting for network").assertExists()
+        ui.waitUntil(5000) { ui.onAllNodesWithText(LinkStatus.Invalid.message).fetchSemanticsNodes().isNotEmpty() }
         val recorder = requireNotNull(access).recorder
         fun report() = recorder.report()
         fun attempts() = listOf("Creating", "Attaching", "Detached", "Live").associateWith {
             Regex(it).findAll(report()).count()
         }
         fun retries() = Regex("Retry scheduled").findAll(report()).count()
-        // Offline schedules one retry and then waits for a route. Settings must not add another.
-        ui.waitUntil(5000) { retries() == 1 }
+        // A malformed ticket is a permanent failure. Navigating must not trigger another dial.
+        assertEquals(0, retries())
         for (destination in listOf("Distros", "Control", "Dictation settings", "Terminal config")) {
             val before = attempts()
             val scheduled = retries()
             text("Sessions").performClick()
             text("Attached").assertExists()
             val actions = ui.onAllNodesWithText("+ New").assertCountEquals(2)
-            actions[0].assertIsNotEnabled()
-            actions[1].assertIsNotEnabled()
+            actions[0].assertIsEnabled()
+            actions[1].assertIsEnabled()
             choose(destination)
             when (destination) {
                 "Dictation settings" -> text("Done").performClick()
@@ -457,11 +458,11 @@ internal class WorkspaceNavigationBehaviorTest : WorkspaceNavigationFixture() {
                     back()
                 }
             }
-            text("Offline · waiting for network").assertExists()
+            text(LinkStatus.Invalid.message).assertExists()
             assertEquals("$destination must not touch the connection", before, attempts())
             assertEquals("$destination must not retry the link", scheduled, retries())
         }
-        assertTrue(attempts().values.all { it == 0 })
+        assertEquals(1, attempts()["Attaching"])
         assertEquals(0, exits)
         text("Sessions").performClick()
         choose("Distros")
@@ -488,9 +489,7 @@ internal class WorkspaceNavigationBehaviorTest : WorkspaceNavigationFixture() {
         vault.remember(target)
         vault.remember(shell)
         linked(Attach(target, shell, true, null))
-        text("Offline · waiting for network").assertExists()
         val owner = requireNotNull(access)
-        ui.runOnIdle { owner.updateRoute(0L) }
         ui.waitUntil(25_000) { ui.onAllNodesWithContentDescription("Sessions, 1").fetchSemanticsNodes().isNotEmpty() }
         val view = terminal()
         fun pid(label: String): String {
@@ -543,16 +542,24 @@ internal class WorkspaceNavigationBehaviorTest : WorkspaceNavigationFixture() {
         ui.waitUntil(25_000) { requireNotNull(access).recorder.report().lines().count { " Live" in it } >= 2 }
         assertEquals(original, pid("RECONNECTED"))
 
+        // Drop in background. No default-network callback should be required to resume.
+        ui.runOnIdle { showLinked = false }
+        ui.runOnIdle { connection.session.offline() }
+        ui.waitUntil(5000) { "Retry scheduled" in owner.recorder.report() }
+        ui.runOnIdle {
+            assertEquals(1, connection.attempt)
+            showLinked = true
+        }
+        ui.waitUntil(25_000) { owner.recorder.report().lines().count { " Live" in it } >= 3 }
+        assertEquals(original, pid("RECOVERED"))
+        ui.runOnIdle { assertEquals(2, connection.attempt) }
         button("Fullscreen").performClick()
         swipe(4f)
         text("+ New").performClick()
-        text("Start shell").assertIsEnabled()
-        ui.runOnIdle { owner.updateRoute(null) }
-        text("Start shell").assertIsNotEnabled().performClick()
+        // Keep the default network absent through create, reconnect and switch.
         text("New remote shell").assertExists()
         assertEquals(listOf(shell.id), vault.remotes().map { it.id })
         assertEquals(1, Regex("Creating").findAll(owner.recorder.report()).count())
-        ui.runOnIdle { owner.updateRoute(0L) }
         text("Start shell").assertIsEnabled().performClick()
         fun awaitLive(count: Int) {
             ui.waitUntil(25_000) { requireNotNull(access).recorder.report().lines().count { " Live" in it } >= count }
@@ -561,10 +568,10 @@ internal class WorkspaceNavigationBehaviorTest : WorkspaceNavigationFixture() {
             swipe(4f)
             text("Exit fullscreen").assertExists()
         }
-        awaitLive(3)
+        awaitLive(4)
         assertEquals(2, Regex("Creating").findAll(owner.recorder.report()).count())
         text("Live shell").performClick()
-        awaitLive(4)
+        awaitLive(5)
         choose("Exit fullscreen")
         assertEquals(original, pid("SWITCHED"))
     }

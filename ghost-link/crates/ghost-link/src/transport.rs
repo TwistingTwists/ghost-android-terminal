@@ -3,20 +3,28 @@ use crate::{ALPN, Reader, Writer};
 use anyhow::{Context, Result, ensure};
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD as B64};
 use iroh::{
-    Endpoint, EndpointAddr, SecretKey,
+    Endpoint, EndpointAddr, SecretKey, TransportAddr,
+    address_lookup::memory::MemoryLookup,
     endpoint::{Connection, ZeroRttStatus, presets},
 };
+mod lan;
 use std::time::Duration;
 
 const FORWARD: &[u8] = b"ghost/forward/1";
 #[derive(Clone)]
-pub struct Node(Endpoint);
+pub struct Node {
+    endpoint: Endpoint,
+    recent: MemoryLookup,
+}
 pub struct Link(Connection);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum RouteKind {
     Direct,
+    // Preserve the public ghost doctor JSON vocabulary.
+    #[serde(rename = "direct")]
+    DirectPrivate,
     Relayed,
     Unknown,
 }
@@ -25,6 +33,7 @@ impl RouteKind {
     pub fn as_str(self) -> &'static str {
         match self {
             Self::Direct => "direct",
+            Self::DirectPrivate => "direct (private IP)",
             Self::Relayed => "relayed",
             Self::Unknown => "unknown",
         }
@@ -34,6 +43,7 @@ impl RouteKind {
         match self {
             Self::Direct => 1,
             Self::Relayed => 2,
+            Self::DirectPrivate => 3,
             Self::Unknown => 0,
         }
     }
@@ -47,13 +57,12 @@ pub struct PathSummary {
     pub relay_paths: u8,
 }
 
-fn classify_route(is_ip: bool, is_relay: bool) -> RouteKind {
-    if is_ip {
-        RouteKind::Direct
-    } else if is_relay {
-        RouteKind::Relayed
-    } else {
-        RouteKind::Unknown
+fn classify_route(addr: &iroh::TransportAddr) -> RouteKind {
+    match addr {
+        TransportAddr::Ip(socket) if lan::private_ip(socket.ip()) => RouteKind::DirectPrivate,
+        TransportAddr::Ip(_) => RouteKind::Direct,
+        TransportAddr::Relay(_) => RouteKind::Relayed,
+        _ => RouteKind::Unknown,
     }
 }
 pub fn identity(key: &[u8; 32]) -> String {
@@ -74,15 +83,36 @@ pub fn emulator_ticket(ticket: &str) -> Result<bool> {
             .any(|a| a.ip() == std::net::Ipv4Addr::new(10, 0, 2, 2)))
 }
 impl Node {
+    fn new(endpoint: Endpoint) -> Self {
+        let recent = MemoryLookup::new();
+        if let Ok(lookup) = endpoint.address_lookup() {
+            lookup.add(recent.clone());
+        }
+        Self { endpoint, recent }
+    }
+
+    // Retain one authenticated direct address per host until this Node closes.
+    // It supplements the saved ticket and lookup services, never replaces them.
+    fn verified_link(&self, id: iroh::EndpointId, conn: Connection) -> Result<Link> {
+        ensure!(conn.remote_id() == id, "host identity changed");
+        if let Some(path) = conn.paths().iter().find(|p| p.is_selected())
+            && let TransportAddr::Ip(addr) = path.remote_addr()
+        {
+            self.recent
+                .set_endpoint_info(EndpointAddr::new(id).with_ip_addr(*addr));
+        }
+        Ok(Link(conn))
+    }
+
     pub async fn online(&self) {
-        let _ = tokio::time::timeout(Duration::from_secs(5), self.0.online()).await;
+        let _ = tokio::time::timeout(Duration::from_secs(5), self.endpoint.online()).await;
     }
     pub async fn network_change(&self) {
-        self.0.network_change().await;
+        self.endpoint.network_change().await;
     }
     pub async fn client(key: &[u8; 32], ticket: &str) -> Result<Self> {
         if emulator_ticket(ticket)? {
-            return Ok(Self(
+            return Ok(Self::new(
                 Endpoint::builder(presets::Minimal)
                     .secret_key(SecretKey::from_bytes(key))
                     .bind()
@@ -92,6 +122,12 @@ impl Node {
         Self::bind(key, false).await
     }
     pub async fn bind(key: &[u8; 32], local: bool) -> Result<Self> {
+        Self::bind_endpoint(key, local, false).await
+    }
+    pub async fn host(key: &[u8; 32], emulator: bool) -> Result<Self> {
+        Self::bind_endpoint(key, emulator, true).await
+    }
+    async fn bind_endpoint(key: &[u8; 32], local: bool, advertise: bool) -> Result<Self> {
         let builder = if local {
             Endpoint::builder(presets::Minimal)
                 .clear_ip_transports()
@@ -108,7 +144,11 @@ impl Node {
             ])
             .bind()
             .await?;
-        Ok(Self(ep))
+        let node = Self::new(ep);
+        if !local && let Err(err) = node.enable_lan(advertise) {
+            eprintln!("Local discovery unavailable: {err}");
+        }
+        Ok(node)
     }
     pub async fn bind_rendezvous(key: &[u8; 32], local: bool) -> Result<Self> {
         let builder = if local {
@@ -123,7 +163,7 @@ impl Node {
             .alpns(vec![crate::pair_code::PAIR_CODE_ALPN.to_vec()])
             .bind()
             .await?;
-        let node = Self(ep);
+        let node = Self::new(ep);
         if !local {
             node.online().await;
         }
@@ -131,39 +171,39 @@ impl Node {
     }
     pub fn loopback_ticket(&self) -> Result<String> {
         let port = self
-            .0
+            .endpoint
             .bound_sockets()
             .into_iter()
             .find(|a| a.is_ipv4() && a.ip().is_loopback())
             .context("No loopback listener")?
             .port();
-        let addr = EndpointAddr::new(self.0.id()).with_ip_addr(([127, 0, 0, 1], port).into());
+        let addr =
+            EndpointAddr::new(self.endpoint.id()).with_ip_addr(([127, 0, 0, 1], port).into());
         Ok(B64.encode(serde_json::to_vec(&addr)?))
     }
-    pub async fn ticket(&self, emulator: bool) -> Result<String> {
+    pub fn ticket(&self, emulator: bool) -> Result<String> {
         let addr = if emulator {
             let port = self
-                .0
+                .endpoint
                 .bound_sockets()
                 .into_iter()
                 .find(|a| a.is_ipv4())
                 .context("no IPv4")?
                 .port();
-            EndpointAddr::new(self.0.id()).with_ip_addr(([10, 0, 2, 2], port).into())
+            EndpointAddr::new(self.endpoint.id()).with_ip_addr(([10, 0, 2, 2], port).into())
         } else {
-            self.online().await;
-            self.0.addr()
+            self.endpoint.addr()
         };
         Ok(B64.encode(serde_json::to_vec(&addr)?))
     }
     pub(crate) async fn accept_incoming(&self) -> Option<iroh::endpoint::Incoming> {
-        self.0.accept().await
+        self.endpoint.accept().await
     }
     pub(crate) async fn finish_incoming(incoming: iroh::endpoint::Incoming) -> Result<Link> {
         Ok(Link(incoming.into_future().await?))
     }
     pub async fn accept(&self) -> Result<Link> {
-        let incoming = self.0.accept().await.context("listener closed")?;
+        let incoming = self.endpoint.accept().await.context("listener closed")?;
         Ok(Link(
             tokio::time::timeout(Duration::from_secs(8), incoming.into_future()).await??,
         ))
@@ -174,7 +214,7 @@ impl Node {
         let addr = decode(ticket)?;
         let id = addr.id;
         let dial = self
-            .0
+            .endpoint
             .connect_with_opts(addr, ALPN, Default::default())
             .await?;
         let (conn, early) = match dial.into_0rtt() {
@@ -198,8 +238,7 @@ impl Node {
                 }
             }
         };
-        ensure!(conn.remote_id() == id, "host identity changed");
-        let link = Link(conn);
+        let link = self.verified_link(id, conn)?;
         let mut input: Reader = match early {
             Some(rx) => Box::new(rx),
             None => {
@@ -227,7 +266,10 @@ impl Node {
     }
     pub async fn dial_rendezvous_id(&self, endpoint_id: &str) -> Result<Link> {
         let id: iroh::EndpointId = endpoint_id.parse()?;
-        let conn = self.0.connect(id, crate::pair_code::PAIR_CODE_ALPN).await?;
+        let conn = self
+            .endpoint
+            .connect(id, crate::pair_code::PAIR_CODE_ALPN)
+            .await?;
         ensure!(conn.remote_id() == id, "host identity changed");
         Ok(Link(conn))
     }
@@ -237,12 +279,11 @@ impl Node {
     async fn connect(&self, ticket: &str, protocol: &[u8]) -> Result<Link> {
         let addr = decode(ticket)?;
         let id = addr.id;
-        let conn = self.0.connect(addr, protocol).await?;
-        ensure!(conn.remote_id() == id, "host identity changed");
-        Ok(Link(conn))
+        let conn = self.endpoint.connect(addr, protocol).await?;
+        self.verified_link(id, conn)
     }
     pub async fn close(&self) {
-        self.0.close().await
+        self.endpoint.close().await
     }
 }
 impl Link {
@@ -276,7 +317,7 @@ impl Link {
             (RouteKind::Unknown, None),
             |path| {
                 (
-                    classify_route(path.is_ip(), path.is_relay()),
+                    classify_route(path.remote_addr()),
                     Some(path.rtt().as_millis() as u64),
                 )
             },
@@ -288,16 +329,10 @@ impl Link {
             relay_paths,
         }
     }
-    pub fn path_counts(&self) -> (u8, u8) {
-        let summary = self.path_summary();
-        (summary.direct_paths, summary.relay_paths)
-    }
-    pub fn metrics(&self) -> (u8, u64, u64, u64, u64, u64) {
+    pub fn metrics(&self) -> (PathSummary, u64, u64, u64, u64) {
         let stats = self.0.stats();
-        let summary = self.path_summary();
         (
-            summary.route.code(),
-            summary.rtt_ms.unwrap_or(0),
+            self.path_summary(),
             stats.udp_tx.bytes,
             stats.udp_rx.bytes,
             stats.sent_packets,
@@ -329,13 +364,28 @@ mod tests {
 
     #[test]
     fn route_kind_mapping_preserves_jni_wire_codes() {
-        assert_eq!(classify_route(true, false), RouteKind::Direct);
-        assert_eq!(classify_route(true, true), RouteKind::Direct);
-        assert_eq!(classify_route(false, true), RouteKind::Relayed);
-        assert_eq!(classify_route(false, false), RouteKind::Unknown);
+        let classify = |addr: &str| classify_route(&iroh::TransportAddr::Ip(addr.parse().unwrap()));
+        for addr in [
+            "192.168.43.1:7",
+            "10.0.0.1:7",
+            "[::ffff:172.16.0.4]:7",
+            "[fd00::5]:7",
+        ] {
+            assert_eq!(classify(addr), RouteKind::DirectPrivate);
+        }
+        for addr in ["127.0.0.1:7", "172.32.0.1:7", "[2001:db8::1]:7"] {
+            assert_eq!(classify(addr), RouteKind::Direct);
+        }
+        let relay = iroh::TransportAddr::Relay("https://relay.invalid".parse().unwrap());
+        assert_eq!(classify_route(&relay), RouteKind::Relayed);
+        assert_eq!(
+            serde_json::to_value(RouteKind::DirectPrivate).unwrap(),
+            "direct"
+        );
 
         assert_eq!(RouteKind::Direct.code(), 1);
         assert_eq!(RouteKind::Relayed.code(), 2);
+        assert_eq!(RouteKind::DirectPrivate.code(), 3);
         assert_eq!(RouteKind::Unknown.code(), 0);
 
         assert_eq!(RouteKind::Direct.as_str(), "direct");

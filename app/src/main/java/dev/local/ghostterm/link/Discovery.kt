@@ -11,7 +11,6 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.repeatOnLifecycle
 import dev.local.ghostterm.async.SingleFlight
 import dev.local.ghostterm.ui.input.terminalIo
-import dev.local.ghostterm.ui.workspace.WorkspaceNavigation
 import kotlinx.coroutines.withContext
 
 private val shellId = Regex("[a-zA-Z0-9_-]{1,64}")
@@ -37,11 +36,6 @@ internal suspend fun pruneShortcuts(vault: Vault, access: LinkAccess, host: Host
         runCatching { vault.removeShortcuts(stale) }.getOrDefault(false)
     }
 }
-
-// Opening the modal drawer is explicit even over history. An always-present
-// sidebar should stay quiet while the reader or settings has focus.
-internal fun WorkspaceNavigation.shouldCheckShortcuts(online: Boolean, reading: Boolean): Boolean =
-    online && sessionsVisible(reading)
 
 /** Check only while the user is looking at a shell list. Recovery remains opt-in. */
 @Composable

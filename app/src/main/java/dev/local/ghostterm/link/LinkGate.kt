@@ -104,6 +104,7 @@ internal fun GhostLibrary(window: WorkspaceWindow, workspace: Workspace, links: 
         }
     } else {
         ObserveLinkNetwork(active)
+        ReceiveLocalAnnouncements(active)
         val preview = links.preview
         key(active) {
             CompositionLocalProvider(CurrentLinks provides links, CurrentAccess provides active, CurrentPicker provides picker, CurrentPreview provides preview) {

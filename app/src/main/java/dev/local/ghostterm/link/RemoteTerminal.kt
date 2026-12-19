@@ -12,7 +12,6 @@ internal class RemoteTerminal(private val resume: ResumeScreen? = null, previous
     private val images = kotlinx.coroutines.flow.MutableStateFlow<GhostLinkImageStore?>(null)
     fun observeImages(): StateFlow<GhostLinkImageStore?> = images
     private var recorder: LinkRecorder? = null
-    private lateinit var route: StateFlow<Long?>
     private var vt: LiveVt? = null
     private var grid = Grid(80, 24)
     private var closed = false
@@ -22,7 +21,6 @@ internal class RemoteTerminal(private val resume: ResumeScreen? = null, previous
     fun start(access: LinkAccess, host: Host, remote: Remote, create: Boolean) {
         recorder = access.recorder
         recorder?.event(if (create) LinkEvent.Creating else LinkEvent.Attaching)
-        route = access.observeRoute()
         val request = if (create) remote.id else resume?.request(remote.id) ?: remote.id
         sockets.start(access, host, request, create, ::dropped) { tag, bytes ->
             when (tag) {
@@ -154,10 +152,9 @@ internal class RemoteTerminal(private val resume: ResumeScreen? = null, previous
     }
 
     private fun live() = !closed && vt != null && status.value == LinkStatus.Live
-    private fun writable() = !closed && vt != null && inputReady(status.value, route.value != null, slow.value)
 
     @Synchronized fun insertDraft(text: String): Boolean {
-        if (!writable() || !validDraft(text)) return false
+        if (!live() || !validDraft(text)) return false
         return paste(text)
     }
     @Synchronized override fun resize(grid: Grid) {
@@ -174,7 +171,7 @@ internal class RemoteTerminal(private val resume: ResumeScreen? = null, previous
 
     @Synchronized override fun send(bytes: ByteArray) {
         val live = vt ?: return
-        if (!writable()) return
+        if (!live()) return
         if (preview.observeEnabled().value && !slow.value && live.primary())
             preview.input(latest.value, bytes)
         if (recorder?.recording == true) recorder?.input()
@@ -183,13 +180,13 @@ internal class RemoteTerminal(private val resume: ResumeScreen? = null, previous
     @Synchronized override fun key(key: TerminalKey, modifiers: KeyModifiers) {
         preview.clear()
         val live = vt ?: return
-        if (!writable()) return
+        if (!live()) return
         if (recorder?.recording == true) recorder?.input()
         live.key(key, modifiers)
     }
     override fun captureEdit(write: () -> Unit): () -> Boolean = {
         synchronized(this) {
-            if (!writable()) false else {
+            if (!live()) false else {
                 write()
                 live()
             }
@@ -197,10 +194,10 @@ internal class RemoteTerminal(private val resume: ResumeScreen? = null, previous
     }
 
     @Synchronized override fun capturePaste(): PasteTarget? {
-        if (!writable()) return null
+        if (!live()) return null
         return PasteTarget { text ->
             synchronized(this) {
-                if (!writable()) return@synchronized false
+                if (!live()) return@synchronized false
                 // A write that dropped the link may have sent a prefix. Never report a clean refusal.
                 check(paste(text)) { "Paste delivery unconfirmed." }
                 true
@@ -211,7 +208,7 @@ internal class RemoteTerminal(private val resume: ResumeScreen? = null, previous
     @Synchronized override fun paste(text: String): Boolean {
         preview.clear()
         val live = vt ?: return false
-        if (!writable()) return false
+        if (!live()) return false
         deliver { live.send(PtyShell.pastePayload(text, live.bracketedPaste())) }
         return live()
     }
@@ -227,10 +224,10 @@ internal class RemoteTerminal(private val resume: ResumeScreen? = null, previous
     }
     @Synchronized override fun scrollAt(lines: Int, x: Float, y: Float) {
         val live = vt
-        if (live == null || !writable() || !live.scrollInput(lines, x, y)) scroll(lines)
+        if (live == null || !live() || !live.scrollInput(lines, x, y)) scroll(lines)
     }
     @Synchronized override fun tap(x: Float, y: Float, modifiers: KeyModifiers) =
-        writable() && vt?.tapInput(x, y, modifiers) == true
+        live() && vt?.tapInput(x, y, modifiers) == true
 
     @Synchronized override fun selectCell(column: Int, row: Int, edit: SelectionEdit): Boolean {
         val live = vt ?: return false

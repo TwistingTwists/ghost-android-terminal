@@ -23,7 +23,7 @@ Application / ViewModel owners (survive Activity & Compose recreation)
 +-- Ghost Link (LinkWorkspace)
 |   +-- AccessState           Locked -> Authorizing -> Unlocked | Failed | Invalidated
 |   +-- LinkLifetime.Lease    Dormant -> Active(1..N) -> Idle(timer) -> Closed
-|   +-- RouteChanges.State    Online(handle) <-> Offline -> Closed
+|   +-- RouteChanges.State    Online(handle) <-> Offline -> Closed  (default network hints only)
 |   +-- PairingState          Editing(code) <-> Resolving(code) -> Resolved -> Requesting -> Complete | Failed -> Closed
 |   +-- DiscoveryState        Idle -> Loading -> Found(ids) | Failed
 |   +-- DraftState            Empty -> Editing(text) -> Ready(text) -> Empty
@@ -33,7 +33,7 @@ Application / ViewModel owners (survive Activity & Compose recreation)
 |   +-- LinkConnection
 |       +-- ShellPhase        New -> Dispatched -> Attached -> AttachOnly -> Ended | Closed
 |       +-- RecoveryPhase     Connecting -> Healthy <-> Degraded
-|       |                                -> Backoff -> WaitingForForeground/Route -> Retrying
+|       |                                -> Backoff -> WaitingForForeground -> Retrying
 |       |                                -> Stopped
 |       +-- ReaderMode        Following <-> Holding
 |       +-- LinkedView        Live | Reading(live, newOutput) | Disconnected
