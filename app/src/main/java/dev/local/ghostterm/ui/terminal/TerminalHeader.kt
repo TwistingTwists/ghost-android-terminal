@@ -48,6 +48,7 @@ internal data class SessionNavigation(
     val displayFrame: ((dev.local.ghostterm.core.Frame) -> dev.local.ghostterm.core.Frame)? = null,
     val debugAction: TerminalMenuAction? = null,
     val statusBar: (@Composable () -> Unit)? = null,
+    val modalCovered: Boolean = false,
 )
 
 internal data class TerminalMenuAction(val label: String, val run: () -> Unit)

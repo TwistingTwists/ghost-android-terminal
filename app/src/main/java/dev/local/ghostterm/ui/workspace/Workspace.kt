@@ -95,13 +95,22 @@ internal class Workspace(
     private val distros: Distros,
     private val control: Control,
     private val phoneStorage: PhoneStorage,
-    private val feedback: Feedback,
     private val keepRunning: () -> Unit,
     private val launchStoragePermission: () -> Unit,
     private val lifecycle: Lifecycle,
     saved: Bundle?,
     private val setups: SetupRequests,
 ) {
+    val workspaceFeedback: Feedback get() = setups.workspaceFeedback
+    val managementFeedback: Feedback get() = setups.managementFeedback
+
+    fun activeFeedback(): Feedback =
+        if (state.value.tab == WorkspaceTab.Distros || state.value.tab == WorkspaceTab.Control) {
+            managementFeedback
+        } else {
+            workspaceFeedback
+        }
+
     private val scope = lifecycle.coroutineScope
     private val mutableState = MutableStateFlow(WorkspaceState(
         sessions = sessions.list.value,
@@ -123,7 +132,7 @@ internal class Workspace(
     private val state = mutableState.asStateFlow()
 
     init {
-        setups.restore(saved, distros, feedback)
+        setups.restore(saved, distros, activeFeedback())
         setups.deliver(lifecycle) { openShell(it) }
         scope.launch {
             combine(sessions.list, distros.states, control.token) { active, installed, token ->
@@ -192,7 +201,7 @@ internal class Workspace(
     /** Open the SSH listener of one guest; the command and port are the runtime's. */
     fun openSsh(environment: Environment) = openShell(environment, Mission.ServeSsh, showKeyboard = false)
 
-    fun reopen(info: SessionInfo, duplicate: Boolean = false) = feedback.perform("Operation failed.") {
+    fun reopen(info: SessionInfo, duplicate: Boolean = false) = workspaceFeedback.perform("Operation failed.") {
         keepRunning()
         val title = if (duplicate) null else info.title
         val id = sessions.open(info.environment, title = title, command = info.command)
@@ -210,7 +219,7 @@ internal class Workspace(
         environment: Environment,
         mission: Mission = Mission.LoginShell,
         showKeyboard: Boolean = environment == Environment.Alpine,
-    ) = feedback.perform("Operation failed.") {
+    ) = activeFeedback().perform("Operation failed.") {
         keepRunning()
         val id = sessions.open(environment, mission = mission)
         mutableState.update {
@@ -223,9 +232,10 @@ internal class Workspace(
     }
 
     fun setup(environment: Environment, rerun: Boolean = false) {
-        feedback.perform("Operation failed.") {
+        val targetFeedback = activeFeedback()
+        targetFeedback.perform("Operation failed.") {
             keepRunning()
-            setups.start(environment, rerun, distros, feedback)
+            setups.start(environment, rerun, distros, targetFeedback)
         }
     }
 
@@ -261,7 +271,7 @@ internal class Workspace(
         mutableState.update { it.copy(rename = null) }
     }
 
-    fun saveName() = feedback.perform("Operation failed.") {
+    fun saveName() = workspaceFeedback.perform("Operation failed.") {
         val request = state.value.rename ?: return@perform
         sessions.rename(request.id, request.name)
         dismissRename()
@@ -296,7 +306,7 @@ internal class Workspace(
         openShell(Environment.Alpine)
     }
 
-    fun enableControl() = feedback.perform("Operation failed.") {
+    fun enableControl() = managementFeedback.perform("Operation failed.") {
         keepRunning()
         control.enable()
     }
@@ -316,8 +326,13 @@ internal class Workspace(
     }
 }
 
-/** The distro store installs Linux. Keep each request to open the result until a foreground UI consumes it. */
+/**
+ * The distro store installs Linux. Owns the [workspaceFeedback] and [managementFeedback]
+ * queues so action feedback survives Activity rotation while closing cleanly in [onCleared].
+ */
 internal class SetupRequests : ViewModel() {
+    val workspaceFeedback = Feedback(parentScope = viewModelScope)
+    val managementFeedback = Feedback(parentScope = viewModelScope)
     private val jobs = mutableMapOf<Environment, Job>()
     private val pending = mutableSetOf<Environment>()
     private val ready = MutableStateFlow(emptySet<Environment>())
@@ -378,5 +393,11 @@ internal class SetupRequests : ViewModel() {
         consume(environment)
         jobs[environment]?.cancel()
         distros.cancel(environment)
+    }
+
+    override fun onCleared() {
+        workspaceFeedback.close()
+        managementFeedback.close()
+        super.onCleared()
     }
 }

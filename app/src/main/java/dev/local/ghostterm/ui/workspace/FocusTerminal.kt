@@ -22,17 +22,16 @@ import dev.local.ghostterm.core.TerminalInput
 import dev.local.ghostterm.core.TerminalKey
 import dev.local.ghostterm.core.config.effectiveBar
 import dev.local.ghostterm.core.dictation.DictationState
-import dev.local.ghostterm.runtime.ModelInstallation
 import dev.local.ghostterm.ui.terminal.TerminalReaderHeader
-import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.semantics.clearAndSetSemantics
-import dev.local.ghostterm.ui.components.FeedbackBanner
 import dev.local.ghostterm.core.input.PasteController
 import dev.local.ghostterm.core.input.PasteNotice
 import dev.local.ghostterm.core.input.PasteState
 import dev.local.ghostterm.ui.input.ImageLibrary
+import dev.local.ghostterm.ui.input.LocalSharedImages
 import dev.local.ghostterm.ui.input.SharedImageBar
 import dev.local.ghostterm.ui.input.TerminalPaste
+import dev.local.ghostterm.ui.input.noticeCandidate
 import dev.local.ghostterm.ui.input.pasteLabel
 import dev.local.ghostterm.ui.input.rememberTerminalPaste
 import dev.local.ghostterm.ui.notices.LiveChip
@@ -53,6 +52,7 @@ import dev.local.ghostterm.ui.terminal.TerminalDisplay
 import dev.local.ghostterm.ui.terminal.TerminalPane
 import dev.local.ghostterm.ui.terminal.TerminalPort
 import dev.local.ghostterm.ui.terminal.InputBinding
+import dev.local.ghostterm.ui.terminal.feedbackNoticeCandidate
 import androidx.lifecycle.compose.LifecycleStartEffect
 import dev.local.ghostterm.ui.terminal.tapShowsKeyboard
 import dev.local.ghostterm.ui.terminal.terminalDictationAction
@@ -80,7 +80,7 @@ internal fun FocusTerminal(
     onOpenTransfers: (() -> Unit)? = null,
 ) = key(info.id) {
     val services = LocalTerminalServices.current
-    val feedback = services.feedback
+    val feedback = binding.feedback
     val session = binding.terminal
     val pasteController = binding.paste
     val pane = rememberViewport(session, workspace, showKeyboardOnOpen, onKeyboardRequested, onSystemBars)
@@ -95,8 +95,6 @@ internal fun FocusTerminal(
         onStopOrDispose { binding.blur() }
     }
     val dictationState by dictation.state.collectAsStateWithLifecycle()
-    val activeDictationEngine by services.dictationEngines.active.collectAsStateWithLifecycle()
-    val activeModelInstallation by activeDictationEngine.model.installation.collectAsStateWithLifecycle()
     val configState by services.config.observe().collectAsStateWithLifecycle()
     val input = remember(session) { TerminalInput(session) }
     val ctrl by input.ctrlLatched.collectAsStateWithLifecycle()
@@ -124,7 +122,7 @@ internal fun FocusTerminal(
     fun pasteClipboard() {
         if (interactive && !pane.reading) paste.clipboard(onPaste)
     }
-    val onDictation = if (!pane.reading) {
+    val dictationAction = if (!pane.reading) {
         terminalDictationAction(dictation, services.dictationEngines, dictationState, binding.engine())
     } else null
     val keepScreen = if (dictationState is DictationState.Recording) Modifier.keepScreenOn() else Modifier
@@ -136,7 +134,6 @@ internal fun FocusTerminal(
         ) {
             pane.HeaderSlot(
                 liveHeader = {
-                    if (!immersive) FeedbackBanner(feedback)
                     if (!immersive) pane.Header(info, binding, header, workspace, onCopy, onClose,
                         fontSize, onFontSizeChange, ::pasteClipboard) { library = true }
                     if (interactive) SharedImageBar(pasteController, info.destination, navigation.inputPaused || notice != null)
@@ -182,33 +179,33 @@ internal fun FocusTerminal(
                 }
                 TerminalNotices(
                     dictationState = dictationState,
-                    activeModelInstallation = activeModelInstallation,
+                    dictationDialogOpen = dictationAction?.covered == true,
                     noticeCovered = noticeCovered || pane.reading || library || workspace.covered,
                     immersive = immersive,
                     barVisible = barRows.visible,
                     sessionOverlay = notice,
                     onNewSession = onNewSession,
                     pasteController = pasteController,
+                    feedback = feedback,
                     liveChips = liveChips,
                     notices = notices,
                     reserveTopEnd = reserveTopEnd,
                     onOpenTransfers = onOpenTransfers,
                 )
             }
-            ShortcutRail(barRows, immersive, workspace, input, keyboardVisible, ctrl, pane, dictationState, onDictation)
+            ShortcutRail(barRows, immersive, workspace, input, feedback, keyboardVisible, ctrl, pane, dictationState, dictationAction?.trigger)
         }
         // A custom config can hide the entire shortcut bar, including its sidebar button.
-        if (immersive) FullscreenOverlay(feedback, barRows.visible, workspace.openDrawer)
+        if (immersive && !barRows.visible) FullscreenOverlay(workspace.openDrawer)
     }
 }
 
 @Composable
 private fun ShortcutRail(
     barRows: BarModel, immersive: Boolean, workspace: WorkspaceNavigation, input: TerminalInput,
-    keyboardVisible: Boolean, ctrl: Boolean, pane: TerminalViewport, dictationState: DictationState,
-    onDictation: (() -> Unit)?,
+    feedback: Feedback, keyboardVisible: Boolean, ctrl: Boolean, pane: TerminalViewport,
+    dictationState: DictationState, onDictation: (() -> Unit)?,
 ) {
-    val feedback = LocalTerminalServices.current.feedback
     val railInsets = if (immersive) {
         Modifier.windowInsetsPadding(WindowInsets.displayCutout.only(WindowInsetsSides.Horizontal + WindowInsetsSides.Bottom))
     } else Modifier
@@ -241,31 +238,25 @@ private fun ShortcutRail(
 @Composable
 private fun TerminalNotices(
     dictationState: DictationState,
-    activeModelInstallation: ModelInstallation,
+    dictationDialogOpen: Boolean,
     noticeCovered: Boolean,
     immersive: Boolean,
     barVisible: Boolean,
     sessionOverlay: SessionOverlay?,
     onNewSession: (() -> Unit)?,
     pasteController: PasteController,
+    feedback: Feedback,
     liveChips: List<LiveChip>,
     notices: List<NoticeCandidate>,
     reserveTopEnd: Boolean,
     onOpenTransfers: (() -> Unit)?,
 ) {
     val pasteStatus by pasteController.observe().collectAsStateWithLifecycle()
-    val dictationDialogOpen = when (dictationState) {
-        DictationState.Idle -> activeModelInstallation is ModelInstallation.Installing ||
-            activeModelInstallation is ModelInstallation.Failed
-        DictationState.Starting, is DictationState.Recording -> false
-        DictationState.Transcribing,
-        DictationState.PermissionDenied,
-        is DictationState.Review,
-        is DictationState.Failure,
-        -> true
-        is DictationState.Saving -> dictationState.failed
-    }
-    val eligible = !noticeCovered && !dictationDialogOpen
+    val feedbackReceipt by feedback.observe().collectAsStateWithLifecycle()
+    val shares = LocalSharedImages.current
+    val sharedReceipt = shares?.observeNotice()?.collectAsStateWithLifecycle()?.value
+    val shareDialogOpen = shares?.dialogOpen == true
+    val eligible = !noticeCovered && !dictationDialogOpen && !shareDialogOpen
     val pasteActive = pasteStatus.active
     var pasteTick by remember(pasteController) { mutableIntStateOf(0) }
     if (pasteActive != null && eligible) {
@@ -284,8 +275,13 @@ private fun TerminalNotices(
         }
     }
     val pasteNotice = pasteStatus.notice
-    val combinedReceipts = remember(notices, pasteController, pasteNotice?.id, pasteNotice?.result, pasteNotice?.omitted) {
-        if (pasteNotice == null) notices else notices + pasteNoticeCandidate(pasteController, pasteNotice)
+    val combinedReceipts = remember(notices, pasteController, pasteNotice, feedback, feedbackReceipt, shares, sharedReceipt) {
+        buildList(notices.size + 3) {
+            addAll(notices)
+            pasteNotice?.let { add(pasteNoticeCandidate(pasteController, it)) }
+            feedbackReceipt?.let { add(feedbackNoticeCandidate(feedback, it)) }
+            shares?.noticeCandidate(sharedReceipt)?.let(::add)
+        }
     }
     val dictationTranscriptVisible =
         (dictationState as? DictationState.Recording)?.subtitle?.isNotBlank() == true
@@ -330,10 +326,9 @@ private fun pasteNoticeCandidate(
 )
 
 @Composable
-private fun BoxScope.FullscreenOverlay(feedback: Feedback, barVisible: Boolean, open: () -> Unit) {
-    Row(Modifier.align(Alignment.TopStart).displayCutoutPadding()) {
-        if (!barVisible) SidebarButton(open)
-        FeedbackBanner(feedback)
+private fun BoxScope.FullscreenOverlay(open: () -> Unit) {
+    Box(Modifier.align(Alignment.TopStart).displayCutoutPadding()) {
+        SidebarButton(open)
     }
 }
 

@@ -15,7 +15,6 @@ import dev.local.ghostterm.core.dictation.DictationAlias
 import dev.local.ghostterm.core.dictation.resolveDictationLanguage
 import dev.local.ghostterm.core.DistroStore
 import dev.local.ghostterm.core.Distros
-import dev.local.ghostterm.core.Feedback
 import dev.local.ghostterm.core.ForegroundPresence
 import dev.local.ghostterm.core.PresenceSummary
 import dev.local.ghostterm.core.SessionStore
@@ -97,7 +96,6 @@ internal class TerminalGraph(context: Context) : TerminalServices {
     override val localWork = LocalSessionWork(CoroutineScope(scope.coroutineContext + Dispatchers.Main.immediate), sessions) {
         dev.local.ghostterm.runtime.LocalImageStore(context.filesDir, it)
     }
-    override val feedback = Feedback()
     private val dictationAudio = File(context.noBackupFilesDir, "dictation-audio")
     override val dictationStore by lazy { DictationStore(context, dictationAudio, dictationConfig) }
     override val dictationEngines by lazy {

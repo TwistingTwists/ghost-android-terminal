@@ -5,6 +5,7 @@ import android.net.Uri
 import androidx.compose.runtime.*
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import dev.local.ghostterm.core.Feedback
 import dev.local.ghostterm.ui.input.terminalIo
 import dev.local.ghostterm.ui.terminal.SessionWork
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -206,6 +207,33 @@ internal sealed class AccessState(val active: LinkAccess?, val message: String =
     class Invalidated(reason: String) : AccessState(null, reason)
 }
 
+/**
+ * Owns the unlocked hub feedback queue across `LinkedScreen` detach (`onEnd()`),
+ * closing it immediately on `lock()` and minting a fresh empty queue on `unlock()`.
+ *
+ * ```
+ *   Locked(closed) --[unlock()]--> Unlocked(open Feedback)
+ *     ^                                |        ^
+ *     |                                +--------+ (survives onEnd() detach)
+ *     +------------[lock()]------------+ (closes queue, discards backlog; unlock never resurrects)
+ * ```
+ */
+internal class HubFeedbackState(
+    private val newQueue: () -> Feedback,
+) {
+    var current by mutableStateOf(newQueue().apply { close() })
+        private set
+
+    fun onUnlock() {
+        current.close()
+        current = newQueue()
+    }
+
+    fun onLock() {
+        current.close()
+    }
+}
+
 /** Owns one unlocked library across activity recreation. Dismissal and locking end its lifetime. */
 internal class LinkWorkspace(app: Application) : AndroidViewModel(app) {
     private val socket = Library.execSocket(app)
@@ -218,6 +246,8 @@ internal class LinkWorkspace(app: Application) : AndroidViewModel(app) {
         private set
     val preview = PreviewController()
     internal val filePicker = FilePickerController<Uri>()
+    private val hubFeedbackState = HubFeedbackState { Feedback(parentScope = viewModelScope) }
+    val hubFeedback: Feedback get() = hubFeedbackState.current
     private val transferOwners = mutableMapOf<String, HostTransferEntry>()
     private val transferEntries = MutableStateFlow<List<HostTransferEntry>>(emptyList())
     /** Read-only snapshot of existing host transfer owners, including idle owners holding receipts. */
@@ -285,6 +315,7 @@ internal class LinkWorkspace(app: Application) : AndroidViewModel(app) {
         socket.setUnlockedAccess(next)
         identity = AccessState.Unlocked(next)
         filePicker.onUnlock()
+        hubFeedbackState.onUnlock()
     }
 
     fun select(next: Attach?) {
@@ -331,6 +362,7 @@ internal class LinkWorkspace(app: Application) : AndroidViewModel(app) {
         val active = access
         identity = AccessState.Locked
         filePicker.onLock()
+        hubFeedbackState.onLock()
         val existingTransfers = transferOwners.values.toList()
         transferOwners.clear()
         if (existingTransfers.isNotEmpty()) publishTransfers()
