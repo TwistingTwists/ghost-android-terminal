@@ -60,13 +60,13 @@ internal fun validDraft(text: String) = text.isNotEmpty() && text.length <= 4096
 
 @Composable
 internal fun BoxScope.RecoveryTools(
-    tools: LinkTools, session: RemoteTerminal, ready: Boolean, fullscreenStatus: String?,
+    tools: LinkTools, session: RemoteTerminal, ready: Boolean,
 ) {
     val current = tools.state
     val hasDraft = current.text.isNotEmpty()
-    // Normal mode already has a status line. Never cover the terminal with
+    // Recovery status renders in the shared live chip. Never cover the terminal with
     // recovery actions. A draft is the user's explicit request.
-    if (hasDraft || fullscreenStatus != null) {
+    if (hasDraft) {
         Surface(
             modifier = Modifier.align(Alignment.TopEnd)
                 .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Top + WindowInsetsSides.End))
@@ -74,11 +74,7 @@ internal fun BoxScope.RecoveryTools(
             color = MaterialTheme.colorScheme.surfaceContainerHighest,
             shape = MaterialTheme.shapes.small,
         ) {
-            if (hasDraft) {
-                TextButton(onClick = tools::open) { Text(fullscreenStatus ?: "Draft ready") }
-            } else {
-                Text(checkNotNull(fullscreenStatus), Modifier.padding(4.dp), style = MaterialTheme.typography.labelSmall)
-            }
+            TextButton(onClick = tools::open) { Text("Draft ready") }
         }
     }
     val editing = current as? DraftState.Editing ?: return

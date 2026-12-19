@@ -1,6 +1,10 @@
 package dev.local.ghostterm.link
 
 import dev.local.ghostterm.reader.SavedPage
+import dev.local.ghostterm.ui.notices.LiveChip
+import dev.local.ghostterm.ui.notices.NoticeAction
+import dev.local.ghostterm.ui.notices.NoticeSourceOrder
+import dev.local.ghostterm.ui.notices.NoticeTone
 
 /**
  * Remote shell creation vs. attach-only ownership for one [LinkConnection].
@@ -223,4 +227,33 @@ internal fun resolveLinkedView(
             recoveryCopy = if (stayOnScreen) reading else null,
         )
     }
+}
+
+/**
+ * Projects [LinkedView] onto a shared [LiveChip] for the live terminal surface.
+ *
+ * - Returns `null` when healthy, disconnected without a retained frame (the dedicated
+ *   [LinkedView.Disconnected] screen stays authoritative), or pinned in [LinkedView.Reading]
+ *   (Reader retains its own recovery UI and unread indicator; [onResume] is reserved for
+ *   live-return actions on Reader surfaces).
+ * - Uses a simple reconnect label without exposing the connection-wide attempt counter.
+ */
+internal fun linkedConnectionChip(
+    view: LinkedView,
+    onRetry: (() -> Unit)? = null,
+    onResume: (() -> Unit)? = null,
+): LiveChip? {
+    if (view !is LinkedView.Live) return null
+    val paused = view.paused ?: return null
+    val initialConnect = view.message == LinkStatus.Connecting.message
+    val text = if (initialConnect) LinkStatus.Connecting.message else paused
+    val retry = if (initialConnect) null else onRetry
+    return LiveChip(
+        key = if (initialConnect) "link-connecting" else "link-reconnecting",
+        text = text,
+        progress = null,
+        tone = if (retry == null) NoticeTone.Progress else NoticeTone.Warning,
+        action = retry?.let { NoticeAction("Retry", it) },
+        source = NoticeSourceOrder.CONNECTION,
+    )
 }

@@ -76,6 +76,7 @@ internal fun FocusTerminal(
     liveChips: List<LiveChip> = emptyList(),
     notices: List<NoticeCandidate> = emptyList(),
     noticeCovered: Boolean = false,
+    reserveTopEnd: Boolean = false,
     onOpenTransfers: (() -> Unit)? = null,
 ) = key(info.id) {
     val services = LocalTerminalServices.current
@@ -190,6 +191,7 @@ internal fun FocusTerminal(
                     pasteController = pasteController,
                     liveChips = liveChips,
                     notices = notices,
+                    reserveTopEnd = reserveTopEnd,
                     onOpenTransfers = onOpenTransfers,
                 )
             }
@@ -248,6 +250,7 @@ private fun TerminalNotices(
     pasteController: PasteController,
     liveChips: List<LiveChip>,
     notices: List<NoticeCandidate>,
+    reserveTopEnd: Boolean,
     onOpenTransfers: (() -> Unit)?,
 ) {
     val pasteStatus by pasteController.observe().collectAsStateWithLifecycle()
@@ -292,7 +295,7 @@ private fun TerminalNotices(
         receipts = combinedReceipts,
         eligible = eligible,
         reserveTopStart = reserveEdge,
-        reserveTopEnd = false,
+        reserveTopEnd = reserveTopEnd,
         reserveBottomCenter = dictationTranscriptVisible,
         respectBottomCutout = reserveEdge,
         onOpenTransfers = onOpenTransfers,

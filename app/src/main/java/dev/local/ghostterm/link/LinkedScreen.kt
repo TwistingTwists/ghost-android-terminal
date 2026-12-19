@@ -19,6 +19,7 @@ import dev.local.ghostterm.reader.ReaderSource
 import dev.local.ghostterm.reader.SavedPage
 import dev.local.ghostterm.ui.components.edgeToEdgeScroll
 import dev.local.ghostterm.ui.input.terminalIo
+import dev.local.ghostterm.ui.notices.LiveChip
 import dev.local.ghostterm.ui.notices.NoticeCandidate
 import dev.local.ghostterm.ui.notices.NoticeSourceOrder
 import dev.local.ghostterm.ui.notices.NoticeTone
@@ -124,7 +125,7 @@ private fun LinkedAttachment(
                                 view.newOutput -> returnLive()
                                 view.live && view.hasLivePage -> session.history.refresh()
                                 view.live -> returnLive()
-                                else -> { connection.retry(resumeLive = true) }
+                                else -> { connection.retry(session, resumeLive = true) }
                             }
                         }),
                         sessions = navigation.drawerButton,
@@ -145,16 +146,22 @@ private fun LinkedAttachment(
                     }
                     Text(title, style = MaterialTheme.typography.titleLarge)
                     Text(view.message)
-                    if (view.canRetry) Button(onClick = { connection.retry() }) { Text("Retry now") }
+                    if (view.canRetry) Button(onClick = { connection.retry(session) }) { Text("Retry now") }
                 }
             }
             is LinkedView.Live -> {
                 val keyboardVisible by rememberUpdatedState(WindowInsets.ime.getBottom(LocalDensity.current) > 0)
                 DisposableEffect(Unit) { onDispose { keyboard = keyboardVisible } }
+                val onRetry: (() -> Unit)? = remember(connection, session, busy) {
+                    if (!busy) ({ connection.retry(session) }) else null
+                }
+                val connectionChip = remember(view, onRetry) {
+                    linkedConnectionChip(view, onRetry = onRetry)
+                }
                 Box(Modifier.fillMaxSize()) {
                     LiveScreen(connection, title, window, workspace, navigation, sessions, tools, view.paused,
-                        if (!busy) ({ connection.retry() }) else null, detach, keyboard) { keyboard = false }
-                    RecoveryTools(tools, session, view.paused == null, if (navigation.fullscreen) view.paused else null)
+                        connectionChip, onRetry, detach, keyboard) { keyboard = false }
+                    RecoveryTools(tools, session, view.paused == null)
                 }
             }
         }
@@ -200,7 +207,7 @@ private fun saveBeforeDetach(session: RemoteTerminal, vault: Vault, id: String, 
 private fun LiveScreen(
     connection: LinkConnection, destination: String, window: WorkspaceWindow, workspace: Workspace,
     navigation: WorkspaceNavigation, sessions: SessionNavigation, tools: LinkTools,
-    paused: String?, reconnect: (() -> Unit)?, detach: () -> Unit,
+    paused: String?, connectionChip: LiveChip?, reconnect: (() -> Unit)?, detach: () -> Unit,
     keyboard: Boolean, keyboardRequested: () -> Unit,
 ) {
     val session = connection.session
@@ -237,7 +244,7 @@ private fun LiveScreen(
         onFontSizeChange = workspace::resizeFont,
         workspace = navigation,
         navigation = sessions.copy(
-            context = paused ?: sessions.context,
+            context = sessions.context,
             linkActions = listOfNotNull(
                 reconnect?.let { TerminalMenuAction("Reconnect", it) },
                 TerminalMenuAction(if (ports.hidden) "Manage preview" else "Preview port") { ports.request(host) },
@@ -262,8 +269,10 @@ private fun LiveScreen(
         onPaste = window.clip,
         onOpenLink = { uri -> if (!ports.intercept(host, uri)) window.openInBrowser(uri) },
         onSystemBars = window.systemBars,
+        liveChips = listOfNotNull(connectionChip),
         notices = listOfNotNull(gapCandidate),
         noticeCovered = recordingDialog || previewOpen || draftOpen,
+        reserveTopEnd = tools.state is DraftState.Ready,
     )
 }
 

@@ -34,18 +34,20 @@ internal data class LinkGapNotice(
  * One logical shell owns its resume buffer, retry clock, and committed gap receipts across
  * transport attempts.
  *
- * Gap acceptance lock & episode state machine:
+ * Gap acceptance, retry validation, and episode state machine:
  * ```
- *   Open(activeTerminal = T, lastCommitted)
+ *   Open(activeTerminal = T, shell, lastCommitted)
  *     --[acceptCommittedSync(other != T, _)]--> ignored (stale terminal)
  *     --[acceptCommittedSync(T, cursorLost)]--> emit 1 LinkGapNotice(true, bit1); lastCommitted = sync
  *     --[acceptCommittedSync(T, truncOnly)]---> emit iff lastCommitted is null or !last.truncated
  *                                               or (last.gen, last.offset) != (sync.gen, sync.offset);
  *                                               lastCommitted = sync
  *     --[acceptCommittedSync(T, clean)]-------> emit nothing; lastCommitted = sync (resets suppression)
- *     --[reconnect()]-------------------------> swap activeTerminal = T' under syncLock;
+ *     --[retry(other != T) / Connecting /
+ *        Ended / Closed]----------------------> returns false (active terminal untouched)
+ *     --[retry(T) / auto-retry(T)]------------> swap activeTerminal = T' atomically under syncLock;
  *                                               close T outside syncLock; preserve lastCommitted & gapQueue
- *     --[close()]-----------------------------> Closed (isClosed = true, activeTerminal = null,
+ *     --[close()]-----------------------------> Closed (isClosed = true, shell = Closed, activeTerminal = null,
  *                                               lastCommitted = null) under syncLock;
  *                                               close gapQueue & active terminal outside syncLock
  * ```
@@ -83,8 +85,8 @@ internal class LinkConnection(
         scheduler = gapScheduler,
     )
     private var monitor: Job? = null
-    private var shell by mutableStateOf(if (initial.create) ShellPhase.New else ShellPhase.AttachOnly)
-    private val closed get() = shell == ShellPhase.Closed
+    private var shell: ShellPhase = if (initial.create) ShellPhase.New else ShellPhase.AttachOnly
+    private val closed get() = synchronized(syncLock) { isClosed || shell == ShellPhase.Closed }
     var attempt by mutableIntStateOf(0)
         private set
     var recovery by mutableLongStateOf(0L)
@@ -168,15 +170,16 @@ internal class LinkConnection(
     }
 
     private fun start() {
-        val terminal = synchronized(syncLock) {
-            if (isClosed) return
-            activeTerminal ?: return
+        val (terminal, create) = synchronized(syncLock) {
+            if (isClosed || shell == ShellPhase.Ended || shell == ShellPhase.Closed) return
+            val current = activeTerminal ?: return
+            // A lost acknowledgement can mean the host already created the shell.
+            shell = shell.dispatch()
+            current to (shell == ShellPhase.Dispatched)
         }
         val (host, remote) = attachment
         vault.begin(remote.id)
-        // A lost acknowledgement can mean the host already created the shell.
-        shell = shell.dispatch()
-        startTerminal(terminal, access, host, remote, shell == ShellPhase.Dispatched)
+        startTerminal(terminal, access, host, remote, create)
         monitor = scope.launch(start = CoroutineStart.LAZY) {
             launch { terminal.observeScroll().collect { if (it) pin() } }
             launch {
@@ -185,7 +188,12 @@ internal class LinkConnection(
                 }
             }
             terminal.observe().collectLatest { status ->
-                shell = shell.observe(status)
+                val stillActive = synchronized(syncLock) {
+                    if (isClosed || activeTerminal !== terminal) return@synchronized false
+                    shell = shell.observe(status)
+                    true
+                }
+                if (!stillActive) return@collectLatest
                 when {
                     status == LinkStatus.Live -> {
                         reader = reader.live()
@@ -202,9 +210,16 @@ internal class LinkConnection(
                             delay(remaining)
                         }
                         foreground.first { schedule.claim(it) }
-                        if (synchronized(syncLock) { !isClosed && activeTerminal === terminal }) {
-                            reconnect()
-                        }
+                        val swapped = synchronized(syncLock) {
+                            if (isClosed || activeTerminal !== terminal ||
+                                shell == ShellPhase.Ended || shell == ShellPhase.Closed
+                            ) {
+                                null
+                            } else {
+                                swapTerminalLocked()
+                            }
+                        } ?: return@collectLatest
+                        finishReconnect(swapped.first, swapped.second, resumeLive = false)
                     }
                 }
             }
@@ -212,21 +227,46 @@ internal class LinkConnection(
         monitor?.start()
     }
 
-    fun retry(resumeLive: Boolean = false) {
-        if (synchronized(syncLock) { isClosed } || shell == ShellPhase.Ended || session.observe().value == LinkStatus.Connecting) return
-        recorder.event(LinkEvent.ManualRetry)
-        reconnect(resumeLive)
+    fun retry(resumeLive: Boolean = false): Boolean {
+        val current = synchronized(syncLock) { activeTerminal } ?: return false
+        return retry(expected = current, resumeLive = resumeLive)
     }
 
-    private fun reconnect(resumeLive: Boolean = false) {
-        val (old, replacement) = synchronized(syncLock) {
-            if (isClosed) return
-            val previous = activeTerminal
-            val frame = previous?.frame?.value?.takeIf { it.rows.isNotEmpty() }
-            val next = RemoteTerminal(resume, frame, cache, ::acceptCommittedSync)
-            activeTerminal = next
-            previous to next
+    /**
+     * Validates a manual retry atomically against the captured [expected] terminal so a stale
+     * action invoked after automatic recovery cannot tear down a replacement, ended, closed,
+     * or actively connecting session.
+     */
+    fun retry(expected: RemoteTerminal, resumeLive: Boolean = false): Boolean {
+        val swapped = synchronized(syncLock) {
+            val expectedStatus = expected.observe().value
+            if (isClosed ||
+                activeTerminal !== expected ||
+                shell == ShellPhase.Ended ||
+                shell == ShellPhase.Closed ||
+                expectedStatus == LinkStatus.Connecting ||
+                expectedStatus == LinkStatus.Ended ||
+                expectedStatus == LinkStatus.Unavailable
+            ) {
+                return false
+            }
+            swapTerminalLocked() ?: return false
         }
+        recorder.event(LinkEvent.ManualRetry)
+        finishReconnect(swapped.first, swapped.second, resumeLive)
+        return true
+    }
+
+    private fun swapTerminalLocked(): Pair<RemoteTerminal?, RemoteTerminal>? {
+        if (isClosed) return null
+        val previous = activeTerminal
+        val frame = previous?.frame?.value?.takeIf { it.rows.isNotEmpty() }
+        val next = RemoteTerminal(resume, frame, cache, ::acceptCommittedSync)
+        activeTerminal = next
+        return previous to next
+    }
+
+    private fun finishReconnect(old: RemoteTerminal?, replacement: RemoteTerminal, resumeLive: Boolean) {
         monitor?.cancel()
         if (old != null) {
             val saved = reading()
@@ -240,8 +280,8 @@ internal class LinkConnection(
             return
         }
         schedule.connecting()
-        session = replacement
         attempt++
+        session = replacement
         start()
     }
 
@@ -249,6 +289,7 @@ internal class LinkConnection(
         val old = synchronized(syncLock) {
             if (isClosed) return
             isClosed = true
+            shell = ShellPhase.Closed
             val current = activeTerminal
             activeTerminal = null
             lastCommitted = null
@@ -256,7 +297,6 @@ internal class LinkConnection(
         }
         gapQueue.close()
         schedule.stop()
-        shell = ShellPhase.Closed
         monitor?.cancel()
         work.resetInput()
         old?.close()
