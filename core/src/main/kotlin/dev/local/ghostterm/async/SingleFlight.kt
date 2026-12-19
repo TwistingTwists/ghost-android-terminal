@@ -17,7 +17,7 @@ import kotlinx.coroutines.withContext
  * ```
  *   Idle --[launch()]--> Active(token, job) --[finish / cancel / error]--> Idle
  *     |                        |
- *     +-------[close()]--------+--> Closed (terminal; rejects launches & late commits)
+ *     +---[close() / closeAndJoin()]---+--> Closed (terminal; rejects launches & late commits)
  * ```
  *
  * - At most one attempt runs at a time; concurrent [launch] calls return `false`.
@@ -185,11 +185,20 @@ class SingleFlight(
     }
 
     override fun close() {
-        val job = synchronized(lock) {
-            val current = state as? State.Active
-            state = State.Closed
-            current?.job
-        }
-        job?.cancel()
+        closeLocked()?.cancel()
+    }
+
+    /**
+     * Transition terminally to closed, cancel any active attempt without invoking `onCancel`,
+     * and wait until it finishes unwinding. Safe when idle or called repeatedly.
+     */
+    suspend fun closeAndJoin() {
+        closeLocked()?.cancelAndJoin()
+    }
+
+    private fun closeLocked(): Job? = synchronized(lock) {
+        val current = state as? State.Active
+        state = State.Closed
+        current?.job
     }
 }
