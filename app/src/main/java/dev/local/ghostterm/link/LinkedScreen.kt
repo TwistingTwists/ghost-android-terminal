@@ -298,7 +298,7 @@ private fun LiveScreen(
         }
     }
     val openTransfersAction = onOpenTransfers
-    val previewOpen = ports.current != null && !ports.hidden
+    val previewOpen = ports.current != null
     val draftOpen = tools.state is DraftState.Editing
     FocusTerminal(
         info = TerminalPane(SessionId(remote.id), remote.label, destination = destination),
@@ -313,7 +313,7 @@ private fun LiveScreen(
             linkActions = listOfNotNull(
                 reconnect?.let { TerminalMenuAction("Reconnect", it) },
                 onOpenFiles?.let { open -> TerminalMenuAction("Files") { open(host.id) } },
-                TerminalMenuAction(if (ports.hidden) "Manage preview" else "Preview port") { ports.request(host) },
+                TerminalMenuAction("Tunnels") { ports.request(host) },
                 TerminalMenuAction("Connection recorder") { recordingDialog = true },
                 TerminalMenuAction("Draft command") { tools.open() },
                 TerminalMenuAction(if (previewing) "Disable typing preview" else "Enable typing preview") {

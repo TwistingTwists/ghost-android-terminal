@@ -109,7 +109,7 @@ internal fun GhostLibrary(window: WorkspaceWindow, workspace: Workspace, links: 
         val preview = links.preview
         key(active) {
             CompositionLocalProvider(CurrentLinks provides links, CurrentAccess provides active, CurrentPicker provides picker, CurrentPreview provides preview) {
-                PreviewDialog(preview, active, window.openInBrowser)
+                PreviewDialog(preview, active, window, links::startPreview)
                 Hub(window, workspace, dismiss, invitation, { invitation = null }, { scan.launch(invitationScanOptions()) }) {
                     val available = biometricAvailable(context)
                     Row(verticalAlignment = Alignment.CenterVertically) {

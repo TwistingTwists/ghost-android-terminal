@@ -349,7 +349,7 @@ internal class LinkWorkspace(app: Application) : AndroidViewModel(app) {
 
     suspend fun forget(host: Host) {
         filePicker.onHostForgotten(host.id)
-        if (preview.current?.host?.id == host.id) preview.close()
+        preview.forget(host.id)
         val removed = transferOwners.remove(host.id)
         if (removed != null) {
             publishTransfers()

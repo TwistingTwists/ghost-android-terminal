@@ -441,7 +441,7 @@ private fun HostCard(host: Host, sessions: List<Remote>, openFiles: () -> Unit, 
                 TextButton(onClick = onNewShell) { Text("+ New shell") }
                 HostFilesButton(host, onOpen = openFiles)
                 TextButton(onClick = { preview.request(host) }) {
-                    Text(if (preview.hidden) "Manage preview" else "Preview port")
+                    Text("Tunnels")
                 }
                 TextButton(enabled = !discovery.loading, onClick = discovery.search) {
                     Text(if (discovery.loading) "Checking…" else "Find running shells")

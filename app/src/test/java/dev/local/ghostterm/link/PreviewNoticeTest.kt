@@ -1,114 +1,136 @@
 package dev.local.ghostterm.link
 
 import kotlinx.coroutines.runBlocking
-import org.junit.Assert.assertEquals
-import org.junit.Assert.assertFalse
-import org.junit.Assert.assertNotNull
-import org.junit.Assert.assertNotSame
-import org.junit.Assert.assertNull
-import org.junit.Assert.assertTrue
+import org.junit.Assert.*
 import org.junit.Test
 
 class PreviewNoticeTest {
-    private val host = Host("host-1", "Mac", "ticket")
-
-    private class FakeTransport {
-        lateinit var ready: (Long, String, String) -> Unit
-        lateinit var ended: (String) -> Unit
+    private val mac = Host("host-1", "Mac", "ticket")
+    private val other = Host("host-2", "Mac", "other-ticket")
+    private class FakeTransport(
+        val ready: (Long, String, String) -> Unit,
+        val ended: (String) -> Unit,
+    ) {
         var closes = 0
     }
 
-    @Test
-    fun browserErrorLivesOnActiveServingAttemptAndIgnoresStaleAttempts() = runBlocking {
-        val transports = mutableListOf<FakeTransport>()
-        val machine = PreviewMachine<String>(
-            open = { _, _, _, ready, ended ->
-                val t = FakeTransport().apply {
-                    this.ready = ready
-                    this.ended = ended
-                }
-                transports += t
-                AutoCloseable { t.closes += 1 }
-            },
-            portOf = { 6078 },
-        )
+    private val transports = mutableListOf<FakeTransport>()
+    private val controller = PreviewRegistry<String> { _, _, _, ready, ended ->
+        val transport = FakeTransport(ready, ended)
+        transports += transport
+        AutoCloseable { transport.closes++ }
+    }
 
+    @Test fun independentHostsAndPortsSurviveSwitchesAndForget() = runBlocking {
         LinkAccess(ByteArray(32)).use { access ->
-            machine.request(host)
-            machine.start(this, access, "6078")
-            assertNull(machine.currentAttempt)
-            assertNull(machine.browserError)
+            controller.request(mac)
+            controller.start(this, access, "6078")
+            val first = controller.tunnels.first()
+            controller.hide()
+            controller.request(other)
+            controller.start(this, access, "6078")
+            val second = controller.tunnels.first()
+            controller.request(mac)
+            controller.start(this, access, "6079")
+            val third = controller.tunnels.first()
 
-            transports[0].ready(1800, "secret-code-1", "http://127.0.0.1:6078/?token=xyz")
-            val firstAttempt = requireNotNull(machine.currentAttempt)
-            machine.reportBrowserError(firstAttempt, "No browser available")
-            assertEquals("No browser available", machine.browserError)
-            assertFalse(requireNotNull(machine.browserError).contains("secret-code-1"))
-            assertFalse(requireNotNull(machine.browserError).contains("http://"))
-
-            // End attempt 1 -> clears browserError.
-            transports[0].ended("Preview stopped")
-            assertNull(machine.browserError)
-            assertNull(machine.currentAttempt)
-            machine.reportBrowserError(firstAttempt, "late stale error")
-            assertNull(machine.browserError)
-
-            // Retry -> new attempt does not inherit old error and rejects stale attempt ID.
-            machine.start(this, access, "6078")
-            assertNull(machine.browserError)
-            transports[1].ready(1800, "secret-code-2", "http://127.0.0.1:6078/")
-            val secondAttempt = requireNotNull(machine.currentAttempt)
-            assertNotSame(firstAttempt, secondAttempt)
-            assertNull(machine.browserError)
-
-            machine.reportBrowserError(firstAttempt, "stale from attempt 1")
-            assertNull(machine.browserError)
-
-            machine.reportBrowserError(secondAttempt, "Browser crashed")
-            assertEquals("Browser crashed", machine.browserError)
-
-            // Clearing error for current attempt succeeds.
-            machine.reportBrowserError(secondAttempt, null)
-            assertNull(machine.browserError)
+            transports[1].ready(0, "code-2", "url-2")
+            transports[0].ready(1800, "code-1", "url-1")
+            assertEquals("url-1", first.url)
+            assertNotNull(first.until)
+            assertEquals("code-2", second.code)
+            assertNull(second.until)
+            assertNull(third.url)
+            controller.forget(mac.id)
+            assertNull(controller.current)
+            assertEquals(listOf(second), controller.tunnels)
+            assertEquals(listOf(1, 0, 1), transports.map { it.closes })
+            transports[2].ready(0, "stale", "stale")
+            transports[0].ended("Disconnected")
+            assertNull(first.code)
+            assertNull(third.url)
+            assertEquals("url-2", second.url)
+            controller.close()
+            controller.close()
+            assertTrue(controller.tunnels.isEmpty())
+            assertEquals(listOf(1, 1, 1), transports.map { it.closes })
+            assertNull(second.code)
         }
     }
 
-    @Test
-    fun browserErrorClearedOnHideAndClose() = runBlocking {
-        lateinit var ready: (Long, String, String) -> Unit
-        val machine = PreviewMachine<String>(
-            open = { _, _, _, publish, _ ->
-                ready = publish
-                AutoCloseable {}
-            },
-            portOf = { 6078 },
-        )
-
+    @Test fun duplicateRequestsReuseTheSameAttemptAndUpdatePathOnlyAfterConfirmation() = runBlocking {
         LinkAccess(ByteArray(32)).use { access ->
-            machine.request(host)
-            machine.start(this, access, "6078")
-            ready(1800, "pw-999", "http://127.0.0.1:6078/")
-            val attempt = requireNotNull(machine.currentAttempt)
+            controller.request(mac)
+            controller.start(this, access, "0")
+            controller.start(this, access, "65536")
+            assertTrue(controller.tunnels.isEmpty())
+            controller.start(this, access, "06078")
+            controller.start(this, access, "6078")
+            val entry = controller.tunnels.single()
+            transports.single().ready(0, "secret", "url")
+            controller.request(mac, "6078", "/new?q=x#part")
+            assertEquals("/", entry.path)
+            controller.start(this, access, "6078")
+            assertSame(entry, controller.tunnels.single())
+            assertEquals("/new?q=x#part", entry.path)
+            assertEquals(1, transports.size)
+        }
+    }
 
-            machine.reportBrowserError(attempt, "No browser available")
-            assertEquals("No browser available", machine.browserError)
+    @Test fun browserErrorLivesOnActiveServingAttemptAndIgnoresStaleAttempts() = runBlocking {
+        LinkAccess(ByteArray(32)).use { access ->
+            controller.request(mac)
+            controller.start(this, access, "6078")
+            val first = controller.tunnels.single()
+            first.reportBrowserError("before ready")
+            assertNull(first.browserError)
+            transports[0].ready(1800, "secret-code-1", "http://127.0.0.1:6078/?token=xyz")
+            first.reportBrowserError("No browser available")
+            assertEquals("No browser available", first.browserError)
+            transports[0].ended("Preview stopped")
+            assertEquals("Preview stopped", first.failure)
+            assertNull(first.browserError)
+            assertNull(first.url)
+            assertNull(first.code)
+            controller.start(this, access, "6078")
+            val second = controller.tunnels.single()
+            assertNotSame(first, second)
+            transports[1].ready(0, "secret-code-2", "url-2")
+            transports[0].ended("stale failure")
+            transports[0].ready(0, "old secret", "stale ready")
+            first.reportBrowserError("stale browser error")
+            controller.stop(first)
+            assertNull(second.browserError)
+            assertEquals("url-2", second.url)
+            second.reportBrowserError("Browser crashed")
+            assertEquals("Browser crashed", second.browserError)
+            controller.hide()
+            assertNull(second.browserError)
+            controller.request(mac)
+            assertNull(second.browserError)
+            second.reportBrowserError("Browser crashed")
+            controller.close()
+            assertNull(second.browserError)
+            assertNull(second.url)
+        }
+    }
 
-            // Hiding clears browserError and keeps it cleared when re-shown.
-            machine.hide()
-            assertTrue(machine.hidden)
-            assertNull(machine.browserError)
-            machine.request(host)
-            assertFalse(machine.hidden)
-            assertNull(machine.browserError)
-
-            // Setting again and closing clears both browserError and active attempt.
-            machine.reportBrowserError(attempt, "No browser available")
-            assertNotNull(machine.browserError)
-            machine.close()
-            assertNull(machine.browserError)
-            assertNull(machine.currentAttempt)
-            machine.reportBrowserError(attempt, "after close")
-            assertNull(machine.browserError)
+    @Test fun synchronousFailureReleasesHandleAndDoesNotAffectEarlierTunnel() = runBlocking {
+        var closed = 0
+        val panel = PreviewRegistry<String> { _, _, request, ready, ended ->
+            if (request.host == mac) ready(0, "code", "original") else ended("Phone port 6078 is busy")
+            AutoCloseable { closed++ }
+        }
+        LinkAccess(ByteArray(32)).use { access ->
+            panel.request(mac)
+            panel.start(this, access, "6078")
+            panel.request(other)
+            panel.start(this, access, "6078")
+            assertEquals("Phone port 6078 is busy", panel.tunnels.first().failure)
+            assertEquals("original", panel.tunnels.last().url)
+            assertEquals(1, closed)
+            panel.close()
+            assertEquals(2, closed)
         }
     }
 }

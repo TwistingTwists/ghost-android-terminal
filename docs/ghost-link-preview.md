@@ -1,16 +1,22 @@
-# GT-20 · Preview a host’s localhost service on Android
+# GT-20 · Open host services on Android
 
-Ghost Terminal and Ghost Link host 0.23.22 · 14 December 2026
+Ghost Terminal 0.24.13 and Ghost Link 0.24.8
 
 ## Open the server in Chrome
 
-1. Start a trusted HTTP app on the Mac or Linux host, listening on `127.0.0.1:6078`. Pair the phone with Ghost Link as usual.
-2. In a host shell run `ghostctl preview 6078`. If several devices are paired, run `ghostctl list` and use `ghostctl preview 6078 DEVICE_ID`. This grants one device access to the port for 30 minutes. Reissuing the command replaces the grant and disconnects its previous user.
-3. Tap the HTTP localhost link in the live remote shell, or open **Ghost Link → saved host → Preview port** and enter 6078. Confirm the host and port, then tap **Start preview**. A printed link alone never opens a connection.
-4. Tap **Open in browser**. Enter username `ghost` and the eight-digit password displayed in Ghost Link. Don’t save it. Keep the generated address. A bare localhost URL in Chrome points at the phone.
-5. Return to Ghost and tap **Hide** to keep typing in the terminal. **Manage preview** shows the address details and expiry. **Stop preview** disconnects the phone. To withdraw permission immediately on the host, run `ghostctl stop-preview 6078`.
+1. Start a trusted HTTP app on the Mac or Linux host, listening on `127.0.0.1:8791`. Pair the phone with Ghost Link.
+2. In a host shell run `ghost tunnel 8791` and leave it running. In Herdr, choose a remote session if prompted. To request a specific port on the phone, run `ghost tunnel 8791 --local 9001` instead. Use a port from 1024 through 65535.
+3. Tap the HTTP localhost link in the remote shell or open **Tunnels** from the saved host or shell menu. If a tunnel is already running, choose **Add on** for this host. Enter the host port and tap **Start tunnel**.
+4. Check the host name, identity and phone port on the card. Tap **Show browser login**, then **Open**. Enter username `ghost` and the eight-digit password for this card. Don’t save it. **Copy URL** copies the generated address without the browser login. Keep the generated hostname even if the port matches.
+5. Tap **Done** to return to your shell. **Stop** closes just that phone connection. Ctrl+C in the host shell or `ghostctl stop-forward 8791` withdraws the offer.
 
-The phone supports one active preview. Leaving Ghost Link, locking it or losing the connection ends the preview. With biometric lock enabled, use split screen so Ghost stays visible. Reopen after a disconnect. Ghost never replays an HTTP request.
+## When several hosts use the same port
+
+Start a tunnel on each host. The phone tries the host port and up to 31 higher ports, then asks Android for an available port. It reserves both loopback addresses before reporting success. A fixed port never falls back or replaces another listener. Free the port and tap **Retry**, or restart the host command without `--local`. Reopening a running host and port reuses its existing listener.
+
+Each tunnel has a fresh random browser origin and password. A disconnect stops the affected tunnel. Forgetting a host closes its tunnels. Locking or leaving Ghost Link closes all of them. With biometric lock enabled, use split screen so Ghost stays visible. Ghost never replays an HTTP request.
+
+Older hosts support automatic allocation. Fixed ports and phone port reports require Ghost Link 0.24.8 on the host. Finish open shells before restarting ghostd. For a 30-minute grant without a running shell use `ghostctl preview 8791` instead. If several devices are paired, supply the intended device ID as the final argument.
 
 ### Limits
 

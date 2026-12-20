@@ -108,3 +108,17 @@ Application / ViewModel owners (survive Activity & Compose recreation)
 | `Feedback` | `SessionWork` / `LinkConnection` / `HubFeedbackState` / `SetupRequests` | `core/src/main/kotlin/dev/local/ghostterm/core/Feedback.kt` |
 | `FilePickerController` | `LinkWorkspace` | `app/src/main/java/dev/local/ghostterm/link/recovery/LinkWorkspace.kt` |
 | `NoticePresentationSlot` | `TerminalNoticeOverlay` / `NoticeHostBar` | `app/src/main/java/dev/local/ghostterm/ui/notices/NoticeSelection.kt` |
+
+## Ghost Link tunnels
+
+The unlocked workspace owns a `PreviewRegistry` keyed by host identity and numeric host port. A panel draft never binds a socket. Confirmation reuses an existing live entry or creates one `PreviewMachine` for one attempt. Each attempt owns its transport and browser credentials. Late callbacks cannot update a replacement entry.
+
+```text
+Absent -- confirm --> Connecting -- ready --> Serving
+                          |                    |
+                          +------ end ---------+--> Stopped
+Stopped -- retry --> new Connecting attempt
+Any entry -- stop / forget host / lock --> Closed
+```
+
+Closing the panel or changing shells leaves the entries alone. A host disconnect closes its transport. A phone port conflict fails only the new attempt. The native listener reserves IPv4 and IPv6 together. On updated hosts Android reports the actual port and waits for confirmation before showing the browser address.

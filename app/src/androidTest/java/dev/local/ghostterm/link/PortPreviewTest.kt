@@ -25,49 +25,27 @@ class PortPreviewTest {
         assertNull(controller.current)
     }
 
-    @Test fun closedPreviewIgnoresLateCallbacks() = kotlinx.coroutines.runBlocking {
-        lateinit var ready: (Long, String, Uri) -> Unit
-        lateinit var ended: (String) -> Unit
+    @Test fun reusedPreviewKeepsTheAssignedOriginAndUsesTheConfirmedPath() = kotlinx.coroutines.runBlocking {
         var starts = 0
         var stops = 0
-        val controller = PreviewController { _, _, _, publish, stop ->
+        val controller = PreviewController { _, _, _, publish, _ ->
             starts++
-            ready = publish
-            ended = stop
+            publish(0, "code", Uri.parse("http://unique.localhost:6079/"))
             AutoCloseable { stops++ }
         }
         val host = Host("host", "Test", "ticket")
         LinkAccess(ByteArray(32)).use { access ->
             controller.request(host)
+            controller.start(this, access, "6078")
             controller.hide()
-            assertFalse(controller.hidden)
-            controller.start(this, access, "0")
-            assertFalse(controller.running)
-            repeat(2) { controller.start(this, access, "6078") }
+            val entry = controller.tunnels.single()
+            assertTrue(controller.intercept(host, Uri.parse("http://localhost:6078/a%20b?q=x#section")))
+            assertEquals("http://unique.localhost:6079/", entry.browserUrl().toString())
+            controller.start(this, access, "6078")
             assertEquals(1, starts)
-            controller.hide()
-            assertTrue(controller.hidden)
-            val uri = Uri.parse("http://localhost:6078/")
-            ready(10, "code", uri)
-            assertEquals(uri, controller.browserUrl())
-            assertTrue(controller.hidden)
-            controller.request(host)
-            assertFalse(controller.hidden)
-            val attempt = requireNotNull(controller.currentAttempt)
-            controller.reportBrowserError(attempt, "No browser available")
-            assertEquals("No browser available", controller.browserError)
-            controller.hide()
-            assertNull(controller.browserError)
-            controller.request(host)
-            controller.reportBrowserError(attempt, "No browser available")
+            assertEquals("http://unique.localhost:6079/a%20b?q=x#section", entry.browserUrl().toString())
             controller.close()
-            controller.request(host)
-            ready(15, "stale", uri)
-            ended("expired")
-            controller.reportBrowserError(attempt, "stale browser error")
-            assertNull(controller.browserUrl())
-            assertNull(controller.browserError)
-            assertEquals("", controller.status)
+            assertNull(entry.browserUrl())
             assertEquals(1, stops)
         }
     }
