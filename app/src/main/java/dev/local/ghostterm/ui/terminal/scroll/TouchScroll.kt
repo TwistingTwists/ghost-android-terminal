@@ -16,7 +16,7 @@ import kotlin.math.roundToInt
  *         +---------> History --[up]--> Stopped
  *                        ^  |
  *                        +--+ [fling ticks until edge or new contact]
- * History --[local contact]--> History (inertia stopped, camera held)
+ * History --[local contact]--> History (inertia stopped, camera held or resting)
  * Any --[cancel, detach, resize]--> Stopped
  * ```
  */
@@ -28,6 +28,8 @@ internal class TouchScroll(private val view: View, show: (Frame) -> Unit) : Runn
     private var wheel = 0f
     private var route = Route.Stopped
     private var caughtFling = false
+    // Older history is the likelier first drag until the user has dragged once.
+    private var toward = -1
 
     private enum class Route { Stopped, History, Application }
 
@@ -36,10 +38,11 @@ internal class TouchScroll(private val view: View, show: (Frame) -> Unit) : Runn
     val preview get() = camera.preview
     val consumesTap get() = caughtFling
 
-    fun down(local: Boolean) {
-        caughtFling = !scroller.isFinished || camera.active
+    fun down(local: Boolean, history: HistoryScroll? = null, rowHeight: Int = 0) {
+        caughtFling = !scroller.isFinished || camera.engaged
         stopInertia()
         if (local) camera.hold() else camera.cancel()
+        if (local && history != null) camera.anticipate(history, rowHeight, toward)
         route = if (local) Route.History else Route.Application
         wheel = 0f
     }
@@ -49,6 +52,7 @@ internal class TouchScroll(private val view: View, show: (Frame) -> Unit) : Runn
             Route.History -> {
                 if (history == null) return stop()
                 if (!camera.active) camera.start(history, height)
+                if (dy != 0f) toward = if (dy < 0) -1 else 1
                 camera.move(dy)
             }
             Route.Application -> {
@@ -63,7 +67,7 @@ internal class TouchScroll(private val view: View, show: (Frame) -> Unit) : Runn
     }
 
     fun fling(velocityY: Float): Boolean {
-        if (!camera.active || route != Route.History || !velocityY.isFinite()) return false
+        if (!camera.engaged || route != Route.History || !velocityY.isFinite()) return false
         scroller.fling(0, 0, 0, -velocityY.roundToInt(), 0, 0, Int.MIN_VALUE, Int.MAX_VALUE)
         val projected = scroller.finalY
         if (projected in -15..15) {
@@ -82,7 +86,7 @@ internal class TouchScroll(private val view: View, show: (Frame) -> Unit) : Runn
 
     override fun run() {
         if (route != Route.History || scroller.isFinished) return
-        if (!camera.active || !scroller.computeScrollOffset()) return finish()
+        if (!camera.engaged || !scroller.computeScrollOffset()) return finish()
         val y = scroller.currY * travelScale
         if (y != lastY && !camera.move(y - lastY)) return finish()
         lastY = y

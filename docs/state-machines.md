@@ -55,8 +55,8 @@ Application / ViewModel owners (survive Activity & Compose recreation)
     +-- ShareState            Empty -> Staging -> Pending <-> Replacing -> Pasting
     +-- KeyboardGate.Phase    Ready -> Suppressed(height) -> Restoring(height) -> Ready
     +-- TerminalFocus.Phase   Idle <-> Captured
-    +-- HistoryMotion         Idle -> Moving -> Settling -> Idle
-    |   |                             Moving or Settling -> Held -> Moving or Settling
+    +-- HistoryMotion         Idle -> Resting -> Moving -> Settling -> Idle
+    |   |                             Resting -> Idle; Moving or Settling -> Held -> Moving or Settling
     |   +-- Crossing          Ready -> Crossing -> Ready
     |                                  Crossing -> Interrupted -> Ready
     +-- OperationState        Idle -> Running -> Idle | Failed

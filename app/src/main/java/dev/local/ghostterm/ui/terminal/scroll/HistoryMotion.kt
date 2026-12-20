@@ -26,10 +26,10 @@ internal class HistoryScroll(
  * One UI-owned camera. Positive distance looks further down the history.
  *
  * ```
- * Idle --[drag]--> Moving --[release / fling ends]--> Settling --> Idle
- *                    ^   |                                |
- *                    |   +--[contact]--> Held <-----------+
- *                    +-------[drag]-------+--[release]--> Settling
+ * Idle --[contact]--> Resting --[drag]--> Moving --[release / fling ends]--> Settling --> Idle
+ *                        |                  ^   |                                |
+ *                        +--[release]--> Idle   +--[contact]--> Held <-----------+
+ *                                           +-------[drag]-------+--[release]--> Settling
  * Any --[cancel, stale owner, failure]--> Idle
  *
  * Ready --[row needed]--> Crossing --[reply or one retry]--> Ready
@@ -51,7 +51,7 @@ internal class HistoryMotion(
     private val show: (Frame) -> Unit,
     private val invalidate: () -> Unit,
 ) {
-    private enum class Phase { Moving, Held, Settling }
+    private enum class Phase { Resting, Moving, Held, Settling }
 
     // Keep the worker slot until the lock holder replies. Revocation can win
     // before the lock check, or race a successful commit already in progress.
@@ -87,9 +87,14 @@ internal class HistoryMotion(
         }
     }
 
-    private class Motion(val source: HistoryScroll, var window: Window, val height: Int) {
-        var phase = Phase.Moving
+    private class Motion(
+        val source: HistoryScroll,
+        var window: Window,
+        val height: Int,
+        var phase: Phase = Phase.Moving,
+    ) {
         var crossing: Crossing? = null
+        var reading: Job? = null
         // Native position can differ from the displayed window only after an interrupted commit.
         var committed: ScrollBounds = window.bounds
         val displaced get() = committed.position != window.bounds.position
@@ -133,6 +138,7 @@ internal class HistoryMotion(
 
     private var motion: Motion? = null
     val active get() = motion != null
+    val engaged get() = motion?.let { it.phase != Phase.Resting } == true
     val translationY get() = motion?.let { it.window.shift(it.distance, it.height) } ?: 0f
     val edge get() = motion?.window?.edge
     val preview get() = motion?.window?.ahead
@@ -145,8 +151,33 @@ internal class HistoryMotion(
         }
     }
 
+    /** On a fresh contact, pre-read rows toward [toward] so the first dragged frame moves right away. */
+    fun anticipate(source: HistoryScroll, rowHeight: Int, toward: Int) {
+        if (motion != null) return
+        val frame = source.current()
+        if (frame.scrollBounds == null || frame.rows.isEmpty() || rowHeight <= 0) return
+        val state = Motion(source, Window(frame), rowHeight, Phase.Resting)
+        motion = state
+        val read = source.preview ?: return
+        val bounds = state.window.bounds
+        val reach = minOf(3, frame.rows.size)
+        val lines = if (toward < 0 && bounds.offset > 0 || bounds.offset == bounds.maxOffset) {
+            -minOf(reach, bounds.offset)
+        } else minOf(reach, bounds.maxOffset - bounds.offset)
+        if (lines == 0) return
+        val job = scope.launch(start = CoroutineStart.LAZY) {
+            val ahead = withContext(worker) { if (!isActive) null else read(frame, lines) }
+            if (motion !== state || state.phase != Phase.Resting || state.window.frame !== frame) return@launch
+            state.reading = null
+            if (ahead != null) state.window = Window(frame, preview = ahead)
+        }
+        state.reading = job
+        job.start()
+    }
+
     fun hold() {
         val state = motion ?: return
+        if (state.phase == Phase.Resting) return
         state.crossing?.interrupted = true
         state.phase = Phase.Held
         // A fast fling may have requested more travel than we could draw.
@@ -161,6 +192,8 @@ internal class HistoryMotion(
         state.distance += pixels
         state.clamp()
         if (before == state.distance) return false
+        state.reading?.cancel()
+        state.reading = null
         state.phase = Phase.Moving
         advance(state)
         return true
@@ -176,6 +209,8 @@ internal class HistoryMotion(
 
     fun settle() {
         val state = motion ?: return
+        state.reading?.cancel()
+        state.reading = null
         state.phase = Phase.Settling
         advance(state)
     }
@@ -190,6 +225,7 @@ internal class HistoryMotion(
     private fun clear(state: Motion) {
         motion = null
         state.crossing?.job?.cancel()
+        state.reading?.cancel()
         invalidate()
     }
 
@@ -207,6 +243,14 @@ internal class HistoryMotion(
             return true
         }
         if (frame === state.window.frame) return true
+        if (state.phase == Phase.Resting) {
+            // Follow output and pruning while resting; drop any read from the superseded frame.
+            state.reading?.cancel()
+            state.reading = null
+            state.window = Window(frame)
+            state.committed = state.window.bounds
+            return true
+        }
         // Preserve one generation of rows until the next crossing or release.
         if (state.phase == Phase.Held || state.displaced || edge != null || preview != null) return false
         state.window = Window(frame)

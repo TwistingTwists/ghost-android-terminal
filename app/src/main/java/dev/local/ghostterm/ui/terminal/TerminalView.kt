@@ -382,8 +382,9 @@ private class TerminalGestures(
 
     private val gesture = GestureDetector(view.context, object : GestureDetector.SimpleOnGestureListener() {
         override fun onDown(event: MotionEvent): Boolean {
-            scroll.down(interactive() && !selection.selected &&
-                port.viewport.history != null && view.frame?.scrollBounds != null)
+            val history = port.viewport.history
+            val local = interactive() && !selection.selected && history != null && view.frame?.scrollBounds != null
+            scroll.down(local, history, renderer().rowHeight)
             return true
         }
 
