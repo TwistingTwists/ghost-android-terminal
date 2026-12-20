@@ -293,8 +293,22 @@ std::optional<Pane> Pane::containing(GhosttyTerminal term, const GhosttyGridRef&
 
 bool Pane::clamp(GhosttyTerminal term, GhosttyGridRef& cell) const {
     GhosttyPointCoordinate pos{};
-    return screenPoint(term, cell, pos) &&
-        at(term, std::clamp(pos.x, left, right), std::clamp(pos.y, top, bottom), cell);
+    if (!screenPoint(term, cell, pos)) return false;
+    auto x = static_cast<uint16_t>(std::clamp(pos.x, left, right));
+    const auto y = std::clamp(pos.y, top, bottom);
+    if (!at(term, x, y, cell)) return false;
+    // Landing on the trailing half of a wide glyph picks the glyph head, like
+    // FrozenScreen.clamp, but the head never crosses the pane wall.
+    GhosttyCell raw{};
+    auto wide = GHOSTTY_CELL_WIDE_NARROW;
+    if (x > left && ghostty_grid_ref_cell(&cell, &raw) == GHOSTTY_SUCCESS) {
+        ghostty_cell_get(raw, GHOSTTY_CELL_DATA_WIDE, &wide);
+        if (wide == GHOSTTY_CELL_WIDE_SPACER_TAIL) {
+            GhosttyGridRef head{};
+            if (at(term, static_cast<uint16_t>(x - 1), y, head)) cell = head;
+        }
+    }
+    return true;
 }
 
 bool begin(GhosttyTerminal term, const GhosttyGridRef& touched, GhosttySelection& selection,
@@ -342,10 +356,25 @@ std::string text(GhosttyTerminal term, bool automaticCommand, const std::optiona
         // but format the intervening rows only between the two walls.
         std::string result;
         const auto spans = rowSpans(cols, start.x, start.y, end.x, end.y, &*pane);
+        bool emitted = false;
         for (size_t i = 0; i < spans.size(); ++i) {
-            if (!at(term, spans[i].start, spans[i].row, selection.start) ||
-                !at(term, spans[i].end, spans[i].row, selection.end)) return {};
-            if (i) result += "\n";
+            uint16_t first = spans[i].start;
+            const uint16_t last = spans[i].end;
+            if (!at(term, first, spans[i].row, selection.start)) return {};
+            GhosttyCell raw{};
+            auto wide = GHOSTTY_CELL_WIDE_NARROW;
+            if (ghostty_grid_ref_cell(&selection.start, &raw) == GHOSTTY_SUCCESS) {
+                ghostty_cell_get(raw, GHOSTTY_CELL_DATA_WIDE, &wide);
+                // A span that begins on a spacer tail must not smuggle in the
+                // glyph whose head is outside the pane, matching FrozenScreen.copy.
+                if (wide == GHOSTTY_CELL_WIDE_SPACER_TAIL) {
+                    if (first >= last) continue;
+                    if (!at(term, ++first, spans[i].row, selection.start)) return {};
+                }
+            }
+            if (!at(term, last, spans[i].row, selection.end)) return {};
+            if (emitted) result += "\n";
+            emitted = true;
             result += format(term, selection);
         }
         return result;

@@ -24,6 +24,7 @@ internal interface VtBackend {
     fun scrollInput(handle: Long, lines: Int, x: Float, y: Float): Boolean
     fun tapInput(handle: Long, x: Float, y: Float, modifiers: KeyModifiers): Boolean
     fun selectCell(handle: Long, column: Int, row: Int, edit: SelectionEdit): Boolean
+    fun adjustBounds(handle: Long, left: Int, right: Int): Boolean = false
     fun selectRange(handle: Long, range: CellRange): Boolean
     fun selectionText(handle: Long): String?
     fun frame(handle: Long): Frame?
@@ -161,6 +162,7 @@ internal class LiveVt internal constructor(
         backend.tapInput(requireHandle(), x, y, modifiers)
     @Synchronized fun selectCell(column: Int, row: Int, edit: SelectionEdit): Boolean =
         backend.selectCell(requireHandle(), column, row, edit)
+    @Synchronized fun adjustBounds(left: Int, right: Int) = backend.adjustBounds(requireHandle(), left, right)
     @Synchronized fun selectRange(range: CellRange): Boolean = backend.selectRange(requireHandle(), range)
     @Synchronized fun selectionText(): String? = backend.selectionText(requireHandle())
     @Synchronized fun frame(): Frame? = backend.frame(requireHandle())

@@ -11,6 +11,9 @@ import dev.local.ghostterm.core.SelectionEdit
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotEquals
 import org.junit.Test
+import dev.local.ghostterm.runtime.Native
+import dev.local.ghostterm.runtime.NativeVtBackend
+import dev.local.ghostterm.runtime.HistoryNative
 
 class FrozenScreenTest {
     @Test fun manualColumnsClipReverseDragAndResetOnNewSelection() {
@@ -18,10 +21,10 @@ class FrozenScreenTest {
         val screen = FrozenScreen(source, renderer, false)
         screen.select(9, 1, SelectionEdit.Begin)
         screen.select(0, 0, SelectionEdit.MoveEnd)
-        screen.select(0, 2, SelectionEdit.AdjustBounds)
+        screen.adjustBounds(0, 2)
         assertEquals("one\ntwo", screen.copy())
         assertEquals(2 to 1, screen.frame.selectionStart)
-        assertEquals(false, screen.select(8, 3, SelectionEdit.AdjustBounds))
+        assertEquals(false, screen.adjustBounds(8, 3))
         assertEquals("one\ntwo", screen.copy())
         screen.select(4, 1, SelectionEdit.Begin)
         screen.select(9, 1, SelectionEdit.MoveEnd)
@@ -68,5 +71,46 @@ class FrozenScreenTest {
         assertEquals("b", screen.copy())
         screen.select(1, 1, SelectionEdit.MoveEnd)
         assertEquals("bcde", screen.copy())
+    }
+
+    @Test fun fullWidthReaderKeepsExplicitSpaces() {
+        val screen = FrozenScreen(Frame(listOf(row("a  ")), Color.BLACK, null), renderer, false)
+        check(screen.select(CellRange(0 to 0, 2 to 0)))
+        assertEquals("a  ", screen.copy())
+        val wrapped = Frame(listOf(row("a ") + Cell("", 0, 0, 0), row("b  ")), 0, null, continuedRows = setOf(1))
+        val reader = FrozenScreen(wrapped, renderer, false)
+        check(reader.select(CellRange(0 to 0, 0 to 1)))
+        assertEquals("a b", reader.copy())
+    }
+
+    @Test fun readerAndLiveAgreeOnPartialWideRowsAndManualBounds() {
+        val handle = Native.create(-1, 17, 8)
+        try {
+            val lines = List(8) { if (it == 1) "abc     │other" else "a界 b   │other" }
+            HistoryNative.feed(handle, lines.joinToString("\r\n").encodeToByteArray())
+            val reader = FrozenScreen(requireNotNull(NativeVtBackend.frame(handle)), renderer, false)
+            val range = CellRange(1 to 0, 4 to 2)
+            check(reader.select(range) && NativeVtBackend.selectRange(handle, range))
+            fun compare(columns: IntRange) {
+                val live = requireNotNull(NativeVtBackend.frame(handle))
+                assertEquals(true, live.hasSelection)
+                assertEquals(columns, live.selectionColumns)
+                assertEquals(columns, reader.frame.selectionColumns)
+                assertEquals(NativeVtBackend.selectionText(handle), reader.copy())
+            }
+            compare(0..7)
+            check(reader.adjustBounds(1, 3) && NativeVtBackend.adjustBounds(handle, 1, 3))
+            compare(1..3)
+            check(reader.adjustBounds(2, 2) && NativeVtBackend.adjustBounds(handle, 2, 2))
+            compare(2..2)
+            assertEquals("c", reader.copy())
+            assertEquals(false, reader.select(-1, 0, SelectionEdit.Begin))
+            compare(2..2)
+            reader.select(0, 0, SelectionEdit.Clear)
+            assertEquals(false, reader.frame.hasSelection)
+            assertEquals(null, reader.frame.selectionColumns)
+        } finally {
+            Native.destroy(handle)
+        }
     }
 }

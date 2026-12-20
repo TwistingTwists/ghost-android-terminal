@@ -25,10 +25,11 @@ internal class RemoteTerminal(
     override val selection = GuardedSelection(
         lock = this,
         onScreen = { if (live()) latest.value else null },
-        apply = { column, row, edit -> vt?.selectCell(column, row, edit) == true },
-        applyRange = { range -> vt?.selectRange(range) == true },
-        readText = { vt?.selectionText() },
-        publish = { vt?.let(::publish) },
+        apply = { column, row, edit -> vt?.isOpen == true && vt?.selectCell(column, row, edit) == true },
+        applyRange = { range -> vt?.isOpen == true && vt?.selectRange(range) == true },
+        readText = { vt?.takeIf { it.isOpen }?.selectionText() },
+        publish = { vt?.let(::publishFrame) },
+        adjustBounds = { left, right -> vt?.isOpen == true && vt?.adjustBounds(left, right) == true },
     )
     fun freezeHistory() = history.freeze()
     fun start(access: LinkAccess, host: Host, remote: Remote, create: Boolean) {
@@ -68,13 +69,11 @@ internal class RemoteTerminal(
         if (live != null) {
             val alreadyReading = history.observe().value != null
             history.freeze()
-            keepReading = alreadyReading || scrolled || latest.value.selectionStart != null
+            keepReading = alreadyReading || scrolled || latest.value.hasSelection ||
+                latest.value.selectionStart != null || latest.value.selectionEnd != null
             // Freeze the reading page before invalidating live edits. Never park a highlighted VT.
             selection.invalidate()
-            if (live.isOpen) {
-                live.selectCell(0, 0, SelectionEdit.Clear)
-                publish(live)
-            }
+            if (live.isOpen) publish(live)
             if (reason.retry) {
                 try {
                     if (progress.park(live, grid)) vt = null
@@ -145,13 +144,19 @@ internal class RemoteTerminal(
         publish(live)
     }
 
-    private fun publish(live: LiveVt) {
+    private fun publishFrame(live: LiveVt): Frame? {
         frames++
-        latest.value = live.frame() ?: return
-        selection.observe(latest.value)
+        val next = live.frame() ?: return null
+        latest.value = next
         if (preview.observeEnabled().value) {
-            if (live.primary()) preview.reconcile(latest.value) else preview.clear()
+            if (live.primary()) preview.reconcile(next) else preview.clear()
         }
+        return next
+    }
+
+    private fun publish(live: LiveVt) {
+        val next = publishFrame(live) ?: return
+        selection.observe(next)
     }
 
     @Synchronized fun detachCopy(): ReadingPage? =
@@ -200,11 +205,10 @@ internal class RemoteTerminal(
             if (grid.columns !in 2..300 || grid.rows !in 2..150) return
             this.grid = grid
             selection.invalidate()
-            live.selectCell(0, 0, SelectionEdit.Clear)
             live.resize(grid)
             deliver {
-                activeSockets.send(ByteBuffer.allocate(9).put(3).putInt(4).putShort(grid.columns.toShort()).putShort(grid.rows.toShort()).array())
                 publish(live)
+                activeSockets.send(ByteBuffer.allocate(9).put(3).putInt(4).putShort(grid.columns.toShort()).putShort(grid.rows.toShort()).array())
             }
         }
     }

@@ -11,55 +11,93 @@ internal class SelectionAttempt(
     val text: () -> String?,
     val clear: () -> Unit,
     val copy: (String) -> Unit,
+    val isActive: () -> Boolean = { true },
+    val adjustBounds: (Int, Int) -> Boolean = { _, _ -> false },
 )
 
+internal enum class SelectionCopy { Copied, Stale, Empty }
+
 /**
- * Idle --begin--> Active --touch--> Dragging --up/cancel--> Active
+ * Idle --begin--> Active --startDrag--> Dragging --endDrag--> Active
  * Any --clear / copy / invalidation--> Idle
- * Begin supersedes an attempt. Delayed actions must present their original identity.
- * Only the source stores endpoints. Pointer offsets belong to the gesture adapter.
+ *
+ * Begin opens the new source before it replaces the active attempt: a failed open leaves the
+ * current attempt alone. On success the old UI is released after the new attempt is installed,
+ * without calling the old source's clear, because a Reader keeps both attempts on one screen and
+ * clearing the old one would wipe the new selection.
+ *
+ * Only the active attempt is observable. Pointer offsets and handle state belong to the gesture
+ * owner and enter through the drag events. Delayed actions present their original identity.
  */
 internal class SelectionSession(private val onEnd: () -> Unit) {
-    private sealed interface Phase {
-        val attempt: SelectionAttempt?
-        data object Idle : Phase { override val attempt: SelectionAttempt? = null }
-        class Active(override val attempt: SelectionAttempt) : Phase
-        class Dragging(override val attempt: SelectionAttempt) : Phase
-    }
-    private var phase by mutableStateOf<Phase>(Phase.Idle)
-    val current get() = phase.attempt
-    var dragging: Boolean
-        get() = phase is Phase.Dragging
-        set(value) {
-            val attempt = current ?: return
-            if (value != dragging) phase = if (value) Phase.Dragging(attempt) else Phase.Active(attempt)
-        }
+    private var active by mutableStateOf<SelectionAttempt?>(null)
+    private var drag: SelectionAttempt? = null
+    val current get() = active
+    val dragging get() = drag != null && drag === active
 
     fun begin(open: () -> SelectionAttempt?): Boolean {
-        clear()
-        val attempt = open() ?: return false
-        phase = Phase.Active(attempt)
+        val previous = active
+        val opened = open() ?: return false
+        if (opened === previous) return true
+        active = opened
+        drag = null
+        if (previous != null) onEnd()
         return true
     }
 
-    fun clear(expected: SelectionAttempt? = current) {
-        if (expected == null || expected !== current) return
-        phase = Phase.Idle
+    fun startDrag(expected: SelectionAttempt): Boolean {
+        if (expected !== active) return false
+        drag = expected
+        return true
+    }
+
+    fun endDrag(expected: SelectionAttempt? = drag) {
+        if (expected != null && drag === expected) drag = null
+    }
+
+    fun clear() = clear(active)
+
+    fun clear(expected: SelectionAttempt?) {
+        if (expected == null || expected !== active) return
+        active = null
+        if (drag === expected) drag = null
         expected.clear()
         onEnd()
     }
 
     fun move(expected: SelectionAttempt, x: Int, y: Int, edit: SelectionEdit): Boolean {
-        if (current !== expected) return false
+        if (expected !== active) return false
         if (expected.edit(x, y, edit)) return true
         clear(expected)
         return false
     }
 
-    fun copy(expected: SelectionAttempt, original: String? = null, replacement: String? = null) {
-        if (current !== expected) return
-        val text = expected.text()
-        if (!text.isNullOrEmpty() && (original == null || original == text)) expected.copy(replacement ?: text)
+    fun adjustBounds(expected: SelectionAttempt, left: Int, right: Int): Boolean {
+        if (expected !== active) return false
+        if (expected.adjustBounds(left, right)) return true
         clear(expected)
+        return false
+    }
+
+    fun copy(expected: SelectionAttempt, original: String? = null, replacement: String? = null): SelectionCopy {
+        if (expected !== active) return SelectionCopy.Stale
+        val text = expected.text()
+        if (text.isNullOrEmpty()) {
+            clear(expected)
+            return SelectionCopy.Empty
+        }
+        if (original != null && original != text) {
+            clear(expected)
+            return SelectionCopy.Stale
+        }
+        expected.copy(replacement ?: text)
+        clear(expected)
+        return SelectionCopy.Copied
+    }
+
+    /** Ends an attempt whose source no longer holds a live selection. */
+    fun reconcile() {
+        val attempt = active ?: return
+        if (!attempt.isActive()) clear(attempt)
     }
 }

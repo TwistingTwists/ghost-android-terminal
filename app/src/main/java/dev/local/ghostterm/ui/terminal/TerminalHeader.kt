@@ -18,6 +18,7 @@ import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.semantics.clearAndSetSemantics
@@ -75,7 +76,7 @@ internal fun TerminalSessionHeader(
     LaunchedEffect(selecting) { if (selecting) menuOpen = false }
     val liveSubtitle = sessionHeaderSubtitle(session, navigation.context, showLocalStatus = false)
     val subtitleMemory = remember(session.id) { HeaderSubtitleMemory() }
-    if (!selecting) subtitleMemory.value = liveSubtitle
+    SideEffect { if (!selecting) subtitleMemory.value = liveSubtitle }
     val subtitle = liveSubtitle ?: if (selecting) subtitleMemory.value else null
     val swipe = if (selecting) Modifier else Modifier.pointerInput(session.id) {
         var distance = 0f
@@ -131,7 +132,13 @@ internal fun TerminalSessionHeader(
             if (selection != null) TerminalSelectionOverlay(selection, Modifier.matchParentSize())
         }
         HorizontalDivider(color = MaterialTheme.colorScheme.surfaceVariant)
-        navigation.statusBar?.invoke()
+        val strip = navigation.statusBar
+        if (strip != null) {
+            Box(Modifier.fillMaxWidth()) {
+                strip()
+                if (selecting) Box(Modifier.matchParentSize().consumeTouches())
+            }
+        }
     }
 }
 
@@ -197,16 +204,33 @@ internal fun TerminalReaderHeader(
 
 @Composable
 private fun TerminalSelectionOverlay(selection: TerminalSelectionActions, modifier: Modifier = Modifier) {
-    Row(
-        modifier.background(MaterialTheme.colorScheme.surface).padding(horizontal = 4.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) { SelectionButtons(selection) }
+    Box(modifier.background(MaterialTheme.colorScheme.surface)) {
+        // Block touches over the hidden title and buttons without disturbing the action buttons above.
+        Box(Modifier.matchParentSize().consumeTouches())
+        Row(
+            Modifier.matchParentSize().padding(horizontal = 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) { SelectionButtons(selection) }
+    }
 }
 
 @Composable
-private fun SelectionButtons(selection: TerminalSelectionActions) {
-    TextButton(onClick = selection.onCopy) { Text("Copy selection", maxLines = 1, overflow = TextOverflow.Ellipsis) }
+private fun RowScope.SelectionButtons(selection: TerminalSelectionActions) {
+    // Yield space to Cancel at large fonts without stretching over the hidden header.
+    TextButton(onClick = selection.onCopy, modifier = Modifier.weight(1f, fill = false)) {
+        Text("Copy selection", maxLines = 1, overflow = TextOverflow.Ellipsis)
+    }
     TextButton(onClick = selection.onCancel) { Text("Cancel", maxLines = 1) }
+}
+
+/** Consumes touches in the Main pass so they never reach controls behind the selection slot. */
+private fun Modifier.consumeTouches(): Modifier = pointerInput(Unit) {
+    awaitPointerEventScope {
+        while (true) {
+            val event = awaitPointerEvent(PointerEventPass.Main)
+            event.changes.forEach { if (!it.isConsumed) it.consume() }
+        }
+    }
 }
 
 @Composable

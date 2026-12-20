@@ -24,33 +24,41 @@ data class Cell(
 
 data class CellRange(val start: Pair<Int, Int>, val end: Pair<Int, Int>)
 
-/** Native operation order is stable. AdjustBounds takes inclusive left and right cell columns. */
-enum class SelectionEdit { Begin, MoveStart, MoveEnd, Clear, AdjustBounds }
+/** Native operation order is stable. */
+enum class SelectionEdit { Begin, MoveStart, MoveEnd, Clear }
 
 /**
- * Opaque, immutable identity of one selection attempt.
+ * Opaque identity of one selection attempt.
  *
  * [owner] is the port that issued it, [epoch] names the engine attachment it began on and
  * reference identity separates attempts. A token from an older attempt, an earlier epoch or
  * another session never matches the live one, so a delayed callback can neither copy nor clear a
- * newer selection.
+ * newer selection. [isActive] is readable by the UI and turns false when its attempt ends.
  */
 class SelectionToken internal constructor(
     internal val owner: Any,
     internal val epoch: Long,
-)
+) {
+    @Volatile
+    var isActive: Boolean = true
+        internal set
+}
 
 /** Guarded selection on one session. Every call runs under the owning runtime's lock. */
 interface SessionSelection {
     /**
      * Starts an attempt against [displayed], the frame on screen now. A non-null [range] selects
      * that range; otherwise [column] and [row] start the ordinary line selection. Returns null
-     * when [displayed] is stale, the engine is not live or the coordinates fall outside it.
+     * when [displayed] is stale, the engine is not live or the coordinates fall outside it. A
+     * failed begin preserves any prior valid attempt.
      */
     fun begin(displayed: Frame, column: Int, row: Int, range: CellRange?): SelectionToken?
 
     /** Applies one gesture edit for [token]. False for a stale token or a rejected coordinate. */
     fun edit(token: SelectionToken, column: Int, row: Int, edit: SelectionEdit): Boolean
+
+    /** Sets the inclusive [left] and [right] columns for [token]. False for a stale token or invalid bounds. */
+    fun adjustBounds(token: SelectionToken, left: Int, right: Int): Boolean
 
     /** Reads the text for [token], or null when [token] is stale or nothing is selected. */
     fun text(token: SelectionToken): String?
@@ -72,9 +80,8 @@ private fun Frame.holds(point: Pair<Int, Int>, columns: Int, rows: Int) =
  *
  * The runtime owns [lock]; every call and every engine callback runs under it. The runtime calls
  * [observe] under that lock after each published frame, and [invalidate] when the engine epoch
- * ends: a real grid change, a replacement or replay, a reconnect boundary or a close. Ordinary
- * repaints keep the attempt while the published frame still shows its anchors; a frame that loses
- * them ends it. A viewport-only scroll keeps the same cell generation and is not anchor loss.
+ * ends: a real grid change, a replacement or replay, a reconnect boundary or a close. The engine
+ * reports whether the range still exists even with both endpoints outside the viewport.
  */
 class GuardedSelection(
     private val lock: Any,
@@ -83,10 +90,16 @@ class GuardedSelection(
     private val applyRange: (CellRange) -> Boolean,
     private val readText: () -> String?,
     private val publish: () -> Unit,
+    adjustBounds: (Int, Int) -> Boolean = { _, _ -> false },
 ) : SessionSelection {
+    private sealed interface State {
+        data object Idle : State
+        data class Active(val token: SelectionToken) : State
+    }
+
+    private val onAdjustBounds = adjustBounds
     private var epoch = 0L
-    private var active: SelectionToken? = null
-    private var generation: Long? = null
+    private var state: State = State.Idle
 
     override fun begin(displayed: Frame, column: Int, row: Int, range: CellRange?): SelectionToken? =
         synchronized(lock) {
@@ -98,16 +111,13 @@ class GuardedSelection(
             if (range != null &&
                 (!current.holds(range.start, columns, rows) || !current.holds(range.end, columns, rows)))
                 return@synchronized null
-            val token = SelectionToken(this, epoch)
-            active = token
-            generation = current.scrollBounds?.generation
             val accepted = if (range != null) applyRange(range) else apply(column, row, SelectionEdit.Begin)
-            if (!accepted) {
-                if (active === token) active = null
-                return@synchronized null
-            }
-            publish()
-            token.takeIf { active === it }
+            if (!accepted) return@synchronized null
+            end()
+            val token = SelectionToken(this, epoch)
+            state = State.Active(token)
+            publishAndObserve(current)
+            token.takeIf { accept(it) }
         }
 
     override fun edit(token: SelectionToken, column: Int, row: Int, edit: SelectionEdit): Boolean =
@@ -115,22 +125,29 @@ class GuardedSelection(
             val current = onScreen() ?: return@synchronized false
             if (!accept(token) || edit == SelectionEdit.Begin) return@synchronized false
             if (edit == SelectionEdit.Clear) {
-                active = null
-                generation = null
+                end()
                 apply(0, 0, edit)
-                publish()
+                publishAndObserve(current)
                 return@synchronized true
             }
             val columns = current.columns() ?: return@synchronized false
             val rows = current.rows.size
-            val valid = when (edit) {
-                SelectionEdit.AdjustBounds -> column in 0 until columns && row in 0 until columns && column <= row
-                else -> current.holds(column to row, columns, rows)
-            }
-            if (!valid) return@synchronized false
+            if (!current.holds(column to row, columns, rows)) return@synchronized false
             if (!apply(column, row, edit)) return@synchronized false
-            publish()
-            active === token
+            publishAndObserve(current)
+            accept(token)
+        }
+
+    override fun adjustBounds(token: SelectionToken, left: Int, right: Int): Boolean =
+        synchronized(lock) {
+            val current = onScreen() ?: return@synchronized false
+            if (!accept(token)) return@synchronized false
+            val columns = current.columns() ?: return@synchronized false
+            if (left !in 0 until columns || right !in 0 until columns || left > right)
+                return@synchronized false
+            if (!onAdjustBounds(left, right)) return@synchronized false
+            publishAndObserve(current)
+            accept(token)
         }
 
     override fun text(token: SelectionToken): String? = synchronized(lock) {
@@ -139,34 +156,45 @@ class GuardedSelection(
     }
 
     override fun clear(token: SelectionToken) = synchronized(lock) {
-        if (onScreen() == null || !accept(token)) return@synchronized
-        active = null
-        generation = null
+        val current = onScreen() ?: return@synchronized
+        if (!accept(token)) return@synchronized
+        end()
         apply(0, 0, SelectionEdit.Clear)
-        publish()
+        publishAndObserve(current)
     }
 
     /** Records the frame just published. Called under [lock]. */
     fun observe(frame: Frame) = synchronized(lock) {
-        val next = frame.scrollBounds?.generation
-        if (active == null) {
-            generation = next
-            return@synchronized
-        }
-        val scrolledOnly = next != null && next == generation
-        generation = next
-        if (frame.selectionStart == null && frame.selectionEnd == null && !scrolledOnly) active = null
+        if (!frame.hasSelection) end()
+        Unit
     }
 
-    /** Ends the attempt and opens a new epoch: resize, replacement, replay, reconnect or close. */
+    /**
+     * Ends the attempt, marks its token inactive, clears the engine range and opens a new epoch:
+     * resize, replacement, replay, reconnect or close. The sole owner of invalidation.
+     */
     fun invalidate() = synchronized(lock) {
-        active = null
+        val previous = end()
         epoch += 1
-        generation = null
+        if (previous != null) apply(0, 0, SelectionEdit.Clear)
+    }
+
+    private fun end(): SelectionToken? {
+        val current = state as? State.Active ?: return null
+        current.token.isActive = false
+        state = State.Idle
+        return current.token
+    }
+
+    private fun publishAndObserve(before: Frame?) {
+        publish()
+        val after = onScreen() ?: return
+        if (after !== before) observe(after)
     }
 
     private fun accept(token: SelectionToken) =
-        token === active && token.owner === this && token.epoch == epoch
+        token.isActive && token.owner === this && token.epoch == epoch &&
+            (state as? State.Active)?.token === token
 }
 
 enum class CursorStyle { Bar, Block, Underline, Hollow }
@@ -196,6 +224,8 @@ data class Frame(
     val continuedRows: Set<Int> = emptySet(),
     val lastRowWraps: Boolean = false,
     val scrollBounds: ScrollBounds? = null,
+    val hasSelection: Boolean = selectionStart != null || selectionEnd != null,
+    val selectionColumns: IntRange? = null,
 ) {
     fun text(): String = rows.joinToString("\n") { row ->
         row.joinToString("") { if (it.columns == 0) "" else it.text.ifEmpty { " " } }.trimEnd()

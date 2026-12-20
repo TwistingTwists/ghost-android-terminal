@@ -1,7 +1,5 @@
 package dev.local.ghostterm.ui.workspace
 
-import android.view.WindowManager
-import androidx.activity.enableEdgeToEdge
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.size
 import androidx.compose.runtime.CompositionLocalProvider
@@ -119,14 +117,6 @@ internal class KeyboardGridTest : WorkspaceNavigationFixture() {
         ui.waitForIdle()
     }
 
-    @Suppress("DEPRECATION") // Match the manifest soft input mode on API 30.
-    private fun configureWindowForIme() {
-        ui.runOnUiThread {
-            ui.activity.enableEdgeToEdge()
-            ui.activity.window.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE)
-        }
-    }
-
     private fun baseNavigation() = SessionNavigation(
         count = 1,
         add = null,
@@ -239,11 +229,12 @@ internal class KeyboardGridTest : WorkspaceNavigationFixture() {
             }
 
             fun runImeSettledGrids(): Pair<Grid, Grid> {
+                val fullHeight = ui.runOnIdle { view.height }
                 ui.runOnUiThread { view.performClick() }
-                awaitKeyboard(view, true)
+                awaitImeSettled(view, true) { it < fullHeight }
                 val shown = ui.runOnIdle { requireNotNull(view.measureGrid()) }
                 ui.runOnUiThread { view.hideKeyboard() }
-                awaitKeyboard(view, false)
+                awaitImeSettled(view, false) { it == fullHeight }
                 val hidden = ui.runOnIdle { requireNotNull(view.measureGrid()) }
                 return shown to hidden
             }

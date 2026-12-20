@@ -1,7 +1,6 @@
 package dev.local.ghostterm.ui.workspace
 
-import android.view.WindowManager
-import androidx.activity.enableEdgeToEdge
+import android.view.MotionEvent
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.Composable
@@ -24,8 +23,6 @@ import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.test.swipe
 import androidx.compose.ui.unit.dp
-import androidx.core.view.ViewCompat
-import androidx.core.view.WindowInsetsCompat
 import dev.local.ghostterm.core.Cell
 import dev.local.ghostterm.core.Environment
 import dev.local.ghostterm.core.Foreground
@@ -260,6 +257,9 @@ internal class SelectionHeaderTest : WorkspaceNavigationFixture() {
                     ui.onNodeWithText("bash · /workspace").assertIsDisplayed()
                 }
                 assertNormalCycle(scene, view, "expected\nselection", fullscreen)
+                if (!fullscreen) {
+                    ui.onNodeWithText("bash · /workspace").assertIsDisplayed()
+                }
             }
         }
     }
@@ -344,24 +344,6 @@ internal class SelectionHeaderTest : WorkspaceNavigationFixture() {
         }
     }
 
-    @Suppress("DEPRECATION") // Match the manifest soft input mode on API 30.
-    private fun configureWindowForIme() {
-        ui.runOnUiThread {
-            ui.activity.enableEdgeToEdge()
-            ui.activity.window.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE)
-        }
-    }
-
-    private fun awaitKeyboard(view: TerminalView, visible: Boolean) {
-        ui.waitUntil(5000) {
-            ui.runOnUiThread {
-                ViewCompat.getRootWindowInsets(view)?.isVisible(WindowInsetsCompat.Type.ime()) == visible &&
-                    (!visible || view.hasFocus())
-            }
-        }
-        ui.waitForIdle()
-    }
-
     @Test fun selectionHeaderKeepsGeometryWithKeyboardOpenAndClosed() {
         configureWindowForIme()
         val id = SessionId("ime-${UUID.randomUUID()}")
@@ -375,13 +357,73 @@ internal class SelectionHeaderTest : WorkspaceNavigationFixture() {
 
         assertNormalCycle(scene, view, "ime\nselection", fullscreen = false)
 
+        val fullHeight = ui.runOnIdle { view.height }
         ui.runOnUiThread { view.performClick() }
-        awaitKeyboard(view, true)
+        awaitImeSettled(view, true) { it < fullHeight }
         assertNormalCycle(scene, view, "ime\nselection", fullscreen = false)
 
         ui.runOnUiThread { view.hideKeyboard() }
-        awaitKeyboard(view, false)
+        awaitImeSettled(view, false) { it == fullHeight }
         assertNormalCycle(scene, view, "ime\nselection", fullscreen = false)
+    }
+
+    @Test fun linkedSelectionHeaderKeepsGeometryWithKeyboardAndLargeFont() {
+        configureWindowForIme()
+        val id = SessionId("linked-ime-${UUID.randomUUID()}")
+        val info = SessionInfo(id, Environment.Android, "Work")
+        val pane = TerminalPane(id, "Work", local = null, destination = "Work")
+        val scene = Scene(pane, info, RecordingSession("remote\nime\nselection"))
+        val remote = RemoteTerminal()
+        try {
+            mount(scene, navigationContext = "Ghost Link · Laptop") {
+                ConnectionBar(remote, debug = true, attempts = 0, recovery = 0)
+            }
+            val view = terminal()
+            awaitTerminal(view)
+            ui.waitUntil(5000) { ui.onAllNodesWithText("Connecting", substring = true).fetchSemanticsNodes().isNotEmpty() }
+            ui.waitForIdle()
+            ui.runOnIdle { scene.fontSize = 26f }
+            ui.waitForIdle()
+
+            val fullHeight = ui.runOnIdle { view.height }
+            ui.runOnUiThread { view.performClick() }
+            awaitImeSettled(view, true) { it < fullHeight }
+
+            val before = snapshot(view)
+            scene.resizes.clear()
+            begin(view)
+            val root = ui.onRoot().getUnclippedBoundsInRoot()
+            val copy = ui.onNodeWithText("Copy selection").assertIsDisplayed().getUnclippedBoundsInRoot()
+            val cancel = ui.onNodeWithText("Cancel").assertIsDisplayed().getUnclippedBoundsInRoot()
+            assertTrue("Copy selection must fit inside the header ($copy in $root)", copy.left >= root.left && copy.right <= root.right)
+            assertTrue("Cancel must fit inside the header ($cancel in $root)", cancel.left >= root.left && cancel.right <= root.right)
+            assertTrue("Cancel must stay beside Copy selection", cancel.left >= copy.right)
+
+            // The hidden connection strip keeps its height and ignores touches while selecting.
+            ui.onNodeWithText("Connecting", substring = true).performClick()
+            ui.waitForIdle()
+            ui.onNode(hasText("Retries 0", substring = true)).assertDoesNotExist()
+            assertStable("large font begin and strip touch", view, scene, before)
+
+            ui.onNodeWithText("Copy selection").performClick()
+            ui.waitForIdle()
+            assertEquals("remote\nime\nselection", scene.copied)
+            ui.onNodeWithText("Copy selection").assertDoesNotExist()
+            assertStable("large font copy", view, scene, before)
+
+            assertNormalCycle(scene, view, "remote\nime\nselection", fullscreen = false)
+            ui.runOnIdle { scene.fullscreen = true }
+            ui.waitForIdle()
+            assertNormalCycle(scene, view, "remote\nime\nselection", fullscreen = true)
+            ui.runOnIdle { scene.fullscreen = false }
+            ui.waitForIdle()
+
+            ui.runOnUiThread { view.hideKeyboard() }
+            awaitImeSettled(view, false) { it == fullHeight }
+            assertNormalCycle(scene, view, "remote\nime\nselection", fullscreen = false)
+        } finally {
+            remote.close()
+        }
     }
 
     @Test fun localSelectionHeaderHasNoBlankLinkedStrip() {
@@ -400,5 +442,31 @@ internal class SelectionHeaderTest : WorkspaceNavigationFixture() {
         assertStable("local without strip", view, scene, before)
         ui.onNodeWithText("Cancel").performClick()
         ui.waitForIdle()
+    }
+
+    @Test fun fullscreenCancelBeforeToolbarKeepsSelectionAdjustable() {
+        val info = SessionInfo(SessionId("cancel-${UUID.randomUUID()}"), Environment.Android, "Phone")
+        val scene = Scene(TerminalPane(info), info, RecordingSession("picked"))
+        scene.fullscreen = true
+        mount(scene)
+        val view = terminal()
+        awaitTerminal(view)
+        ui.runOnIdle {
+            val event = MotionEvent.obtain(0, 0, MotionEvent.ACTION_DOWN, 1f, 1f, 0)
+            try {
+                view.selection.onLongPress(event)
+                check(view.selection.selected)
+                event.action = MotionEvent.ACTION_CANCEL
+                assertTrue(view.selection.onTouchEvent(event) {})
+                assertTrue(view.selection.selected)
+                assertTrue(scene.fullscreen)
+                check(view.selection.move(requireNotNull(view.selection.active), 1, 1, SelectionEdit.MoveEnd))
+                view.selection.onTouchEvent(event) {}
+                assertTrue(view.selection.selected)
+                view.selection.clear()
+            } finally {
+                event.recycle()
+            }
+        }
     }
 }

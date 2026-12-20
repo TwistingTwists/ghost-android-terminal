@@ -1,12 +1,14 @@
 package dev.local.ghostterm.ui.terminal.selection
 
+import androidx.compose.runtime.mutableStateMapOf
 import dev.local.ghostterm.core.Frame
 
 /** Breaks stay intact unless the user explicitly selects the boundary in the preview. */
 internal class LinePreview(val original: String) {
     private val lines = original.split('\n')
-    private val joined = BooleanArray(lines.size - 1)
-    val count get() = joined.size
+    private val joined = mutableStateMapOf<Int, Boolean>()
+    val count get() = lines.size - 1
+    fun joined(index: Int) = joined[index] == true
     fun beforeBreak(index: Int) = lines[index].takeLast(24)
 
     fun change(index: Int, join: Boolean) {
@@ -15,23 +17,35 @@ internal class LinePreview(val original: String) {
 
     fun text(): String = buildString(original.length) {
         lines.forEachIndexed { index, line ->
-            if (index > 0 && !joined[index - 1]) append('\n')
+            if (index > 0 && !joined(index - 1)) append('\n')
             append(line)
         }
     }
 }
 
 /** Preview rectangular limits on the visible selected rows, preserving terminal cell widths. */
-internal class ColumnPreview(private val frame: Frame) {
-    private val start = requireNotNull(frame.selectionStart)
-    private val end = requireNotNull(frame.selectionEnd)
-    val last = frame.rows.maxOf { it.lastIndex }
-    val initial = minOf(start.first, end.first).coerceIn(0, last)..maxOf(start.first, end.first).coerceIn(0, last)
+internal class ColumnPreview private constructor(
+    private val frame: Frame,
+    private val rows: IntRange,
+    val last: Int,
+    val initial: IntRange,
+) {
+    companion object {
+        fun create(frame: Frame): ColumnPreview? {
+            val last = frame.rows.maxOfOrNull { it.lastIndex } ?: return null
+            if (last < 1 || !frame.hasSelection) return null
+            val start = frame.selectionStart?.second ?: return null
+            val end = frame.selectionEnd?.second ?: return null
+            val columns = frame.selectionColumns ?: (0..last)
+            if (columns.isEmpty() || columns.first < 0 || columns.last > last) return null
+            val rows = minOf(start, end)..maxOf(start, end)
+            if (rows.first < 0 || rows.last >= frame.rows.size) return null
+            return ColumnPreview(frame, rows, last, columns)
+        }
+    }
 
     fun text(left: Int, right: Int): String {
-        val top = minOf(start.second, end.second).coerceIn(frame.rows.indices)
-        val bottom = maxOf(start.second, end.second).coerceIn(frame.rows.indices)
-        return (top..bottom).joinToString("\n") { row ->
+        return rows.joinToString("\n") { row ->
             buildString {
                 val cells = frame.rows[row]
                 for (x in left..minOf(right, cells.lastIndex)) {

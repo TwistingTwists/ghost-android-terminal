@@ -34,6 +34,7 @@ internal object Native {
     external fun key(handle: Long, key: Int, shift: Boolean, ctrl: Boolean, alt: Boolean)
     external fun resize(handle: Long, columns: Int, rows: Int, width: Int, height: Int)
     external fun selectCell(handle: Long, column: Int, row: Int, operation: Int): Boolean
+    external fun adjustBounds(handle: Long, left: Int, right: Int): Boolean
     external fun selectRange(handle: Long, startColumn: Int, startRow: Int, endColumn: Int, endRow: Int): Boolean
     external fun selectionText(handle: Long): ByteArray?
     external fun scroll(handle: Long, lines: Int)
@@ -138,6 +139,7 @@ internal object NativeVtBackend : VtBackend {
         Native.tapInput(handle, x, y, modifiers.shift, modifiers.ctrl, modifiers.alt)
     override fun selectCell(handle: Long, column: Int, row: Int, edit: SelectionEdit): Boolean =
         Native.selectCell(handle, column, row, edit.ordinal)
+    override fun adjustBounds(handle: Long, left: Int, right: Int) = Native.adjustBounds(handle, left, right)
     override fun selectRange(handle: Long, range: CellRange): Boolean =
         Native.selectRange(handle, range.start.first, range.start.second, range.end.first, range.end.second)
     override fun selectionText(handle: Long): String? = Native.selectionText(handle)?.decodeToString()
@@ -189,6 +191,10 @@ private fun decodeTerminalFrame(data: ByteArray, previous: Frame? = null): Frame
     }
     val selectionStart = endpoint()
     val selectionEnd = endpoint()
+    val hasSelection = number() != 0
+    val left = number()
+    val right = number()
+    val selectionColumns = if (hasSelection && left <= right && right < columns) left..right else null
     val offset = number32()
     val maxOffset = number32()
     fun number64() = (number32().toLong() shl 32) or (number32().toLong() and 0xffffffffL)
@@ -226,5 +232,6 @@ private fun decodeTerminalFrame(data: ByteArray, previous: Frame? = null): Frame
     }
     val cursor = if (x < columns && y < rows) x to y else null
     return Frame(cells, background, cursor, cursorStyle, cursorBlinking,
-        selectionStart, selectionEnd, continuedRows, lastRowWraps, bounds)
+        selectionStart, selectionEnd, continuedRows, lastRowWraps, bounds,
+        hasSelection = hasSelection, selectionColumns = selectionColumns)
 }

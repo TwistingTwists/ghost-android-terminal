@@ -1,5 +1,7 @@
 package dev.local.ghostterm.ui.workspace
 
+import android.view.WindowManager
+import androidx.activity.enableEdgeToEdge
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.os.ParcelFileDescriptor
@@ -103,6 +105,32 @@ internal abstract class WorkspaceNavigationFixture {
         override fun attach(id: SessionId): TerminalSession = error("No local shell should be attached.")
         override fun rename(id: SessionId, title: String) = error("No local shell should be renamed.")
         override fun close(id: SessionId) { closed += id }
+    }
+
+    @Suppress("DEPRECATION") // Match the manifest soft input mode on API 30.
+    protected fun configureWindowForIme() {
+        ui.runOnUiThread {
+            ui.activity.enableEdgeToEdge()
+            ui.activity.window.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE)
+        }
+    }
+
+    /** IME visibility can lead the layout pass, so wait until height reaches its target and stops moving. */
+    protected fun awaitImeSettled(view: TerminalView, visible: Boolean, height: (Int) -> Boolean) {
+        var previous: Pair<Int, Int>? = null
+        var stable = 0
+        ui.waitUntil(5000) {
+            val current = ui.runOnUiThread {
+                val root = androidx.core.view.ViewCompat.getRootWindowInsets(view)
+                if (root?.isVisible(WindowInsetsCompat.Type.ime()) != visible || (visible && !view.hasFocus())) return@runOnUiThread null
+                val insets = root.getInsets(WindowInsetsCompat.Type.ime())
+                view.height to insets.bottom
+            }
+            stable = if (current != null && height(current.first) && current == previous) stable + 1 else 0
+            previous = current
+            stable >= 5
+        }
+        ui.waitForIdle()
     }
 
     protected fun localShell() = graph.sessions.attach(requireNotNull(localId))
@@ -337,6 +365,7 @@ internal class WorkspaceNavigationBehaviorTest : WorkspaceNavigationFixture() {
     }
 
     @Test fun settingsBlockInputAndRestoreOnlyAnOpenKeyboard() {
+        configureWindowForIme()
         local()
         val view = terminal()
         fun ime() = ui.runOnUiThread {
@@ -344,13 +373,16 @@ internal class WorkspaceNavigationBehaviorTest : WorkspaceNavigationFixture() {
         }
         fun typed() = ui.runOnUiThread { view.frame?.text()?.trimEnd().orEmpty() }
         fun key(code: Int) = InstrumentationRegistry.getInstrumentation().sendKeyDownUpSync(code)
+        ui.waitForIdle()
+        val fullHeight = ui.runOnIdle { view.height }
         ui.runOnUiThread { view.performClick() }
-        ui.waitUntil(5000) { ime() }
+        awaitImeSettled(view, true) { it < fullHeight }
         ui.waitUntil(5000) { ui.runOnUiThread { view.hasFocus() } }
 
         badge()
         choose("Terminal config")
-        ui.waitUntil(5000) { !ime() }
+        text("Reload").assertIsDisplayed()
+        awaitImeSettled(view, false) { it == fullHeight }
         ui.runOnIdle {
             assertFalse("Settings must take hardware focus", view.hasFocus())
             assertFalse("Settings must make the terminal unfocusable", view.isFocusable)

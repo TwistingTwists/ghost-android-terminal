@@ -12,6 +12,8 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
+import androidx.core.view.ViewCompat
+import androidx.core.view.WindowInsetsCompat
 import dev.local.ghostterm.core.Frame
 import dev.local.ghostterm.core.Grid
 import dev.local.ghostterm.core.TerminalSession
@@ -52,6 +54,11 @@ internal class TerminalViewport(private val keyboard: KeyboardGate) {
             focus.update(terminal, covered = true)
             terminal.read(frozen, copy)
         } else if (liveFrame != null) {
+            // Snapshot the platform inset before removing focus can start the hide animation.
+            if (covered && terminal.hasFocus() && keyboard.ready) {
+                val insets = ViewCompat.getRootWindowInsets(terminal)
+                keyboard.cover(insets?.getInsets(WindowInsetsCompat.Type.ime())?.bottom ?: 0)
+            }
             bindLive(liveFrame)
             focus.update(terminal, covered)
             if (!covered && keyboard.ready) terminal.reportGrid()
@@ -67,7 +74,8 @@ internal class TerminalViewport(private val keyboard: KeyboardGate) {
         session: TerminalSession, workspace: WorkspaceNavigation, showKeyboardOnOpen: Boolean,
         onKeyboardRequested: () -> Unit, onSystemBars: (Boolean) -> Unit,
     ) {
-        val liveKeyboardHeight by rememberUpdatedState(WindowInsets.ime.getBottom(LocalDensity.current))
+        val ime = WindowInsets.ime
+        val density = LocalDensity.current
         val fullscreen = workspace.fullscreen
         val interactive = !workspace.covered && !reading
         DisposableEffect(fullscreen, workspace.covered) {
@@ -84,15 +92,15 @@ internal class TerminalViewport(private val keyboard: KeyboardGate) {
                 onKeyboardRequested()
             }
         }
-        LaunchedEffect(workspace.covered, view, reading) {
+        LaunchedEffect(workspace.covered, view, reading, ime, density) {
             val terminal = view ?: return@LaunchedEffect
             if (workspace.covered) {
-                if (!reading) keyboard.cover(liveKeyboardHeight)
+                if (!reading) keyboard.cover(ime.getBottom(density))
                 terminal.hideKeyboard()
             } else if (interactive) {
                 keyboard.restore(
                     request = terminal::requestKeyboardOnWindowFocus,
-                    awaitHeight = { minimum -> snapshotFlow { liveKeyboardHeight }.first { it >= minimum } },
+                    awaitHeight = { minimum -> snapshotFlow { ime.getBottom(density) }.first { it >= minimum } },
                     reportGrid = terminal::reportGrid,
                 )
             }
@@ -139,7 +147,17 @@ internal class TerminalViewport(private val keyboard: KeyboardGate) {
         pasteClipboard: () -> Unit, library: () -> Unit,
     ) {
         val session = binding.terminal
-        val keyboardHeight = WindowInsets.ime.getBottom(LocalDensity.current)
+        val ime = WindowInsets.ime
+        val density = LocalDensity.current
+        val attempt = view?.selection?.active
+        val selection = remember(attempt) {
+            attempt?.let { active ->
+                TerminalSelectionActions(
+                    onCopy = { view?.selection?.copy(active) },
+                    onCancel = { view?.selection?.clear(active) },
+                )
+            }
+        }
         fun settings(tab: WorkspaceTab) {
             keyboard.cover(menuKeyboardHeight)
             workspace.show(tab)
@@ -148,7 +166,7 @@ internal class TerminalViewport(private val keyboard: KeyboardGate) {
             session = info,
             navigation = navigation,
             onFullscreen = { workspace.setFullscreen(true) },
-            onOpenMenu = { menuKeyboardHeight = keyboardHeight },
+            onOpenMenu = { menuKeyboardHeight = ime.getBottom(density) },
             onDetach = onClose,
             actions = listOfNotNull(
                 TerminalMenuAction("Reader", { openReader(binding, onCopy) }),
@@ -163,12 +181,7 @@ internal class TerminalViewport(private val keyboard: KeyboardGate) {
                 TerminalMenuAction("Rename session", navigation.rename),
                 if (info.local != null) TerminalMenuAction("Close session", onClose) else null,
             ),
-            selection = view?.selection?.active?.let { attempt ->
-                TerminalSelectionActions(
-                    onCopy = { view?.selection?.copy(attempt) },
-                    onCancel = { if (view?.selection?.active === attempt) view?.selection?.clear() },
-                )
-            },
+            selection = selection,
         )
     }
 }

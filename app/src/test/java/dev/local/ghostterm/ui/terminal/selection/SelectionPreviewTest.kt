@@ -21,10 +21,20 @@ class SelectionPreviewTest {
 
     @Test fun columnPreviewUsesCellsInEitherDragDirection() {
         val row = listOf(Cell("界", 0, 0, 0, 2), Cell("", 0, 0, 0, 0), Cell("x", 0, 0, 0, 1))
-        val preview = ColumnPreview(Frame(listOf(row, row), 0, null,
-            selectionStart = 2 to 1, selectionEnd = 0 to 0))
+        val preview = requireNotNull(ColumnPreview.create(Frame(listOf(row, row), 0, null,
+            selectionStart = 2 to 1, selectionEnd = 0 to 0)))
         assertEquals(0..2, preview.initial)
         assertEquals("界\n界", preview.text(0, 1))
         assertEquals("界x\n界x", preview.text(0, 2))
+    }
+
+    @Test fun partialEndpointsDoNotShrinkPaneWalls() {
+        val row = List(8) { Cell("x", 0, 0, 0) }
+        val frame = Frame(listOf(row), 0, null, selectionStart = 3 to 0, selectionEnd = 4 to 0)
+        assertEquals(0..7, ColumnPreview.create(frame)?.initial)
+        assertEquals(2..6, ColumnPreview.create(frame.copy(selectionColumns = 2..6))?.initial)
+        assertEquals(null, ColumnPreview.create(frame.copy(rows = emptyList())))
+        assertEquals(null, ColumnPreview.create(frame.copy(selectionStart = null)))
+        assertEquals(null, ColumnPreview.create(frame.copy(selectionColumns = 2..8)))
     }
 }

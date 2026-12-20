@@ -107,6 +107,8 @@ Application / ViewModel owners (survive Activity & Compose recreation)
 | `NoticeQueue<T>` | Per-owner private instance | `core/src/main/kotlin/dev/local/ghostterm/async/NoticeQueue.kt` |
 | `Feedback` | `SessionWork` / `LinkConnection` / `HubFeedbackState` / `SetupRequests` | `core/src/main/kotlin/dev/local/ghostterm/core/Feedback.kt` |
 | `FilePickerController` | `LinkWorkspace` | `app/src/main/java/dev/local/ghostterm/link/recovery/LinkWorkspace.kt` |
+| `GuardedSelection` | Local and linked session runtimes | `core/src/main/kotlin/dev/local/ghostterm/core/Terminal.kt` |
+| `SelectionSession` | `TerminalSelectionController` | `app/src/main/java/dev/local/ghostterm/ui/terminal/selection/SelectionSession.kt` |
 | `NoticePresentationSlot` | `TerminalNoticeOverlay` / `NoticeHostBar` | `app/src/main/java/dev/local/ghostterm/ui/notices/NoticeSelection.kt` |
 
 ## Ghost Link tunnels
@@ -134,4 +136,4 @@ Active or Dragging -- copy, clear, anchor loss, resize or detach --> Idle
 
 SelectionSession owns one attempt per terminal view. The header and floating toolbar act on the same attempt. Replacing it invalidates delayed menu actions, edits and edge scrolling. Gesture cancellation stops dragging without copying. A preview can only copy if its source text still matches.
 
-The live runtime validates the displayed frame under its lock and issues a selection token. Only that token may edit, read or clear the range. Repaint with intact anchors and viewport-only scrolling preserve it. Replay, a grid change or disconnection invalidates it. Ghost Link decides whether to keep a reading page before clearing the live range. Reader uses its captured frame and owns a separate range. The native row spans drive clipping for both sources.
+The live runtime validates the displayed frame under its lock and issues a selection token. A rejected begin preserves the current attempt. Only the current token may edit, adjust columns, read or clear the range. The engine reports whether the selection exists independently of endpoint visibility. The view observes token invalidation without guessing from the viewport. Repaint with intact anchors and viewport-only scrolling preserve it. Replay, a grid change or disconnection invalidates it. Ghost Link decides whether to keep a reading page before clearing the live range. Reader uses its captured frame and owns a separate range. The native row spans drive clipping for both sources.

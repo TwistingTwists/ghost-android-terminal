@@ -12,7 +12,6 @@ import dev.local.ghostterm.core.ParserState
 import dev.local.ghostterm.core.RESYNC_TIMEOUT_MS
 import dev.local.ghostterm.core.Readiness
 import dev.local.ghostterm.core.Resync
-import dev.local.ghostterm.core.SelectionEdit
 import dev.local.ghostterm.core.SessionCommand
 import dev.local.ghostterm.core.Shell
 import dev.local.ghostterm.core.TerminalKey
@@ -146,7 +145,8 @@ internal class PtyShell private constructor(
         apply = { column, row, edit -> vt.isOpen && !stopping && vt.selectCell(column, row, edit) },
         applyRange = { range -> vt.isOpen && !stopping && vt.selectRange(range) },
         readText = { if (vt.isOpen && !stopping) vt.selectionText() else null },
-        publish = { publish() },
+        publish = { publishFrame() },
+        adjustBounds = { left, right -> vt.isOpen && !stopping && vt.adjustBounds(left, right) },
     )
 
     override val history = LocalHistory(
@@ -341,7 +341,6 @@ internal class PtyShell private constructor(
             if (this.grid != grid && vt.isOpen && !stopping && !exited) {
                 this.grid = grid
                 selection.invalidate()
-                vt.selectCell(0, 0, SelectionEdit.Clear)
                 vt.resize(grid)
                 publish()
             }
@@ -390,7 +389,6 @@ internal class PtyShell private constructor(
     /** Called with the lock held: the reconnect boundary, and the reveal that holds the frame for it. */
     private fun armBoundary(fromRestart: Boolean): FrameGate.Revealing {
         selection.invalidate()
-        if (vt.isOpen) vt.selectCell(0, 0, SelectionEdit.Clear)
         val now = System.nanoTime()
         val boundary = RepaintBoundary(now, if (vt.isOpen) vt.resync() else 0)
         return gate.arm(Reveal(now), boundary, fromRestart).also {
@@ -455,10 +453,15 @@ internal class PtyShell private constructor(
         if (!exited) action()
     }
 
-    private fun publish() {
-        val next = vt.frame() ?: return
+    private fun publishFrame(): Frame? {
+        val next = vt.frame() ?: return null
         frames += 1
         latest.value = next
+        return next
+    }
+
+    private fun publish() {
+        val next = publishFrame() ?: return
         selection.observe(next)
     }
 

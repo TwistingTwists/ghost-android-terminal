@@ -393,6 +393,8 @@ private fun terminalPort(
                     edit = { x, y, operation -> source.edit(token, x, y, operation) },
                     text = { source.text(token) },
                     clear = { source.clear(token) },
+                    isActive = { token.isActive },
+                    adjustBounds = { left, right -> source.adjustBounds(token, left, right) },
                     copy = onCopy,
                 )
             }

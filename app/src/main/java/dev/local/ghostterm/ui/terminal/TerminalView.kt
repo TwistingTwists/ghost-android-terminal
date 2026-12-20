@@ -72,13 +72,16 @@ internal class TerminalView(context: Context) : View(context) {
         cursor.reset()
         port = TerminalPort(selection = TerminalPort.Selection(
             begin = { displayed, column, row, link ->
-                if (displayed !== screen.frame) null else {
-                    if (link == null) screen.select(column, row, SelectionEdit.Begin) else screen.select(link)
+                val opened = displayed === screen.frame && (link?.let(screen::select)
+                    ?: screen.select(column, row, SelectionEdit.Begin))
+                if (!opened) null else {
                     invalidate()
                     SelectionAttempt(
                         edit = { x, y, edit -> screen.select(x, y, edit).also { invalidate() } },
                         text = { if (screen.frame.selectionStart != null) screen.copy() else null },
                         clear = { screen.select(0, 0, SelectionEdit.Clear) },
+                        isActive = { screen.frame.hasSelection },
+                        adjustBounds = { left, right -> screen.adjustBounds(left, right).also { invalidate() } },
                         copy = copy,
                     )
                 }
@@ -134,12 +137,11 @@ internal class TerminalView(context: Context) : View(context) {
     }
 
     private fun presentFrame(next: Frame?) {
+        selection.reconcile()
         if (frame === next) return
         val resetBlink = frame?.cursor != next?.cursor || frame?.cursorBlinking != next?.cursorBlinking ||
             frame?.cursorStyle != next?.cursorStyle
-        val sameContent = next?.scrollBounds?.generation?.let { it == frame?.scrollBounds?.generation } == true
         frame = next
-        if (selection.selected && !sameContent && next?.selectionStart == null && next?.selectionEnd == null) selection.clear()
         if (resetBlink) cursor.reset()
         invalidate()
     }

@@ -46,16 +46,13 @@ internal class SelectionEditor(private val view: View) {
 
     fun join(preview: LinePreview, copy: (String) -> Unit) {
         show {
-            val checked = remember { mutableStateMapOf<Int, Boolean>() }
-            var text by remember { mutableStateOf(preview.original) }
+            val text by remember(preview) { derivedStateOf { preview.text() } }
             Editor("Join lines", text, "Copy", { copy(text) }) {
                 LazyColumn(Modifier.heightIn(max = 180.dp)) {
                     items(preview.count) { index ->
-                        val selected = checked[index] == true
+                        val selected = preview.joined(index)
                         Row(Modifier.fillMaxWidth().toggleable(selected) {
-                            checked[index] = it
                             preview.change(index, it)
-                            text = preview.text()
                         }.padding(vertical = 10.dp)) {
                             Checkbox(selected, onCheckedChange = null)
                             Text("Join after line ${index + 1}  ·  ${preview.beforeBreak(index)}",
