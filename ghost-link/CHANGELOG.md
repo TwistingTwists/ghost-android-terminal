@@ -1,5 +1,11 @@
 # Ghost Link host releases
 
+## 0.24.7 · 2026-12-20
+
+- Keep both files when a phone sends different contents under the same name. The host adds a number before the extension and reuses identical copies on retry.
+- Preserve interrupted transfers and check inbox limits before saving a numbered copy.
+- This release includes the local network discovery changes from 0.24.6. Finish open shells before restarting ghostd. Pairings survive the restart.
+
 ## 0.24.6 · 2026-12-19
 
 - Advertise the host on the local network using mDNS so paired clients can find it when its IP or port changes. Invitations use the current endpoint addresses. The host still checks the paired identity before granting access.
