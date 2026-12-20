@@ -48,15 +48,13 @@ class SupervisorTest {
 
         override fun close() = Unit
 
-        fun exit(code: Int) = exit!!.invoke(code)
+        fun exit(code: Int) = requireNotNull(exit).invoke(code)
 
         override fun send(bytes: ByteArray) = Unit
         override fun key(key: TerminalKey, modifiers: KeyModifiers) = Unit
         override fun paste(text: String) = true
         override fun resize(grid: Grid) = Unit
-        override fun selectCell(column: Int, row: Int, edit: SelectionEdit) = false
-        override fun selectRange(frame: Frame, range: CellRange) = false
-        override fun selectionText(): String? = null
+        override val selection: SessionSelection get() = error("Unexpected selection")
         override fun scroll(lines: Int) = Unit
         override fun scrollAt(lines: Int, x: Float, y: Float) = Unit
         override fun tap(x: Float, y: Float, modifiers: KeyModifiers) = false

@@ -134,6 +134,8 @@ Tap a web link to open it in your phone’s browser. Ctrl-click still works with
 
 Long-press a shell command to select it across wrapped rows and recognized continuation prompts. In a split terminal such as Herdr, long-press inside a pane to select text within its visible borders. If the boundaries are unclear, Ghost Terminal selects the usual line of output. Drag either handle to adjust the range, including after lifting your finger. Hold at the top or bottom edge to scroll. Tap **Copy** or **Paste** in the floating menu. To interrupt a foreground job, press **Ctrl-C**, tap **Ctrl** followed by **C**, or tap **^C**.
 
+In a split pane, use **Adjust bounds** in the floating menu to set the left and right limits for your selection. Drag the handles again to include more text. **Join lines** shows a preview where you can choose which line breaks to remove before copying. Ordinary Copy keeps the visible breaks in split panes.
+
 Hide the keyboard to open a second row of keys: the arrows plus **PgUp** and **PgDn**. The single row scrolls to the same keys while you type.
 
 Use **Share → Ghost Terminal** in Photos to stage one image up to 64 MiB. Switch to the intended shell and tap **Paste image**. Sharing does not send anything to a host or change your clipboard. **Remove** discards the pending copy. **Terminal options → Saved images** shows files already pasted on this phone and lets you delete them individually.

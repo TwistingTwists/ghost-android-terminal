@@ -59,17 +59,17 @@ class TerminalBoundaryTest {
         assertEquals(0 to 0, cellAt(null, x = -10f, y = -10f, cellWidth = 10, cellHeight = 20))
 
         // Start handle at col 0 clamps to radius; end handle accounts for span=2 at col 1 -> anchorX=30 + radius.
-        val start = requireNotNull(handleCenter(frame, SelectionEdit.MoveStart, 10, 20, 200, 100, 7f))
-        val end = requireNotNull(handleCenter(frame, SelectionEdit.MoveEnd, 10, 20, 200, 100, 7f))
+        val start = requireNotNull(HandleArea(0, 0, 200, 100).position(frame, SelectionEdit.MoveStart, 10, 20, 7f))
+        val end = requireNotNull(HandleArea(0, 0, 200, 100).position(frame, SelectionEdit.MoveEnd, 10, 20, 7f))
         assertEquals(7f, start.x, 0.01f)
         assertEquals(27f, start.y, 0.01f)
         assertEquals(37f, end.x, 0.01f)
         assertEquals(27f, end.y, 0.01f)
 
         // Hit-testing finds the nearest handle within 3*radius and returns null when unselected or far.
-        assertEquals(SelectionEdit.MoveEnd, touchedHandle(frame, true, 36f, 26f, 10, 20, 200, 100, 7f))
-        assertNull(touchedHandle(frame, false, 36f, 26f, 10, 20, 200, 100, 7f))
-        assertNull(touchedHandle(frame, true, 180f, 90f, 10, 20, 200, 100, 7f))
+        assertEquals(SelectionEdit.MoveEnd, touchedHandle(frame, true, 36f, 26f, 10, 20, HandleArea(0, 0, 200, 100), 7f))
+        assertNull(touchedHandle(frame, false, 36f, 26f, 10, 20, HandleArea(0, 0, 200, 100), 7f))
+        assertNull(touchedHandle(frame, true, 180f, 90f, 10, 20, HandleArea(0, 0, 200, 100), 7f))
 
         // Drag edit and edge scroll direction.
         assertEquals(SelectionEdit.MoveStart, resolveDragEdit(null, column = 1, row = 0, anchorColumn = 2, anchorRow = 0))

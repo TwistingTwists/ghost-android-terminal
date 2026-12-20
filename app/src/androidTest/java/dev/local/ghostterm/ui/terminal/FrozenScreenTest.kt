@@ -13,6 +13,21 @@ import org.junit.Assert.assertNotEquals
 import org.junit.Test
 
 class FrozenScreenTest {
+    @Test fun manualColumnsClipReverseDragAndResetOnNewSelection() {
+        val source = Frame(listOf(row("one  first"), row("two second")), Color.BLACK, null)
+        val screen = FrozenScreen(source, renderer, false)
+        screen.select(9, 1, SelectionEdit.Begin)
+        screen.select(0, 0, SelectionEdit.MoveEnd)
+        screen.select(0, 2, SelectionEdit.AdjustBounds)
+        assertEquals("one\ntwo", screen.copy())
+        assertEquals(2 to 1, screen.frame.selectionStart)
+        assertEquals(false, screen.select(8, 3, SelectionEdit.AdjustBounds))
+        assertEquals("one\ntwo", screen.copy())
+        screen.select(4, 1, SelectionEdit.Begin)
+        screen.select(9, 1, SelectionEdit.MoveEnd)
+        assertEquals("second", screen.copy())
+    }
+
     private val renderer = TerminalRenderer(InstrumentationRegistry.getInstrumentation().targetContext, 13f)
     private fun row(text: String) = text.map {
         Cell(it.toString(), Color.WHITE, Color.BLACK, 0)

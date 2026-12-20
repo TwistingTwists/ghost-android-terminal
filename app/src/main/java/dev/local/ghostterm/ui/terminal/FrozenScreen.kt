@@ -57,6 +57,13 @@ internal class FrozenScreen(
         if (edit == SelectionEdit.Clear) pane = null
         val point = clamp(column to row)
         frame = when (edit) {
+            SelectionEdit.AdjustBounds -> {
+                val start = frame.selectionStart ?: return false
+                val end = frame.selectionEnd ?: return false
+                if (column !in 0 until columns || row !in column until columns) return false
+                pane = CellRange(column to (pane?.start?.second ?: 0), row to (pane?.end?.second ?: source.rows.lastIndex))
+                frame.copy(selectionStart = clamp(start), selectionEnd = clamp(end))
+            }
             SelectionEdit.Clear -> source
             SelectionEdit.Begin -> source.copy(selectionStart = point, selectionEnd = point)
             SelectionEdit.MoveStart -> frame.copy(selectionStart = point)
@@ -78,10 +85,16 @@ internal class FrozenScreen(
     }
 
     private inline fun forRows(range: CellRange, visit: (Int, Int, Int) -> Unit) {
-        for (row in range.start.second..range.end.second) {
+        val bounds = pane
+        val right = bounds?.end?.first ?: columns - 1
+        val spans = FrozenPane.rowSpans(columns, range.start.first, range.start.second,
+            range.end.first, range.end.second, bounds?.start?.first ?: 0, bounds?.start?.second ?: 0,
+            right, bounds?.end?.second ?: source.rows.lastIndex, bounds != null) ?: return
+        for (i in spans.indices step 3) {
+            val row = spans[i]
             val line = source.rows.getOrNull(row) ?: continue
-            val first = if (row == range.start.second) range.start.first else pane?.start?.first ?: 0
-            val last = if (row == range.end.second) range.end.first else pane?.end?.first ?: line.lastIndex
+            val first = spans[i + 1]
+            val last = spans[i + 2]
             val span = line.getOrNull(last)?.columns?.coerceAtLeast(1) ?: 1
             val end = minOf(last + span, line.size, (pane?.end?.first ?: line.lastIndex) + 1)
             visit(row, minOf(first, end), end)
@@ -118,9 +131,11 @@ internal class FrozenScreen(
     }
 }
 
-// Only invoked on selection start, using the same divider detector as the live VT.
+// The immutable grid uses the same divider detector and row clipping as the live VT.
 @Keep
 private object FrozenPane {
     init { System.loadLibrary("ghostterm") }
     external fun bounds(grid: CharArray, columns: Int, x: Int, y: Int): IntArray?
+    external fun rowSpans(columns: Int, startColumn: Int, startRow: Int, endColumn: Int, endRow: Int,
+        left: Int, top: Int, right: Int, bottom: Int, clipsColumns: Boolean): IntArray?
 }

@@ -20,6 +20,7 @@ import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
@@ -51,6 +52,11 @@ internal data class SessionNavigation(
 
 internal data class TerminalMenuAction(val label: String, val run: () -> Unit)
 
+internal data class TerminalSelectionActions(val onCopy: () -> Unit, val onCancel: () -> Unit)
+
+/** Last non-null subtitle, kept for a selection overlay that measures the identity slot. */
+private class HeaderSubtitleMemory { var value: String? = null }
+
 @Composable
 internal fun TerminalSessionHeader(
     session: TerminalPane,
@@ -59,12 +65,19 @@ internal fun TerminalSessionHeader(
     onOpenMenu: () -> Unit,
     onDetach: () -> Unit,
     actions: List<TerminalMenuAction>,
+    selection: TerminalSelectionActions? = null,
 ) {
     var menuOpen by remember { mutableStateOf(false) }
     val (_, onAdd, onChoose, onStep, onRename) = navigation
     val step by rememberUpdatedState(onStep)
     val haptic = LocalHapticFeedback.current
-    HeaderRow(Modifier.pointerInput(session.id) {
+    val selecting = selection != null
+    LaunchedEffect(selecting) { if (selecting) menuOpen = false }
+    val liveSubtitle = sessionHeaderSubtitle(session, navigation.context, showLocalStatus = false)
+    val subtitleMemory = remember(session.id) { HeaderSubtitleMemory() }
+    if (!selecting) subtitleMemory.value = liveSubtitle
+    val subtitle = liveSubtitle ?: if (selecting) subtitleMemory.value else null
+    val swipe = if (selecting) Modifier else Modifier.pointerInput(session.id) {
         var distance = 0f
         detectHorizontalDragGestures(
             onDragStart = { distance = 0f },
@@ -72,45 +85,54 @@ internal fun TerminalSessionHeader(
                 if (kotlin.math.abs(distance) >= 40.dp.toPx()) step(if (distance < 0) 1 else -1)
             },
         ) { change, dx -> change.consume(); distance += dx }
-    }) {
-        SessionIdentity(session, navigation, onRename, showLocalStatus = false)
-        HeaderButton("Fullscreen", HeaderIcon.Fullscreen, onFullscreen)
-        Box(Modifier.size(48.dp).combinedClickable(enabled = onAdd != null, onClick = { onAdd?.invoke() }, onLongClick = {
-            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-            onChoose()
-        },
-            onLongClickLabel = "Choose environment").semantics { contentDescription = "New session" },
-            contentAlignment = Alignment.Center) {
-            HeaderGlyph(HeaderIcon.Add, if (onAdd != null) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.38f))
-        }
-        Box {
-            HeaderButton("Terminal options", HeaderIcon.More) {
-                onOpenMenu()
-                menuOpen = true
-            }
-            DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
-                if (session.local == null) {
-                    DropdownMenuItem(text = { Text("Detach") }, onClick = { menuOpen = false; onDetach() })
-                }
-                DropdownMenuItem(enabled = onAdd != null, text = { Text("New session in…") }, onClick = { menuOpen = false; onChoose() })
-                DropdownMenuItem(text = { Text("Local history") }, onClick = {
-                    menuOpen = false
-                    navigation.readHistory(false)
-                })
-                DropdownMenuItem(text = { Text("Private history") }, onClick = {
-                    menuOpen = false
-                    navigation.readHistory(true)
-                })
-                (navigation.linkActions + listOfNotNull(navigation.debugAction) + actions).forEach { action ->
-                    DropdownMenuItem(text = { Text(action.label) }, onClick = {
-                        menuOpen = false
-                        action.run()
-                    })
-                }
-            }
-        }
     }
-    navigation.statusBar?.invoke()
+    Column(Modifier.fillMaxWidth()) {
+        Box(Modifier.fillMaxWidth()) {
+            HeaderSurface(swipe.then(if (selecting) Modifier.clearAndSetSemantics {} else Modifier)) {
+                SessionIdentity(session, navigation, onRename, subtitle, enabled = !selecting)
+                HeaderButton("Fullscreen", HeaderIcon.Fullscreen, onFullscreen, enabled = !selecting)
+                Box(Modifier.size(48.dp).combinedClickable(enabled = onAdd != null && !selecting, onClick = { onAdd?.invoke() }, onLongClick = {
+                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                    onChoose()
+                },
+                    onLongClickLabel = "Choose environment").semantics { contentDescription = "New session" },
+                    contentAlignment = Alignment.Center) {
+                    HeaderGlyph(HeaderIcon.Add, if (onAdd != null) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.38f))
+                }
+                Box {
+                    HeaderButton(
+                        label = "Terminal options",
+                        icon = HeaderIcon.More,
+                        onClick = { onOpenMenu(); menuOpen = true },
+                        enabled = !selecting,
+                    )
+                    DropdownMenu(expanded = menuOpen && !selecting, onDismissRequest = { menuOpen = false }) {
+                        if (session.local == null) {
+                            DropdownMenuItem(text = { Text("Detach") }, onClick = { menuOpen = false; onDetach() })
+                        }
+                        DropdownMenuItem(enabled = onAdd != null, text = { Text("New session in…") }, onClick = { menuOpen = false; onChoose() })
+                        DropdownMenuItem(text = { Text("Local history") }, onClick = {
+                            menuOpen = false
+                            navigation.readHistory(false)
+                        })
+                        DropdownMenuItem(text = { Text("Private history") }, onClick = {
+                            menuOpen = false
+                            navigation.readHistory(true)
+                        })
+                        (navigation.linkActions + listOfNotNull(navigation.debugAction) + actions).forEach { action ->
+                            DropdownMenuItem(text = { Text(action.label) }, onClick = {
+                                menuOpen = false
+                                action.run()
+                            })
+                        }
+                    }
+                }
+            }
+            if (selection != null) TerminalSelectionOverlay(selection, Modifier.matchParentSize())
+        }
+        HorizontalDivider(color = MaterialTheme.colorScheme.surfaceVariant)
+        navigation.statusBar?.invoke()
+    }
 }
 
 @Composable
@@ -118,23 +140,28 @@ private fun RowScope.SessionIdentity(
     session: TerminalPane,
     navigation: SessionNavigation,
     onRename: (() -> Unit)?,
-    showLocalStatus: Boolean,
+    subtitle: String?,
+    enabled: Boolean = true,
 ) {
     val count = navigation.count
-    IconButton(onClick = navigation.open, modifier = Modifier.semantics { contentDescription = "Sessions, $count" }) {
+    IconButton(
+        onClick = navigation.open,
+        enabled = enabled,
+        modifier = Modifier.semantics { contentDescription = "Sessions, $count" },
+    ) {
         Box(Modifier.size(26.dp).border(1.5.dp, MaterialTheme.colorScheme.primary, RoundedCornerShape(7.dp)),
             contentAlignment = Alignment.Center) {
             Text("$count", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary)
         }
     }
     Column(Modifier.weight(1f).combinedClickable(
+        enabled = enabled,
         onClick = navigation.open, onLongClick = onRename,
         onLongClickLabel = if (onRename != null) "Rename session" else null,
     )
         .heightIn(min = 48.dp).padding(horizontal = 8.dp), verticalArrangement = Arrangement.Center) {
         Text(session.title, style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
-        val status = sessionHeaderSubtitle(session, navigation.context, showLocalStatus = showLocalStatus)
-        if (status != null) Text(status, style = MaterialTheme.typography.labelSmall, maxLines = 1,
+        if (subtitle != null) Text(subtitle, style = MaterialTheme.typography.labelSmall, maxLines = 1,
             overflow = TextOverflow.Ellipsis, color = MaterialTheme.colorScheme.onSurfaceVariant)
     }
 }
@@ -162,34 +189,46 @@ internal fun TerminalReaderHeader(
     session: TerminalPane, navigation: SessionNavigation, copy: () -> Unit, live: () -> Unit,
 ) {
     HeaderRow {
-        SessionIdentity(session, navigation, null, showLocalStatus = true)
+        SessionIdentity(session, navigation, null, sessionHeaderSubtitle(session, navigation.context, showLocalStatus = true))
         TextButton(onClick = copy) { Text("Copy") }
         TextButton(onClick = live) { Text("Live") }
     }
 }
 
 @Composable
-internal fun TerminalSelectionHeader(onCopy: () -> Unit, onCancel: () -> Unit) {
-    HeaderRow {
-        TextButton(onClick = onCopy) { Text("Copy selection") }
-        TextButton(onClick = onCancel) { Text("Cancel") }
-    }
+private fun TerminalSelectionOverlay(selection: TerminalSelectionActions, modifier: Modifier = Modifier) {
+    Row(
+        modifier.background(MaterialTheme.colorScheme.surface).padding(horizontal = 4.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) { SelectionButtons(selection) }
+}
+
+@Composable
+private fun SelectionButtons(selection: TerminalSelectionActions) {
+    TextButton(onClick = selection.onCopy) { Text("Copy selection", maxLines = 1, overflow = TextOverflow.Ellipsis) }
+    TextButton(onClick = selection.onCancel) { Text("Cancel", maxLines = 1) }
 }
 
 @Composable
 private fun HeaderRow(modifier: Modifier = Modifier, content: @Composable RowScope.() -> Unit) {
+    HeaderSurface(modifier, content)
+    HorizontalDivider(color = MaterialTheme.colorScheme.surfaceVariant)
+}
+
+@Composable
+private fun HeaderSurface(modifier: Modifier = Modifier, content: @Composable RowScope.() -> Unit) {
     Row(
         modifier.fillMaxWidth().background(MaterialTheme.colorScheme.surface).padding(horizontal = 4.dp),
         verticalAlignment = Alignment.CenterVertically,
         content = content,
     )
-    HorizontalDivider(color = MaterialTheme.colorScheme.surfaceVariant)
 }
 
 @Composable
-private fun HeaderButton(label: String, icon: HeaderIcon, onClick: () -> Unit) {
+private fun HeaderButton(label: String, icon: HeaderIcon, onClick: () -> Unit, enabled: Boolean = true) {
     IconButton(
         onClick = onClick,
+        enabled = enabled,
         modifier = Modifier.size(48.dp).semantics { contentDescription = label },
     ) {
         HeaderGlyph(icon, MaterialTheme.colorScheme.onSurface)

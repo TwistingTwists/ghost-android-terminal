@@ -38,12 +38,28 @@ char32_t glyph(GhosttyTerminal term, uint16_t x, uint32_t y) {
     return cp;
 }
 
-bool vertical(char32_t cp) {
-    return std::u32string_view(U"│┃║├┤┼┣┫╋╠╣╬").find(cp) != std::u32string_view::npos;
+constexpr uint8_t Up = 1 << 0, Down = 1 << 1, Left = 1 << 2, Right = 1 << 3;
+
+uint8_t arms(char32_t cp) {
+    switch (cp) {
+        case U'─': case U'━': case U'═': return Left | Right;
+        case U'│': case U'┃': case U'║': return Up | Down;
+        case U'┌': case U'╭': case U'╔': case U'┏': return Right | Down;
+        case U'┐': case U'╮': case U'╗': case U'┓': return Left | Down;
+        case U'└': case U'╰': case U'╚': case U'┗': return Right | Up;
+        case U'┘': case U'╯': case U'╝': case U'┛': return Left | Up;
+        case U'├': case U'┣': case U'╠': return Up | Down | Right;
+        case U'┤': case U'┫': case U'╣': return Up | Down | Left;
+        case U'┬': case U'┳': case U'╦': return Left | Right | Down;
+        case U'┴': case U'┻': case U'╩': return Left | Right | Up;
+        case U'┼': case U'╋': case U'╬': return Up | Down | Left | Right;
+        default: return 0;
+    }
 }
 
-bool horizontal(char32_t cp) {
-    return std::u32string_view(U"─━═┬┴┼┳┻╋╦╩╬").find(cp) != std::u32string_view::npos;
+bool vertical(char32_t cp) {
+    const auto a = arms(cp);
+    return (a & Up) && (a & Down);
 }
 
 template <class ReadCell>
@@ -57,12 +73,16 @@ std::optional<Pane> inferPane(uint16_t cols, uint32_t first, uint32_t last,
             uint32_t top = pos.y, bottom = pos.y;
             while (top > first && vertical(read(x, top - 1))) --top;
             while (bottom < last && vertical(read(x, bottom + 1))) ++bottom;
-            // Require a repeated divider or a short wall joined at both ends.
-            if (bottom - top < 2 &&
-                !(top > first && bottom < last &&
-                  std::u32string_view(U"┌┐┬╭╮╔╗╦┏┓┳").find(read(x, top - 1)) != std::u32string_view::npos &&
-                  std::u32string_view(U"└┘┴╰╯╚╝╩┗┛┻").find(read(x, bottom + 1)) != std::u32string_view::npos))
-                continue;
+            // Both ends must be structurally supported: edge of the viewport or
+            // a directional junction. A repeated bar inside text (a table) is not
+            // a divider, so keep searching past it for a stronger enclosing wall.
+            const bool topAnchored = top == first || (top > 0 && (arms(read(x, top - 1)) & Down));
+            const bool bottomAnchored = bottom == last || (bottom < last && (arms(read(x, bottom + 1)) & Up));
+            // tmux leaves a single status row above or below an otherwise full-height
+            // divider. Require a long run to avoid promoting a short table to a split.
+            const bool statusRow = bottom - top >= 5 &&
+                ((top == first && bottom + 1 == last) || (top == first + 1 && bottom == last));
+            if ((!topAnchored || !bottomAnchored) && !statusRow) continue;
             if (direction < 0) bounds.left = x + 1;
             else bounds.right = x - 1;
             bounds.top = std::max(bounds.top, top);
@@ -71,13 +91,22 @@ std::optional<Pane> inferPane(uint16_t cols, uint32_t first, uint32_t last,
             break;
         }
     }
+    if (found && bounds.top > bounds.bottom) return std::nullopt;
     bounds.clipsColumns = found;
-    // Only a rule spanning this pane counts. A horizontal split in a
+    // Only a rule connected across this pane counts. A horizontal split in a
     // neighboring pane or a few box characters in ordinary output do not.
     auto rule = [&](uint32_t row) {
-        if (bounds.right - bounds.left < 2 || !horizontal(read(pos.x, row))) return false;
-        for (int x = bounds.left; x <= bounds.right; ++x)
-            if (!horizontal(read(x, row))) return false;
+        if (bounds.right - bounds.left < 2) return false;
+        for (int x = bounds.left; x <= bounds.right; ++x) {
+            const auto a = arms(read(x, row));
+            if (x == bounds.left) {
+                if (!(a & Right)) return false;
+            } else if (x == bounds.right) {
+                if (!(a & Left)) return false;
+            } else if ((a & (Left | Right)) != (Left | Right)) {
+                return false;
+            }
+        }
         return true;
     };
     for (uint32_t row = pos.y; row > bounds.top; --row) {
@@ -199,6 +228,42 @@ std::string format(GhosttyTerminal term, const GhosttySelection& range) {
 }
 } // namespace
 
+std::vector<RowSpan> rowSpans(uint16_t columns, uint16_t startColumn, uint32_t startRow,
+                              uint16_t endColumn, uint32_t endRow, const Pane* pane) {
+    std::vector<RowSpan> spans;
+    if (!columns) return spans;
+    if (pane && (pane->left > pane->right || pane->top > pane->bottom)) return spans;
+    const auto maxColumn = static_cast<uint16_t>(columns - 1);
+    startColumn = std::min(startColumn, maxColumn);
+    endColumn = std::min(endColumn, maxColumn);
+    if (endRow < startRow || (endRow == startRow && endColumn < startColumn)) {
+        std::swap(startColumn, endColumn);
+        std::swap(startRow, endRow);
+    }
+    uint32_t firstRow = startRow, lastRow = endRow;
+    if (pane) {
+        firstRow = std::max(firstRow, pane->top);
+        lastRow = std::min(lastRow, pane->bottom);
+        if (firstRow > lastRow) return spans;
+    }
+    const bool clipColumns = pane && pane->clipsColumns;
+    const uint16_t fullLeft = clipColumns ? pane->left : 0;
+    const uint16_t fullRight = clipColumns ? pane->right : maxColumn;
+    for (uint32_t row = firstRow; row <= lastRow; ++row) {
+        // Partial first and last rows keep their endpoints; intervening rows use
+        // the pane walls, just like a linear selection across whole rows.
+        uint16_t start = row == startRow ? startColumn : fullLeft;
+        uint16_t end = row == endRow ? endColumn : fullRight;
+        if (clipColumns) {
+            start = std::clamp(start, pane->left, pane->right);
+            end = std::clamp(end, pane->left, pane->right);
+        }
+        spans.push_back({row, start, end});
+        if (row == UINT32_MAX) break;
+    }
+    return spans;
+}
+
 // Format only rows outside the viewport. The Kotlin side already owns the last
 // published frame, which can differ from a partially repainted live grid.
 std::string outside_viewport(GhosttyTerminal term, bool before) {
@@ -271,14 +336,16 @@ std::string text(GhosttyTerminal term, bool automaticCommand, const std::optiona
     if (pane && pane->clipsColumns) {
         GhosttyPointCoordinate start{}, end{};
         if (!screenPoint(term, selection.start, start) || !screenPoint(term, selection.end, end)) return {};
-        if (start.y > end.y || (start.y == end.y && start.x > end.x)) std::swap(start, end);
+        uint16_t cols = 0;
+        if (ghostty_terminal_get(term, GHOSTTY_TERMINAL_DATA_COLS, &cols) != GHOSTTY_SUCCESS) return {};
         // Keep partial first and last rows, just like a linear selection,
         // but format the intervening rows only between the two walls.
         std::string result;
-        for (auto y = start.y; y <= end.y; ++y) {
-            if (!at(term, y == start.y ? start.x : pane->left, y, selection.start) ||
-                !at(term, y == end.y ? end.x : pane->right, y, selection.end)) return {};
-            if (y != start.y) result += "\n";
+        const auto spans = rowSpans(cols, start.x, start.y, end.x, end.y, &*pane);
+        for (size_t i = 0; i < spans.size(); ++i) {
+            if (!at(term, spans[i].start, spans[i].row, selection.start) ||
+                !at(term, spans[i].end, spans[i].row, selection.end)) return {};
+            if (i) result += "\n";
             result += format(term, selection);
         }
         return result;

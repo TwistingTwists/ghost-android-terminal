@@ -6,7 +6,7 @@ import dev.local.ghostterm.core.CellRange
 import dev.local.ghostterm.core.Frame
 import dev.local.ghostterm.core.Grid
 import dev.local.ghostterm.core.KeyModifiers
-import dev.local.ghostterm.core.SelectionEdit
+import dev.local.ghostterm.ui.terminal.selection.SelectionAttempt
 import dev.local.ghostterm.core.TerminalKey
 import dev.local.ghostterm.ui.terminal.scroll.HistoryScroll
 
@@ -43,8 +43,6 @@ internal data class TerminalPort(
 
     data class Selection(
         val onScroll: (Int) -> Unit = {},
-        val onSelect: (Int, Int, SelectionEdit) -> Boolean = { _, _, _ -> false },
-        val onSelectRange: (Frame, CellRange) -> Boolean = { _, _ -> false },
-        val onCopySelection: () -> Unit = {},
+        val begin: (Frame, Int, Int, CellRange?) -> SelectionAttempt? = { _, _, _, _ -> null },
     )
 }

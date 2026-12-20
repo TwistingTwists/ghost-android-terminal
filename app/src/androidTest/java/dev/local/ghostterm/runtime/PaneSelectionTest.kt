@@ -13,6 +13,23 @@ import org.junit.runner.RunWith
 
 @RunWith(AndroidJUnit4::class)
 class PaneSelectionTest {
+    @Test fun tmuxStatusLineOutsideUnframedSplit() = screen(
+        "alpha   │right",
+        "beta    │neighbor",
+        "gamma   │more",
+        "        │",
+        "        │",
+        "        │",
+        "last    │end",
+        "[probe] 0:shell",
+    ) {
+        assertTrue(selectCell(2, 0, SelectionEdit.Begin))
+        assertTrue(selectCell(14, 1, SelectionEdit.MoveEnd))
+        assertEquals("alpha\nbeta", selectionText())
+        assertTrue(selectCell(10, 1, SelectionEdit.Begin))
+        assertEquals("neighbor", selectionText())
+    }
+
     private fun screen(vararg lines: String, test: LiveVt.() -> Unit) {
         ParcelFileDescriptor.open(File("/dev/null"), ParcelFileDescriptor.MODE_WRITE_ONLY).use { fd ->
             LiveVt.open(fd.fd, Grid(17, 8), NativeVtBackend).use { vt ->
@@ -21,6 +38,18 @@ class PaneSelectionTest {
             }
         }
     }
+
+    private fun nativeScreen(vararg lines: String, test: (Long) -> Unit) {
+        val handle = Native.create(-1, 17, 8)
+        try {
+            HistoryNative.feed(handle, lines.joinToString("\r\n").encodeToByteArray())
+            test(handle)
+        } finally {
+            Native.destroy(handle)
+        }
+    }
+
+    private fun Long.text(): String? = Native.selectionText(this)?.decodeToString()
 
     @Test fun nestedSplitClipsHighlightHandlesAndTextToTheTouchedPane() = screen(
         "┌───────┬───────┐",
@@ -113,5 +142,70 @@ class PaneSelectionTest {
         assertEquals("a │ b", selectionText())
         assertTrue(selectCell(3, 2, SelectionEdit.Begin))
         assertEquals("echo hello", selectionText())
+    }
+
+    @Test fun alignedTableBarsWithoutAnchoredEndsStayOrdinaryText() = screen(
+        "item1 │ price1",
+        "item2 │ price2",
+        "item3 │ price3",
+    ) {
+        assertTrue(selectCell(2, 1, SelectionEdit.Begin))
+        assertEquals("item2 │ price2", selectionText())
+        assertTrue(selectCell(13, 2, SelectionEdit.MoveEnd))
+        assertEquals("item2 │ price2\nitem3 │ price3", selectionText())
+        val frame = requireNotNull(frame())
+        assertEquals(13 to 2, frame.selectionEnd)
+        assertNotEquals(frame.rows[0][10].background, frame.rows[1][10].background)
+        assertEquals(frame.rows[1][10].background, frame.rows[2][10].background)
+    }
+
+    @Test fun searchPastTableBarFindsEnclosingWallAndClipsBothAxes() = screen(
+        "┌───────┬───────┐",
+        "│a │ b  │right  │",
+        "│c │ d  │more   │",
+        "│e │ f  │last   │",
+        "└───────┴───────┘",
+    ) {
+        assertTrue(selectCell(1, 1, SelectionEdit.Begin))
+        assertTrue(selectCell(10, 3, SelectionEdit.MoveEnd))
+        assertEquals("a │ b\nc │ d\ne │ f", selectionText())
+        val frame = requireNotNull(frame())
+        assertEquals(7 to 3, frame.selectionEnd)
+        assertEquals(frame.rows[1][3].background, frame.rows[2][3].background)
+        assertNotEquals(frame.rows[1][7].background, frame.rows[1][9].background)
+    }
+
+    @Test fun shortWallAnchoredAtBothJunctionsStillSplits() = screen(
+        "┌───┬───┐",
+        "│ab │cd │",
+        "└───┴───┘",
+    ) {
+        assertTrue(selectCell(1, 1, SelectionEdit.Begin))
+        assertEquals("ab", selectionText())
+        assertTrue(selectCell(6, 1, SelectionEdit.MoveEnd))
+        assertEquals("ab", selectionText())
+        assertEquals(3 to 1, requireNotNull(frame()).selectionEnd)
+        assertTrue(selectCell(5, 1, SelectionEdit.Begin))
+        assertEquals("cd", selectionText())
+    }
+
+    @Test fun manualColumnBoundsAreInclusiveReversibleAndClip() = nativeScreen(
+        "head │ tail",
+        "left │ right",
+        "more │ other",
+        "$ ",
+    ) { handle ->
+        assertTrue(Native.selectCell(handle, 1, 1, SelectionEdit.Begin.ordinal))
+        assertEquals("left │ right", handle.text())
+        assertTrue(Native.selectCell(handle, 0, 4, 4))
+        assertEquals("left", handle.text())
+        assertFalse(Native.selectCell(handle, 5, 3, 4))
+        assertFalse(Native.selectCell(handle, 0, 17, 4))
+        assertTrue(Native.selectCell(handle, 10, 2, SelectionEdit.MoveEnd.ordinal))
+        assertEquals("left\nmore", handle.text())
+        // Widening is explicit and does not silently grow the existing selection.
+        assertTrue(Native.selectCell(handle, 0, 16, 4))
+        assertTrue(Native.selectCell(handle, 10, 2, SelectionEdit.MoveEnd.ordinal))
+        assertEquals("left │ right\nmore │ othe", handle.text())
     }
 }

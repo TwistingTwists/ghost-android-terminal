@@ -22,6 +22,14 @@ internal class RemoteTerminal(
     private var closed = false
     private var refreshing = false
     override val history = LocalHistory(::capture, ::refresh)
+    override val selection = GuardedSelection(
+        lock = this,
+        onScreen = { if (live()) latest.value else null },
+        apply = { column, row, edit -> vt?.selectCell(column, row, edit) == true },
+        applyRange = { range -> vt?.selectRange(range) == true },
+        readText = { vt?.selectionText() },
+        publish = { vt?.let(::publish) },
+    )
     fun freezeHistory() = history.freeze()
     fun start(access: LinkAccess, host: Host, remote: Remote, create: Boolean) {
         val activeSockets = synchronized(this) {
@@ -61,6 +69,12 @@ internal class RemoteTerminal(
             val alreadyReading = history.observe().value != null
             history.freeze()
             keepReading = alreadyReading || scrolled || latest.value.selectionStart != null
+            // Freeze the reading page before invalidating live edits. Never park a highlighted VT.
+            selection.invalidate()
+            if (live.isOpen) {
+                live.selectCell(0, 0, SelectionEdit.Clear)
+                publish(live)
+            }
             if (reason.retry) {
                 try {
                     if (progress.park(live, grid)) vt = null
@@ -98,8 +112,10 @@ internal class RemoteTerminal(
                 committed = true
                 previous?.close()
                 preview.clear()
+                selection.invalidate()
                 latest.value = first
                 frames++
+                selection.observe(first)
                 if (status.value != LinkStatus.Live) recorder?.event(LinkEvent.Live)
                 if (status.value == LinkStatus.Connecting) {
                     images.value = progress.imageGeneration()?.let { GhostLinkImageStore(access, host, remote.id, it, cache?.takeIf { progress.resumableImages() }) }
@@ -132,6 +148,7 @@ internal class RemoteTerminal(
     private fun publish(live: LiveVt) {
         frames++
         latest.value = live.frame() ?: return
+        selection.observe(latest.value)
         if (preview.observeEnabled().value) {
             if (live.primary()) preview.reconcile(latest.value) else preview.clear()
         }
@@ -182,6 +199,8 @@ internal class RemoteTerminal(
             if (!live() || grid == this.grid) return
             if (grid.columns !in 2..300 || grid.rows !in 2..150) return
             this.grid = grid
+            selection.invalidate()
+            live.selectCell(0, 0, SelectionEdit.Clear)
             live.resize(grid)
             deliver {
                 activeSockets.send(ByteBuffer.allocate(9).put(3).putInt(4).putShort(grid.columns.toShort()).putShort(grid.rows.toShort()).array())
@@ -259,6 +278,7 @@ internal class RemoteTerminal(
             preview.clear()
             frames++
             latest.value = moved
+            selection.observe(moved)
         }
         return latest.value
     }
@@ -269,16 +289,6 @@ internal class RemoteTerminal(
     @Synchronized override fun tap(x: Float, y: Float, modifiers: KeyModifiers) =
         live() && vt?.tapInput(x, y, modifiers) == true
 
-    @Synchronized override fun selectCell(column: Int, row: Int, edit: SelectionEdit): Boolean {
-        val live = vt ?: return false
-        return live.selectCell(column, row, edit).also { publish(live) }
-    }
-    @Synchronized override fun selectRange(frame: Frame, range: CellRange): Boolean {
-        val live = vt ?: return false
-        if (frame !== latest.value) return false
-        return live.selectRange(range).also { publish(live) }
-    }
-    @Synchronized override fun selectionText() = vt?.selectionText()
     override fun resync() = Resync()
 
     @Synchronized fun offline() {
@@ -289,6 +299,7 @@ internal class RemoteTerminal(
     @Synchronized override fun close() {
         if (closed) return
         closed = true
+        selection.invalidate()
         vt?.close()
         vt = null
         sockets?.close()

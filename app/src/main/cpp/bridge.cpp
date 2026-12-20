@@ -661,6 +661,10 @@ static bool viewport_cell(GhosttyTerminal terminal, uint16_t column, uint32_t ro
     return ghostty_terminal_grid_ref(terminal, point, &cell) == GHOSTTY_SUCCESS;
 }
 
+static bool screen_cell(GhosttyTerminal terminal, const GhosttyGridRef& ref, GhosttyPointCoordinate& pos) {
+    return ghostty_terminal_point_from_grid_ref(terminal, &ref, GHOSTTY_POINT_TAG_SCREEN, &pos) == GHOSTTY_SUCCESS;
+}
+
 // A frozen screen has no VT. Its immutable grid supplies one UTF-16 unit
 // per cell since all supported box-drawing glyphs are in the BMP.
 extern "C" JNIEXPORT jintArray JNICALL Java_dev_local_ghostterm_ui_terminal_FrozenPane_bounds(
@@ -680,6 +684,33 @@ extern "C" JNIEXPORT jintArray JNICALL Java_dev_local_ghostterm_ui_terminal_Froz
     return result;
 }
 
+// Shared by Reader and the live VT path: inclusive spans clipped to both axes.
+// Returns triples [row, firstColumn, lastColumn] in the caller's row coordinates,
+// or null when the arguments are invalid. An empty array means the range lies
+// outside the pane.
+extern "C" JNIEXPORT jintArray JNICALL Java_dev_local_ghostterm_ui_terminal_FrozenPane_rowSpans(
+    JNIEnv* env, jobject, jint columns, jint startColumn, jint startRow, jint endColumn, jint endRow,
+    jint left, jint top, jint right, jint bottom, jboolean clipsColumns
+) {
+    if (columns <= 0 || columns > UINT16_MAX ||
+        startColumn < 0 || startColumn >= columns || endColumn < 0 || endColumn >= columns ||
+        startRow < 0 || endRow < 0 || left < 0 || top < 0 ||
+        right < left || right >= columns || bottom < top) return nullptr;
+    terminal_selection::Pane pane{
+        static_cast<uint16_t>(left), static_cast<uint16_t>(right),
+        static_cast<uint32_t>(top), static_cast<uint32_t>(bottom), clipsColumns != JNI_FALSE};
+    const auto spans = terminal_selection::rowSpans(
+        static_cast<uint16_t>(columns), static_cast<uint16_t>(startColumn), static_cast<uint32_t>(startRow),
+        static_cast<uint16_t>(endColumn), static_cast<uint32_t>(endRow), &pane);
+    auto result = env->NewIntArray(static_cast<jsize>(spans.size() * 3));
+    if (!result) return nullptr;
+    for (size_t i = 0; i < spans.size(); ++i) {
+        const jint triple[] = {static_cast<jint>(spans[i].row), spans[i].start, spans[i].end};
+        env->SetIntArrayRegion(result, static_cast<jsize>(i * 3), 3, triple);
+    }
+    return result;
+}
+
 extern "C" JNIEXPORT jboolean JNICALL JNI(selectCell)(
     JNIEnv*, jobject, jlong handle, jint col, jint row, jint operation
 ) {
@@ -690,6 +721,33 @@ extern "C" JNIEXPORT jboolean JNICALL JNI(selectCell)(
         engine.pane.reset();
         set_selection(engine, nullptr);
         return false;
+    }
+    if (operation == 4) {
+        // Manual column bounds for the active selection: column is the inclusive
+        // left edge and row is the inclusive right edge (both are cell columns).
+        uint16_t columns = 0;
+        GhosttyTerminalScrollbar bar{};
+        GhosttySelection active{};
+        active.size = sizeof(active);
+        if (ghostty_terminal_get(term, GHOSTTY_TERMINAL_DATA_COLS, &columns) != GHOSTTY_SUCCESS ||
+            col < 0 || row < 0 || col >= columns || row >= columns || col > row ||
+            ghostty_terminal_get(term, GHOSTTY_TERMINAL_DATA_SELECTION, &active) != GHOSTTY_SUCCESS)
+            return false;
+        auto pane = engine.pane;
+        if (!pane) {
+            if (ghostty_terminal_get(term, GHOSTTY_TERMINAL_DATA_SCROLLBAR, &bar) != GHOSTTY_SUCCESS ||
+                !bar.len) return false;
+            pane = terminal_selection::Pane{
+                0, static_cast<uint16_t>(columns - 1),
+                static_cast<uint32_t>(bar.offset), static_cast<uint32_t>(bar.offset + bar.len - 1), false};
+        }
+        pane->left = static_cast<uint16_t>(col);
+        pane->right = static_cast<uint16_t>(row);
+        pane->clipsColumns = pane->left > 0 || pane->right + 1 < columns;
+        if (!pane->clamp(term, active.start) || !pane->clamp(term, active.end)) return false;
+        if (!set_selection(engine, &active)) return false;
+        engine.pane = pane;
+        return true;
     }
     GhosttySelection selection{};
     selection.size = sizeof(selection);
@@ -852,6 +910,22 @@ static jbyteArray encode_frame(JNIEnv* env, Engine& engine, int previous_offset 
     std::vector<jchar> link_table{0};
     std::unordered_map<std::string, jchar> link_ids;
     std::array<uint8_t, 8192> uri_buffer;
+    uint32_t viewportTop = local ? bar.offset : 0;
+    GhosttyGridRef firstViewport{};
+    GhosttyPointCoordinate firstScreen{};
+    if (selected && engine.pane && rows && viewport_cell(engine.terminal, 0, 0, firstViewport) &&
+        screen_cell(engine.terminal, firstViewport, firstScreen))
+        viewportTop = firstScreen.y;
+    std::vector<terminal_selection::RowSpan> selectionSpans;
+    if (selected && engine.pane) {
+        GhosttyPointCoordinate start{}, end{};
+        if (screen_cell(engine.terminal, selection.start, start) &&
+            screen_cell(engine.terminal, selection.end, end)) {
+            selectionSpans = terminal_selection::rowSpans(
+                columns, start.x, start.y, end.x, end.y, engine.pane ? &*engine.pane : nullptr);
+        }
+    }
+    size_t spanIndex = 0;
     ghostty_render_state_get(engine.render, GHOSTTY_RENDER_STATE_DATA_ROW_ITERATOR, &engine.rows);
     std::vector<uint32_t> points;
     uint32_t row = 0;
@@ -875,6 +949,9 @@ static jbyteArray encode_frame(JNIEnv* env, Engine& engine, int previous_offset 
         GhosttyRenderStateRowSelection range{};
         range.size = sizeof(range);
         bool selected = ghostty_render_state_row_get(engine.rows, GHOSTTY_RENDER_STATE_ROW_DATA_SELECTION, &range) == GHOSTTY_SUCCESS;
+        const uint32_t screenRow = viewportTop + row;
+        while (spanIndex < selectionSpans.size() && selectionSpans[spanIndex].row < screenRow) ++spanIndex;
+        const bool rowHasSpan = spanIndex < selectionSpans.size() && selectionSpans[spanIndex].row == screenRow;
         int column = -1;
         while (ghostty_render_state_row_cells_next(engine.cells)) {
             ++column;
@@ -887,8 +964,15 @@ static jbyteArray encode_frame(JNIEnv* env, Engine& engine, int previous_offset 
             style.size = sizeof(style);
             ghostty_render_state_row_cells_get(engine.cells, GHOSTTY_RENDER_STATE_ROW_CELLS_DATA_STYLE, &style);
             if (style.inverse) std::swap(cell_fg, cell_bg);
-            if (selected && column >= range.start_x && column <= range.end_x &&
-                (!engine.pane || (column >= engine.pane->left && column <= engine.pane->right))) {
+            bool inSelection = selected && column >= range.start_x && column <= range.end_x;
+            if (inSelection && !selectionSpans.empty()) {
+                inSelection = rowHasSpan &&
+                    column >= selectionSpans[spanIndex].start && column <= selectionSpans[spanIndex].end;
+            } else if (inSelection && engine.pane) {
+                inSelection = screenRow >= engine.pane->top && screenRow <= engine.pane->bottom &&
+                    column >= engine.pane->left && column <= engine.pane->right;
+            }
+            if (inSelection) {
                 cell_bg = {0x32, 0x65, 0x59};
                 cell_fg = {0xff, 0xff, 0xff};
             }

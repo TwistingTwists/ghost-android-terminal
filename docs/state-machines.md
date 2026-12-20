@@ -122,3 +122,16 @@ Any entry -- stop / forget host / lock --> Closed
 ```
 
 Closing the panel or changing shells leaves the entries alone. A host disconnect closes its transport. A phone port conflict fails only the new attempt. The native listener reserves IPv4 and IPv6 together. On updated hosts Android reports the actual port and waits for confirmation before showing the browser address.
+
+## Pane selection
+
+```text
+Idle -- accepted Begin --> Active -- press handle --> Dragging
+                             ^                          |
+                             +---- release or cancel ---+
+Active or Dragging -- copy, clear, anchor loss, resize or detach --> Idle
+```
+
+SelectionSession owns one attempt per terminal view. The header and floating toolbar act on the same attempt. Replacing it invalidates delayed menu actions, edits and edge scrolling. Gesture cancellation stops dragging without copying. A preview can only copy if its source text still matches.
+
+The live runtime validates the displayed frame under its lock and issues a selection token. Only that token may edit, read or clear the range. Repaint with intact anchors and viewport-only scrolling preserve it. Replay, a grid change or disconnection invalidates it. Ghost Link decides whether to keep a reading page before clearing the live range. Reader uses its captured frame and owns a separate range. The native row spans drive clipping for both sources.

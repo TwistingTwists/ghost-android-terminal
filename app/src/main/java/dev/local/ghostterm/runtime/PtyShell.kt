@@ -1,12 +1,12 @@
 package dev.local.ghostterm.runtime
 
-import dev.local.ghostterm.core.CellRange
 import java.io.File
 import dev.local.ghostterm.core.Foreground
 import dev.local.ghostterm.core.LocalHistory
 import dev.local.ghostterm.core.ReadingPage
 import dev.local.ghostterm.core.Frame
 import dev.local.ghostterm.core.Grid
+import dev.local.ghostterm.core.GuardedSelection
 import dev.local.ghostterm.core.KeyModifiers
 import dev.local.ghostterm.core.ParserState
 import dev.local.ghostterm.core.RESYNC_TIMEOUT_MS
@@ -140,6 +140,15 @@ internal class PtyShell private constructor(
     private val latest = MutableStateFlow(Frame(emptyList(), 0xff101214.toInt(), null))
     override val frame = latest.asStateFlow()
 
+    override val selection = GuardedSelection(
+        lock = lock,
+        onScreen = { if (vt.isOpen && !stopping) latest.value else null },
+        apply = { column, row, edit -> vt.isOpen && !stopping && vt.selectCell(column, row, edit) },
+        applyRange = { range -> vt.isOpen && !stopping && vt.selectRange(range) },
+        readText = { if (vt.isOpen && !stopping) vt.selectionText() else null },
+        publish = { publish() },
+    )
+
     override val history = LocalHistory(
         capture = {
             synchronized(lock) {
@@ -257,6 +266,7 @@ internal class PtyShell private constructor(
             val old = phase
             phase = old.stop()
             if (old == PtyPhase.Running) Native.wakePump(wakeFd)
+            selection.invalidate()
             if (phase == PtyPhase.Destroyed && vt.isOpen) {
                 destroyEngine()
                 if (old == PtyPhase.Created) Native.reap(fd, pid, true)
@@ -306,6 +316,7 @@ internal class PtyShell private constructor(
     }
 
     private fun destroyEngine() {
+        selection.invalidate()
         vt.close()
     }
 
@@ -329,6 +340,8 @@ internal class PtyShell private constructor(
         synchronized(lock) {
             if (this.grid != grid && vt.isOpen && !stopping && !exited) {
                 this.grid = grid
+                selection.invalidate()
+                vt.selectCell(0, 0, SelectionEdit.Clear)
                 vt.resize(grid)
                 publish()
             }
@@ -376,6 +389,8 @@ internal class PtyShell private constructor(
 
     /** Called with the lock held: the reconnect boundary, and the reveal that holds the frame for it. */
     private fun armBoundary(fromRestart: Boolean): FrameGate.Revealing {
+        selection.invalidate()
+        if (vt.isOpen) vt.selectCell(0, 0, SelectionEdit.Clear)
         val now = System.nanoTime()
         val boundary = RepaintBoundary(now, if (vt.isOpen) vt.resync() else 0)
         return gate.arm(Reveal(now), boundary, fromRestart).also {
@@ -415,6 +430,7 @@ internal class PtyShell private constructor(
         if (moved !== expected) {
             frames++
             latest.value = moved
+            selection.observe(moved)
         }
         latest.value
     }
@@ -427,24 +443,6 @@ internal class PtyShell private constructor(
 
     override fun tap(x: Float, y: Float, modifiers: KeyModifiers): Boolean = synchronized(lock) {
         vt.isOpen && !stopping && !exited && !holding && vt.tapInput(x, y, modifiers)
-    }
-
-    override fun selectCell(column: Int, row: Int, edit: SelectionEdit): Boolean = synchronized(lock) {
-        if (!vt.isOpen || stopping) return false
-        val selected = vt.selectCell(column, row, edit)
-        publish()
-        selected
-    }
-
-    override fun selectionText(): String? = synchronized(lock) {
-        if (!vt.isOpen || stopping) null else vt.selectionText()
-    }
-
-    override fun selectRange(frame: Frame, range: CellRange): Boolean = synchronized(lock) {
-        if (!vt.isOpen || stopping || latest.value !== frame) return false
-        val selected = vt.selectRange(range)
-        if (selected) publish()
-        selected
     }
 
     /**
@@ -461,6 +459,7 @@ internal class PtyShell private constructor(
         val next = vt.frame() ?: return
         frames += 1
         latest.value = next
+        selection.observe(next)
     }
 
     /** A consume() drew: draw it, unless the frame is held for a finished screen. */

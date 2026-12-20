@@ -48,6 +48,7 @@ import dev.local.ghostterm.ui.terminal.DictationButton
 import dev.local.ghostterm.ui.terminal.DictationSubtitle
 import dev.local.ghostterm.ui.terminal.LocalTerminalServices
 import dev.local.ghostterm.ui.terminal.SessionNavigation
+import dev.local.ghostterm.ui.terminal.selection.SelectionAttempt
 import dev.local.ghostterm.ui.terminal.TerminalDisplay
 import dev.local.ghostterm.ui.terminal.TerminalPane
 import dev.local.ghostterm.ui.terminal.TerminalPort
@@ -385,8 +386,16 @@ private fun terminalPort(
     ),
     selection = TerminalPort.Selection(
         onScroll = { if (!pane.reading) session.scroll(it) },
-        onSelect = { column, row, edit -> pane.selectCell(session, column, row, edit) },
-        onSelectRange = { displayed, range -> pane.selectRange(session, displayed, range) },
-        onCopySelection = { session.selectionText()?.let(onCopy) },
+        begin = { displayed, column, row, range ->
+            val source = session.selection
+            source.begin(displayed, column, row, range)?.let { token ->
+                SelectionAttempt(
+                    edit = { x, y, operation -> source.edit(token, x, y, operation) },
+                    text = { source.text(token) },
+                    clear = { source.clear(token) },
+                    copy = onCopy,
+                )
+            }
+        },
     ),
 )

@@ -12,17 +12,15 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
-import dev.local.ghostterm.core.CellRange
 import dev.local.ghostterm.core.Frame
 import dev.local.ghostterm.core.Grid
-import dev.local.ghostterm.core.SelectionEdit
 import dev.local.ghostterm.core.TerminalSession
 import dev.local.ghostterm.ui.terminal.FrozenScreen
 import dev.local.ghostterm.ui.terminal.InputBinding
 import dev.local.ghostterm.ui.terminal.SessionNavigation
 import dev.local.ghostterm.ui.terminal.TerminalMenuAction
 import dev.local.ghostterm.ui.terminal.TerminalPane
-import dev.local.ghostterm.ui.terminal.TerminalSelectionHeader
+import dev.local.ghostterm.ui.terminal.TerminalSelectionActions
 import dev.local.ghostterm.ui.terminal.TerminalSessionHeader
 import dev.local.ghostterm.ui.terminal.TerminalView
 import kotlinx.coroutines.flow.first
@@ -36,8 +34,7 @@ internal class TerminalViewport(private val keyboard: KeyboardGate) {
     val hadKeyboard get() = keyboard.pendingHeight > 0
     val reading get() = snapshot != null
     private var view by mutableStateOf<TerminalView?>(null)
-    var selecting by mutableStateOf(false)
-        private set
+    val selecting get() = !reading && view?.selection?.active != null
     private var menuKeyboardHeight by mutableIntStateOf(0)
 
     fun createView(context: android.content.Context) = TerminalView(context).also { view = it }
@@ -61,12 +58,6 @@ internal class TerminalViewport(private val keyboard: KeyboardGate) {
         }
     }
 
-    fun selectCell(session: TerminalSession, column: Int, row: Int, edit: SelectionEdit): Boolean =
-        session.selectCell(column, row, edit).also { selecting = it }
-
-    fun selectRange(session: TerminalSession, displayed: Frame, range: CellRange): Boolean =
-        session.selectRange(displayed, range).also { selecting = it }
-
     fun toggleKeyboard(visible: Boolean) {
         if (visible) view?.hideKeyboard() else view?.performClick()
     }
@@ -84,7 +75,7 @@ internal class TerminalViewport(private val keyboard: KeyboardGate) {
             onDispose { onSystemBars(false) }
         }
         DisposableEffect(session) {
-            onDispose { session.selectCell(0, 0, SelectionEdit.Clear) }
+            onDispose { view?.selection?.clear() }
         }
         LaunchedEffect(showKeyboardOnOpen, interactive, view) {
             val terminal = view ?: return@LaunchedEffect
@@ -111,14 +102,8 @@ internal class TerminalViewport(private val keyboard: KeyboardGate) {
             if (view?.clearReaderSelection() != true) closeReader()
         }
         BackHandler(enabled = !workspace.covered && !reading && (fullscreen || selecting)) {
-            if (selecting) clearSelection(session) else workspace.setFullscreen(false)
+            if (selecting) view?.selection?.clear() else workspace.setFullscreen(false)
         }
-    }
-
-    private fun clearSelection(session: TerminalSession) {
-        session.selectCell(0, 0, SelectionEdit.Clear)
-        selecting = false
-        view?.selectionCleared()
     }
 
     private fun openReader(binding: InputBinding, onCopy: (String) -> Unit) {
@@ -159,36 +144,32 @@ internal class TerminalViewport(private val keyboard: KeyboardGate) {
             keyboard.cover(menuKeyboardHeight)
             workspace.show(tab)
         }
-        if (selecting) {
-            TerminalSelectionHeader(
-                onCopy = {
-                    session.selectionText()?.let(onCopy)
-                    clearSelection(session)
-                },
-                onCancel = { clearSelection(session) },
-            )
-        } else {
-            TerminalSessionHeader(
-                session = info,
-                navigation = navigation,
-                onFullscreen = { workspace.setFullscreen(true) },
-                onOpenMenu = { menuKeyboardHeight = keyboardHeight },
-                onDetach = onClose,
-                actions = listOfNotNull(
-                    TerminalMenuAction("Reader", { openReader(binding, onCopy) }),
-                    TerminalMenuAction("Live output") { session.scroll(0) },
-                    TerminalMenuAction("Smaller text") { onFontSizeChange((fontSize - 1).coerceAtLeast(7f)) },
-                    TerminalMenuAction("Larger text") { onFontSizeChange((fontSize + 1).coerceAtMost(26f)) },
-                    TerminalMenuAction("Copy screen") { onCopy(session.frame.value.text()) },
-                    TerminalMenuAction("Paste", pasteClipboard),
-                    TerminalMenuAction("Saved images") { library() },
-                    TerminalMenuAction("Dictation settings") { settings(WorkspaceTab.Dictation) },
-                    TerminalMenuAction("Terminal config") { settings(WorkspaceTab.Config) },
-                    TerminalMenuAction("Rename session", navigation.rename),
-                    if (info.local != null) TerminalMenuAction("Close session", onClose) else null,
-                ),
-            )
-        }
+        TerminalSessionHeader(
+            session = info,
+            navigation = navigation,
+            onFullscreen = { workspace.setFullscreen(true) },
+            onOpenMenu = { menuKeyboardHeight = keyboardHeight },
+            onDetach = onClose,
+            actions = listOfNotNull(
+                TerminalMenuAction("Reader", { openReader(binding, onCopy) }),
+                TerminalMenuAction("Live output") { session.scroll(0) },
+                TerminalMenuAction("Smaller text") { onFontSizeChange((fontSize - 1).coerceAtLeast(7f)) },
+                TerminalMenuAction("Larger text") { onFontSizeChange((fontSize + 1).coerceAtMost(26f)) },
+                TerminalMenuAction("Copy screen") { onCopy(session.frame.value.text()) },
+                TerminalMenuAction("Paste", pasteClipboard),
+                TerminalMenuAction("Saved images") { library() },
+                TerminalMenuAction("Dictation settings") { settings(WorkspaceTab.Dictation) },
+                TerminalMenuAction("Terminal config") { settings(WorkspaceTab.Config) },
+                TerminalMenuAction("Rename session", navigation.rename),
+                if (info.local != null) TerminalMenuAction("Close session", onClose) else null,
+            ),
+            selection = view?.selection?.active?.let { attempt ->
+                TerminalSelectionActions(
+                    onCopy = { view?.selection?.copy(attempt) },
+                    onCancel = { if (view?.selection?.active === attempt) view?.selection?.clear() },
+                )
+            },
+        )
     }
 }
 

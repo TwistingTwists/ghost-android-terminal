@@ -46,7 +46,7 @@ class SessionStoreTest {
             failOnRestart?.let(onExit)
         }
 
-        fun exit(code: Int) = exit!!.invoke(code)
+        fun exit(code: Int) = requireNotNull(exit).invoke(code)
 
         override fun close() {
             closed = true
@@ -66,9 +66,7 @@ class SessionStoreTest {
         }
 
         override fun resize(grid: Grid) = error("Unexpected resize")
-        override fun selectCell(column: Int, row: Int, edit: SelectionEdit) = error("Unexpected selection")
-        override fun selectRange(frame: Frame, range: CellRange) = error("Unexpected selection")
-        override fun selectionText(): String? = error("Unexpected selection")
+        override val selection: SessionSelection get() = error("Unexpected selection")
         override fun scroll(lines: Int) = error("Unexpected scroll")
         override fun scrollAt(lines: Int, x: Float, y: Float) = error("Unexpected scroll")
         override fun tap(x: Float, y: Float, modifiers: KeyModifiers) = error("Unexpected tap")

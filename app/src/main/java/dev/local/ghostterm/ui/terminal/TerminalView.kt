@@ -17,6 +17,7 @@ import dev.local.ghostterm.core.Frame
 import dev.local.ghostterm.core.Grid
 import dev.local.ghostterm.core.KeyModifiers
 import dev.local.ghostterm.core.SelectionEdit
+import dev.local.ghostterm.ui.terminal.selection.SelectionAttempt
 import dev.local.ghostterm.core.TerminalKey
 import dev.local.ghostterm.ui.input.CompositionEdit
 import dev.local.ghostterm.ui.input.TerminalComposition
@@ -39,7 +40,7 @@ internal class TerminalView(context: Context) : View(context) {
     private var fontSizeSp = 13f
     private var inputSuspended = false
     private var renderer = TerminalRenderer(context, fontSizeSp)
-    private val selection = TerminalSelectionController(
+    val selection = TerminalSelectionController(
         view = this,
         cellSize = { frozen?.cellSize() ?: renderer.cellSize() },
         reader = { frozen },
@@ -70,22 +71,26 @@ internal class TerminalView(context: Context) : View(context) {
         hideKeyboard()
         cursor.reset()
         port = TerminalPort(selection = TerminalPort.Selection(
-            onSelect = { x, y, edit -> screen.select(x, y, edit).also { invalidate() } },
-            onSelectRange = { _, range ->
-                screen.select(range)
-                invalidate()
-                true
+            begin = { displayed, column, row, link ->
+                if (displayed !== screen.frame) null else {
+                    if (link == null) screen.select(column, row, SelectionEdit.Begin) else screen.select(link)
+                    invalidate()
+                    SelectionAttempt(
+                        edit = { x, y, edit -> screen.select(x, y, edit).also { invalidate() } },
+                        text = { if (screen.frame.selectionStart != null) screen.copy() else null },
+                        clear = { screen.select(0, 0, SelectionEdit.Clear) },
+                        copy = copy,
+                    )
+                }
             },
-            onCopySelection = { copy(screen.copy()) },
         ))
         screen.pan(0f, 0f, width, height)
         invalidate()
     }
 
     fun clearReaderSelection(): Boolean {
-        val screen = frozen ?: return false
+        if (frozen == null) return false
         if (!selection.selected) return false
-        screen.select(0, 0, SelectionEdit.Clear)
         selection.clear()
         return true
     }
@@ -132,7 +137,9 @@ internal class TerminalView(context: Context) : View(context) {
         if (frame === next) return
         val resetBlink = frame?.cursor != next?.cursor || frame?.cursorBlinking != next?.cursorBlinking ||
             frame?.cursorStyle != next?.cursorStyle
+        val sameContent = next?.scrollBounds?.generation?.let { it == frame?.scrollBounds?.generation } == true
         frame = next
+        if (selection.selected && !sameContent && next?.selectionStart == null && next?.selectionEnd == null) selection.clear()
         if (resetBlink) cursor.reset()
         invalidate()
     }
@@ -150,7 +157,6 @@ internal class TerminalView(context: Context) : View(context) {
         contentDescription = "Terminal output. Tap links to open them. Tap to interact or swipe to scroll. Long press to select text. Drag either handle to adjust."
     }
 
-    fun selectionCleared() = selection.clear()
 
     fun requestKeyboardOnWindowFocus() {
         keyboardRequested = true
@@ -181,7 +187,10 @@ internal class TerminalView(context: Context) : View(context) {
 
     override fun onWindowVisibilityChanged(visibility: Int) {
         super.onWindowVisibilityChanged(visibility)
-        if (visibility != VISIBLE) gestures.stop()
+        if (visibility != VISIBLE) {
+            gestures.stop()
+            selection.clear()
+        }
         cursor.reset()
     }
 
@@ -398,7 +407,6 @@ private class TerminalGestures(
             val ctrl = port.input.isCtrlLatched() || meta and KeyEvent.META_CTRL_ON != 0
             val hadSelection = selection.selected
             if (hadSelection) {
-                port.selection.onSelect(0, 0, SelectionEdit.Clear)
                 selection.clear()
                 if (!ctrl) return true
             }

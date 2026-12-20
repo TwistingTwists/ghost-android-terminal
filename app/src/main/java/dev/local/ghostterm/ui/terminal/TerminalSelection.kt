@@ -14,6 +14,11 @@ import androidx.compose.ui.graphics.toArgb
 import dev.local.ghostterm.core.Frame
 import dev.local.ghostterm.core.SelectionEdit
 import dev.local.ghostterm.ui.theme.Champagne
+import dev.local.ghostterm.ui.terminal.selection.ColumnPreview
+import dev.local.ghostterm.ui.terminal.selection.LinePreview
+import dev.local.ghostterm.ui.terminal.selection.SelectionEditor
+import dev.local.ghostterm.ui.terminal.selection.SelectionSession
+import dev.local.ghostterm.ui.terminal.selection.SelectionAttempt
 
 internal data class HandlePoint(val x: Float, val y: Float)
 
@@ -40,25 +45,6 @@ internal fun cellAt(frame: Frame?, x: Float, y: Float, cellWidth: Int, cellHeigh
     return colIndex to rowIndex
 }
 
-internal fun handleCenter(
-    screen: Frame,
-    edit: SelectionEdit,
-    cellWidth: Int,
-    cellHeight: Int,
-    viewWidth: Int,
-    viewHeight: Int,
-    radius: Float,
-): HandlePoint? {
-    val (column, row) = selectionHandleCell(screen, edit) ?: return null
-    val isStart = edit == SelectionEdit.MoveStart
-    val anchorX = if (isStart) column else column + (screen.rows.getOrNull(row)?.getOrNull(column)?.columns ?: 1).coerceAtLeast(1)
-    val x = anchorX * cellWidth + if (isStart) -radius else radius
-    return HandlePoint(
-        x = x.coerceIn(radius, (viewWidth - radius).coerceAtLeast(radius)),
-        y = ((row + 1) * cellHeight + radius).coerceAtMost(viewHeight - radius),
-    )
-}
-
 internal fun touchedHandle(
     screen: Frame,
     selected: Boolean,
@@ -66,13 +52,12 @@ internal fun touchedHandle(
     y: Float,
     cellWidth: Int,
     cellHeight: Int,
-    viewWidth: Int,
-    viewHeight: Int,
+    area: HandleArea,
     radius: Float,
 ): SelectionEdit? {
     if (!selected) return null
     return listOf(SelectionEdit.MoveStart, SelectionEdit.MoveEnd).mapNotNull { edit ->
-        handleCenter(screen, edit, cellWidth, cellHeight, viewWidth, viewHeight, radius)?.let { point ->
+        area.position(screen, edit, cellWidth, cellHeight, radius)?.let { point ->
             val dx = x - point.x
             val dy = y - point.y
             edit to (dx * dx + dy * dy)
@@ -98,6 +83,9 @@ internal fun edgeScrollDirection(y: Float, cellHeight: Int, viewHeight: Int): In
     else -> 0
 }
 
+private const val ADJUST = 1
+private const val JOIN = 2
+
 /** Owns selection handles, drag edge-scrolling, and the floating copy/paste ActionMode toolbar. */
 internal class TerminalSelectionController(
     private val view: View,
@@ -108,11 +96,12 @@ internal class TerminalSelectionController(
 ) {
     private val panX get() = reader()?.x ?: 0
     private val panY get() = reader()?.y ?: 0
-    private val gridRight get() = view.width + panX
-    private val gridBottom get() = view.height + panY
     private var toolbar: ActionMode? = null
-    var selected: Boolean = false
-        private set
+    private val editor = SelectionEditor(view)
+    private val session = SelectionSession(::release)
+    val active get() = session.current
+    fun copy(attempt: SelectionAttempt) = session.copy(attempt)
+    val selected get() = session.current != null
     private var activeHandle: SelectionEdit? = null
     private var touchX = 0f
     private var touchY = 0f
@@ -124,25 +113,42 @@ internal class TerminalSelectionController(
     private var menuColumn = 0
     private var menuRow = 0
     private var handleGesture = false
-    private var dragging = false
+    private var dragging: Boolean
+        get() = session.dragging
+        set(value) { session.dragging = value }
     private var dragColumn = 0
     private var dragRow = 0
     private var edge = 0
 
-    private val edgeScroll = object : Runnable {
-        override fun run() {
-            if (!dragging || edge == 0) return
-            val port = currentPort()
-            port.selection.onScroll(edge)
-            activeHandle?.let { port.selection.onSelect(dragColumn, dragRow, it) }
-            if (dragging && edge != 0) view.postDelayed(this, 70)
+    private var edgeScroll: Runnable? = null
+
+    private fun changeEdge(direction: Int, attempt: SelectionAttempt) {
+        if (direction == edge) return
+        edge = direction
+        edgeScroll?.let(view::removeCallbacks)
+        edgeScroll = null
+        if (direction == 0) return
+        val task = object : Runnable {
+            override fun run() {
+                if (!dragging || edgeScroll !== this || session.current !== attempt) return
+                currentPort().selection.onScroll(direction)
+                val handle = activeHandle ?: return
+                if (session.move(attempt, dragColumn, dragRow, handle) && edgeScroll === this)
+                    view.postDelayed(this, 70)
+            }
         }
+        edgeScroll = task
+        view.postDelayed(task, 70)
     }
 
-    fun clear() {
-        selected = false
+    fun clear() = session.clear()
+
+    private fun release() {
         stopDrag()
-        toolbar?.finish()
+        editor.dismiss()
+        val previous = toolbar
+        toolbar = null
+        previous?.finish()
         view.invalidate()
     }
 
@@ -150,20 +156,25 @@ internal class TerminalSelectionController(
         dragging = false
         activeHandle = null
         edge = 0
-        view.removeCallbacks(edgeScroll)
+        edgeScroll?.let(view::removeCallbacks)
+        edgeScroll = null
     }
+
+    fun begin(displayed: Frame, column: Int, row: Int): Boolean {
+        val link = displayed.printedLinkAt(column, row)
+        return session.begin { currentPort().selection.begin(displayed, column, row, link?.range) }
+    }
+
+    fun move(attempt: SelectionAttempt, x: Int, y: Int, edit: SelectionEdit) =
+        session.move(attempt, x, y, edit)
 
     fun onLongPress(event: MotionEvent) {
         val (cellWidth, cellHeight) = cellSize()
-        val displayed = currentFrame()
+        val displayed = currentFrame() ?: return
         val (col, row) = cellAt(displayed, event.x + panX, event.y + panY, cellWidth, cellHeight)
         dragColumn = col
         dragRow = row
-        val port = currentPort()
-        val link = displayed?.printedLinkAt(dragColumn, dragRow)
-        selected = (displayed != null && link != null && port.selection.onSelectRange(displayed, link.range)) ||
-            port.selection.onSelect(dragColumn, dragRow, SelectionEdit.Begin)
-        if (selected) {
+        if (begin(displayed, col, row)) {
             dragging = true
             touchX = event.x
             touchY = event.y
@@ -181,9 +192,10 @@ internal class TerminalSelectionController(
     fun drawHandles(canvas: Canvas, screen: Frame) {
         if (!selected) return
         val (cellWidth, cellHeight) = cellSize()
+        val area = HandleArea.visible(view, panX, panY)
         for (edit in listOf(SelectionEdit.MoveStart, SelectionEdit.MoveEnd)) {
             val cell = selectionHandleCell(screen, edit) ?: continue
-            val center = handleCenter(screen, edit, cellWidth, cellHeight, gridRight, gridBottom, radius) ?: continue
+            val center = area.position(screen, edit, cellWidth, cellHeight, radius) ?: continue
             val span = screen.rows.getOrNull(cell.second)?.getOrNull(cell.first)?.columns ?: 1
             val anchorX = (cell.first + if (edit == SelectionEdit.MoveEnd) span.coerceAtLeast(1) else 0) * cellWidth
             handlePaint.strokeWidth = radius / 3
@@ -198,7 +210,7 @@ internal class TerminalSelectionController(
         val screen = currentFrame()
         if (event.actionMasked == MotionEvent.ACTION_DOWN && screen != null) {
             val handle = touchedHandle(screen, selected, event.x + panX, event.y + panY,
-                cellWidth, cellHeight, gridRight, gridBottom, radius)
+                cellWidth, cellHeight, HandleArea.visible(view, panX, panY), radius)
             val cell = handle?.let { selectionHandleCell(screen, it) }
             if (handle != null && cell != null) {
                 val (column, row) = cell
@@ -224,19 +236,21 @@ internal class TerminalSelectionController(
                     dragRow = row
                     val edit = resolveDragEdit(activeHandle, dragColumn, dragRow, menuColumn, menuRow)
                     activeHandle = edit
-                    currentPort().selection.onSelect(dragColumn, dragRow, edit)
+                    val attempt = session.current ?: return true
+                    if (!move(attempt, dragColumn, dragRow, edit)) return true
                     menuColumn = dragColumn
                     menuRow = dragRow
                     val direction = if (reader() != null) 0 else edgeScrollDirection(event.y, cellHeight, view.height)
-                    if (direction != edge) {
-                        edge = direction
-                        view.removeCallbacks(edgeScroll)
-                        if (edge != 0) view.postDelayed(edgeScroll, 70)
-                    }
+                    changeEdge(direction, attempt)
                     toolbar?.hide(250)
                     return true
                 }
-                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                MotionEvent.ACTION_CANCEL -> {
+                    stopDrag()
+                    if (!handleGesture) forwardUp(event)
+                    return true
+                }
+                MotionEvent.ACTION_UP -> {
                     stopDrag()
                     // Complete any long-press gesture before accepting the next handle drag.
                     if (!handleGesture) forwardUp(event)
@@ -251,19 +265,37 @@ internal class TerminalSelectionController(
     }
 
     private fun showToolbar() {
-        if (!selected || toolbar != null) return
+        val attempt = session.current ?: return
+        if (toolbar != null) return
         toolbar = view.startActionMode(object : ActionMode.Callback2() {
             override fun onCreateActionMode(mode: ActionMode, menu: Menu): Boolean {
                 menu.add(0, android.R.id.copy, 0, android.R.string.copy).setShowAsAction(MenuItem.SHOW_AS_ACTION_ALWAYS)
+                menu.add(0, ADJUST, 1, "Adjust bounds")
+                menu.add(0, JOIN, 2, "Join lines")
                 if (reader() == null) {
-                    menu.add(0, android.R.id.paste, 1, android.R.string.paste).setShowAsAction(MenuItem.SHOW_AS_ACTION_ALWAYS)
+                    menu.add(0, android.R.id.paste, 3, android.R.string.paste).setShowAsAction(MenuItem.SHOW_AS_ACTION_ALWAYS)
                 }
                 return true
             }
             override fun onPrepareActionMode(mode: ActionMode, menu: Menu) = false
             override fun onActionItemClicked(mode: ActionMode, item: MenuItem): Boolean {
+                if (session.current !== attempt) return false
                 when (item.itemId) {
-                    android.R.id.copy -> currentPort().selection.onCopySelection()
+                    ADJUST -> {
+                        val frame = currentFrame() ?: return false
+                        if (frame.selectionStart == null || frame.selectionEnd == null ||
+                            frame.rows.none { it.size > 1 }) return false
+                        editor.bounds(ColumnPreview(frame)) { left, right ->
+                            session.move(attempt, left, right, SelectionEdit.AdjustBounds)
+                        }
+                        return true
+                    }
+                    JOIN -> {
+                        val text = attempt.text() ?: return false
+                        editor.join(LinePreview(text)) { joined -> session.copy(attempt, text, joined) }
+                        return true
+                    }
+                    android.R.id.copy -> session.copy(attempt)
                     android.R.id.paste -> currentPort().input.onPaste()
                     else -> return false
                 }
@@ -271,12 +303,9 @@ internal class TerminalSelectionController(
                 return true
             }
             override fun onDestroyActionMode(mode: ActionMode) {
+                if (toolbar !== mode) return
                 toolbar = null
-                if (selected) {
-                    selected = false
-                    currentPort().selection.onSelect(0, 0, SelectionEdit.Clear)
-                    view.invalidate()
-                }
+                session.clear(attempt)
             }
             override fun onGetContentRect(mode: ActionMode, target: View, outRect: Rect) {
                 val (cellWidth, cellHeight) = cellSize()
