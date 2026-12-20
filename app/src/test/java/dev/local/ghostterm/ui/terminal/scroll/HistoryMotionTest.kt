@@ -21,11 +21,11 @@ class HistoryMotionTest {
 
     private val worker = Worker()
     private val requests = mutableListOf<Int>()
-    private fun frame(index: Int, version: Long = 1L) = Frame(
+    private fun frame(index: Int, version: Long = 1L, maxOffset: Int = 20) = Frame(
         rows = List(4) { listOf(Cell((index + it).toString(), 0, 0, 0)) },
         background = 0,
         cursor = null,
-        scrollBounds = ScrollBounds(index, 20, version),
+        scrollBounds = ScrollBounds(index, maxOffset, version),
     )
     private var latest = frame(10)
     private var visible = latest
@@ -37,7 +37,7 @@ class HistoryMotionTest {
         onLock()
         if (blocked || !allowed() || latest !== expected) null else {
             val position = requireNotNull(latest.scrollBounds)
-            latest = frame(position.offset + lines, position.generation)
+            latest = frame(position.offset + lines, position.generation, position.maxOffset)
             onPublish()
             latest
         }
@@ -67,10 +67,11 @@ class HistoryMotionTest {
         assertFalse(motion.active)
     }
 
+    private val ahead = HistoryScroll({ latest }, { base, lines ->
+        frame(requireNotNull(base.scrollBounds).offset + lines)
+    }, source.move)
+
     @Test fun nextFrameTracksFasterThanOneRowWithoutWaitingForTheWorker() {
-        val ahead = HistoryScroll({ latest }, { base, lines ->
-            frame(requireNotNull(base.scrollBounds).offset + lines)
-        }, source.move)
         motion.start(ahead, 40)
         motion.move(-61f)
         worker.next()
@@ -83,6 +84,189 @@ class HistoryMotionTest {
         assertEquals(278f, displayedPixel, 0f)
         motion.cancel()
         assertNull(motion.preview)
+    }
+
+    @Test fun repeatedContactKeepsTheCommittedEdgeAndReversesByOnePixel() {
+        motion.start(source, 40)
+        motion.move(-1f)
+        worker.next()
+        val edge = motion.edge
+        repeat(2) {
+            motion.hold()
+            assertEquals(399f, displayedPixel, 0f)
+            assertSame(edge, motion.edge)
+        }
+        motion.move(1f)
+        assertEquals(400f, displayedPixel, 0f)
+        motion.settle()
+        worker.next()
+        assertFalse(motion.active)
+        assertSame(latest, visible)
+        assertEquals(400f, displayedPixel, 0f)
+    }
+
+    @Test fun contactKeepsPreviewAndAQueuedMoveCannotOvertakeTheReverseDrag() {
+        motion.start(ahead, 40)
+        motion.move(-61f)
+        worker.next()
+        val preview = motion.preview
+        motion.move(-61f)
+        motion.hold()
+        assertEquals(278f, displayedPixel, 0f)
+        assertSame(preview, motion.preview)
+        motion.move(4f)
+        assertEquals(282f, displayedPixel, 0f)
+        assertEquals(1, worker.tasks.size)
+        worker.next()
+        assertEquals(8, latest.scrollBounds?.offset)
+        assertEquals(282f, displayedPixel, 0f)
+        worker.next()
+        assertEquals(282f, displayedPixel, 0f)
+        assertEquals(7, latest.scrollBounds?.offset)
+        assertEquals("11", motion.edge?.single()?.text)
+    }
+
+    @Test fun holdAtTheLockDropsAllUndrawnTravel() {
+        motion.start(source, 40)
+        motion.move(-100f)
+        onLock = { motion.hold() }
+        worker.next()
+        assertSame(visible, latest)
+        assertTrue(motion.active)
+        assertEquals(0f, motion.alignedTravel(0), 0f)
+        motion.settle()
+        assertTrue(worker.tasks.isEmpty())
+        assertFalse(motion.active)
+        assertEquals(400f, displayedPixel, 0f)
+    }
+
+    @Test fun alreadyPublishedMoveIsReconciledAfterContactInEitherEmissionOrder() {
+        for (early in listOf(true, false)) {
+            latest = frame(10)
+            visible = latest
+            motion.start(ahead, 40)
+            motion.move(-61f)
+            worker.next()
+            motion.move(-61f)
+            onPublish = {
+                if (early) assertFalse(motion.accept(ahead, latest))
+                motion.hold()
+            }
+            worker.next()
+            onPublish = {}
+            assertEquals(6, latest.scrollBounds?.offset)
+            if (!early) assertFalse(motion.accept(ahead, latest))
+            assertEquals(278f, displayedPixel, 0f)
+            motion.move(4f)
+            assertEquals(282f, displayedPixel, 0f)
+            worker.next()
+            assertEquals(1, requests.last())
+            assertEquals(282f, displayedPixel, 0f)
+            assertEquals("11", motion.edge?.single()?.text)
+            motion.settle()
+            assertSame(visible, latest)
+            assertEquals(280f, displayedPixel, 0f)
+            assertFalse(motion.active)
+        }
+    }
+
+    @Test fun unseenCommitToLiveDoesNotLetNewOutputMoveTheHeldRow() {
+        latest = frame(19)
+        visible = latest
+        motion.start(source, 40)
+        motion.move(1f)
+        onPublish = { motion.hold() }
+        worker.next()
+        onPublish = {}
+        assertEquals(20, latest.scrollBounds?.offset)
+        latest = frame(25, 2, 25)
+        assertFalse(motion.accept(source, latest))
+        assertEquals(760f, displayedPixel, 0f)
+        motion.settle()
+        worker.next()
+        assertEquals(listOf(1, -6), requests)
+        assertEquals(760f, displayedPixel, 0f)
+        assertSame(latest, visible)
+        assertNull(motion.edge)
+        assertFalse(motion.active)
+        assertTrue(worker.tasks.isEmpty())
+    }
+
+    @Test fun catchingAnExposedEdgeAtLiveKeepsItsRowAsOutputGrows() {
+        for (outputBeforeRelease in listOf(true, false)) {
+            latest = frame(19)
+            visible = latest
+            motion.start(source, 40)
+            motion.move(1f)
+            worker.next()
+            motion.hold()
+            assertEquals(761f, displayedPixel, 0f)
+            assertEquals(20, latest.scrollBounds?.offset)
+            if (!outputBeforeRelease) motion.settle()
+            latest = frame(25, 2, 25)
+            assertFalse(motion.accept(source, latest))
+            assertEquals(761f, displayedPixel, 0f)
+            if (outputBeforeRelease) motion.settle() else worker.next()
+            worker.next()
+            assertEquals(-6, requests.last())
+            assertEquals(760f, displayedPixel, 0f)
+            assertSame(latest, visible)
+            assertNull(motion.edge)
+            assertFalse(motion.active)
+            assertTrue(worker.tasks.isEmpty())
+        }
+    }
+
+    @Test fun aDisplayedLiveWindowStillFollowsOutputOnRelease() {
+        latest = frame(20)
+        visible = latest
+        motion.start(source, 40)
+        motion.hold()
+        latest = frame(25, 2, 25)
+        assertFalse(motion.accept(source, latest))
+        motion.settle()
+        assertSame(latest, visible)
+        assertEquals(1000f, displayedPixel, 0f)
+        assertTrue(worker.tasks.isEmpty())
+    }
+
+    @Test fun releaseBeforeReplyRestoresTheDisplayedRowAfterAClippedFling() {
+        motion.start(ahead, 40)
+        motion.move(-61f)
+        worker.next()
+        motion.move(-160f)
+        assertEquals(240f, displayedPixel, 0f)
+        onPublish = {
+            motion.hold()
+            assertEquals(0f, motion.alignedTravel(0), 0f)
+            motion.settle()
+        }
+        worker.next()
+        onPublish = {}
+        assertEquals(240f, displayedPixel, 0f)
+        assertEquals(4, latest.scrollBounds?.offset)
+        worker.next()
+        assertEquals(240f, displayedPixel, 0f)
+        assertSame(visible, latest)
+        assertFalse(motion.active)
+    }
+
+    @Test fun heldWindowIsDiscardedOnReplacementBeforeTheOldContinuation() {
+        motion.start(ahead, 40)
+        motion.move(-61f)
+        worker.next()
+        motion.move(-61f)
+        val replacement = frame(20)
+        onPublish = {
+            motion.hold()
+            assertTrue(motion.accept(source, replacement))
+            visible = replacement
+        }
+        worker.next()
+        assertSame(replacement, visible)
+        assertNull(motion.edge)
+        assertNull(motion.preview)
+        assertFalse(motion.active)
     }
 
     @Test fun naturalFlingAndSlowReleaseEndExactlyOnRowsAcrossPendingWork() {

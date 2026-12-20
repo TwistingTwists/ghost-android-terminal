@@ -15,7 +15,8 @@ import kotlin.math.roundToInt
  * Stopped --[down]--> Application --[up]--> Stopped
  *         +---------> History --[up]--> Stopped
  *                        ^  |
- *                        +--+ [fling ticks until edge or stop]
+ *                        +--+ [fling ticks until edge or new contact]
+ * History --[local contact]--> History (inertia stopped, camera held)
  * Any --[cancel, detach, resize]--> Stopped
  * ```
  */
@@ -37,7 +38,8 @@ internal class TouchScroll(private val view: View, show: (Frame) -> Unit) : Runn
 
     fun down(local: Boolean) {
         caughtFling = !scroller.isFinished || camera.active
-        stop()
+        stopInertia()
+        if (local) camera.hold() else camera.cancel()
         route = if (local) Route.History else Route.Application
         wheel = 0f
     }
@@ -102,10 +104,14 @@ internal class TouchScroll(private val view: View, show: (Frame) -> Unit) : Runn
         camera.settle()
     }
 
-    fun stop() {
-        route = Route.Stopped
+    private fun stopInertia() {
         view.removeCallbacks(this)
         scroller.forceFinished(true)
+    }
+
+    fun stop() {
+        route = Route.Stopped
+        stopInertia()
         camera.cancel()
     }
 

@@ -2,6 +2,7 @@ package dev.local.ghostterm.ui.terminal.scroll
 
 import dev.local.ghostterm.core.Cell
 import dev.local.ghostterm.core.Frame
+import dev.local.ghostterm.core.ScrollBounds
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
@@ -25,17 +26,19 @@ internal class HistoryScroll(
  * One UI-owned camera. Positive distance looks further down the history.
  *
  * ```
- * Idle --[first drag]--> Moving --[release or fling ends]--> Settling --> Idle
- *                           |                                     |
- *                           +--[row needed]--> pending move <------+
- *                           |                      |
- *                           +<--[same gesture]-----+
+ * Idle --[drag]--> Moving --[release / fling ends]--> Settling --> Idle
+ *                    ^   |                                |
+ *                    |   +--[contact]--> Held <-----------+
+ *                    +-------[drag]-------+--[release]--> Settling
  * Any --[cancel, stale owner, failure]--> Idle
+ *
+ * Ready --[row needed]--> Crossing --[reply or one retry]--> Ready
+ *                             +--[contact]--> Interrupted --[reply]--> Ready
  * ```
  *
- * Advance to the row just beyond the target. The outgoing row fills the exposed
- * edge until the finger crosses another row. During a move only distance changes.
- * A canceled job cannot commit after waiting on the session lock.
+ * The window covers fractional motion using one outgoing row and a bounded
+ * preview. A crossing can publish before its continuation. On contact, keep
+ * the window intact and account for that commit in the next requested move.
  */
 internal class HistoryMotion(
     private val scope: CoroutineScope,
@@ -43,35 +46,69 @@ internal class HistoryMotion(
     private val show: (Frame) -> Unit,
     private val invalidate: () -> Unit,
 ) {
-    private class Motion(val source: HistoryScroll, var frame: Frame, val height: Int) {
+    private enum class Phase { Moving, Held, Settling }
+
+    // Keep the worker slot until the lock holder replies. Revocation can win
+    // before the lock check, or race a successful commit already in progress.
+    private class Crossing(val before: Frame, val drift: Int, val retry: Boolean) {
+        lateinit var job: Job
+        @Volatile var interrupted = false
+    }
+
+    private class Window(
+        val frame: Frame,
+        previous: Frame? = null,
+        delta: Int = 0,
+        preview: Frame? = null,
+    ) {
+        val bounds = checkNotNull(frame.scrollBounds)
+        val ahead = preview?.takeIf {
+            it.rows.size == frame.rows.size && it.scrollBounds?.generation == bounds.generation
+        }
+        private val below = delta < 0
+        val edge: List<Cell>? = previous?.takeIf { it.scrollBounds?.generation == bounds.generation }
+            ?.rows?.let { it.getOrNull(if (below) it.size + delta else delta - 1) }
+
+        fun covers(fraction: Float): Boolean {
+            val covered = if (below) fraction else -fraction
+            return edge != null && covered >= 0f && covered <= 1f
+        }
+
+        fun shift(distance: Float, height: Int): Float {
+            val delta = (ahead?.scrollBounds?.offset ?: bounds.offset) - bounds.offset
+            val top = maxOf(-delta, if (edge != null && !below) 1 else 0)
+            val bottom = maxOf(delta, if (edge != null && below) 1 else 0)
+            return -distance.coerceIn(-top.toFloat() * height, bottom.toFloat() * height)
+        }
+    }
+
+    private class Motion(val source: HistoryScroll, var window: Window, val height: Int) {
+        var phase = Phase.Moving
+        var crossing: Crossing? = null
+        // Native position can differ from the displayed window only after an interrupted commit.
+        var committed: ScrollBounds = window.bounds
+        val displaced get() = committed.offset != window.bounds.offset
         var distance = 0f
-        var settling = false
-        var pending: Job? = null
-        var deferred = false
-        var retried = false
-        var edge: List<Cell>? = null
-        var edgeBelow = false
-        var ahead: Frame? = null
         var stride = 1
 
-        // Read only as far as one more motion sample. Retain one immutable preview
-        // across the asynchronous crossing without publishing a speculative VT offset.
         fun readAhead(lines: Int): Int = when {
-            settling || source.preview == null -> 0
+            phase == Phase.Settling || source.preview == null -> 0
             lines < 0 -> -stride
             else -> stride
         }
 
+        fun sameGrid(next: Frame) = next.scrollBounds != null &&
+            window.frame.rows.size == next.rows.size && window.frame.rows.first().size == next.rows.first().size
+
         fun compatible(next: Frame): Boolean {
-            val old = checkNotNull(frame.scrollBounds)
             val new = next.scrollBounds ?: return false
-            return frame.rows.size == next.rows.size && frame.rows.first().size == next.rows.first().size &&
-                (new.offset == old.offset || old.offset == old.maxOffset && new.offset == new.maxOffset)
+            return sameGrid(next) && (new.offset == committed.offset ||
+                committed.offset == committed.maxOffset && new.offset == new.maxOffset)
         }
 
         fun clamp() {
-            val bounds = checkNotNull(frame.scrollBounds)
-            val limit = frame.rows.size.toFloat() * height
+            val bounds = window.bounds
+            val limit = window.frame.rows.size.toFloat() * height
             distance = distance.coerceIn(
                 maxOf(-limit, -bounds.offset.toFloat() * height),
                 minOf(limit, (bounds.maxOffset - bounds.offset).toFloat() * height),
@@ -80,44 +117,43 @@ internal class HistoryMotion(
 
         fun lines(): Int {
             val fraction = distance / height
-            if (settling) return fraction.roundToInt()
-            if (edge != null) {
-                val covered = if (edgeBelow) fraction else -fraction
-                if (covered >= 0f && covered <= 1f) return 0
-            }
+            if (phase == Phase.Settling) return fraction.roundToInt()
+            if (window.covers(fraction)) return 0
             return (if (fraction < 0) floor(fraction) else ceil(fraction)).toInt()
-        }
-
-        fun shift(): Float {
-            val preview = ahead?.scrollBounds
-            val delta = if (preview == null) 0 else preview.offset - checkNotNull(frame.scrollBounds).offset
-            val above = maxOf(-delta, if (edge != null && !edgeBelow) 1 else 0)
-            val below = maxOf(delta, if (edge != null && edgeBelow) 1 else 0)
-            return -distance.coerceIn(-above.toFloat() * height, below.toFloat() * height)
         }
     }
 
     private var motion: Motion? = null
     val active get() = motion != null
-    val translationY get() = motion?.shift() ?: 0f
-    val edge get() = motion?.edge
-    val preview get() = motion?.ahead
+    val translationY get() = motion?.let { it.window.shift(it.distance, it.height) } ?: 0f
+    val edge get() = motion?.window?.edge
+    val preview get() = motion?.window?.ahead
 
     fun start(source: HistoryScroll, rowHeight: Int) {
         cancel()
         val frame = source.current()
-        if (frame.scrollBounds != null && frame.rows.isNotEmpty()) motion = Motion(source, frame, rowHeight)
+        if (frame.scrollBounds != null && frame.rows.isNotEmpty() && rowHeight > 0) {
+            motion = Motion(source, Window(frame), rowHeight)
+        }
+    }
+
+    fun hold() {
+        val state = motion ?: return
+        state.crossing?.interrupted = true
+        state.phase = Phase.Held
+        // A fast fling may have requested more travel than we could draw.
+        state.distance = -translationY
     }
 
     fun move(pixels: Float): Boolean {
         val state = motion ?: return false
-        if (state.settling || !pixels.isFinite()) return false
-        state.retried = false
-        state.stride = ceil(abs(pixels) / state.height).toInt().coerceIn(1, minOf(3, state.frame.rows.size))
+        if (state.phase == Phase.Settling || !pixels.isFinite()) return false
+        state.stride = ceil(abs(pixels) / state.height).toInt().coerceIn(1, minOf(3, state.window.frame.rows.size))
         val before = state.distance
         state.distance += pixels
         state.clamp()
         if (before == state.distance) return false
+        state.phase = Phase.Moving
         advance(state)
         return true
     }
@@ -132,111 +168,101 @@ internal class HistoryMotion(
 
     fun settle() {
         val state = motion ?: return
-        state.settling = true
+        state.phase = Phase.Settling
         advance(state)
     }
 
     fun cancel() {
         val state = motion ?: return
+        clear(state)
+        val latest = state.source.current()
+        if (latest !== state.window.frame) show(latest)
+    }
+
+    private fun clear(state: Motion) {
         motion = null
-        state.pending?.cancel()
-        if (state.deferred) show(state.source.current())
+        state.crossing?.job?.cancel()
         invalidate()
     }
 
     /** A StateFlow emission can reach Compose before or after the move's continuation. */
     fun accept(source: HistoryScroll?, frame: Frame?): Boolean {
         val state = motion ?: return true
-        if (source !== state.source || frame?.scrollBounds == null || frame.rows.size != state.frame.rows.size) {
-            cancel()
+        if (source !== state.source || frame == null || !state.sameGrid(frame)) {
+            clear(state)
             return true
         }
         if (source.current() !== frame) return false
-        if (state.pending != null) {
-            state.deferred = true
-            return false
+        if (state.crossing != null) return false
+        if (!state.compatible(frame)) {
+            clear(state)
+            return true
         }
-        if (frame !== state.frame) {
-            if (!state.compatible(frame)) cancel()
-            else if (state.edge != null) {
-                // Keep the exposed edge and its frame together across output. Use the
-                // newest compatible generation on the next row crossing or release.
-                state.deferred = true
-                return false
-            } else {
-                state.frame = frame
-                state.ahead = null
-            }
-        }
+        if (frame === state.window.frame) return true
+        // Preserve one generation of rows until the next crossing or release.
+        if (state.phase == Phase.Held || state.displaced || edge != null || preview != null) return false
+        state.window = Window(frame)
+        state.committed = state.window.bounds
         return true
     }
 
-    private fun advance(state: Motion) {
-        val lines = state.lines()
-        if (lines == 0 && state.settling && state.pending == null) return cancel()
+    private fun advance(state: Motion, retry: Boolean = false) {
+        if (state.phase == Phase.Held) return
         invalidate()
-        if (state.pending != null || lines == 0) return
+        if (state.crossing != null) return
+        val target = state.lines()
+        if (target == 0 && state.phase == Phase.Moving) return
+        if (target == 0 && !state.displaced) return cancel()
         val before = state.source.current()
-        if (!state.compatible(before)) {
-            cancel()
-            show(before)
-            return
-        }
-        val lookahead = state.readAhead(lines)
-        val job = scope.launch(start = CoroutineStart.LAZY) {
+        if (!state.compatible(before)) return cancel()
+        // An interrupted commit or a partially exposed edge can leave the VT at
+        // live while the displayed target is still in history. Include new output.
+        val drift = checkNotNull(before.scrollBounds).offset - state.window.bounds.offset
+        val lines = target - drift
+        if (lines == 0) return present(state, state.window.frame, before, target, null)
+        val lookahead = state.readAhead(target)
+        val attempt = Crossing(before, drift, retry)
+        attempt.job = scope.launch(start = CoroutineStart.LAZY) {
             var prediction: Frame? = null
             val after = withContext(worker) {
-                val result = state.source.move(before, lines) { isActive }
-                if (lookahead != 0 && result != null && isActive) {
+                val result = state.source.move(before, lines) { isActive && !attempt.interrupted }
+                if (lookahead != 0 && result != null && isActive && !attempt.interrupted) {
                     prediction = state.source.preview?.invoke(result, lookahead)
                 }
                 result
             }
-            if (motion !== state) return@launch
-            state.pending = null
-            state.deferred = false
-            state.ahead = prediction?.takeIf {
-                after != null && it.rows.size == after.rows.size &&
-                    it.scrollBounds?.generation == after.scrollBounds?.generation
-            }
-            complete(state, before, after)
+            if (motion !== state || state.crossing !== attempt) return@launch
+            state.crossing = null
+            complete(state, attempt, after, prediction)
         }
-        state.pending = job
-        job.start()
+        state.crossing = attempt
+        attempt.job.start()
     }
 
-    private fun complete(state: Motion, before: Frame, after: Frame?) {
+    private fun complete(state: Motion, attempt: Crossing, after: Frame?, prediction: Frame?) {
         val latest = state.source.current()
-        if (latest.scrollBounds == null || latest.rows.size != before.rows.size) {
-            cancel()
-            show(latest)
-            return
-        }
+        val before = attempt.before
         val old = checkNotNull(before.scrollBounds)
         val moved = after?.scrollBounds
-        val delta = (moved?.offset ?: old.offset) - old.offset
-        val failed = if (after == null) latest === before || state.retried || !state.compatible(latest) else delta == 0
-        if (failed) {
-            cancel()
-            show(latest)
-            return
+        if (moved != null) state.committed = moved
+        if (!state.compatible(latest)) return cancel()
+        if (attempt.interrupted) return advance(state)
+        if (after == null) {
+            if (latest === before || attempt.retry) return cancel()
+            return advance(state, retry = true)
         }
-        state.retried = after == null
+        if (moved == null || !state.sameGrid(after) || moved.offset == old.offset) return cancel()
+        val previous = if (attempt.drift == 0) before else state.window.frame
+        present(state, previous, after, attempt.drift + (moved.offset - old.offset), prediction)
+    }
+
+    private fun present(state: Motion, previous: Frame, frame: Frame, delta: Int, prediction: Frame?) {
         state.distance -= delta * state.height
-        state.frame = after ?: latest
-        if (!state.compatible(latest)) {
-            cancel()
-            show(latest)
-            return
-        }
+        state.window = Window(frame, previous, delta, prediction)
+        state.committed = state.window.bounds
         state.clamp()
-        state.edgeBelow = delta < 0
-        state.edge = if (moved?.generation == old.generation) {
-            before.rows.getOrNull(if (delta < 0) before.rows.size + delta else delta - 1)
-        } else null
-        state.deferred = latest !== state.frame
-        show(state.frame)
-        if (after != null && state.edge == null && !state.settling) return
+        show(frame)
+        if (state.window.edge == null && state.phase == Phase.Moving) return
         advance(state)
     }
 }

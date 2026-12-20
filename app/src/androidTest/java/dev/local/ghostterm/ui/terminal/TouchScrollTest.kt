@@ -8,6 +8,8 @@ import dev.local.ghostterm.core.Frame
 import dev.local.ghostterm.core.ScrollBounds
 import dev.local.ghostterm.ui.terminal.scroll.HistoryScroll
 import dev.local.ghostterm.ui.terminal.scroll.TouchScroll
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 import org.junit.Assert.*
 import org.junit.Test
 
@@ -37,6 +39,44 @@ class TouchScrollTest {
                 scroll.stop()
                 start.recycle()
             }
+        }
+    }
+
+    @Test fun localContactStopsInertiaButKeepsTheDrawnFractionUntilTheNextDrag() {
+        val runner = InstrumentationRegistry.getInstrumentation()
+        val presented = CountDownLatch(1)
+        val start = MotionEvent.obtain(0, 0, MotionEvent.ACTION_DOWN, 0f, 0f, 0)
+        var frame = Frame(listOf(listOf(Cell("a", 0, 0, 0))), 0, null, scrollBounds = ScrollBounds(5, 10))
+        val source = HistoryScroll({ frame }) { _, _, allowed ->
+            if (allowed()) frame.copy(scrollBounds = ScrollBounds(4, 10)).also { frame = it } else null
+        }
+        lateinit var scroll: TouchScroll
+        fun drag(dy: Float) = scroll.drag(dy, 40, source, start) { _, _, _ -> fail("Unexpected wheel input") }
+        try {
+            runner.runOnMainSync {
+                scroll = TouchScroll(View(runner.targetContext)) { presented.countDown() }
+                scroll.down(true)
+                drag(-5f)
+            }
+            assertTrue(presented.await(2, TimeUnit.SECONDS))
+            runner.runOnMainSync {
+                assertEquals(-35f, scroll.translationY, 0f)
+                assertTrue(scroll.fling(3000f))
+                scroll.up()
+                scroll.down(true)
+                assertTrue(scroll.consumesTap)
+                scroll.run()
+                assertEquals(-35f, scroll.translationY, 0f)
+                assertEquals("a", scroll.edge?.single()?.text)
+                drag(1f)
+                assertEquals(-36f, scroll.translationY, 0f)
+                scroll.stop()
+                assertEquals(0f, scroll.translationY, 0f)
+                assertNull(scroll.edge)
+            }
+        } finally {
+            runner.runOnMainSync { scroll.stop() }
+            start.recycle()
         }
     }
 

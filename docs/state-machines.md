@@ -56,6 +56,9 @@ Application / ViewModel owners (survive Activity & Compose recreation)
     +-- KeyboardGate.Phase    Ready -> Suppressed(height) -> Restoring(height) -> Ready
     +-- TerminalFocus.Phase   Idle <-> Captured
     +-- HistoryMotion         Idle -> Moving -> Settling -> Idle
+    |   |                             Moving or Settling -> Held -> Moving or Settling
+    |   +-- Crossing          Ready -> Crossing -> Ready
+    |                                  Crossing -> Interrupted -> Ready
     +-- OperationState        Idle -> Running -> Idle | Failed
     +-- DictationDialog       Overview <-> EditAlias | ConfirmClear
     +-- LibraryState          Browsing(deleteFailed) <-> ConfirmDelete(file)
