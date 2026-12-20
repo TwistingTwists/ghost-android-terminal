@@ -1,0 +1,116 @@
+#!/usr/bin/env python3
+"""Summarize one drag per uncompressed adb shell atrace capture.
+
+Use the debug build with Ghost tracing enabled. Start each capture just before
+the swipe and stop after it ends. The window starts at the first Ghost.scrollPx
+draw and ends 40 ms before the nominal drag ends. Discard the first displacement.
+Positive steps move toward older history. Section times include waits and nested
+calls, so they cannot be summed or interpreted as CPU time.
+"""
+import argparse
+import json
+import math
+import re
+import statistics
+from collections import Counter, defaultdict
+from pathlib import Path
+
+MARKER = re.compile(
+    r"-(\d+)\s+.*? (\d+)\.(\d+): tracing_mark_write: ([BEC])(?:\|(\d+)(?:\|(.*))?)?$"
+)
+TRIM_MS = 40
+
+
+def markers(lines):
+    for line in lines:
+        match = MARKER.search(line)
+        if match:
+            thread, seconds, fraction, event, pid, tag = match.groups()
+            ns = int(seconds) * 1_000_000_000 + int(fraction[:9].ljust(9, "0"))
+            yield thread, ns, event, pid, tag or ""
+
+
+def percentile(ordered, percent):
+    return ordered[math.ceil(len(ordered) * percent / 100) - 1]
+
+
+def summarize(lines, duration):
+    if duration <= TRIM_MS:
+        raise ValueError(f"Swipe duration must exceed {TRIM_MS} ms.")
+    stacks = defaultdict(list)
+    sections = defaultdict(list)
+    positions = []
+    painted = Counter()
+    rows = {}
+    process = start = stop = None
+    for thread, now, event, pid, tag in markers(lines):
+        if stop is not None and now > stop:
+            break
+        stack = stacks[thread]
+        if event == "E":
+            if stack:
+                label, begin = stack.pop()
+                if label.startswith("Ghost.") and start is not None and begin >= start:
+                    if now < begin:
+                        raise ValueError(f"Out-of-order trace section {label}.")
+                    sections[label].append((now - begin) / 1000)
+            continue
+        if event == "B":
+            stack.append((tag, now))
+            if tag == "Ghost.draw":
+                rows.pop(thread, None)
+        if not tag.startswith("Ghost."):
+            continue
+        if process is None:
+            process = pid
+        if process != pid:
+            raise ValueError("Multiple Ghost processes in one capture.")
+        if event == "C":
+            name, _, value = tag.partition("|")
+            if name == "Ghost.rowsPainted":
+                rows[thread] = int(value)
+            elif name == "Ghost.scrollPx":
+                if start is None:
+                    # The first draw begins before its counters are emitted.
+                    start = next((t for label, t in reversed(stack) if label == "Ghost.draw"), now)
+                    stop = now + (duration - TRIM_MS) * 1_000_000
+                positions.append(int(value))
+                if thread in rows:
+                    painted[rows.pop(thread)] += 1
+
+    if len(positions) < 4:
+        raise ValueError("Need at least four Ghost.scrollPx draws. Check the trace and gesture.")
+    if now < stop:
+        raise ValueError("Capture ended before the measurement window closed.")
+    steps = sorted(a - b for a, b in zip(positions[1:], positions[2:]))
+    elapsed = {}
+    for label, samples in sections.items():
+        samples.sort()
+        elapsed[label] = dict(count=len(samples), p50=percentile(samples, 50), p95=percentile(samples, 95))
+    return {
+        "duration_ms": duration,
+        "draws": len(positions),
+        "step_px": dict(count=len(steps), min=steps[0], p50=percentile(steps, 50), max=steps[-1],
+                        sd=round(statistics.stdev(steps), 2), repeated=steps.count(0)),
+        "rows_painted_histogram": painted,
+        "elapsed_us": elapsed,
+    }
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("--duration", required=True, type=int, help="nominal swipe duration in milliseconds")
+    parser.add_argument("captures", nargs="+", type=Path)
+    args = parser.parse_args()
+    reports = {}
+    for path in args.captures:
+        try:
+            with path.open(encoding="utf-8", errors="replace") as lines:
+                reports[str(path)] = summarize(lines, args.duration)
+        except (OSError, ValueError) as exc:
+            parser.error(f"{path}: {exc}")
+    print(json.dumps(reports, indent=2))
+
+
+if __name__ == "__main__":
+    main()

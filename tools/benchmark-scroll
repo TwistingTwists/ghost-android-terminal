@@ -8,8 +8,15 @@ The defaults suit a portrait 1080x1920 screen. Adjust --swipe to stay inside
 your terminal. Set ANDROID_SERIAL for adb if multiple devices are connected.
 
 Counts rendered app frames, including unrelated redraws. This cannot measure
-pixel motion, GPU presentation or finger-to-photon latency. For endurance,
-use --repeat 140 --alternate to scroll back and forth for about 10 minutes.
+pixel motion, GPU presentation or finger-to-photon latency.
+
+For ten minutes of immediate reversals use --endurance 600 --output run.json.
+Each pair uses the same duration in both directions. The final pair finishes
+even when time runs out. This mode requires readable /proc/PID/stat and
+getconf CLK_TCK. CPU milliseconds sum user and system ticks across all app
+threads during the host monotonic wall interval, including sampling overhead
+and unrelated app work. Child processes and GPU time are excluded. Memory
+sampling may trigger GC. Screenshots may contain sensitive terminal output.
 """
 import argparse
 import json
@@ -24,13 +31,17 @@ DURATIONS = (1500, 750, 300)
 MS = 1_000_000
 
 
-def shell(command):
-    return subprocess.check_output(["adb", "shell", command], text=True, timeout=15)
+def shell(command, timeout=15):
+    return subprocess.check_output(["adb", "shell", command], text=True, timeout=timeout)
 
 
 def check_focus():
     if APP + "/" not in shell("dumpsys window | grep mCurrentFocus"):
         raise RuntimeError("Open an idle Ghost Terminal shell with long numbered output first.")
+    # Keep input method diagnostics on the device. Only send the visibility flags.
+    flags = shell("dumpsys input_method | grep -oE 'mInputShown=(true|false)' || true").split()
+    if not flags or "mInputShown=true" in flags:
+        raise RuntimeError("Cannot confirm the keyboard is hidden. Hide it before measuring.")
 
 
 def drag_frames(dump, duration):
@@ -85,17 +96,7 @@ def summarize(runs, duration):
     }
 
 
-def main():
-    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("--swipe", nargs=4, type=int, default=[520, 310, 520, 1410], metavar=("X1", "Y1", "X2", "Y2"))
-    parser.add_argument("--repeat", type=int, default=3)
-    parser.add_argument("--alternate", action="store_true", help="reverse direction every pass")
-    parser.add_argument("--output", type=Path, help="write per-frame records and summary as JSON")
-    args = parser.parse_args()
-    if args.repeat < 1:
-        parser.error("--repeat must be positive")
-    device = shell(f"getprop ro.product.model; wm size; wm density; dumpsys package {APP} | grep versionName")
-    print(device, flush=True)
+def drag_benchmark(args):
     swipe(args.swipe, 750)
     runs = {duration: [] for duration in DURATIONS}
     for i in range(args.repeat):
@@ -109,8 +110,127 @@ def main():
     summary = {ms: summarize(samples, ms) for ms, samples in runs.items()}
     for ms, values in summary.items():
         print(f"{ms} ms  {json.dumps(values)}")
+    return dict(alternate=args.alternate, summary=summary, runs=runs)
+
+
+def process_ticks(stat, pid):
+    # The parenthesized comm field can contain spaces and closing parentheses.
+    name, separator, rest = stat.rpartition(")")
+    fields = rest.split()  # starts at field 3 (state)
+    if not name.startswith(f"{pid} (") or not separator or len(fields) < 20:
+        raise ValueError(f"Invalid /proc/{pid}/stat")
+    user, system, start = (int(fields[i]) for i in (11, 12, 19))
+    if min(user, system, start) < 0:
+        raise ValueError("Invalid process ticks")
+    return dict(user_ticks=user, system_ticks=system, start_ticks=start)
+
+
+def device_counters(dump):
+    def counter(label):
+        match = re.search(rf"^\s*{label}:\s*(\d+)(?:ns)?\b", dump, re.MULTILINE)
+        if not match:
+            raise ValueError(f"Missing Android counter {label}")
+        return int(match[1])
+
+    return dict(pss_kib=counter("TOTAL PSS"), gfx_since_ns=counter("Stats since"),
+                frames=counter("Total frames rendered"), janky=counter("Janky frames"))
+
+
+def validate_interval(before, after):
+    if before["start_ticks"] != after["start_ticks"]:
+        raise RuntimeError("App process restarted")
+    if before["gfx_since_ns"] != after["gfx_since_ns"] or any(
+        after[key] < before[key] for key in ("frames", "janky", "user_ticks", "system_ticks")
+    ):
+        raise RuntimeError("Frame or CPU counters reset")
+
+
+def endurance(args):
+    pid = int(shell(f"pidof {APP}"))
+    hz = int(shell("getconf CLK_TCK"))
+    if pid <= 0 or hz <= 0:
+        raise ValueError("Invalid app PID or CLK_TCK")
+    if args.screenshots:
+        args.screenshots.mkdir(parents=True, exist_ok=True)
+    forward = " ".join(map(str, args.swipe))
+    reverse = " ".join(map(str, args.swipe[2:] + args.swipe[:2]))
+    samples = []
+    pairs = 0
+    start = time.monotonic()
+    next_sample = 0
+    while True:
+        if int(shell(f"pidof {APP}")) != pid:
+            raise RuntimeError("App PID changed")
+        check_focus()
+        if time.monotonic() - start >= next_sample:
+            sample = device_counters(shell(f"dumpsys meminfo {pid} && dumpsys gfxinfo {APP}"))
+            sample.update(process_ticks(shell(f"cat /proc/{pid}/stat"), pid))
+            now = time.monotonic()
+            if samples:
+                validate_interval(samples[-1], sample)
+            else:
+                start = now
+            elapsed = now - start
+            sample.update(pairs=pairs, wall_s=round(elapsed, 4))
+            print(json.dumps(sample), flush=True)
+            samples.append(sample)
+            if args.screenshots:
+                check_focus()
+                image = subprocess.check_output(["adb", "exec-out", "screencap", "-p"], timeout=15)
+                (args.screenshots / f"pair-{pairs:04d}.png").write_bytes(image)
+            if elapsed >= args.endurance:
+                break
+            next_sample = min(args.endurance, (elapsed // args.sample_every + 1) * args.sample_every)
+            check_focus()
+        ms = args.durations[pairs % len(args.durations)]
+        shell(f"input swipe {forward} {ms} && input swipe {reverse} {ms}", timeout=15 + 2 * ms / 1000)
+        pairs += 1
+
+    def delta(key):
+        return samples[-1][key] - samples[0][key]
+
+    frames = delta("frames")
+    if frames <= 0 or delta("janky") > frames:
+        raise ValueError("Invalid frame count. Verify the terminal is scrolling.")
+    cpu_ms = (delta("user_ticks") + delta("system_ticks")) * 1000 / hz
+    summary = dict(pairs=pairs, wall_s=samples[-1]["wall_s"], cpu_ms=round(cpu_ms, 3),
+                   frames=frames, janky=delta("janky"), janky_percent=round(delta("janky") * 100 / frames, 3))
+    print(json.dumps(summary))
+    return dict(pid=pid, ticks_per_second=hz, durations_ms=args.durations, endurance_s=args.endurance,
+                sample_every_s=args.sample_every, samples=samples, summary=summary)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("--swipe", nargs=4, type=int, default=[520, 310, 520, 1410], metavar=("X1", "Y1", "X2", "Y2"))
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--repeat", type=int, default=3)
+    mode.add_argument("--endurance", type=int, metavar="SECONDS", help="run immediate swipe pairs")
+    parser.add_argument("--alternate", action="store_true", help="reverse direction every pass in drag mode")
+    parser.add_argument("--output", type=Path, help="write measurements and summary as JSON")
+    group = parser.add_argument_group("endurance options")
+    group.add_argument("--durations", nargs="+", type=int, metavar="MS", help="cycle through pairs (default 300 750 1500)")
+    group.add_argument("--sample-every", type=int, metavar="SECONDS", help="sample interval (default 60)")
+    group.add_argument("--screenshots", type=Path, metavar="DIR", help="save PNGs alongside samples")
+    args = parser.parse_args()
+    if args.repeat < 1:
+        parser.error("--repeat must be positive")
+    if args.endurance is None:
+        if args.durations or args.sample_every is not None or args.screenshots:
+            parser.error("sampling options require --endurance")
+    else:
+        if args.alternate:
+            parser.error("--endurance already reverses every swipe")
+        if args.sample_every is None:
+            args.sample_every = 60
+        args.durations = args.durations or (300, 750, 1500)
+        if min(args.endurance, args.sample_every, *args.durations) < 1:
+            parser.error("times must be positive")
+    device = shell(f"getprop ro.product.model; wm size; wm density; dumpsys package {APP} | grep versionName")
+    print(device, flush=True)
+    result = endurance(args) if args.endurance else drag_benchmark(args)
     if args.output:
-        report = dict(device=device, swipe=args.swipe, alternate=args.alternate, summary=summary, runs=runs)
+        report = dict(device=device, swipe=args.swipe, **result)
         args.output.write_text(json.dumps(report, indent=2) + "\n")
 
 
