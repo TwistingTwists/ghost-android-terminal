@@ -265,7 +265,7 @@ mod tests {
         Ok(())
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn exchange_pair_sanitizes_host_errors_and_enforces_timeout() -> Result<()> {
         let secret = "VerySecretPairToken_abcdef";
 
@@ -332,16 +332,8 @@ mod tests {
         }
 
         // Bounded wait times out cleanly when host never approves.
-        let (client_io, server_io) = tokio::io::duplex(4096);
+        let (client_io, _silent_host) = tokio::io::duplex(4096);
         let (cr, cw) = tokio::io::split(client_io);
-        let (sr, sw) = tokio::io::split(server_io);
-        let srv = tokio::spawn(async move {
-            let _keep_open = sw;
-            let mut input: Reader = Box::new(sr);
-            let _ = ghost_link::receive(&mut input).await?;
-            tokio::time::sleep(Duration::from_secs(2)).await;
-            Ok::<_, anyhow::Error>(())
-        });
         let mut input: Reader = Box::new(cr);
         let mut out: Writer = Box::new(cw);
         let err = exchange_pair(
@@ -354,7 +346,6 @@ mod tests {
         .await
         .unwrap_err();
         assert!(format!("{err:#}").contains("Timed out waiting for host approval"));
-        srv.abort();
         Ok(())
     }
 

@@ -190,14 +190,40 @@ async fn handle(
         let msg = local(&mut state.lock().unwrap(), &req, ticket)?;
         return write(out, OK, msg.as_bytes()).await;
     }
-    if let Request::Tunnel {
-        session,
-        generation,
-        port,
-    } = req
-    {
-        ensure!(peer == "local", "Local control only");
-        return preview::serve_tunnel(state, session, generation, port, input, out).await;
+    match req {
+        Request::Tunnel {
+            session,
+            generation,
+            port,
+            reports,
+        } => {
+            ensure!(peer == "local", "Local control only");
+            let mode = if reports {
+                preview::TunnelMode::Auto
+            } else {
+                preview::TunnelMode::Legacy
+            };
+            return preview::serve_tunnel(state, session, generation, port, mode, input, out).await;
+        }
+        Request::PhoneTunnel {
+            session,
+            generation,
+            port,
+            local,
+        } => {
+            ensure!(peer == "local", "Local control only");
+            return preview::serve_tunnel(
+                state,
+                session,
+                generation,
+                port,
+                preview::TunnelMode::Fixed(local),
+                input,
+                out,
+            )
+            .await;
+        }
+        _ => {}
     }
     if matches!(req, Request::Discover) {
         let ids = {
@@ -437,22 +463,51 @@ mod tests {
         let mut out: Writer = Box::new(tokio::io::sink());
         handle(state, who, "", &mut input, &mut out).await
     }
+    async fn wait_for_approval(
+        state: &State,
+        device: &str,
+        mut attempt: std::pin::Pin<&mut impl Future<Output = Result<()>>>,
+    ) {
+        timeout(Duration::from_secs(2), async {
+            loop {
+                tokio::select! {
+                    biased;
+                    result = &mut attempt => panic!("expected explicit approval, got {result:?}"),
+                    _ = tokio::task::yield_now() => {}
+                }
+                if state
+                    .lock()
+                    .unwrap()
+                    .pending
+                    .as_ref()
+                    .is_some_and(|(who, _, tx)| who == device && tx.receiver_count() > 0)
+                {
+                    return;
+                }
+            }
+        })
+        .await
+        .expect("pair request never reached approval");
+    }
+
     #[tokio::test]
     async fn pairing_expiry_approval_and_revocation() -> Result<()> {
         let s = test_state();
         let device = "a".repeat(64);
         let dir = s.lock().unwrap().dir.clone();
         fs::create_dir(&dir)?;
-        let pair = || Request::Pair("once".into());
-        s.lock().unwrap().invite = Some(("once".into(), Instant::now() - Duration::from_secs(121)));
-        assert!(attempt(&s, &device, pair()).await.is_err());
-        s.lock().unwrap().invite = Some(("once".into(), Instant::now()));
-        let mut future = Box::pin(attempt(&s, &device, pair()));
-        tokio::select! {
-            _ = &mut future => panic!("approval must be explicit"),
-            _ = tokio::time::sleep(Duration::from_millis(10)) => {}
-        }
-        assert!(attempt(&s, "another", pair()).await.is_err());
+        let issue = || -> Result<String> {
+            let mut access = s.lock().unwrap();
+            local(&mut access, &Request::Invite, "ticket")?;
+            Ok(access.invite.as_ref().unwrap().0.clone())
+        };
+        let expired = issue()?;
+        s.lock().unwrap().invite.as_mut().unwrap().1 -= Duration::from_secs(121);
+        assert!(attempt(&s, &device, Request::Pair(expired)).await.is_err());
+        let token = issue()?;
+        let mut future = Box::pin(attempt(&s, &device, Request::Pair(token.clone())));
+        wait_for_approval(&s, &device, future.as_mut()).await;
+        assert!(attempt(&s, "another", Request::Pair(token)).await.is_err());
         assert!(
             attempt(&s, &device, Request::Create("test".into()))
                 .await
@@ -609,10 +664,7 @@ mod tests {
         let code_token = s.lock().unwrap().invite.as_ref().unwrap().0.clone();
         assert!(s.lock().unwrap().rendezvous.is_some());
         let mut pair_fut = Box::pin(attempt(&s, &device, Request::Pair(code_token)));
-        tokio::select! {
-            _ = &mut pair_fut => panic!("approval must be explicit"),
-            _ = tokio::time::sleep(Duration::from_millis(20)) => {}
-        }
+        wait_for_approval(&s, &device, pair_fut.as_mut()).await;
         assert!(s.lock().unwrap().rendezvous.is_none());
         attempt(&s, "local", Request::Approve(device.clone())).await?;
         pair_fut.await?;

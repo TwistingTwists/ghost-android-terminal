@@ -1,5 +1,11 @@
 # Ghost Link host releases
 
+## 0.24.8 · 2026-12-20
+
+- Run `ghost tunnel PORT` from Herdr or tmux. The CLI can find a single remote shell through the local daemon, prompt when several are running, or target a shell with `--session ID`.
+- Ghost Terminal 0.24.13 can open several tunnels at once. The CLI reports the actual port on Android. Use `ghost tunnel 8791 --local 9001` to require port 9001 without displacing another tunnel.
+- Finish open shells before restarting ghostd. Existing pairings remain valid. Automatic allocation still works on older daemons.
+
 ## 0.24.7 · 2026-12-20
 
 - Keep both files when a phone sends different contents under the same name. The host adds a number before the extension and reuses identical copies on retry.

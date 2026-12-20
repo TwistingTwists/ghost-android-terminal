@@ -7,10 +7,22 @@ use tokio::{
     task::JoinSet,
 };
 
+pub(super) enum TunnelMode {
+    Legacy,
+    Auto,
+    Fixed(u16),
+}
+
 #[derive(Clone, Debug)]
 pub(super) enum GrantKind {
-    Preview { until: Instant },
-    Tunnel { session: String },
+    Preview {
+        until: Instant,
+    },
+    Tunnel {
+        session: String,
+        local: Option<u16>,
+        reports: Option<watch::Sender<u16>>,
+    },
 }
 
 pub(super) struct Grant {
@@ -117,14 +129,22 @@ pub(super) fn list(s: &mut Access) -> String {
             GrantKind::Preview { .. } => {
                 format!("preview {port} {} {}s\n", g.peer, g.remaining_secs(now))
             }
-            GrantKind::Tunnel { session } => {
-                format!("tunnel {port} {} session={session}\n", g.peer)
+            GrantKind::Tunnel { session, local, .. } => {
+                let suffix = local.map_or_else(String::new, |p| format!(" local={p}"));
+                format!("tunnel {port} {} session={session}{suffix}\n", g.peer)
             }
         })
         .collect()
 }
 
-fn authorize(s: &Access, peer: &str, port: u16) -> Result<(Option<Instant>, watch::Receiver<()>)> {
+struct Approval {
+    until: Option<Instant>,
+    stop: watch::Receiver<()>,
+    local: Option<u16>,
+    reports: Option<watch::Sender<u16>>,
+}
+
+fn authorize(s: &Access, peer: &str, port: u16) -> Result<Approval> {
     ensure!(s.trusted.contains_key(peer), "Device not authorized");
     let now = Instant::now();
     let g = s
@@ -132,11 +152,16 @@ fn authorize(s: &Access, peer: &str, port: u16) -> Result<(Option<Instant>, watc
         .get(&port)
         .filter(|g| g.peer == peer && g.is_active(now))
         .with_context(|| format!("On the host run ghostctl preview {port} {peer}"))?;
-    let until = match &g.kind {
-        GrantKind::Preview { until } => Some(*until),
-        GrantKind::Tunnel { .. } => None,
+    let (until, local, reports) = match &g.kind {
+        GrantKind::Preview { until } => (Some(*until), None, None),
+        GrantKind::Tunnel { local, reports, .. } => (None, *local, reports.clone()),
     };
-    Ok((until, g.stop.subscribe()))
+    Ok(Approval {
+        until,
+        stop: g.stop.subscribe(),
+        local,
+        reports,
+    })
 }
 
 async fn connect(port: u16) -> Result<TcpStream> {
@@ -147,46 +172,100 @@ async fn connect(port: u16) -> Result<TcpStream> {
     .await??)
 }
 
+// Legacy clients send only the remote port. A zero prefix opts into the
+// phone bind handshake. No data streams are accepted before the final OK.
+async fn handshake(
+    port: u16,
+    phone: bool,
+    approval: &Approval,
+    input: &mut Reader,
+    output: &mut Writer,
+) -> Result<()> {
+    ensure!(
+        phone || approval.local.is_none(),
+        "A fixed phone port requires an updated Ghost Android app"
+    );
+    drop(
+        connect(port)
+            .await
+            .context("No IPv4 localhost server on this port")?,
+    );
+    let now = Instant::now();
+    ensure!(
+        approval.stop.has_changed().is_ok() && approval.until.is_none_or(|u| u > now),
+        "Grant expired"
+    );
+    let seconds = approval.until.map_or(if phone { 0 } else { 1800 }, |u| {
+        u.saturating_duration_since(now).as_secs().max(1)
+    });
+    if !phone {
+        return write(output, OK, seconds.to_string().as_bytes()).await;
+    }
+    let local = approval.local.unwrap_or(0);
+    write(output, OK, format!("{seconds} {local}").as_bytes()).await?;
+    let bound = input.read_u16().await?;
+    ensure!(
+        approval.stop.has_changed().is_ok() && approval.until.is_none_or(|u| u > Instant::now()),
+        "Grant expired"
+    );
+    if bound < 1024 || (local != 0 && local != bound) {
+        if let Some(reports) = &approval.reports {
+            let _ = reports.send(0);
+        }
+        anyhow::bail!("Phone could not bind the requested port");
+    }
+    write(output, OK, b"").await?;
+    if let Some(reports) = &approval.reports {
+        let _ = reports.send(bound);
+    }
+    Ok(())
+}
+
+async fn reject(link: &Link, output: &mut Writer, error: anyhow::Error) -> Result<()> {
+    write(output, ERROR, error.to_string().as_bytes()).await?;
+    let _ = timeout(Duration::from_secs(2), link.closed()).await;
+    Ok(())
+}
+
 pub(super) async fn serve(state: &State, link: &Link) -> Result<()> {
-    let (port, mut input, mut output) = timeout(Duration::from_secs(8), async {
+    let (port, phone, mut input, mut output) = timeout(Duration::from_secs(8), async {
         let (mut r, w) = link.incoming().await?;
-        Ok::<_, anyhow::Error>((r.read_u16().await?, r, w))
+        let first = r.read_u16().await?;
+        let port = if first == 0 {
+            r.read_u16().await?
+        } else {
+            first
+        };
+        Ok::<_, anyhow::Error>((port, first == 0, r, w))
     })
     .await??;
     let auth = authorize(&state.lock().unwrap(), &link.peer(), port);
-    let start = async {
-        let grant = auth?;
-        drop(
-            connect(port)
-                .await
-                .context("No IPv4 localhost server on this port")?,
-        );
-        Ok::<_, anyhow::Error>(grant)
-    }
-    .await;
-    let (until, mut stop) = match start {
+    let approval = match auth {
         Ok(grant) => grant,
-        Err(e) => {
-            write(&mut output, ERROR, e.to_string().as_bytes()).await?;
-            let _ = timeout(Duration::from_secs(2), link.closed()).await;
-            return Ok(());
-        }
+        Err(error) => return reject(link, &mut output, error).await,
     };
-    let now = Instant::now();
-    ensure!(
-        stop.has_changed().is_ok() && until.is_none_or(|u| u > now),
-        "Grant expired"
-    );
-    let seconds = until.map_or(1800, |u| u.saturating_duration_since(now).as_secs());
-    write(&mut output, OK, seconds.to_string().as_bytes()).await?;
+    let mut stop = approval.stop.clone();
     let mut tasks = JoinSet::new();
     let expiry = async {
-        match until {
+        match approval.until {
             Some(u) => tokio::time::sleep_until(u.into()).await,
             None => std::future::pending::<()>().await,
         }
     };
     tokio::pin!(expiry);
+    let start = tokio::select! {
+        biased;
+        _ = stop.changed() => return Ok(()),
+        _ = &mut expiry => return Ok(()),
+        result = timeout(Duration::from_secs(12), handshake(port, phone, &approval, &mut input, &mut output)) => result?,
+    };
+    if let Err(error) = start {
+        return tokio::select! {
+            _ = stop.changed() => Ok(()),
+            _ = &mut expiry => Ok(()),
+            result = reject(link, &mut output, error) => result,
+        };
+    }
     loop {
         tokio::select! {
             biased;
@@ -218,9 +297,18 @@ pub(super) async fn serve_tunnel(
     session: String,
     generation: String,
     port: u16,
+    mode: TunnelMode,
     input: &mut Reader,
     out: &mut Writer,
 ) -> Result<()> {
+    let local = match mode {
+        TunnelMode::Fixed(p) => {
+            ensure!(p >= 1024, "Invalid phone port");
+            Some(p)
+        }
+        _ => None,
+    };
+    let (reports, mut report_rx) = watch::channel(0u16);
     let (grant_id, owner, mut stop_rx, mut revoke, mut ended_rx) = {
         let mut s = state.lock().unwrap();
         ensure!(port > 0, "Invalid port");
@@ -264,6 +352,8 @@ pub(super) async fn serve_tunnel(
                 peer: owner.clone(),
                 kind: GrantKind::Tunnel {
                     session: session.clone(),
+                    local,
+                    reports: (!matches!(mode, TunnelMode::Legacy)).then_some(reports),
                 },
                 stop: stop_tx,
             },
@@ -282,12 +372,20 @@ pub(super) async fn serve_tunnel(
         format!("Tunneling 127.0.0.1:{port} for {owner_short}").as_bytes(),
     )
     .await?;
+    let publish = async {
+        while report_rx.changed().await.is_ok() {
+            let port = *report_rx.borrow_and_update();
+            write(out, OK, port.to_string().as_bytes()).await?;
+        }
+        Ok::<_, anyhow::Error>(())
+    };
     tokio::select! {
         biased;
         _ = input.read_u8() => {}
         _ = stop_rx.changed() => {}
         _ = revoke.changed() => {}
         _ = ended_rx.wait_for(|&ended| ended) => {}
+        _ = publish, if !matches!(mode, TunnelMode::Legacy) => {}
     }
     drop(guard);
     Ok(())
@@ -337,6 +435,28 @@ mod tests {
         generation: &str,
         port: u16,
     ) -> Result<(Reader, Writer, tokio::task::JoinHandle<()>)> {
+        start_control(
+            state,
+            Request::Tunnel {
+                reports: false,
+                session: session.to_owned(),
+                generation: generation.to_owned(),
+                port,
+            },
+        )
+        .await
+    }
+
+    async fn start_control(
+        state: State,
+        req: Request,
+    ) -> Result<(Reader, Writer, tokio::task::JoinHandle<()>)> {
+        let generation = match &req {
+            Request::Tunnel { generation, .. } | Request::PhoneTunnel { generation, .. } => {
+                generation.as_str()
+            }
+            _ => unreachable!(),
+        };
         let (client, server) = duplex(4096);
         let (cr, cw) = split(client);
         let (sr, sw) = split(server);
@@ -345,15 +465,7 @@ mod tests {
         let sr: Reader = Box::new(sr);
         let sw: Writer = Box::new(sw);
         let task = tokio::spawn(run(state, "local".into(), String::new(), sr, sw));
-        request(
-            &mut cw,
-            &Request::Tunnel {
-                session: session.to_owned(),
-                generation: generation.to_owned(),
-                port,
-            },
-        )
-        .await?;
+        request(&mut cw, &req).await?;
         let ack = response(&mut cr).await?;
         assert!(!ack.contains(generation));
         Ok((cr, cw, task))
@@ -364,6 +476,123 @@ mod tests {
         let n = timeout(Duration::from_secs(2), r.read(&mut buf)).await??;
         assert_eq!(n, 0, "unexpected trailing frame after tunnel closed");
         timeout(Duration::from_secs(2), task).await??;
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn phone_tunnel_bind_reports_compatibility_and_stop_during_handshake() -> Result<()> {
+        let server = TcpListener::bind("127.0.0.1:0").await?;
+        let port = server.local_addr()?.port();
+        let phone = Node::bind(&[25; 32], true).await?;
+        let mac = Node::bind(&[26; 32], true).await?;
+        let peer = transport::identity(&[25; 32]);
+        let mut s = test_access();
+        s.trusted.insert(peer.clone(), watch::channel(true).0);
+        let shell = reserve(&mut s, &peer, &Request::Create("work".into()))?.unwrap();
+        let state = Arc::new(Mutex::new(s));
+        let ticket = mac.loopback_ticket()?;
+        let attempt = |v2: bool| {
+            let serving = state.clone();
+            let mac = mac.clone();
+            let phone = phone.clone();
+            let ticket = ticket.clone();
+            async move {
+                let worker = tokio::spawn(async move {
+                    let link = mac.accept().await?;
+                    let result = serve(&serving, &link).await;
+                    link.close();
+                    result
+                });
+                let link = phone.preview(&ticket).await?;
+                let (r, mut w) = link.outgoing().await?;
+                if v2 {
+                    w.write_u16(0).await?;
+                }
+                w.write_u16(port).await?;
+                Ok::<_, anyhow::Error>((link, r, w, worker))
+            }
+        };
+        timeout(Duration::from_secs(15), async {
+            let fixed = |local| Request::PhoneTunnel {
+                session: "work".into(),
+                generation: shell.generation.clone(),
+                port,
+                local,
+            };
+            assert!(start_control(state.clone(), fixed(1023)).await.is_err());
+            let (mut ctrl, _write, task) = start_control(state.clone(), fixed(9001)).await?;
+
+            // An old app or desktop client cannot downgrade a fixed port.
+            let (link, mut r, _w, worker) = attempt(false).await?;
+            assert!(
+                response(&mut r)
+                    .await
+                    .unwrap_err()
+                    .to_string()
+                    .contains("updated")
+            );
+            link.close();
+            worker.await??;
+
+            // A failed bind keeps the grant available for a retry, but no stream is forwarded.
+            for bound in [0, 9002, 9001] {
+                let (link, mut r, mut w, worker) = attempt(true).await?;
+                assert_eq!(response(&mut r).await?, "0 9001");
+                w.write_u16(bound).await?;
+                if bound == 9001 {
+                    assert_eq!(response(&mut r).await?, "");
+                    assert_eq!(response(&mut ctrl).await?, "9001");
+                } else {
+                    assert!(response(&mut r).await.is_err());
+                    assert_eq!(response(&mut ctrl).await?, "0");
+                }
+                link.close();
+                worker.await??;
+            }
+            let (_link, mut r, _w, worker) = attempt(true).await?;
+            assert_eq!(response(&mut r).await?, "0 9001");
+            local(&mut state.lock().unwrap(), &Request::StopPreview(port), "")?;
+            worker.await??;
+            assert!(response(&mut r).await.is_err());
+            assert_clean_eof(ctrl, task).await?;
+
+            for reports in [false, true] {
+                let (mut ctrl, mut write, task) = start_control(
+                    state.clone(),
+                    Request::Tunnel {
+                        session: "work".into(),
+                        generation: shell.generation.clone(),
+                        port,
+                        reports,
+                    },
+                )
+                .await?;
+                let (link, mut r, mut w, worker) = attempt(true).await?;
+                assert_eq!(response(&mut r).await?, "0 0");
+                w.write_u16(45678).await?;
+                assert_eq!(response(&mut r).await?, "");
+                if reports {
+                    assert_eq!(response(&mut ctrl).await?, "45678");
+                }
+                write.shutdown().await?;
+                assert_clean_eof(ctrl, task).await?;
+                worker.await??;
+                link.close();
+            }
+            Ok::<_, anyhow::Error>(())
+        })
+        .await??;
+        shell.terminate()?;
+        Ok(())
+    }
+
+    #[test]
+    fn legacy_tunnel_request_has_no_reports() -> Result<()> {
+        let old = r#"{"Tunnel":{"session":"work","generation":"secret","port":1234}}"#;
+        assert!(matches!(
+            serde_json::from_str::<Request>(old)?,
+            Request::Tunnel { reports: false, .. }
+        ));
         Ok(())
     }
 
@@ -435,6 +664,7 @@ mod tests {
             &mut tx,
             HELLO,
             &serde_json::to_vec(&Request::Tunnel {
+                reports: false,
                 session: "work".into(),
                 generation: remote.generation.clone(),
                 port: 6079,
@@ -454,6 +684,7 @@ mod tests {
             "work".into(),
             wrong.into(),
             6079,
+            TunnelMode::Legacy,
             &mut empty,
             &mut sink,
         )
@@ -468,6 +699,7 @@ mod tests {
             "local-sh".into(),
             local_shell.generation.clone(),
             6079,
+            TunnelMode::Legacy,
             &mut empty,
             &mut sink,
         )
@@ -481,6 +713,7 @@ mod tests {
             "work".into(),
             remote.generation.clone(),
             6078,
+            TunnelMode::Legacy,
             &mut empty,
             &mut sink,
         )

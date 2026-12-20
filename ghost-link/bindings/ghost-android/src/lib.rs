@@ -120,7 +120,7 @@ async fn bridge(
     let (mut ops, mut display) = socket(ctrl)?.into_split();
     let (probe, pending) = tokio::sync::watch::channel(None);
     let (updates, mut health) = tokio::sync::watch::channel(0u8);
-    let mut network = client.changed.subscribe();
+    let mut network = client.subscribe_network();
     let mut paths = link.path_events();
     let render = async {
         loop {
@@ -180,7 +180,7 @@ async fn bridge(
                 n=keys.read(&mut buf)=>{
                     let n=n?;
                     if n==0 {break}
-                    client.activity.input();
+                    client.note_input();
                     write(&mut out,DATA,&buf[..n]).await?;
                     false
                 }
@@ -236,7 +236,7 @@ async fn run(
         return exec_io::run(node, addr, id, socket(data)?).await;
     }
     if op.starts_with("file-") {
-        return files_io::run(node, addr, op, id, data, ctrl, &client.activity).await;
+        return client.transfer(node, addr, op, id, data, ctrl).await;
     }
     if op == "upload" {
         let mut parts = id.split(':');

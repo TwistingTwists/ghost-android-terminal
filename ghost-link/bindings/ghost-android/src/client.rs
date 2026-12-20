@@ -30,11 +30,11 @@ pub fn runtime() -> &'static Runtime {
 
 pub struct Client {
     owner: String,
-    pub activity: ghost_link::files::Activity,
+    activity: ghost_link::files::Activity,
     internet: OnceCell<Node>,
     emulator: OnceCell<Node>,
     pub closed: watch::Sender<bool>,
-    pub changed: watch::Sender<u64>,
+    changed: watch::Sender<u64>,
 }
 impl Client {
     pub fn new(key: &[u8; 32]) -> Arc<Self> {
@@ -72,6 +72,23 @@ impl Client {
                 }
             });
         }
+    }
+    pub fn subscribe_network(&self) -> watch::Receiver<u64> {
+        self.changed.subscribe()
+    }
+    pub fn note_input(&self) {
+        self.activity.input();
+    }
+    pub async fn transfer(
+        &self,
+        node: &Node,
+        addr: &str,
+        op: &str,
+        arg: &str,
+        data: i32,
+        ctrl: i32,
+    ) -> Result<String> {
+        super::files_io::run(node, addr, op, arg, data, ctrl, &self.activity).await
     }
     pub fn network_changed(self: Arc<Self>) {
         self.changed.send_modify(|v| *v = v.wrapping_add(1));

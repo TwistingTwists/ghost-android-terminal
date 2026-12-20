@@ -317,7 +317,8 @@ mod tests {
                     );
                     break;
                 }
-                tokio::time::sleep(Duration::from_millis(10)).await;
+                // The orphan is reaped by the OS, so a fixed delay cannot establish exit.
+                tokio::task::yield_now().await;
             }
         })
         .await

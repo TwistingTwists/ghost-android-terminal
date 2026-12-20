@@ -22,13 +22,13 @@ Restarting ghostd ends its running shells. Finish them before upgrading.
 
 Use the standalone `ghost` binary on Apple Silicon or Linux x86_64/ARM64.
 Download the archive for your client and SHA256SUMS from the
-[0.24.0 release](https://github.com/TwistingTwists/ghost-terminal/releases/tag/ghost-link-v0.24.0).
+[0.24.8 release](https://github.com/TwistingTwists/ghost-terminal/releases/tag/ghost-link-v0.24.8).
 On a Mac, run these commands in a new directory with authenticated GitHub CLI access.
 
 ```sh
-gh release download ghost-link-v0.24.0 -R TwistingTwists/ghost-terminal -p '*macos-arm64.tar.gz' -p SHA256SUMS
+gh release download ghost-link-v0.24.8 -R TwistingTwists/ghost-terminal -p '*macos-arm64.tar.gz' -p SHA256SUMS
 grep 'macos-arm64.tar.gz$' SHA256SUMS | shasum -a 256 -c - &&
-  tar xzf ghost-link-0.24.0-macos-arm64.tar.gz ghost
+  tar xzf ghost-link-0.24.8-macos-arm64.tar.gz ghost
 mkdir -p ~/bin
 cp -n ghost ~/bin/ghost
 ~/bin/ghost --version
@@ -53,7 +53,7 @@ The client saves its own identity and host tickets in `~/.ghost-link/desktop`
 - `ghost ls` lists local aliases. `ghost sessions devbox` lists this client's running shells.
 - `ghost doctor [--json] [NAME]` checks whether `ghostd` is running, inspects saved desktop hosts read-only, tests reachability and authorization, and reports whether each reachable host uses a `direct` or `relayed` Iroh path with RTT without printing secrets.
 - `ghost forward NAME PORT [--local PORT]` (or `LOCAL:REMOTE`) forwards an approved host loopback TCP port to `127.0.0.1` after granting access on the host with `ghostctl forward PORT [DEVICE]` (and stopping with `ghostctl stop-forward PORT`).
-- `ghost tunnel PORT` (run inside a remote Ghost Link shell) offers `127.0.0.1:PORT` on the host to the client that owns that shell until `ghost tunnel` exits, the shell ends, `ghostctl stop-forward PORT` runs, or the device is revoked.
+- `ghost tunnel PORT [--local PHONE_PORT] [--session ID]` offers the host's loopback port to the device that owns the selected shell. Ctrl+C, shell exit, `ghostctl stop-forward PORT`, or device revocation closes the tunnel.
 - `ghost devbox --session work` opens or resumes a second shell. Ctrl+] detaches. Run the same command to return. Use `exit` to end the shell.
 - On interruption, the interactive client tries to reattach to the same shell. It never resends keystrokes. Restarting ghostd ends its shells.
 - `ghost forget devbox` removes the alias locally. On Ubuntu use `ghostctl list` and `ghostctl revoke DEVICE_ID` to withdraw access.
@@ -61,7 +61,15 @@ The client saves its own identity and host tickets in `~/.ghost-link/desktop`
 
 ## Preview an HTTP port on a paired phone
 
-Run `ghostctl preview 6078` for a 30-minute grant to the only paired phone. If several devices are trusted, use `ghostctl preview 6078 DEVICE_ID` with the ID from `ghostctl list`. In Ghost Link choose **Preview port**, enter 6078 and use the displayed credentials in Chrome. The service must listen on IPv4 loopback. Stop access with `ghostctl stop-preview 6078`. See the [preview guide](../docs/ghost-link-preview.md).
+Run `ghost tunnel 6078` on the host and keep it running. In Ghost Link, select **Tunnels**, enter 6078, and tap **Start tunnel**. Select **Show browser login** and then **Open**. Each host and port has its own card.
+
+Android selects a free phone port when another host or app already uses 6078. The CLI prints the port after the phone connects. Run `ghost tunnel 6078 --local 9001` to require phone port 9001. A fixed port must be in 1024–65535. If it is busy, free it and retry on Android. No existing listener is replaced. Fixed ports and port reports require ghostd 0.24.8 and Ghost Terminal 0.24.13.
+
+The CLI uses the current Ghost Link shell when available. In a persistent Herdr or tmux pane without shell identity, it asks the local daemon for running remote shells. It selects a single shell automatically. With several shells, choose one in the terminal or pass its ID with `ghost tunnel 6078 --session ID`. Scripts must specify the ID when the choice is ambiguous. An explicit ID overrides the shell environment. A running shell can survive a phone disconnect.
+
+If a preview already holds the port, stop it with `ghostctl stop-preview 6078` before starting a tunnel.
+
+Run `ghostctl preview 6078` for a 30-minute grant to the only paired phone. If several devices are trusted, use `ghostctl preview 6078 DEVICE_ID` with the ID from `ghostctl list`. In Ghost Link choose **Tunnels**, enter 6078 and use the displayed credentials in Chrome. The service must listen on IPv4 loopback. Stop access with `ghostctl stop-preview 6078`. See the [preview guide](../docs/ghost-link-preview.md).
 
 ## Host updates and image storage in 0.23.20
 
@@ -74,13 +82,13 @@ For a standalone installation, keep ghostd and ghostctl together in a user-writa
 - `ghostd upgrade --rollback` swaps the previous pair back. The service configuration, device identity and trusted phones stay in place.
 - For an opt-in two-hour check and install on Linux, copy [the service](linux/ghostd-update.service) and [timer](linux/ghostd-update.timer) to `~/.config/systemd/user/` and run `systemctl --user daemon-reload` followed by `systemctl --user enable --now ghostd-update.timer`. This assumes a standalone install in `~/.local/bin`. Disable with `systemctl --user disable --now ghostd-update.timer`.
 
-The repository provides `mise run ghostd-check` and `mise run ghostd-upgrade` for standalone installations on PATH. For mise-managed installs, pin the published tag instead, for example `mise exec github:TwistingTwists/ghost-terminal@ghost-link-v0.24.0 -- ghostd --version`. Advance the pin when a new tag is available. The [release workflow](../.github/workflows/host-release.yml) publishes matching Linux x86_64, Linux ARM64 and Apple Silicon archives on a matching host tag.
+The repository provides `mise run ghostd-check` and `mise run ghostd-upgrade` for standalone installations on PATH. For mise-managed installs, pin the published tag instead, for example `mise exec github:TwistingTwists/ghost-terminal@ghost-link-v0.24.8 -- ghostd --version`. Advance the pin when a new tag is available. The [release workflow](../.github/workflows/host-release.yml) publishes matching Linux x86_64, Linux ARM64 and Apple Silicon archives on a matching host tag.
 
 Paste the same image into the same live shell to resume. Ghost Link verifies the prefix and returns the same path if the file already arrived. To inspect saved copies and interrupted transfers, run `ghostd images` as the host user. Delete an individual file or checkpoint with `ghostd images --remove NAME`. The directory is shared across sessions, including private shells. Deleting a file invalidates paths already inserted into commands.
 
 ## Transfer a file
 
-Use Ghost Terminal and Ghost Link host 0.23.18 or newer. The 0.24.0 installer below supports both Files and resumable image paste. Restarting ghostd ends running shells. Finish them before upgrading.
+Use Ghost Terminal and Ghost Link host 0.23.18 or newer. The 0.24.8 installer below supports both Files and resumable image paste. Restarting ghostd ends running shells. Finish them before upgrading.
 
 Open **Ghost Link → Files** on the paired host card. Choose a file, check the name and size, then tap **Send**. The host stores uploads under `~/.ghost-link/files/PHONE_ID/inbox/`. If you set `GHOST_LINK_HOME`, use that directory in place of `~/.ghost-link`. If the name is taken, an updated host reuses an identical file or saves different contents under a numbered name such as `report (1).pdf`. Older hosts may still ask you to rename the source.
 
@@ -93,14 +101,14 @@ Transfers support up to 256 MiB per file and one active transfer per peer. The h
 On x86_64 or ARM64 Linux with a systemd user manager, run this as the account that will own the shells. Use an authenticated GitHub CLI with access to this private repository.
 
 ```sh
-installer=$(gh release download ghost-link-v0.24.0 -R TwistingTwists/ghost-terminal -p install.sh -O -) && sh -c "$installer"
+installer=$(gh release download ghost-link-v0.24.8 -R TwistingTwists/ghost-terminal -p install.sh -O -) && sh -c "$installer"
 ```
 
 The installer checks the archive against its embedded SHA-256 digest, installs ghost, ghostctl and ghostd in `~/.local/bin` and enables `ghostd.service` for your user. Repeating the same install leaves the daemon and `~/.ghost-link` intact. If different files are already installed, review them before moving them aside. Stopping or restarting the daemon ends its shells.
 
 To pair, run `~/.local/bin/ghostctl pair` in a terminal or `ssh -t HOST '~/.local/bin/ghostctl pair'` from another machine. Add `--text` for a paste-only invitation or `--code` for a short-lived, single-use two-word code (120 s TTL). In **Sessions → Ghost Link & saved history → Pair host**, scan, paste an invitation, or enter the two-word code and tap **Look up host**, check the full host ID and tap **Request pairing**. Compare the full phone ID in the terminal with **This phone** before typing `yes`. This grants shell access as your Linux user. Select **New shell** on Android.
 
-For an offline install, download `install.sh` and the matching archive from the [Linux release](https://github.com/TwistingTwists/ghost-terminal/releases/tag/ghost-link-v0.24.0) on a trusted machine. Copy both to one directory on the host and run `sh install.sh --from .` there. Use `--no-service` on systems without systemd, then run `~/.local/bin/ghostd` under your own supervisor.
+For an offline install, download `install.sh` and the matching archive from the [Linux release](https://github.com/TwistingTwists/ghost-terminal/releases/tag/ghost-link-v0.24.8) on a trusted machine. Copy both to one directory on the host and run `sh install.sh --from .` there. Use `--no-service` on systems without systemd, then run `~/.local/bin/ghostd` under your own supervisor.
 
 Check `systemctl --user status ghostd` and `journalctl --user -u ghostd`. For service across logouts and reboots, check `loginctl show-user "$USER" -p Linger`. If needed, enable it with `loginctl enable-linger "$USER"` where permitted. To stop automatic startup and end all sessions, use `systemctl --user disable --now ghostd`.
 

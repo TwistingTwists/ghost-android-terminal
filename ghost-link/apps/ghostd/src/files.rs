@@ -77,7 +77,7 @@ async fn check_quota(inbox: &Path, size: u64, exclude: &[&Path]) -> Result<()> {
     let mut count = 0usize;
     while let Some(entry) = entries.next_entry().await? {
         let path = entry.path();
-        if exclude.iter().any(|excluded| path.as_path() == *excluded) {
+        if exclude.contains(&path.as_path()) {
             continue;
         }
         let meta = match fs::symlink_metadata(&path).await {
@@ -203,7 +203,7 @@ pub async fn handle(
                         .unwrap()
                         .sessions
                         .values()
-                        .any(|s| s.owner == peer && s.activity.recent())
+                        .any(|s| s.recently_interactive(peer))
                 })
                 .await?;
                 write(w, OK, b"saved").await?;

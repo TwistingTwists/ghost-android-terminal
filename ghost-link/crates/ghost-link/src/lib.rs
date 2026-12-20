@@ -72,6 +72,15 @@ pub enum Request {
         session: String,
         generation: String,
         port: u16,
+        #[serde(default)]
+        reports: bool,
+    },
+    // A distinct variant prevents old daemons from silently ignoring a fixed phone port.
+    PhoneTunnel {
+        session: String,
+        generation: String,
+        port: u16,
+        local: u16,
     },
     List,
     Discover,

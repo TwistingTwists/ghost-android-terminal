@@ -149,7 +149,7 @@ impl Screen {
 }
 pub struct Session {
     pub owner: String,
-    pub activity: ghost_link::files::Activity,
+    activity: ghost_link::files::Activity,
     pub pid: u32,
     pub generation: String,
     pub ended: Arc<AtomicBool>,
@@ -162,6 +162,10 @@ pub struct Session {
     screen: Arc<Mutex<Screen>>,
 }
 impl Session {
+    pub(super) fn recently_interactive(&self, peer: &str) -> bool {
+        self.owner == peer && self.activity.recent()
+    }
+
     pub fn open(session_id: &str, owner: String, home_dir: &Path) -> Result<Self> {
         let size = PtySize {
             rows: 24,

@@ -1,7 +1,7 @@
 //! Desktop operations. Each invocation owns its Iroh endpoint.
 //! Shell names live in the device's namespace even on older global-ID hosts.
 use crate::{
-    pairing, sanitize,
+    sanitize,
     store::{self, Store},
 };
 use anyhow::{Context, Result, ensure};
@@ -20,11 +20,6 @@ pub fn hosts() -> Result<Vec<String>> {
 }
 pub fn forget(alias: &str) -> Result<()> {
     Store::open()?.forget(alias)
-}
-pub async fn pair(alias: &str, invitation: &str, force_code: bool) -> Result<()> {
-    pairing::pair(&Store::open()?, alias, invitation, force_code).await?;
-    println!("Paired. Run ghost {alias}");
-    Ok(())
 }
 
 struct Host {
@@ -77,10 +72,6 @@ pub(crate) async fn close_node(node: Node) {
     // Flush QUIC close frames without blocking 1s in Iroh's wait_all_draining(),
     // which otherwise keeps background relay actors alive past short CLI exits.
     let _ = timeout(NODE_CLOSE_TIMEOUT, node.close()).await;
-}
-
-pub async fn doctor(alias: Option<&str>, json: bool) -> Result<bool> {
-    crate::doctor::run(alias, json).await
 }
 
 pub async fn sessions(alias: &str) -> Result<Vec<String>> {

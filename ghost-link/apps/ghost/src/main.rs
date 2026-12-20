@@ -20,7 +20,8 @@ const HELP: &str = "Ghost Link desktop
   ghost doctor [--json] [NAME]    check daemon, pairing, reachability, and path
   ghost forward NAME PORT [--local PORT]
                                   forward an approved host port to 127.0.0.1
-  ghost tunnel PORT               offer a host loopback port to this shell's client
+  ghost tunnel PORT [--local PHONE_PORT] [--session ID]
+                                  offer a host loopback port to a remote shell's client
   ghost NAME [--session ID]       open or resume a shell (default: main)
   ghost forget NAME               remove the local alias only
 
@@ -44,10 +45,13 @@ On the host run: ghostctl forward <PORT> [DEVICE]
 
   --local <LOCAL>    bind a different local loopback port (use 0 for ephemeral)";
 
-const TUNNEL_HELP: &str = "Usage: ghost tunnel <PORT>
+const TUNNEL_HELP: &str = "Usage: ghost tunnel <PORT> [--local PHONE_PORT] [--session ID]
 
-Offer a host loopback TCP port to the client attached to the current Ghost Link shell.
-Must be run inside a remote Ghost Link shell.";
+Offer a host loopback TCP port to a remote Ghost Link shell's client.
+Uses the current shell or asks local ghostd for live remote sessions.
+With multiple matches, choose interactively or specify --session ID.
+  --local PHONE_PORT   require a phone port from 1024 to 65535 (default automatic)
+  --session ID         target this session even inside another Ghost Link shell";
 
 #[derive(Debug, PartialEq, Eq)]
 struct PairArgs {
@@ -156,16 +160,36 @@ fn parse_forward_args(args: &[&str]) -> Result<ForwardArgs> {
 
 #[derive(Debug, PartialEq, Eq)]
 struct TunnelArgs {
+    local: Option<u16>,
+    session: Option<String>,
     help: bool,
     port: Option<u16>,
 }
 
 fn parse_tunnel_args(args: &[&str]) -> Result<TunnelArgs> {
-    const USAGE: &str = "Usage: ghost tunnel <PORT>";
+    const USAGE: &str = "Usage: ghost tunnel <PORT> [--local PHONE_PORT] [--session ID]";
     let mut help = false;
     let mut port_arg: Option<&str> = None;
-    for &arg in args {
+    let mut session = None;
+    let mut local = None;
+    let mut args = args.iter().copied();
+    while let Some(arg) = args.next() {
         match arg {
+            "--local" => {
+                ensure!(local.is_none(), "Specify --local only once");
+                let phone = parse_port(args.next().context(USAGE)?)?;
+                ensure!(phone >= 1024, "Phone port must be 1024 through 65535");
+                local = Some(phone);
+            }
+            "--session" => {
+                ensure!(session.is_none(), "Specify --session only once");
+                let id = args.next().context(USAGE)?;
+                ensure!(
+                    ghost_link::valid_id(id) && !id.starts_with("--"),
+                    "Invalid session ID"
+                );
+                session = Some(id.to_owned());
+            }
             "-h" | "--help" => help = true,
             _ if arg.starts_with('-') => anyhow::bail!("Unknown option '{arg}'"),
             _ if port_arg.is_none() => port_arg = Some(arg),
@@ -174,6 +198,8 @@ fn parse_tunnel_args(args: &[&str]) -> Result<TunnelArgs> {
     }
     if help {
         return Ok(TunnelArgs {
+            local,
+            session,
             help: true,
             port: None,
         });
@@ -182,6 +208,8 @@ fn parse_tunnel_args(args: &[&str]) -> Result<TunnelArgs> {
     let port = parse_port(port_arg)?;
     ensure!(port > 0, "Invalid port");
     Ok(TunnelArgs {
+        local,
+        session,
         help: false,
         port: Some(port),
     })
@@ -219,7 +247,9 @@ async fn run() -> Result<ExitCode> {
                 return Ok(ExitCode::SUCCESS);
             }
             let alias = opts.alias.as_deref().expect("alias checked");
-            client::pair(alias, &invitation(opts.code)?, opts.code).await?;
+            let token = invitation(opts.code)?;
+            pairing::pair(&store::Store::open()?, alias, &token, opts.code).await?;
+            println!("Paired. Run ghost {alias}");
         }
         ["ls"] => {
             for host in client::hosts()? {
@@ -238,7 +268,7 @@ async fn run() -> Result<ExitCode> {
                 println!("{DOCTOR_HELP}");
                 return Ok(ExitCode::SUCCESS);
             }
-            if client::doctor(opts.alias.as_deref(), opts.json).await? {
+            if doctor::run(opts.alias.as_deref(), opts.json).await? {
                 return Ok(ExitCode::FAILURE);
             }
         }
@@ -259,7 +289,7 @@ async fn run() -> Result<ExitCode> {
                 return Ok(ExitCode::SUCCESS);
             }
             let port = opts.port.expect("port checked");
-            tunnel::run(port).await?;
+            tunnel::run(port, opts.session.as_deref(), opts.local).await?;
         }
         [alias] => client::shell(alias, "main").await?,
         [alias, "--session", name] => client::shell(alias, name).await?,
@@ -434,13 +464,35 @@ mod tests {
 
     #[test]
     fn parse_tunnel_args_validates_port_and_flags() {
+        for port in ["1024", "65535"] {
+            let args = parse_tunnel_args(&["6078", "--local", port, "--session", "work"]).unwrap();
+            assert_eq!(args.local, Some(port.parse().unwrap()));
+            assert_eq!(args.session.as_deref(), Some("work"));
+        }
+        for port in ["0", "1023", "65536", "+9001", "phone"] {
+            assert!(parse_tunnel_args(&["6078", "--local", port]).is_err());
+        }
+        assert!(parse_tunnel_args(&["6078", "--local"]).is_err());
+        assert!(parse_tunnel_args(&["6078", "--local", "9001", "--local", "9002"]).is_err());
         assert_eq!(
             parse_tunnel_args(&["6078"]).unwrap(),
             TunnelArgs {
+                local: None,
+                session: None,
                 help: false,
                 port: Some(6078),
             }
         );
+        assert_eq!(
+            parse_tunnel_args(&["6078", "--session", "work"])
+                .unwrap()
+                .session
+                .as_deref(),
+            Some("work")
+        );
+        assert!(parse_tunnel_args(&["6078", "--session"]).is_err());
+        assert!(parse_tunnel_args(&["6078", "--session", "bad/id"]).is_err());
+        assert!(parse_tunnel_args(&["6078", "--session", "a", "--session", "b"]).is_err());
         assert!(parse_tunnel_args(&["-h"]).unwrap().help);
         assert!(parse_tunnel_args(&["--help"]).unwrap().help);
         assert!(parse_tunnel_args(&["6078", "--help"]).unwrap().help);

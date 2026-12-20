@@ -163,16 +163,100 @@ impl Session {
     }
 }
 
-async fn listeners(port: u16) -> Result<(TcpListener, TcpListener)> {
-    for candidate in [port, 0, 0, 0] {
-        if (candidate == 0 || candidate >= 1024)
-            && let Ok(v4) = TcpListener::bind((Ipv4Addr::LOCALHOST, candidate)).await
-            && let Ok(v6) = TcpListener::bind((Ipv6Addr::LOCALHOST, v4.local_addr()?.port())).await
-        {
-            return Ok((v4, v6));
+type Listeners = (TcpListener, TcpListener);
+
+async fn bind_pair(port: u16) -> std::io::Result<Listeners> {
+    let v4 = TcpListener::bind((Ipv4Addr::LOCALHOST, port)).await?;
+    let v6 = TcpListener::bind((Ipv6Addr::LOCALHOST, v4.local_addr()?.port())).await?;
+    Ok((v4, v6))
+}
+
+async fn listeners(remote: u16, local: u16) -> Result<Listeners> {
+    if local != 0 {
+        ensure!(local >= 1024, "Invalid fixed phone port");
+        return bind_pair(local).await.with_context(|| {
+            format!(
+                "Phone port {local} is unavailable. Stop its tunnel or choose another --local port."
+            )
+        });
+    }
+    // Reserve both sockets together. A failed IPv6 bind drops the IPv4 reservation.
+    // Bound the search before asking the OS for an ephemeral port.
+    if remote >= 1024 {
+        for candidate in remote..=remote.saturating_add(31) {
+            if let Ok(pair) = bind_pair(candidate).await {
+                return Ok(pair);
+            }
+        }
+    }
+    for _ in 0..4 {
+        if let Ok(pair) = bind_pair(0).await {
+            return Ok(pair);
         }
     }
     anyhow::bail!("No available loopback port")
+}
+
+struct Preview {
+    link: Arc<Link>,
+    control: ghost_link::Reader,
+    _keep: ghost_link::Writer,
+    sockets: Listeners,
+    seconds: u64,
+}
+
+// Older daemons interpret the zero negotiation marker as an unapproved port.
+// Only this specific reply permits retrying the numeric protocol on a fresh link.
+fn legacy_reply(message: &str) -> bool {
+    message
+        .strip_prefix("On the host run ghostctl preview 0 ")
+        .is_some_and(|id| id.len() == 64 && id.bytes().all(|c| c.is_ascii_hexdigit()))
+}
+
+async fn negotiate(node: &Node, addr: &str, port: u16) -> Result<Preview> {
+    for legacy in [false, true] {
+        let link = Arc::new(node.preview(addr).await.context("Cannot connect to host")?);
+        let (mut control, mut tx) = link.outgoing().await?;
+        if !legacy {
+            tx.write_u16(0).await?;
+        }
+        tx.write_u16(port).await?;
+        let reply = match response(&mut control).await {
+            Err(error) if !legacy && legacy_reply(&error.to_string()) => {
+                link.close();
+                continue;
+            }
+            other => other?,
+        };
+        let (seconds, local) = if legacy {
+            (reply.parse()?, 0)
+        } else {
+            let (ttl, fixed) = reply
+                .split_once(' ')
+                .context("Invalid phone port response")?;
+            (ttl.parse()?, fixed.parse()?)
+        };
+        let sockets = listeners(port, local).await;
+        if !legacy {
+            let bound = match &sockets {
+                Ok((v4, _)) => v4.local_addr()?.port(),
+                Err(_) => 0,
+            };
+            tx.write_u16(bound).await?;
+            let ack = response(&mut control).await;
+            if sockets.is_ok() {
+                ack?;
+            }
+        }
+        return Ok(Preview {
+            link,
+            control,
+            _keep: tx,
+            sockets: sockets?,
+            seconds,
+        });
+    }
+    unreachable!("legacy exchange never retries")
 }
 
 pub async fn run(
@@ -183,24 +267,16 @@ pub async fn run(
 ) -> Result<String> {
     let (port, path) = args.split_once('/').context("Missing port")?;
     let port = port.parse::<u16>()?;
-    ensure!(port > 0);
-    let link = Arc::new(
-        timeout(Duration::from_secs(12), node.preview(addr))
-            .await
-            .context("Host unreachable")?
-            .context("Cannot connect. Check the host and update ghostd")?,
-    );
-    let (mut control, _keep, seconds) = timeout(Duration::from_secs(10), async {
-        let (mut r, mut w) = link.outgoing().await?;
-        w.write_u16(port).await?;
-        let seconds = response(&mut r).await?.parse::<u64>()?;
-        Ok::<_, anyhow::Error>((r, w, seconds))
-    })
-    .await
-    .context("Host did not respond")??;
-    let (listener, v6) = listeners(port)
+    ensure!(port > 0, "Invalid host port");
+    let Preview {
+        link,
+        mut control,
+        _keep,
+        sockets: (listener, v6),
+        seconds,
+    } = timeout(Duration::from_secs(22), negotiate(node, addr, port))
         .await
-        .context("Cannot bind both phone loopback addresses")?;
+        .context("Host did not respond")??;
     let session = Arc::new(Session::new(
         listener.local_addr()?.port(),
         port,
@@ -322,6 +398,64 @@ mod tests {
     use super::*;
     use tokio::io::{AsyncBufReadExt, BufReader};
 
+    #[tokio::test]
+    async fn concurrent_hosts_share_a_remote_port_but_never_a_listener() -> Result<()> {
+        let (first, v6) = listeners(0, 0).await?;
+        let port = first.local_addr()?.port();
+        let (second, third) = tokio::try_join!(listeners(port, 0), listeners(port, 0))?;
+        let a = second.0.local_addr()?.port();
+        let b = third.0.local_addr()?.port();
+        assert_ne!(a, b);
+        assert_ne!(port, a);
+        assert_ne!(port, b);
+        assert_eq!(second.1.local_addr()?.port(), a);
+        assert_eq!(third.1.local_addr()?.port(), b);
+        assert!(listeners(port, port).await.is_err());
+        drop(first);
+        // An IPv6-only conflict must release the provisional IPv4 socket.
+        assert!(listeners(port, port).await.is_err());
+        drop(TcpListener::bind((Ipv4Addr::LOCALHOST, port)).await?);
+        drop(v6);
+        let fixed = listeners(a, port).await?;
+        assert_eq!(fixed.0.local_addr()?.port(), port);
+        assert!(listeners(port, a).await.is_err());
+        assert!(listeners(port, 80).await.is_err());
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn only_legacy_port_zero_rejection_retries_on_a_new_link() -> Result<()> {
+        assert!(!legacy_reply("Device not authorized"));
+        assert!(!legacy_reply("On the host run ghostctl preview 8791 phone"));
+        let host = Node::bind(&[31; 32], true).await?;
+        let phone = Node::bind(&[32; 32], true).await?;
+        let ticket = host.loopback_ticket()?;
+        let server = async {
+            let old = host.accept().await?;
+            let (mut input, mut out) = old.incoming().await?;
+            assert_eq!(input.read_u16().await?, 0);
+            let message = format!("On the host run ghostctl preview 0 {}", old.peer());
+            ghost_link::write(&mut out, ghost_link::ERROR, message.as_bytes()).await?;
+            let next = host.accept().await?;
+            let (mut input, mut out) = next.incoming().await?;
+            assert_eq!(input.read_u16().await?, 8791);
+            ghost_link::write(&mut out, ghost_link::OK, b"123").await?;
+            next.closed().await;
+            Ok::<_, anyhow::Error>(())
+        };
+        let client = async {
+            let preview = negotiate(&phone, &ticket, 8791).await?;
+            assert_eq!(preview.seconds, 123);
+            preview.link.close();
+            Ok::<_, anyhow::Error>(())
+        };
+        timeout(Duration::from_secs(12), async {
+            tokio::try_join!(server, client)
+        })
+        .await??;
+        Ok(())
+    }
+
     #[test]
     fn restrict_browser_origin_and_credentials() -> Result<()> {
         let s = Session::new(55000, 6078, "/a?x=1#b")?;
@@ -394,7 +528,7 @@ mod tests {
         };
         let client = async {
             let link = Arc::new(phone.preview(&ticket).await?);
-            let (v4, _v6) = listeners(0).await?;
+            let (v4, _v6) = listeners(0, 0).await?;
             let addr = v4.local_addr()?;
             let s = Arc::new(Session::new(addr.port(), 6078, "/")?);
             for upgrade in [false, true] {
