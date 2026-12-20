@@ -27,8 +27,20 @@ data class CellRange(val start: Pair<Int, Int>, val end: Pair<Int, Int>)
 enum class SelectionEdit { Begin, MoveStart, MoveEnd, Clear }
 
 enum class CursorStyle { Bar, Block, Underline, Hollow }
-/** Top row measured from the oldest retained line. Only rows in the same generation may overlap. */
-data class ScrollBounds(val offset: Int, val maxOffset: Int, val generation: Long = 0)
+/**
+ * Where a local viewport sits in its history.
+ *
+ * [offset] counts the top row from the oldest retained line and [maxOffset] is the live tail, both
+ * inside this frame. Pruning drops old lines, so the offset of an unmoved viewport falls. [origin]
+ * names the oldest retained line instead: it only grows for one source until an epoch break
+ * (resize, lost anchor, new engine), which starts above every position published before. An
+ * equal [position] is the same row, not the same cells. Only an equal [generation] allows reusing
+ * rows between frames.
+ */
+data class ScrollBounds(val offset: Int, val maxOffset: Int, val generation: Long, val origin: Long) {
+    /** The top row across pruning: compare positions between frames, offsets inside one. */
+    val position: Long get() = origin + offset
+}
 
 data class Frame(
     val rows: List<List<Cell>>,

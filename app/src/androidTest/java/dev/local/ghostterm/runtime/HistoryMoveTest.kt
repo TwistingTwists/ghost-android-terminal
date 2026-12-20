@@ -139,4 +139,65 @@ class HistoryMoveTest {
         assertNull(shell.moveHistory(shell.frame.value, -1))
         assertNull(shell.previewHistory(shell.frame.value, -1))
     }
+
+    @Test fun pruningKeepsPositionFixedUntilThePinnedRowLeavesOrTheGridResizes() {
+        ParcelFileDescriptor.open(File("/dev/null"), ParcelFileDescriptor.MODE_WRITE_ONLY).use { fd ->
+            LiveVt.open(fd.fd, Grid(80, 24), NativeVtBackend).use { vt ->
+                val initial = buildString { for (i in 1..20_000) append("$i\r\n") }
+                vt.feed(initial.encodeToByteArray())
+                val live = requireNotNull(vt.frame())
+                val pinned = requireNotNull(vt.moveHistory(live, -50))
+                val pinnedBounds = requireNotNull(pinned.scrollBounds)
+                val pinnedTop = pinned.rows.first().joinToString("") { it.text }.trim()
+
+                var prunedFrame = pinned
+                var next = 20_001
+                var sawPrune = false
+                repeat(400) {
+                    if (sawPrune) return@repeat
+                    val burst = buildString { repeat(5) { append("${next++}\r\n") } }
+                    vt.feed(burst.encodeToByteArray())
+                    val now = requireNotNull(vt.frame())
+                    val bounds = requireNotNull(now.scrollBounds)
+                    val top = now.rows.first().joinToString("") { it.text }.trim()
+                    if (bounds.offset < pinnedBounds.offset) {
+                        assertEquals(pinnedTop, top)
+                        assertTrue("origin should grow on prune", bounds.origin > pinnedBounds.origin)
+                        assertEquals(pinnedBounds.position, bounds.position)
+                        val moved = requireNotNull(vt.moveHistory(now, -1))
+                        assertEquals(vt.frame(), moved)
+                        prunedFrame = moved
+                        sawPrune = true
+                    }
+                }
+                assertTrue("expected history prune within 2,000 extra lines", sawPrune)
+
+                val movedBounds = requireNotNull(prunedFrame.scrollBounds)
+                val movedTop = prunedFrame.rows.first().joinToString("") { it.text }.trim()
+                var lostPinned = false
+                repeat(400) {
+                    if (lostPinned) return@repeat
+                    val burst = buildString { repeat(5) { append("${next++}\r\n") } }
+                    vt.feed(burst.encodeToByteArray())
+                    val now = requireNotNull(vt.frame())
+                    val bounds = requireNotNull(now.scrollBounds)
+                    val top = now.rows.first().joinToString("") { it.text }.trim()
+                    if (top != movedTop) {
+                        assertTrue("position should advance once pinned row is pruned", bounds.position > movedBounds.position)
+                        lostPinned = true
+                    }
+                }
+                assertTrue("expected pinned row to be pruned", lostPinned)
+
+                val beforeResize = requireNotNull(vt.frame()?.scrollBounds)
+                vt.resize(Grid(79, 24, 8, 16))
+                vt.resize(Grid(80, 24, 8, 16))
+                val afterResize = requireNotNull(vt.frame()?.scrollBounds)
+                assertTrue(
+                    "resize should start a new epoch strictly above prior position",
+                    afterResize.origin > beforeResize.position && afterResize.origin > requireNotNull(prunedFrame.scrollBounds).position,
+                )
+            }
+        }
+    }
 }

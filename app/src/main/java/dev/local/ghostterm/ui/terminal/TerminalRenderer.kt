@@ -71,6 +71,7 @@ internal class TerminalRenderer(context: Context, fontSizeSp: Float) {
             val first = floor(-shift / cellHeight).toInt()
             val end = rows.size + ceil(-shift / cellHeight).toInt()
             val offset = frame.scrollBounds?.offset ?: 0
+            val position = frame.scrollBounds?.position ?: 0L
             val predicted = preview?.scrollBounds?.offset ?: offset
             val hardware = canvas.isHardwareAccelerated && Build.VERSION.SDK_INT >= 29
             var reused = 0
@@ -81,7 +82,7 @@ internal class TerminalRenderer(context: Context, fontSizeSp: Float) {
                     ?: edge ?: continue
                 val top = (index * cellHeight).toFloat()
                 if (hardware && recordings != null) {
-                    if (recordings.draw(canvas, row, frame.background, offset + index, top)) reused++
+                    if (recordings.draw(canvas, row, frame.background, position + index, top)) reused++
                 } else {
                     paintRow(canvas, row, frame.background, top)
                 }
@@ -112,9 +113,9 @@ internal class TerminalRenderer(context: Context, fontSizeSp: Float) {
         drawTextRuns(canvas, row, top + baselineOffset)
     }
 
-    // The ring follows absolute VT row numbers. A changed row, even at an identical
-    // offset after eviction or resize, must match in full before reuse. Record drawing
-    // commands only, never allocate a bitmap or a hardware layer per row.
+    // The ring follows absolute row positions, which survive pruning. A changed row, even at an
+    // identical position after an epoch break or resize, must match in full before reuse. Record
+    // drawing commands only, never allocate a bitmap or a hardware layer per row.
     @RequiresApi(29)
     private inner class RowRecordings {
         private var slots = emptyArray<Recording>()
@@ -130,8 +131,8 @@ internal class TerminalRenderer(context: Context, fontSizeSp: Float) {
             slots = emptyArray()
         }
 
-        fun draw(canvas: Canvas, row: List<Cell>, background: Int, index: Int, top: Float): Boolean {
-            val slot = slots[Math.floorMod(index, slots.size)]
+        fun draw(canvas: Canvas, row: List<Cell>, background: Int, position: Long, top: Float): Boolean {
+            val slot = slots[position.mod(slots.size)]
             val node = slot.node
             val cached = node.hasDisplayList() && slot.background == background &&
                 (slot.cells === row || slot.cells == row)

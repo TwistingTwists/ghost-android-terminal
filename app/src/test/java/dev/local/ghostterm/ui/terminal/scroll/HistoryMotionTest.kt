@@ -21,11 +21,11 @@ class HistoryMotionTest {
 
     private val worker = Worker()
     private val requests = mutableListOf<Int>()
-    private fun frame(index: Int, version: Long = 1L, maxOffset: Int = 20) = Frame(
-        rows = List(4) { listOf(Cell((index + it).toString(), 0, 0, 0)) },
+    private fun frame(index: Int, version: Long = 1L, maxOffset: Int = 20, origin: Long = 0L) = Frame(
+        rows = List(4) { listOf(Cell((origin + index + it).toString(), 0, 0, 0)) },
         background = 0,
         cursor = null,
-        scrollBounds = ScrollBounds(index, maxOffset, version),
+        scrollBounds = ScrollBounds(index, maxOffset, version, origin),
     )
     private var latest = frame(10)
     private var visible = latest
@@ -37,13 +37,13 @@ class HistoryMotionTest {
         onLock()
         if (blocked || !allowed() || latest !== expected) null else {
             val position = requireNotNull(latest.scrollBounds)
-            latest = frame(position.offset + lines, position.generation, position.maxOffset)
+            latest = frame(position.offset + lines, position.generation, position.maxOffset, position.origin)
             onPublish()
             latest
         }
     }
     private val motion = HistoryMotion(CoroutineScope(Dispatchers.Unconfined), worker, { visible = it }, {})
-    private val displayedPixel get() = requireNotNull(visible.scrollBounds).offset * 40 - motion.translationY
+    private val displayedPixel get() = requireNotNull(visible.scrollBounds).position * 40 - motion.translationY
 
     @Test fun dragByOnePixelAndReverseWithoutRebuildingTheGrid() {
         motion.start(source, 40)
@@ -68,7 +68,8 @@ class HistoryMotionTest {
     }
 
     private val ahead = HistoryScroll({ latest }, { base, lines ->
-        frame(requireNotNull(base.scrollBounds).offset + lines)
+        val bounds = requireNotNull(base.scrollBounds)
+        frame(bounds.offset + lines, bounds.generation, bounds.maxOffset, bounds.origin)
     }, source.move)
 
     @Test fun nextFrameTracksFasterThanOneRowWithoutWaitingForTheWorker() {

@@ -18,7 +18,7 @@ class TerminalRendererTest {
     private fun stripe(color: Int) = listOf(Cell("", Color.WHITE, color, 0))
     private val frame = Frame(
         listOf(stripe(Color.RED), stripe(Color.BLUE)), Color.BLACK, null,
-        scrollBounds = ScrollBounds(1, 3),
+        scrollBounds = ScrollBounds(1, 3, generation = 0, origin = 0),
     )
 
     @Test fun softwareCanvasFillsBothEdgesClipsAndRestoresTransform() {
@@ -41,7 +41,7 @@ class TerminalRendererTest {
     @Test fun twoRowPreviewSuppliesTheIncomingPixelsBeforeTheWorkerCommits() {
         val image = Bitmap.createBitmap(32, height * 2, Bitmap.Config.ARGB_8888)
         val canvas = Canvas(image)
-        val next = frame.copy(rows = listOf(stripe(Color.GREEN), stripe(Color.YELLOW)), scrollBounds = ScrollBounds(3, 3))
+        val next = frame.copy(rows = listOf(stripe(Color.GREEN), stripe(Color.YELLOW)), scrollBounds = ScrollBounds(3, 3, generation = 0, origin = 0))
         renderer.draw(canvas, frame, false, -height - 1f, frame.rows[0], next)
         assertEquals(Color.BLUE, image.getPixel(0, 0))
         assertEquals(Color.GREEN, image.getPixel(0, height - 1))
@@ -65,10 +65,12 @@ class TerminalRendererTest {
         }
         assertEquals(0, render(frame))
         assertEquals(2, render(frame.copy(cursor = 0 to 1)))
-        val next = frame.copy(rows = listOf(frame.rows[1], stripe(Color.GREEN)), scrollBounds = ScrollBounds(2, 3))
+        val next = frame.copy(rows = listOf(frame.rows[1], stripe(Color.GREEN)), scrollBounds = ScrollBounds(2, 3, generation = 0, origin = 0))
         assertEquals(2, render(next, 2f, frame.rows[0]))
         assertEquals(3, render(next, 1f, frame.rows[0]))
         assertEquals(2, render(frame))
+        // A prune lowers the offset of the same rows: their positions, and recordings, stay.
+        assertEquals(2, render(frame.copy(scrollBounds = ScrollBounds(0, 2, generation = 1, origin = 1))))
         assertEquals(1, render(frame.copy(rows = listOf(stripe(Color.YELLOW), frame.rows[1]))))
         assertEquals(0, render(frame.copy(background = Color.WHITE)))
         assertEquals(0, render(frame.copy(rows = frame.rows.take(1))))

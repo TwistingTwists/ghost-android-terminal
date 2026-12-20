@@ -46,9 +46,9 @@ class TouchScrollTest {
         val runner = InstrumentationRegistry.getInstrumentation()
         val presented = CountDownLatch(1)
         val start = MotionEvent.obtain(0, 0, MotionEvent.ACTION_DOWN, 0f, 0f, 0)
-        var frame = Frame(listOf(listOf(Cell("a", 0, 0, 0))), 0, null, scrollBounds = ScrollBounds(5, 10))
+        var frame = Frame(listOf(listOf(Cell("a", 0, 0, 0))), 0, null, scrollBounds = ScrollBounds(5, 10, generation = 0, origin = 0))
         val source = HistoryScroll({ frame }) { _, _, allowed ->
-            if (allowed()) frame.copy(scrollBounds = ScrollBounds(4, 10)).also { frame = it } else null
+            if (allowed()) frame.copy(scrollBounds = ScrollBounds(4, 10, generation = 0, origin = 0)).also { frame = it } else null
         }
         lateinit var scroll: TouchScroll
         fun drag(dy: Float) = scroll.drag(dy, 40, source, start) { _, _, _ -> fail("Unexpected wheel input") }
@@ -85,7 +85,7 @@ class TouchScrollTest {
         runner.runOnMainSync {
             val scroll = TouchScroll(View(runner.targetContext)) { fail("Stale result") }
             val start = MotionEvent.obtain(0, 0, MotionEvent.ACTION_DOWN, 0f, 0f, 0)
-            val frame = Frame(listOf(listOf(Cell("a", 0, 0, 0))), 0, null, scrollBounds = ScrollBounds(0, 10))
+            val frame = Frame(listOf(listOf(Cell("a", 0, 0, 0))), 0, null, scrollBounds = ScrollBounds(0, 10, generation = 0, origin = 0))
             val source = HistoryScroll({ frame }) { _, _, _ -> null }
             try {
                 scroll.down(true)

@@ -121,8 +121,92 @@ static uint64_t next_generation() {
     return next.fetch_add(1, std::memory_order_relaxed);
 }
 
+// The highest row position any engine in this process has published. A new epoch starts above
+// it, so a replacement engine (a Ghost Link reconnect) never names an earlier row again.
+static std::atomic<uint64_t> highest_position{0};
+
+static uint64_t next_epoch() {
+    return highest_position.fetch_add(1, std::memory_order_relaxed) + 1;
+}
+
+static void publish_position(uint64_t position) {
+    auto seen = highest_position.load(std::memory_order_relaxed);
+    while (seen < position &&
+        !highest_position.compare_exchange_weak(seen, position, std::memory_order_relaxed)) {}
+}
+
+/**
+ * Names primary rows across pruning: position = origin + scrollbar offset is the same row while it
+ * survives, even though pruning lowers its offset. Equal positions mean the same row, not the same
+ * cells; only an equal generation lets the JVM reuse rows.
+ *
+ * ```
+ * Anchored(A) --[local frame, new generation, ref valid, set ok]--> Anchored(A')
+ * Anchored(A) --[ref lost | resize or jiggle | new Engine]--> new epoch: origin = highest published + 1
+ * ```
+ *
+ * One tracked reference sits on the newest primary row, whose absolute index is A, and
+ * origin = A - screen y of the reference. The viewport is never newer than that row, so a lost
+ * reference means the whole old viewport is gone. A reflow keeps the reference but changes the rows
+ * above it, so every resize starts an epoch. Only encode_frame moves it, from a local frame (primary
+ * screen, no mouse tracking). The handle may outlive the terminal: it then reports no value and can
+ * still be freed.
+ */
+class Anchor {
+public:
+    Anchor() = default;
+    Anchor(const Anchor&) = delete;
+    Anchor& operator=(const Anchor&) = delete;
+    ~Anchor() {
+        if (ref) ghostty_tracked_grid_ref_free(ref);
+    }
+
+    uint64_t origin() const { return origin_; }
+
+    /** The rows above the reference changed (resize, reflow): name every row again. */
+    void restart() {
+        origin_ = next_epoch();
+        fresh = true;
+    }
+
+    void follow(GhosttyTerminal terminal, uint64_t current, uint16_t rows) {
+        if (current == generation || rows == 0) return;
+        generation = current;
+        GhosttyPointCoordinate at{};
+        if (!fresh && bound && ghostty_tracked_grid_ref_point(ref, GHOSTTY_POINT_TAG_SCREEN, &at) == GHOSTTY_SUCCESS &&
+            at.y <= row - origin_) {
+            // Rows only leave above the reference, so the origin only grows within an epoch.
+            origin_ = row - at.y;
+        } else if (!fresh) {
+            origin_ = next_epoch();
+        }
+        fresh = false;
+        GhosttyPoint newest{};
+        newest.tag = GHOSTTY_POINT_TAG_ACTIVE;
+        newest.value.coordinate = {0, static_cast<uint32_t>(rows - 1)};
+        const bool moved = ref ? ghostty_tracked_grid_ref_set(ref, terminal, newest) == GHOSTTY_SUCCESS
+            : ghostty_terminal_grid_ref_track(terminal, newest, &ref) == GHOSTTY_SUCCESS;
+        // A failed set leaves the reference, and therefore A, where they were.
+        if (!moved) return;
+        bound = ghostty_tracked_grid_ref_point(ref, GHOSTTY_POINT_TAG_SCREEN, &at) == GHOSTTY_SUCCESS;
+        if (!bound) return;
+        row = origin_ + at.y;
+        publish_position(row);
+    }
+
+private:
+    GhosttyTrackedGridRef ref = nullptr;
+    uint64_t row = 0;  // A, valid while bound
+    uint64_t origin_ = next_epoch();
+    uint64_t generation = 0;
+    bool bound = false;
+    bool fresh = true;  // origin_ already starts a new epoch
+};
+
 struct Engine {
     uint64_t generation = next_generation();
+    // Positions of the rows this engine publishes. Private to encode_frame and apply_size.
+    Anchor anchor;
     explicit Engine(int fd) : master(fd) { mouseSize.size = sizeof(mouseSize); }
     ~Engine() {
         ghostty_render_state_row_cells_free(cells);
@@ -239,6 +323,19 @@ extern "C" JNIEXPORT jint JNICALL JNI(pump)(JNIEnv*, jobject, jint master, jint 
     return 1;
 }
 
+// Every VT mutation goes through write_vt, apply_size or set_selection, which stamp a new
+// generation so no earlier overlapping row is reused. tools/test_native_generation.py enforces it.
+// Viewport-only scrolling is deliberately unstamped: it changes no cells.
+static void write_vt(Engine& engine, const uint8_t* data, size_t length) {
+    engine.generation = next_generation();
+    ghostty_terminal_vt_write(engine.terminal, data, length);
+}
+
+static bool set_selection(Engine& engine, const GhosttySelection* selection) {
+    engine.generation = next_generation();
+    return ghostty_terminal_set(engine.terminal, GHOSTTY_TERMINAL_OPT_SELECTION, selection) == GHOSTTY_SUCCESS;
+}
+
 extern "C" JNIEXPORT jint JNICALL JNI(consume)(JNIEnv*, jobject, jlong handle) {
     auto& engine = *reinterpret_cast<Engine*>(handle);
     uint8_t buffer[8192];
@@ -249,11 +346,10 @@ extern "C" JNIEXPORT jint JNICALL JNI(consume)(JNIEnv*, jobject, jlong handle) {
         if (count < 0 && errno == EAGAIN) return received ? 1 : 0;
         if (count <= 0) return -1;
         // The scanner reads the same bytes the terminal is about to parse, and only reports:
-        // the buffer it is handed is what ghostty_terminal_vt_write() gets, unchanged.
-        if (!received) engine.generation = next_generation();
+        // the buffer it is handed is what the terminal parses, unchanged.
         engine.scanner.scan(buffer, count);
         engine.scanned += count;
-        ghostty_terminal_vt_write(engine.terminal, buffer, count);
+        write_vt(engine, buffer, count);
         engine.written += count;
         received = true;
     }
@@ -355,6 +451,7 @@ extern "C" JNIEXPORT jbyteArray JNICALL PASTE_JNI(pasteEncode)(
 static void apply_size(Engine& engine, int columns, int rows, int width, int height) {
     engine.generation = next_generation();
     ghostty_terminal_resize(engine.terminal, columns, rows, width, height);
+    engine.anchor.restart();
     engine.gridColumns = columns;
     engine.gridRows = rows;
     engine.gridWidth = width;
@@ -416,7 +513,7 @@ static jint cancel_pending(Engine& engine) {
     if (!engine.scanner.pending()) return report;
     constexpr uint8_t cancel[] = {0x18};
     engine.scanner.scan(cancel, sizeof(cancel));
-    ghostty_terminal_vt_write(engine.terminal, cancel, sizeof(cancel));
+    write_vt(engine, cancel, sizeof(cancel));
     // The cancel is ours, not the stream's: what it lit up is not news for the JVM.
     engine.scanner.take();
     return report | RESYNC_CANCELLED;
@@ -435,11 +532,10 @@ static jint cancel_pending(Engine& engine) {
  */
 extern "C" JNIEXPORT jint JNICALL JNI(resync)(JNIEnv*, jobject, jlong handle) {
     auto& engine = *reinterpret_cast<Engine*>(handle);
-    engine.generation = next_generation();
     jint report = cancel_pending(engine);
     constexpr uint8_t soft_reset[] = {0x1b, '[', '!', 'p'};  // DECSTR
     engine.scanner.scan(soft_reset, sizeof(soft_reset));
-    ghostty_terminal_vt_write(engine.terminal, soft_reset, sizeof(soft_reset));
+    write_vt(engine, soft_reset, sizeof(soft_reset));
     report |= RESYNC_SOFT_RESET;
     // The bytes above are ours, not the stream's: what they lit up is not news for the JVM.
     engine.scanner.take();
@@ -567,8 +663,7 @@ extern "C" JNIEXPORT jboolean JNICALL JNI(selectCell)(
     auto term = engine.terminal;
     engine.automaticCommand = false;
     if (operation == 3) {
-        engine.generation = next_generation();
-        ghostty_terminal_set(term, GHOSTTY_TERMINAL_OPT_SELECTION, nullptr);
+        set_selection(engine, nullptr);
         return false;
     }
     GhosttySelection selection{};
@@ -581,9 +676,7 @@ extern "C" JNIEXPORT jboolean JNICALL JNI(selectCell)(
         if (ghostty_terminal_get(term, GHOSTTY_TERMINAL_DATA_SELECTION, &selection) != GHOSTTY_SUCCESS) return false;
         (operation == 1 ? selection.start : selection.end) = cell;
     }
-    if (ghostty_terminal_set(term, GHOSTTY_TERMINAL_OPT_SELECTION, &selection) != GHOSTTY_SUCCESS) return false;
-    engine.generation = next_generation();
-    return true;
+    return set_selection(engine, &selection);
 }
 
 extern "C" JNIEXPORT jbyteArray JNICALL Java_dev_local_ghostterm_runtime_HistoryNative_history(JNIEnv* env, jobject, jlong handle, jboolean before) {
@@ -619,8 +712,7 @@ extern "C" JNIEXPORT jboolean JNICALL JNI(selectRange)(
     selection.size = sizeof(selection);
     if (!viewport_cell(engine.terminal, start_col, start_row, selection.start) ||
         !viewport_cell(engine.terminal, end_col, end_row, selection.end) ||
-        ghostty_terminal_set(engine.terminal, GHOSTTY_TERMINAL_OPT_SELECTION, &selection) != GHOSTTY_SUCCESS) return false;
-    engine.generation = next_generation();
+        !set_selection(engine, &selection)) return false;
     engine.automaticCommand = false;
     return true;
 }
@@ -695,11 +787,13 @@ static jbyteArray encode_frame(JNIEnv* env, Engine& engine, int previous_offset 
     ghostty_render_state_get(engine.render, GHOSTTY_RENDER_STATE_DATA_CURSOR_BLINKING, &cursor_blinking);
     GhosttyTerminalScrollbar bar{};
     const bool local = local_history(engine, bar);
+    if (local) engine.anchor.follow(engine.terminal, engine.generation, rows);
+    const uint64_t origin = engine.anchor.origin();
     int displacement = local && previous_offset >= 0 ? static_cast<int>(bar.offset) - previous_offset : 0;
     if (std::abs(displacement) >= rows) displacement = 0;
     const size_t exposed = displacement == 0 ? rows : std::abs(displacement);
     std::vector<jchar> output;
-    output.reserve(24 + rows + exposed * columns * 9);
+    output.reserve(28 + rows + exposed * columns * 9);
     output.insert(output.end(), {columns, rows, x, y, static_cast<jchar>(cursor_style), static_cast<jchar>(cursor_blinking)});
     color(output, bg);
     GhosttySelection selection{};
@@ -716,6 +810,8 @@ static jbyteArray encode_frame(JNIEnv* env, Engine& engine, int previous_offset 
     number32(output, local ? bar.total - bar.len : 0);
     number32(output, engine.generation >> 32);
     number32(output, engine.generation);
+    number32(output, origin >> 32);
+    number32(output, origin);
     output.push_back(static_cast<jchar>(displacement));
     const size_t header_end = output.size();
     std::vector<jchar> link_table{0};
@@ -851,7 +947,6 @@ extern "C" JNIEXPORT void JNICALL Java_dev_local_ghostterm_runtime_HistoryNative
     if (size == 0) return;
     auto bytes = env->GetByteArrayElements(payload, nullptr);
     if (!bytes) return;
-    engine.generation = next_generation();
-    ghostty_terminal_vt_write(engine.terminal, reinterpret_cast<const uint8_t*>(bytes), size);
+    write_vt(engine, reinterpret_cast<const uint8_t*>(bytes), size);
     env->ReleaseByteArrayElements(payload, bytes, JNI_ABORT);
 }

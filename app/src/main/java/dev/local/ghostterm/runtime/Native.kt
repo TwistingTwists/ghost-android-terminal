@@ -191,8 +191,10 @@ private fun decodeTerminalFrame(data: ByteArray, previous: Frame? = null): Frame
     val selectionEnd = endpoint()
     val offset = number32()
     val maxOffset = number32()
-    val generation = (number32().toLong() shl 32) or (number32().toLong() and 0xffffffffL)
-    val bounds = if (offset >= 0) ScrollBounds(offset, maxOffset, generation) else null
+    fun number64() = (number32().toLong() shl 32) or (number32().toLong() and 0xffffffffL)
+    val generation = number64()
+    val origin = number64()
+    val bounds = if (offset >= 0) ScrollBounds(offset, maxOffset, generation, origin) else null
     val displacement = number().toShort().toInt()
     val source = if (displacement == 0) null else requireNotNull(previous).rows
     val links = List(number()) { ByteArray(number()) { number().toByte() }.decodeToString() }

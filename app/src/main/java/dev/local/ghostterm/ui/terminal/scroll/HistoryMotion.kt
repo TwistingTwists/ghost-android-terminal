@@ -39,6 +39,11 @@ internal class HistoryScroll(
  * The window covers fractional motion using one outgoing row and a bounded
  * preview. A crossing can publish before its continuation. On contact, keep
  * the window intact and account for that commit in the next requested move.
+ *
+ * A difference between two frames uses [ScrollBounds.position], so pruning that
+ * leaves the rows in place keeps the motion. A bound inside one frame uses the
+ * offset. A window whose rows were pruned, or that belongs to an older epoch,
+ * sits below the latest origin and cancels.
  */
 internal class HistoryMotion(
     private val scope: CoroutineScope,
@@ -87,7 +92,7 @@ internal class HistoryMotion(
         var crossing: Crossing? = null
         // Native position can differ from the displayed window only after an interrupted commit.
         var committed: ScrollBounds = window.bounds
-        val displaced get() = committed.offset != window.bounds.offset
+        val displaced get() = committed.position != window.bounds.position
         var distance = 0f
         var stride = 1
 
@@ -102,9 +107,12 @@ internal class HistoryMotion(
 
         fun compatible(next: Frame): Boolean {
             val new = next.scrollBounds ?: return false
-            return sameGrid(next) && (new.offset == committed.offset ||
+            return sameGrid(next) && (new.position == committed.position ||
                 committed.offset == committed.maxOffset && new.offset == new.maxOffset)
         }
+
+        /** The displayed rows still exist in [latest]'s history, in the same epoch. */
+        fun retained(latest: Frame) = window.bounds.position >= checkNotNull(latest.scrollBounds).origin
 
         fun clamp() {
             val bounds = window.bounds
@@ -214,10 +222,10 @@ internal class HistoryMotion(
         if (target == 0 && state.phase == Phase.Moving) return
         if (target == 0 && !state.displaced) return cancel()
         val before = state.source.current()
-        if (!state.compatible(before)) return cancel()
+        if (!state.compatible(before) || !state.retained(before)) return cancel()
         // An interrupted commit or a partially exposed edge can leave the VT at
         // live while the displayed target is still in history. Include new output.
-        val drift = checkNotNull(before.scrollBounds).offset - state.window.bounds.offset
+        val drift = (checkNotNull(before.scrollBounds).position - state.window.bounds.position).toInt()
         val lines = target - drift
         if (lines == 0) return present(state, state.window.frame, before, target, null)
         val lookahead = state.readAhead(target)
@@ -245,7 +253,7 @@ internal class HistoryMotion(
         val old = checkNotNull(before.scrollBounds)
         val moved = after?.scrollBounds
         if (moved != null) state.committed = moved
-        if (!state.compatible(latest)) return cancel()
+        if (!state.compatible(latest) || !state.retained(latest)) return cancel()
         if (attempt.interrupted) return advance(state)
         if (after == null) {
             if (latest === before || attempt.retry) return cancel()
