@@ -27,7 +27,6 @@ import dev.local.ghostterm.link.RecoveryTools
 import dev.local.ghostterm.link.RemoteTerminal
 import dev.local.ghostterm.link.Vault
 import dev.local.ghostterm.link.intercept
-import dev.local.ghostterm.link.linkedConnectionChip
 import dev.local.ghostterm.link.model.Host
 import dev.local.ghostterm.link.model.Remote
 import dev.local.ghostterm.link.perform
@@ -38,6 +37,7 @@ import dev.local.ghostterm.reader.ReaderSource
 import dev.local.ghostterm.reader.SavedPage
 import dev.local.ghostterm.ui.components.edgeToEdgeScroll
 import dev.local.ghostterm.ui.notices.LiveChip
+import dev.local.ghostterm.ui.notices.NoticeAction
 import dev.local.ghostterm.ui.notices.NoticeCandidate
 import dev.local.ghostterm.ui.notices.NoticeSourceOrder
 import dev.local.ghostterm.ui.notices.NoticeTone
@@ -211,8 +211,8 @@ private fun LinkedAttachment(
                 Box(Modifier.fillMaxSize()) {
                     LiveScreen(
                         connection, title, window, workspace, navigation, sessions, tools, view.paused,
-                        connectionChip, onRetry, transfers, hiddenFilesHostId, filesCovered, isHostActive,
-                        onOpenFiles, onOpenTransfers, detach, keyboard,
+                        connectionChip, onRetry, transfers, hiddenFilesHostId, filesCovered,
+                        confirmDetach, isHostActive, onOpenFiles, onOpenTransfers, detach, keyboard,
                     ) { keyboard = false }
                     RecoveryTools(tools, session, view.paused == null)
                 }
@@ -278,8 +278,8 @@ private fun LiveScreen(
     navigation: WorkspaceNavigation, sessions: SessionNavigation, tools: LinkTools,
     paused: String?, connectionChip: LiveChip?, reconnect: (() -> Unit)?,
     transfers: List<HostTransferEntry>, hiddenFilesHostId: String?, filesCovered: Boolean,
-    isHostActive: (String) -> Boolean, onOpenFiles: ((String) -> Unit)?, onOpenTransfers: (() -> Unit)?,
-    detach: () -> Unit, keyboard: Boolean, keyboardRequested: () -> Unit,
+    confirmDetach: Boolean, isHostActive: (String) -> Boolean, onOpenFiles: ((String) -> Unit)?,
+    onOpenTransfers: (() -> Unit)?, detach: () -> Unit, keyboard: Boolean, keyboardRequested: () -> Unit,
 ) {
     val session = connection.session
     val (host, remote) = connection.attachment
@@ -366,7 +366,7 @@ private fun LiveScreen(
         onSystemBars = window.systemBars,
         liveChips = combinedLiveChips,
         notices = combinedNotices,
-        noticeCovered = recordingDialog || previewOpen || draftOpen || filesCovered || sessions.modalCovered,
+        noticeCovered = confirmDetach || recordingDialog || previewOpen || draftOpen || filesCovered || sessions.modalCovered,
         reserveTopEnd = tools.state is DraftState.Ready,
         onOpenTransfers = openTransfersAction,
     )
@@ -401,4 +401,33 @@ private fun linkGapCopy(notice: LinkGapNotice): Pair<String, String> = when {
         "Earlier output may be missing" to "Cursor expired or session changed"
     else ->
         "History truncated" to "Earlier output may be missing"
+}
+
+/**
+ * Projects [LinkedView] onto a shared [LiveChip] for the live terminal surface.
+ *
+ * - Returns `null` when healthy, disconnected without a retained frame (the dedicated
+ *   [LinkedView.Disconnected] screen stays authoritative), or pinned in [LinkedView.Reading]
+ *   (Reader retains its own recovery UI and unread indicator; [onResume] is reserved for
+ *   live-return actions on Reader surfaces).
+ * - Uses a simple reconnect label without exposing the connection-wide attempt counter.
+ */
+internal fun linkedConnectionChip(
+    view: LinkedView,
+    onRetry: (() -> Unit)? = null,
+    onResume: (() -> Unit)? = null,
+): LiveChip? {
+    if (view !is LinkedView.Live) return null
+    val paused = view.paused ?: return null
+    val initialConnect = view.message == LinkStatus.Connecting.message
+    val text = if (initialConnect) LinkStatus.Connecting.message else paused
+    val retry = if (initialConnect) null else onRetry
+    return LiveChip(
+        key = if (initialConnect) "link-connecting" else "link-reconnecting",
+        text = text,
+        progress = null,
+        tone = if (retry == null) NoticeTone.Progress else NoticeTone.Warning,
+        action = retry?.let { NoticeAction("Retry", it) },
+        source = NoticeSourceOrder.CONNECTION,
+    )
 }

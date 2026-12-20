@@ -18,6 +18,7 @@ import dev.local.ghostterm.link.transport.ResumeScreen
 import dev.local.ghostterm.link.transport.SyncHeader
 import dev.local.ghostterm.link.transport.linkError
 import dev.local.ghostterm.reader.SavedPage
+import dev.local.ghostterm.ui.link.linkedConnectionChip
 import dev.local.ghostterm.ui.notices.NoticeSourceOrder
 import dev.local.ghostterm.ui.notices.NoticeTone
 import dev.local.ghostterm.ui.terminal.SessionWork

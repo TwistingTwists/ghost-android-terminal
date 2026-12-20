@@ -38,6 +38,7 @@ internal class VerifiedCopy(val bytes: Long, private val sha256: String) {
         val partial = (source as? Source.Https)?.partial
         val work = partial ?: target
         var verified = false
+        var corruptPartial = false
         try {
             runInterruptible {
                 val buffer = ByteArray(65_536)
@@ -52,7 +53,10 @@ internal class VerifiedCopy(val bytes: Long, private val sha256: String) {
                             val count = input.read(buffer)
                             if (count < 0) break
                             context.ensureActive()
-                            check(count <= bytes - copied) { "File exceeds the expected size." }
+                            if (count > bytes - copied) {
+                                corruptPartial = true
+                                error("File exceeds the expected size.")
+                            }
                             output.write(buffer, 0, count)
                             copied += count
                             if (copied - reported >= 1024 * 1024 || copied == bytes) {
@@ -85,7 +89,7 @@ internal class VerifiedCopy(val bytes: Long, private val sha256: String) {
         } finally {
             if (!verified) {
                 target.delete()
-                if (partial != null && partial.length() !in 1 until bytes) partial.delete()
+                if (partial != null && (corruptPartial || partial.length() !in 1 until bytes)) partial.delete()
             }
         }
     }

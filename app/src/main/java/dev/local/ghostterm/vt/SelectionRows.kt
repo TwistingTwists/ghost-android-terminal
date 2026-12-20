@@ -46,7 +46,8 @@ internal class SelectionRows(
     }
 
     fun text(): String {
-        val split = walls.first > 0 || walls.last < source.rows.maxOf { it.lastIndex }
+        val maxColumn = source.rows.maxOfOrNull { it.lastIndex } ?: -1
+        val split = walls.first > 0 || walls.last < maxColumn
         return buildString {
             var emitted = false
             forRows { row, start, end ->
@@ -62,7 +63,11 @@ internal class SelectionRows(
                     val cell = cells[column]
                     if (cell.columns != 0) append(cell.text.ifEmpty { " " })
                 }
-                if (split) while (length > rowStart && last() == ' ') setLength(length - 1)
+                val wrapsToNext = !split && (
+                    (row + 1) in source.continuedRows ||
+                        (row == source.rows.lastIndex && source.lastRowWraps)
+                )
+                if (!wrapsToNext) while (length > rowStart && last() == ' ') setLength(length - 1)
             }
         }
     }

@@ -34,6 +34,9 @@
 -keep class dev.local.ghostterm.runtime.ReduxNative {
     native <methods>;
 }
+-keep class dev.local.ghostterm.vt.FrozenPane {
+    native <methods>;
+}
 
 # Rust constructs this IOException subclass directly through JNI.
 -keep class dev.local.ghostterm.link.transport.LinkFailure {

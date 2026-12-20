@@ -7,6 +7,7 @@ import dev.local.ghostterm.io.VerifiedCopy
 import java.io.File
 import java.util.zip.GZIPInputStream
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.currentCoroutineContext
@@ -42,6 +43,7 @@ internal interface DictationModel : Transcriber {
 internal class PhononModel(
     context: Context,
     private val scope: CoroutineScope,
+    ioDispatcher: CoroutineDispatcher,
     private val englishOnly: () -> Boolean = { true },
 ) : DictationModel {
     private companion object {
@@ -55,7 +57,7 @@ internal class PhononModel(
     private val inferenceLock = Mutex()
     private val modelDirectory = File(context.noBackupFilesDir, "phonon-2.5-c-v1")
     private val installer = ModelInstaller(
-        context, scope, "Phonon 2.5",
+        context, scope, ioDispatcher, "Phonon 2.5",
         staging = File(context.noBackupFilesDir, "phonon-2.5-download"),
         fileName = "weights.tar.gz",
         url = ARCHIVE_URL,

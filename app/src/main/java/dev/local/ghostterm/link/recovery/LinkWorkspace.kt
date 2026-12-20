@@ -14,6 +14,7 @@ import dev.local.ghostterm.ui.terminal.SessionWork
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.launch
 
 /** Operation requested from the system document picker. */
 internal enum class FilePickOp {
@@ -286,7 +287,7 @@ internal class LinkWorkspace(app: Application) : AndroidViewModel(app) {
     fun clearHistory() { hub?.change { vault.clear() } }
 
     fun showAttachment(next: Attach?) {
-        if (next == null) hubFeedback.perform { vault.resume(null) }
+        if (next == null) viewModelScope.launch(vault.io) { hubFeedback.perform { vault.resume(null) } }
         select(next)
         hub?.refresh()
     }

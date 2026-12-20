@@ -2,6 +2,7 @@ package dev.local.ghostterm.ui.terminal.selection
 
 import dev.local.ghostterm.core.Cell
 import dev.local.ghostterm.core.Frame
+import dev.local.ghostterm.vt.SelectionRows
 import org.junit.Assert.assertEquals
 import org.junit.Test
 
@@ -52,5 +53,16 @@ class SelectionPreviewTest {
         assertEquals(null, ColumnPreview.create(frame.copy(rows = emptyList())))
         assertEquals(null, ColumnPreview.create(frame.copy(selectionStart = null)))
         assertEquals(null, ColumnPreview.create(frame.copy(selectionColumns = 2..8)))
+    }
+
+    @Test fun fullWidthTrailingSpacesTrimOnlyOnUnwrappedRowsAndEmptyRowsReturnBlank() {
+        val rows = listOf("a b  ", "c d  ").map { row -> row.map { Cell(it.toString(), 0, 0, 0) } }
+        val unwrapped = Frame(rows, 0, null, selectionStart = 0 to 0, selectionEnd = 4 to 1)
+        assertEquals("a b\nc d", SelectionRows.preview(unwrapped, 0..4).text())
+        val continued = unwrapped.copy(continuedRows = setOf(1))
+        assertEquals("a b  c d", SelectionRows.preview(continued, 0..4).text())
+        val lastWraps = unwrapped.copy(lastRowWraps = true)
+        assertEquals("a b\nc d  ", SelectionRows.preview(lastWraps, 0..4).text())
+        assertEquals("", SelectionRows(Frame(emptyList(), 0, null), 0..0, IntArray(0)).text())
     }
 }

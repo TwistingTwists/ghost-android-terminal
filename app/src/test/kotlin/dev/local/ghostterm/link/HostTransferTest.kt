@@ -839,4 +839,64 @@ class HostTransferTest {
             h.closeScope()
         }
     }
+
+    @Test
+    fun cancelDuringNotifyDiscardStaysIdleAndSuppressesIncomingOffer() {
+        val h = Harness()
+        try {
+            val incoming = sampleOffer(name = "offer.bin", size = 512L, sending = false)
+            h.io.offeredRemote = incoming
+            var localDeleted = false
+            val notified = mutableListOf<FileOffer>()
+            lateinit var transfer: HostTransfer
+            val io = object : HostTransferIo by h.io {
+                override fun discard(offer: FileOffer) {
+                    localDeleted = true
+                    h.io.pendingOffer = null
+                }
+
+                override fun notifyDiscard(offer: FileOffer) {
+                    notified += offer
+                    // Cancel mid-notifyDiscard after local files have already been deleted.
+                    transfer.cancel()
+                    throw kotlinx.coroutines.CancellationException("cancelled")
+                }
+            }
+            transfer = HostTransfer(h.scope, io, h.ioDispatcher, h.clock, h.scheduler)
+
+            fun drain() {
+                while (true) {
+                    h.main.drain()
+                    h.ioDispatcher.drain()
+                    h.main.drain()
+                    val before = transfer.state
+                    h.ioDispatcher.drain()
+                    h.main.drain()
+                    if (transfer.state === before) break
+                }
+            }
+
+            assertTrue(transfer.checkOnOpen())
+            drain()
+            assertTrue(transfer.state is TransferState.Offered)
+            assertEquals(incoming, transfer.state.file)
+
+            transfer.discard()
+            drain()
+            assertTrue(localDeleted)
+            assertEquals(listOf(incoming), notified)
+            assertTrue(transfer.state is TransferState.Idle)
+            assertEquals("Removed on phone.", transfer.state.message)
+            assertNull(transfer.state.file)
+            assertNull(transfer.observeNotice().value)
+
+            // Reopening Files while the legacy host still lists the declined offer must suppress it.
+            assertTrue(transfer.checkOnOpen())
+            drain()
+            assertTrue(transfer.state is TransferState.Idle)
+            assertNull(transfer.state.file)
+        } finally {
+            h.closeScope()
+        }
+    }
 }

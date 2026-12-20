@@ -5,6 +5,7 @@ import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.RandomAccessFile
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -60,8 +61,12 @@ private fun vocabulary(file: File): ReduxVocabulary {
     return ReduxVocabulary(JSONObject(json.decodeToString()))
 }
 
-internal class ReduxModel(context: Context, scope: CoroutineScope) : SingleFileModel(
-    context, scope, "cohere-nano-redux", "Cohere Nano Redux", "cohere-nano-redux.bin",
+internal class ReduxModel(
+    context: Context,
+    scope: CoroutineScope,
+    ioDispatcher: CoroutineDispatcher,
+) : SingleFileModel(
+    context, scope, ioDispatcher, "cohere-nano-redux", "Cohere Nano Redux", "cohere-nano-redux.bin",
     175_184_448L, MODEL_HASH, MODEL_URL,
 ) {
     private val lock = Mutex()

@@ -201,7 +201,7 @@ internal fun FocusTerminal(
             ShortcutRail(barRows, immersive, workspace, input, feedback, keyboardVisible, ctrl, pane, dictationState, dictationAction?.trigger)
         }
         // A custom config can hide the entire shortcut bar, including its sidebar button.
-        if (immersive && !barRows.visible) FullscreenOverlay(workspace.openDrawer)
+        if (immersive && !barRows.visible) FullscreenOverlay(workspace.openDrawer, keyboardHeight > 0)
     }
 }
 
@@ -339,9 +339,12 @@ private fun pasteNoticeCandidate(
     hide = { token -> controller.hide(token) },
 )
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun BoxScope.FullscreenOverlay(open: () -> Unit) {
-    Box(Modifier.align(Alignment.TopStart).displayCutoutPadding()) {
+private fun BoxScope.FullscreenOverlay(open: () -> Unit, imeOpen: Boolean) {
+    val safe = WindowInsets.displayCutout
+    val insets = if (imeOpen) safe.union(WindowInsets.statusBarsIgnoringVisibility.only(WindowInsetsSides.Top)) else safe
+    Box(Modifier.align(Alignment.TopStart).windowInsetsPadding(insets)) {
         SidebarButton(open)
     }
 }

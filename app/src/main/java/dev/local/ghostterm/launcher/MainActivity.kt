@@ -161,7 +161,15 @@ class MainActivity : ComponentActivity() {
         if (pendingStore != null) return
         if (PermissionGrant.Notifications.granted(this)) return launchStore(target)
         pendingStore = target
-        requestNotifications()
+        try {
+            requestNotifications()
+        } catch (_: ActivityNotFoundException) {
+            pendingStore = null
+            setups.managementFeedback.report("Could not request notification permission.")
+        } catch (error: RuntimeException) {
+            pendingStore = null
+            throw error
+        }
     }
 
     private fun launchStore(target: CatalogBridgeService.Target) {

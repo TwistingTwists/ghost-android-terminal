@@ -27,7 +27,7 @@ class ReduxTest {
         val file = File(context.cacheDir, "cohere-nano-redux.bin")
         assumeTrue(Native.supportsPhononDotprod() && audio.isFile && file.isFile)
         val job = Job()
-        val model = ReduxModel(context, CoroutineScope(job + Dispatchers.IO))
+        val model = ReduxModel(context, CoroutineScope(job + Dispatchers.IO), Dispatchers.IO)
         try {
             if (model.installation.value != ModelInstallation.Installed) {
                 model.install(Uri.fromFile(audio))

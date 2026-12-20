@@ -1,11 +1,9 @@
 package dev.local.ghostterm.vt
 
-import androidx.annotation.Keep
 import dev.local.ghostterm.core.CellRange
 import dev.local.ghostterm.core.Frame
 
 /** Reader uses the live VT's divider detector and row clipping without retaining its handle. */
-@Keep
 internal object FrozenPane {
     init { System.loadLibrary("ghostterm") }
 

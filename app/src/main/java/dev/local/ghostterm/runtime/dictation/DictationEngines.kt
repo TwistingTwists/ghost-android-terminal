@@ -11,6 +11,7 @@ import dev.local.ghostterm.runtime.PhononModel
 import dev.local.ghostterm.runtime.Native
 import dev.local.ghostterm.runtime.ReduxModel
 import dev.local.ghostterm.runtime.WhistleModel
+import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicReference
@@ -298,6 +299,7 @@ private class HeldTranscriber(
 internal fun newDictationEngines(
     context: Context,
     scope: CoroutineScope,
+    ioDispatcher: CoroutineDispatcher,
     readLanguageConfig: (() -> String?)? = null,
     writeLanguageConfig: ((DictationLanguage) -> Unit)? = null,
     observeLanguageConfig: StateFlow<DictationLanguage>? = null,
@@ -315,12 +317,17 @@ internal fun newDictationEngines(
             add(
                 DictationEngine(
                     DictationEngineCatalog.phonon,
-                    PhononModel(context, scope, englishOnly = { language.get() == DictationLanguage.English }),
+                    PhononModel(
+                        context,
+                        scope,
+                        ioDispatcher,
+                        englishOnly = { language.get() == DictationLanguage.English },
+                    ),
                 ),
             )
-            add(DictationEngine(DictationEngineCatalog.whistle, WhistleModel(context, scope)))
+            add(DictationEngine(DictationEngineCatalog.whistle, WhistleModel(context, scope, ioDispatcher)))
             if (Native.supportsPhononDotprod()) {
-                add(DictationEngine(DictationEngineCatalog.redux, ReduxModel(context, scope)))
+                add(DictationEngine(DictationEngineCatalog.redux, ReduxModel(context, scope, ioDispatcher)))
             }
         },
         scope = scope,

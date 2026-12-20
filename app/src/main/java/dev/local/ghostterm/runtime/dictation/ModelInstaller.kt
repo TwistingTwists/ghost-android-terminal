@@ -5,18 +5,18 @@ import android.net.Uri
 import dev.local.ghostterm.async.SingleFlight
 import dev.local.ghostterm.io.VerifiedCopy
 import java.io.File
+import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
-import kotlinx.coroutines.plus
 
 /** Each engine owns a private scratch directory and decides how to activate its verified file. */
 internal class ModelInstaller(
     private val context: Context,
     scope: CoroutineScope,
+    ioDispatcher: CoroutineDispatcher,
     private val label: String,
     private val staging: File,
     private val fileName: String,
@@ -26,7 +26,7 @@ internal class ModelInstaller(
     private val activate: suspend (File) -> Unit,
 ) {
     private val partial = File(staging.parentFile, "${staging.name}.part")
-    private val runner = SingleFlight(scope + Dispatchers.IO)
+    private val runner = SingleFlight(scope, ioDispatcher)
     private val state = MutableStateFlow<ModelInstallation>(
         if (installed()) ModelInstallation.Installed else ModelInstallation.Absent,
     )
@@ -49,22 +49,24 @@ internal class ModelInstaller(
             onError = { result = ModelInstallation.Failed(it.message ?: "Could not install $label.") },
             onFinish = { state.value = if (installed()) ModelInstallation.Installed else result },
         ) {
-            val source = if (uri == null) VerifiedCopy.Source.Https(url, partial) else VerifiedCopy.Source.Local {
-                checkNotNull(context.contentResolver.openInputStream(uri)) { "Could not open the $label model." }
-            }
-            if (staging.exists()) check(staging.deleteRecursively()) {
-                "Could not clear an interrupted $label download."
-            }
-            check(staging.mkdirs()) { "Could not prepare the $label download." }
-            try {
-                val file = File(staging, fileName)
-                copy.stage(source, file) { state.value = ModelInstallation.Installing(stage, it, copy.bytes) }
-                currentCoroutineContext().ensureActive()
-                state.value = ModelInstallation.Installing("Installing $label")
-                activate(file)
-                partial.delete()
-            } finally {
-                staging.deleteRecursively()
+            io {
+                val source = if (uri == null) VerifiedCopy.Source.Https(url, partial) else VerifiedCopy.Source.Local {
+                    checkNotNull(context.contentResolver.openInputStream(uri)) { "Could not open the $label model." }
+                }
+                if (staging.exists()) check(staging.deleteRecursively()) {
+                    "Could not clear an interrupted $label download."
+                }
+                check(staging.mkdirs()) { "Could not prepare the $label download." }
+                try {
+                    val file = File(staging, fileName)
+                    copy.stage(source, file) { state.value = ModelInstallation.Installing(stage, it, copy.bytes) }
+                    currentCoroutineContext().ensureActive()
+                    state.value = ModelInstallation.Installing("Installing $label")
+                    activate(file)
+                    partial.delete()
+                } finally {
+                    staging.deleteRecursively()
+                }
             }
         }
     }

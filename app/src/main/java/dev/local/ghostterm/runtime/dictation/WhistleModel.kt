@@ -7,6 +7,7 @@ import kotlin.math.cos
 import kotlin.math.min
 import kotlin.math.sin
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.sync.Mutex
@@ -186,8 +187,12 @@ internal fun whistleTranscript(json: String): String {
  * runtime compiled into `libghostterm.so`. The weights are the only download; the runtime is
  * verified at build time by `tools/prepare-native.py`.
  */
-internal class WhistleModel(context: Context, scope: CoroutineScope) : SingleFileModel(
-    context, scope, "whistle", "Whistle", "whistle.cact",
+internal class WhistleModel(
+    context: Context,
+    scope: CoroutineScope,
+    ioDispatcher: CoroutineDispatcher,
+) : SingleFileModel(
+    context, scope, ioDispatcher, "whistle", "Whistle", "whistle.cact",
     WHISTLE_WEIGHTS_BYTES, WHISTLE_WEIGHTS_SHA256, WHISTLE_WEIGHTS_URL,
 ) {
     override suspend fun validate(staged: File) = WhistleEngine.validate(staged)

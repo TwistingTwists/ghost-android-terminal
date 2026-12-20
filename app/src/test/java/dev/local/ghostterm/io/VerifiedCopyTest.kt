@@ -133,4 +133,15 @@ class VerifiedCopyTest {
         pin.stage(download(Response(200, "abc"), partial), target)
         assertArrayEquals(bytes, target.readBytes())
     }
+
+    @Test fun resumedDownloadExceedingExpectedSizeDeletesPartial() = runBlocking {
+        val target = File(directory.root, "weights")
+        val partial = File(directory.root, "weights.part").apply { writeText("ab") }
+        val response = Response(206, "cd", "bytes 2-2/3")
+        val failure = runCatching { pin.stage(download(response, partial), target) }.exceptionOrNull()
+        assertTrue(failure is IllegalStateException)
+        assertTrue(response.closed)
+        assertFalse(partial.exists())
+        assertFalse(target.exists())
+    }
 }

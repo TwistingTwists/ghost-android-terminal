@@ -19,6 +19,7 @@ import dev.local.ghostterm.link.transport.LinkAccess
 import dev.local.ghostterm.link.transport.LinkError
 import dev.local.ghostterm.link.transport.linkError
 import java.io.File
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
@@ -232,6 +233,9 @@ internal class HostTransfer(
 
     private fun runTask(
         next: TransferState.Working,
+        interrupted: (TransferState.Working, TransferState.Resting) -> TransferState.Resting = { work, prev ->
+            work.interrupted(prev)
+        },
         task: suspend SingleFlight.Attempt.(attemptId: Long) -> TransferOutcome,
     ): Boolean {
         val attemptId: Long
@@ -276,13 +280,13 @@ internal class HostTransfer(
                 synchronized(stateLock) {
                     if (!closed && activeAttemptId == attemptId) {
                         activeAttemptId = 0L
-                        state = workingState.interrupted(prior)
+                        state = interrupted(workingState, prior)
                     }
                 }
             },
             onError = { error ->
                 val isCheck = workingState === TransferState.Checking
-                val retry = workingState.interrupted(prior)
+                val retry = interrupted(workingState, prior)
                 val message = formatTransferError(error)
                 val shouldPublish = synchronized(stateLock) {
                     if (closed || activeAttemptId != attemptId) {
@@ -441,13 +445,21 @@ internal class HostTransfer(
             if (closed) return
             state.available()?.file ?: return
         }
-        runTask(TransferState.Discarding) {
+        val localDiscarded = AtomicBoolean(false)
+        runTask(
+            TransferState.Discarding,
+            interrupted = { work, prev ->
+                if (localDiscarded.get()) TransferState.Idle("Removed on phone.") else work.interrupted(prev)
+            },
+        ) {
             io.discard(file)
+            localDiscarded.set(true)
+            if (!file.sending) declined = file
             val notified = try {
                 io.notifyDiscard(file)
+                if (declined == file) declined = null
                 true
             } catch (_: java.io.IOException) {
-                if (!file.sending) declined = file
                 false
             }
             TransferOutcome.Discarded(notified)

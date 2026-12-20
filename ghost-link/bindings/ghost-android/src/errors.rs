@@ -59,15 +59,20 @@ pub fn classify(error: &anyhow::Error) -> Code {
             "Destination exists" => return Code::DestinationExists,
             "Image folder full" | "Inbox full" => return Code::Full,
             s if s.starts_with("unknown variant ") => return Code::Unsupported,
-            s if s.contains("timed out")
-                || s.contains("timeout")
-                || s.contains("did not respond") =>
-            {
-                return Code::Timeout;
-            }
-            s if s.contains("reset") => return Code::Reset,
-            s if s.contains("closed") || s.contains("end of file") => return Code::Closed,
             _ => {}
+        }
+        let lower = message.to_ascii_lowercase();
+        if lower.contains("timed out")
+            || lower.contains("timeout")
+            || lower.contains("did not respond")
+        {
+            return Code::Timeout;
+        }
+        if lower.contains("reset") {
+            return Code::Reset;
+        }
+        if lower.contains("closed") || lower.contains("end of file") {
+            return Code::Closed;
         }
     }
     Code::Other
@@ -117,5 +122,11 @@ mod tests {
             classify(&timed_out.context("Host unreachable")),
             Code::Unreachable
         );
+        for message in [
+            "Timed out opening forwarded stream",
+            "Timed out claiming pairing code",
+        ] {
+            assert_eq!(classify(&anyhow::anyhow!(message)), Code::Timeout);
+        }
     }
 }

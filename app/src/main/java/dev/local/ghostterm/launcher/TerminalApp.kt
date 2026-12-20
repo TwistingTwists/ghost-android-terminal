@@ -108,6 +108,7 @@ internal class TerminalGraph(context: Context, override val dispatchers: AppDisp
         newDictationEngines(
             context = context,
             scope = scope,
+            ioDispatcher = dispatchers.io,
             readLanguageConfig = { dictationConfig.current().language.configName },
             writeLanguageConfig = { language ->
                 if (dictationConfig.current().language != language) dictationConfig.setLanguage(language)

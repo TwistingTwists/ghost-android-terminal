@@ -6,6 +6,7 @@ import android.util.Log
 import dev.local.ghostterm.io.VerifiedCopy
 import java.io.File
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.currentCoroutineContext
@@ -17,6 +18,7 @@ import kotlinx.coroutines.withContext
 internal abstract class SingleFileModel(
     context: Context,
     private val scope: CoroutineScope,
+    ioDispatcher: CoroutineDispatcher,
     id: String,
     private val label: String,
     fileName: String,
@@ -29,7 +31,7 @@ internal abstract class SingleFileModel(
     protected open suspend fun activate(weights: File) = Unit
 
     private val installer = ModelInstaller(
-        context, scope, label,
+        context, scope, ioDispatcher, label,
         staging = File(context.noBackupFilesDir, "$id-download"),
         fileName = fileName,
         url = url,
