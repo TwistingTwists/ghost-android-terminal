@@ -2,6 +2,8 @@ package dev.local.ghostterm.ui.workspace
 
 import android.view.MotionEvent
 import androidx.compose.foundation.layout.Box
+import androidx.core.view.ViewCompat
+import androidx.core.view.WindowInsetsCompat
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
@@ -442,6 +444,54 @@ internal class SelectionHeaderTest : WorkspaceNavigationFixture() {
         assertStable("local without strip", view, scene, before)
         ui.onNodeWithText("Cancel").performClick()
         ui.waitForIdle()
+    }
+
+    @Test fun fullscreenTerminalTopClearsStatusBarAndCutoutWhileImeShows() {
+        configureWindowForIme()
+        val info = SessionInfo(SessionId("fullscreen-ime-${UUID.randomUUID()}"), Environment.Android, "Phone")
+        val scene = Scene(TerminalPane(info), info, RecordingSession("fullscreen\nime"))
+        scene.fullscreen = true
+        mount(scene)
+        val view = terminal()
+        awaitTerminal(view)
+        ui.waitForIdle()
+
+        val hiddenTop = snapshot(view).location[1]
+        val fullHeight = ui.runOnIdle { view.height }
+        val reserve = ui.runOnIdle {
+            val root = ViewCompat.getRootWindowInsets(view)
+            maxOf(
+                root?.getInsetsIgnoringVisibility(WindowInsetsCompat.Type.statusBars())?.top ?: 0,
+                root?.getInsetsIgnoringVisibility(WindowInsetsCompat.Type.displayCutout())?.top ?: 0,
+            )
+        }
+        assertEquals("Keyboard-hidden fullscreen must leave the terminal top unreserved", 0, hiddenTop)
+
+        ui.runOnUiThread { view.performClick() }
+        awaitImeSettled(view, true) { it < fullHeight }
+        val openTop = snapshot(view).location[1]
+        assertTrue(
+            "Fullscreen terminal top $openTop must clear status bar and cutout $reserve while the IME shows",
+            openTop >= reserve,
+        )
+
+        val before = snapshot(view)
+        scene.resizes.clear()
+        begin(view)
+        assertTrue("First hold with the keyboard open must stay in fullscreen", ui.runOnIdle { scene.fullscreen })
+        assertStable("fullscreen keyboard begin", view, scene, before)
+        ui.onNodeWithText("Copy selection").assertDoesNotExist()
+        scene.copied = null
+        ui.runOnUiThread { view.selection.copy(requireNotNull(view.selection.active)) }
+        ui.waitForIdle()
+        assertEquals("fullscreen\nime", scene.copied)
+        assertStable("fullscreen keyboard copy", view, scene, before)
+
+        ui.runOnUiThread { view.hideKeyboard() }
+        awaitImeSettled(view, false) { it == fullHeight }
+        val closedTop = snapshot(view).location[1]
+        assertEquals("Closing the keyboard must restore keyboard-hidden fullscreen geometry", hiddenTop, closedTop)
+        assertEquals("Closing the keyboard must restore full height", fullHeight, ui.runOnIdle { view.height })
     }
 
     @Test fun fullscreenCancelBeforeToolbarKeepsSelectionAdjustable() {
