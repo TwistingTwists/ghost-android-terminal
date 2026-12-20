@@ -1,6 +1,8 @@
 package dev.local.ghostterm.link
 
 import androidx.compose.runtime.*
+import dev.local.ghostterm.link.model.Host
+import dev.local.ghostterm.link.transport.LinkAccess
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 
@@ -44,6 +46,15 @@ internal class PreviewRegistry<U : Any>(private val open: PreviewTransportOpener
         val number = port.toIntOrNull()?.takeIf { it in 1..65535 } ?: return
         val request = draft.copy(port = number.toString(), path = if (draft.port == number.toString()) draft.path else "/")
         current = PreviewRequest(request.host, "", "/")
+        connect(scope, access, request)
+    }
+
+    fun retry(scope: CoroutineScope, access: LinkAccess, entry: PreviewMachine<U>) {
+        if (current == null || entry !in entries || entry.running) return
+        connect(scope, access, entry.retryRequest())
+    }
+
+    private fun connect(scope: CoroutineScope, access: LinkAccess, request: PreviewRequest) {
         val existing = entries.find { it.request.host.id == request.host.id && it.request.port == request.port }
         if (existing != null) {
             if (existing.running) {
@@ -96,6 +107,8 @@ internal class PreviewMachine<U : Any>(val request: PreviewRequest) {
     var path by mutableStateOf(request.path)
         private set
     val browserError get() = serving?.browserError
+
+    fun retryRequest() = request.copy(path = path)
 
     fun selectPath(value: String) {
         path = value

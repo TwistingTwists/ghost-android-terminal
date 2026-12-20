@@ -4,6 +4,19 @@ import dev.local.ghostterm.core.Environment
 import dev.local.ghostterm.core.ReadingPage
 import dev.local.ghostterm.core.SessionId
 import dev.local.ghostterm.core.SessionInfo
+import dev.local.ghostterm.link.model.Host
+import dev.local.ghostterm.link.model.Remote
+import dev.local.ghostterm.link.transport.CommittedSync
+import dev.local.ghostterm.link.transport.LinkAccess
+import dev.local.ghostterm.link.transport.LinkError
+import dev.local.ghostterm.link.transport.LinkFailure
+import dev.local.ghostterm.link.transport.LinkOp
+import dev.local.ghostterm.link.transport.LinkProgress
+import dev.local.ghostterm.link.transport.LinkRetry
+import dev.local.ghostterm.link.transport.LinkStatus
+import dev.local.ghostterm.link.transport.ResumeScreen
+import dev.local.ghostterm.link.transport.SyncHeader
+import dev.local.ghostterm.link.transport.linkError
 import dev.local.ghostterm.reader.SavedPage
 import dev.local.ghostterm.ui.notices.NoticeSourceOrder
 import dev.local.ghostterm.ui.notices.NoticeTone
@@ -142,11 +155,17 @@ class LinkStatusTest {
     }
 
     @Test fun permanentFailuresStopRetrying() {
-        for (detail in listOf("Host response: Device not authorized", "Device access revoked",
-            "Session already attached", "Session unavailable", "Session ended",
-            "Session limit reached", "Session ID already used", "host identity changed")) {
-            assertFalse(detail, LinkStatus.failure(detail).retry)
+        val permanent = mapOf(
+            1 to LinkStatus.Denied, 2 to LinkStatus.Busy, 3 to LinkStatus.Unavailable,
+            4 to LinkStatus.Ended, 5 to LinkStatus.Limit, 6 to LinkStatus.Invalid,
+        )
+        for ((code, expected) in permanent) {
+            val status = LinkStatus.failure(LinkFailure(code, "transport timeout").linkError())
+            assertEquals(expected, status)
+            assertFalse(status.retry)
         }
+        val unknown = LinkFailure(999, "Session ended")
+        assertEquals(LinkStatus.Interrupted, LinkStatus.failure(unknown.linkError()))
     }
 
     @Test fun retryNeedsOneElapsedDeadlineAndForegroundVisibility() {
@@ -182,8 +201,8 @@ class LinkStatusTest {
     }
 
     @Test fun transportFailuresBackOff() {
-        assertTrue(LinkStatus.failure("Host unreachable").retry)
-        assertTrue(LinkStatus.failure("connection reset").retry)
+        assertTrue(LinkStatus.failure(LinkError.Unreachable).retry)
+        assertTrue(LinkStatus.failure(LinkError.Reset).retry)
         assertTrue(LinkStatus.Offline.retry)
         val retry = LinkRetry()
         assertEquals(listOf(0L, 1000L, 2000L, 4000L, 8000L, 16000L, 30000L, 30000L),
@@ -209,7 +228,7 @@ class LinkStatusTest {
         val access = LinkAccess(key)
         access.close()
         assertTrue(key.all { it == 0.toByte() })
-        assertThrows(IllegalStateException::class.java) { access.call("", "device", "") }
+        assertThrows(IllegalStateException::class.java) { access.call("", LinkOp.Device, "") }
     }
 
     @Test fun pairingCannotEditWhileRequestingOrAfterClose() {

@@ -102,6 +102,14 @@ internal class ControlServer(
             require(MessageDigest.isEqual(listener.token.toByteArray(), provided)) { "Unauthorized." }
             val result = if (request.optString("method") == "dictation.normalize") {
                 normalize(request, listener)
+            } else if (request.optString("method") == "session.resync") {
+                val target = synchronized(this) {
+                    check(active === listener) { "Control has been disabled." }
+                    sessions.attach(SessionId(request.getString("id")))
+                }
+                val snapshot = target.resync()
+                synchronized(this) { check(active === listener) { "Control has been disabled." } }
+                snapshot.json()
             } else synchronized(this) {
                 check(active === listener) { "Control has been disabled." }
                 dispatch(request)
@@ -155,7 +163,6 @@ internal class ControlServer(
             "session.close" -> true.also { sessions.close(id) }
             "session.screen" -> JSONObject().put("text", session.frame.value.text())
                 .put("frames", session.frames)
-            "session.resync" -> session.resync().json()
             "session.send" -> true.also { session.send(request.getString("text").toByteArray()) }
             "session.paste" -> session.paste(request.getString("text"))
             "session.resize" -> true.also { session.resize(request.grid()) }

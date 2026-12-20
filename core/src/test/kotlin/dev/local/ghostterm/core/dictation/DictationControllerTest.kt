@@ -66,7 +66,29 @@ class DictationControllerTest {
     }
 
     @Test(timeout = 5_000)
-    fun leavingForegroundKeepsTheDraftButCancelsCapture() = runBlocking {
+    fun backgroundingStopsCaptureAndRetainsTheLastChunkForReview() = runBlocking {
+        val finish = CompletableDeferred<Unit>()
+        val recorder = Recorder { stopped, emit, started ->
+            started()
+            finish.await()
+            assertTrue(stopped())
+            emit(PcmChunk(shortArrayOf(1), 16_000))
+        }
+        val dictation = DictationController(Transcriber { _, _ -> "tail" }, recorder, TestCorrections(), this) {
+            error("Do not paste without approval")
+        }
+        dictation.start(true)
+        dictation.state.filterIsInstance<DictationState.Recording>().first()
+        dictation.leaveForeground()
+        dictation.leaveForeground()
+        assertEquals(DictationState.Transcribing, dictation.state.value)
+        finish.complete(Unit)
+        assertEquals("tail", dictation.state.filterIsInstance<DictationState.Review>().first().text)
+        dictation.cancel()
+    }
+
+    @Test(timeout = 5_000)
+    fun leavingForegroundKeepsTheDraftButCancelsStartup() = runBlocking {
         val dictation = DictationController(Transcriber { _, _ -> "ls" }, oneChunk, TestCorrections(), this) {}
         dictation.start(true)
         dictation.leaveForeground()

@@ -6,6 +6,7 @@ import com.google.zxing.PlanarYUVLuminanceSource
 import com.google.zxing.qrcode.QRCodeWriter
 import com.journeyapps.barcodescanner.Decoder
 import com.journeyapps.barcodescanner.DecoratedBarcodeView
+import dev.local.ghostterm.ui.link.invitationScanOptions
 import org.junit.Assert.assertEquals
 import org.junit.Test
 

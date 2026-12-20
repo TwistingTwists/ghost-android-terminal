@@ -1,6 +1,7 @@
-package dev.local.ghostterm.link
+package dev.local.ghostterm.link.transport
 
 import dev.local.ghostterm.io.SocketPair
+import dev.local.ghostterm.link.model.Host
 import java.io.DataInputStream
 import java.io.DataOutputStream
 import kotlin.concurrent.thread
@@ -40,15 +41,15 @@ internal class LinkSockets : AutoCloseable {
                 try {
                     remoteData.use { keys ->
                         remoteControl.use { stream ->
-                            access.call(host.ticket, if (create) "create" else "attach",
+                            access.call(host.ticket, if (create) LinkOp.Create else LinkOp.Attach,
                                 request, keys.fd, stream.fd)
                         }
                     }
                     dropped(LinkStatus.Ended, null)
                 } catch (failure: Exception) {
-                    val detail = failure.message.orEmpty()
-                    val status = LinkStatus.failure(detail)
-                    dropped(status, if (status == LinkStatus.Interrupted) FailureKind.classify(detail) else null)
+                    val cause = failure.linkError()
+                    val status = LinkStatus.failure(cause)
+                    dropped(status, if (status == LinkStatus.Interrupted) FailureKind.classify(cause) else null)
                 }
             }
             linkStarted = true

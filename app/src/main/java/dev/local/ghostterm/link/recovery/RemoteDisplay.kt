@@ -2,6 +2,9 @@ package dev.local.ghostterm.link
 
 import dev.local.ghostterm.core.Frame
 import dev.local.ghostterm.core.TerminalSession
+import dev.local.ghostterm.link.transport.LinkProgress
+import dev.local.ghostterm.link.transport.LinkStatus
+import dev.local.ghostterm.link.transport.ResumeScreen
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow

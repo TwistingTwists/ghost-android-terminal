@@ -1,27 +1,19 @@
-package dev.local.ghostterm.ui.components
+package dev.local.ghostterm.ui.dictation
 
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.selection.selectable
-import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.HorizontalDivider
-import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.ListItem
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -32,25 +24,21 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
-import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import dev.local.ghostterm.core.config.describe
 import dev.local.ghostterm.core.dictation.DictationAlias
-import dev.local.ghostterm.core.dictation.DictationLanguage
 import dev.local.ghostterm.core.dictation.dictationSingleLine
 import dev.local.ghostterm.runtime.DictationStore
-import dev.local.ghostterm.runtime.ModelInstallation
-import dev.local.ghostterm.runtime.dictation.DictationEngine
 import dev.local.ghostterm.runtime.dictation.DictationEngines
-import dev.local.ghostterm.runtime.dictation.canSelectDictationEngine
-import dev.local.ghostterm.ui.input.terminalIo
+import dev.local.ghostterm.ui.components.SettingsOperation
+import dev.local.ghostterm.ui.components.settingsOperation
 import dev.local.ghostterm.ui.notices.NoticeCandidate
 import dev.local.ghostterm.ui.notices.NoticeHostBar
 import dev.local.ghostterm.ui.notices.NoticeSourceOrder
 import dev.local.ghostterm.ui.notices.NoticeTone
+import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.withContext
 
 /**
@@ -69,7 +57,12 @@ private sealed interface DictationDialog {
 }
 
 @Composable
-internal fun DictationSettings(store: DictationStore, engines: DictationEngines, onDismiss: () -> Unit) {
+internal fun DictationSettings(
+    store: DictationStore,
+    engines: DictationEngines,
+    io: CoroutineDispatcher,
+    onDismiss: () -> Unit,
+) {
     val operation = settingsOperation("dictation-settings")
     val sessionId by rememberSaveable { mutableLongStateOf(operation.beginDialogSession()) }
     var aliases by remember { mutableStateOf(emptyList<DictationAlias>()) }
@@ -102,7 +95,7 @@ internal fun DictationSettings(store: DictationStore, engines: DictationEngines,
             val exportSession = sessionId
             runAction {
                 val count = store.export(uri)
-                operation.reportExported(count, exportSession)
+                operation.reportSuccess("Exported $count dictations with audio.", exportSession)
             }
         }
     }
@@ -168,7 +161,7 @@ internal fun DictationSettings(store: DictationStore, engines: DictationEngines,
                     HorizontalDivider(Modifier.padding(vertical = 8.dp))
                     PhononLanguageOptions(engines, busy) { language ->
                         runAction {
-                            withContext(terminalIo) { engines.setPhononLanguage(language) }
+                            withContext(io) { engines.setPhononLanguage(language) }
                         }
                     }
                     HorizontalDivider(Modifier.padding(vertical = 8.dp))
@@ -216,7 +209,7 @@ private fun DictationExportNoticeBar(operation: SettingsOperation, eligible: Boo
                     id = receipt.id,
                     admittedAtMs = receipt.admittedAtMs,
                     source = NoticeSourceOrder.ACTION_FEEDBACK,
-                    text = receipt.value.label(),
+                    text = receipt.value,
                     tone = NoticeTone.Success,
                     omitted = receipt.omitted,
                     dismiss = { operation.dismissNotice(receipt.id) },
@@ -267,203 +260,6 @@ private fun PersonalAliasesSection(
     TextButton(enabled = !busy, onClick = onAdd) { Text("Add alias") }
     TextButton(enabled = !busy, onClick = onExport) { Text("Export corpus") }
     TextButton(enabled = !busy, onClick = onClear) { Text("Clear dictation history") }
-}
-
-@Composable
-private fun EngineOptions(engines: DictationEngines, busy: Boolean, onImport: (String) -> Unit) {
-    val active by engines.active.collectAsStateWithLifecycle()
-    val installations = engines.engines.associate { engine ->
-        engine.info.id to engine.model.installation.collectAsStateWithLifecycle().value
-    }
-    val installing = installations.values.any { it is ModelInstallation.Installing }
-    Text("Speech engine", style = MaterialTheme.typography.titleSmall)
-    Text(
-        "Phonon 2.5 is the default.",
-        style = MaterialTheme.typography.bodySmall,
-        color = MaterialTheme.colorScheme.onSurfaceVariant,
-    )
-    Spacer(Modifier.height(4.dp))
-    Column(Modifier.selectableGroup()) {
-        for (engine in engines.engines) {
-            EngineOption(
-                engine = engine,
-                selected = active.info.id == engine.info.id,
-                installation = installations.getValue(engine.info.id),
-                busy = busy || installing,
-                onSelect = { engines.select(engine.info.id) },
-                onInstall = { engines.install(engine.info.id) },
-                onCancel = { engines.cancelInstall(engine.info.id) },
-                onImport = { onImport(engine.info.id) },
-                onDismissFailure = { engines.dismissFailure(engine.info.id) },
-            )
-        }
-    }
-}
-
-@Composable
-private fun PhononLanguageOptions(
-    engines: DictationEngines,
-    busy: Boolean,
-    onSelect: (DictationLanguage) -> Unit,
-) {
-    val selected by engines.phononLanguage.collectAsStateWithLifecycle()
-    Text("Phonon language", style = MaterialTheme.typography.titleSmall)
-    Text(
-        "English only blocks non-ASCII tokens during decoding.",
-        style = MaterialTheme.typography.bodySmall,
-        color = MaterialTheme.colorScheme.onSurfaceVariant,
-    )
-    Spacer(Modifier.height(4.dp))
-    Column(Modifier.selectableGroup()) {
-        LanguageOption(
-            label = "English only",
-            summary = "Prevents foreign-language drift on short or noisy takes.",
-            selected = selected == DictationLanguage.English,
-            enabled = !busy,
-            onSelect = { onSelect(DictationLanguage.English) },
-        )
-        LanguageOption(
-            label = "Auto (multilingual)",
-            summary = "Detects the spoken language automatically.",
-            selected = selected == DictationLanguage.Auto,
-            enabled = !busy,
-            onSelect = { onSelect(DictationLanguage.Auto) },
-        )
-    }
-}
-
-@Composable
-private fun LanguageOption(
-    label: String,
-    summary: String,
-    selected: Boolean,
-    enabled: Boolean,
-    onSelect: () -> Unit,
-) {
-    Row(
-        Modifier.fillMaxWidth()
-            .selectable(
-                selected = selected,
-                enabled = enabled && !selected,
-                role = Role.RadioButton,
-                onClick = onSelect,
-            )
-            .padding(vertical = 4.dp),
-        verticalAlignment = Alignment.Top,
-    ) {
-        RadioButton(
-            selected = selected,
-            onClick = null,
-            enabled = enabled || selected,
-        )
-        Column(Modifier.weight(1f).padding(start = 8.dp)) {
-            Text(label, style = MaterialTheme.typography.titleSmall)
-            Text(
-                summary,
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-        }
-    }
-}
-
-/**
- * One engine row: its name, what it is for, and the only place that can install or select it.
- * Selecting an optional engine is disabled until its installation is verified, so a failed or
- * unfinished download cannot take dictation away from the working Phonon engine.
- */
-@Composable
-private fun EngineOption(
-    engine: DictationEngine,
-    selected: Boolean,
-    installation: ModelInstallation,
-    busy: Boolean,
-    onSelect: () -> Unit,
-    onInstall: () -> Unit,
-    onCancel: () -> Unit,
-    onImport: () -> Unit,
-    onDismissFailure: () -> Unit,
-) {
-    val installed = installation == ModelInstallation.Installed
-    val selectable = !selected && !busy && canSelectDictationEngine(engine.info, installed)
-    val download = engine.info.downloadAction
-    val retry = engine.info.retryAction
-    Row(
-        Modifier.fillMaxWidth()
-            .selectable(
-                selected = selected,
-                enabled = selectable,
-                role = Role.RadioButton,
-                onClick = onSelect,
-            )
-            .padding(vertical = 6.dp),
-        verticalAlignment = Alignment.Top,
-    ) {
-        RadioButton(
-            selected = selected,
-            onClick = null,
-            enabled = selectable || selected,
-        )
-        Column(Modifier.weight(1f).padding(start = 8.dp)) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Text(engine.info.label, style = MaterialTheme.typography.titleSmall)
-                if (engine.info.optional) {
-                    Spacer(Modifier.width(8.dp))
-                    Text(
-                        "Optional",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.primary,
-                    )
-                }
-            }
-            Text(
-                engine.info.summary,
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-            Spacer(Modifier.height(2.dp))
-            when (installation) {
-                ModelInstallation.Installed -> Text(
-                    if (selected) "In use" else "Installed",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-                ModelInstallation.Absent -> Column {
-                    Text(
-                        if (selected) "Selected · not installed" else "Not installed",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                    // Stacked so the size stays next to Download on a 320 dp phone.
-                    TextButton(enabled = !busy, onClick = onInstall) { Text(download) }
-                    TextButton(enabled = !busy, onClick = onImport) { Text("Install from file") }
-                }
-                is ModelInstallation.Installing -> Column {
-                    Text(installation.stage, style = MaterialTheme.typography.bodySmall)
-                    val total = installation.total
-                    if (total == null) {
-                        LinearProgressIndicator(modifier = Modifier.fillMaxWidth().padding(top = 4.dp))
-                    } else {
-                        LinearProgressIndicator(
-                            progress = { installation.bytes.toFloat() / total },
-                            modifier = Modifier.fillMaxWidth().padding(top = 4.dp),
-                        )
-                    }
-                    TextButton(onClick = onCancel) { Text("Cancel download") }
-                }
-                is ModelInstallation.Failed -> Column {
-                    Text(
-                        installation.message,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.error,
-                    )
-                    TextButton(enabled = !busy, onClick = onInstall) { Text(retry) }
-                    TextButton(enabled = !busy, onClick = onImport) { Text("Install from file") }
-                    TextButton(enabled = !busy, onClick = onDismissFailure) { Text("Dismiss") }
-                }
-            }
-        }
-    }
 }
 
 @Composable

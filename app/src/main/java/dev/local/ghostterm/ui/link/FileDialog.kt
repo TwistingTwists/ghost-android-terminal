@@ -1,4 +1,4 @@
-package dev.local.ghostterm.link
+package dev.local.ghostterm.ui.link
 
 import android.net.Uri
 import androidx.compose.foundation.layout.*
@@ -10,6 +10,14 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import dev.local.ghostterm.async.NoticeReceipt
+import dev.local.ghostterm.link.FilePickOp
+import dev.local.ghostterm.link.FilePickerController
+import dev.local.ghostterm.link.HostTransfer
+import dev.local.ghostterm.link.HostTransferEntry
+import dev.local.ghostterm.link.PickerState
+import dev.local.ghostterm.link.TransferNotice
+import dev.local.ghostterm.link.TransferState
+import dev.local.ghostterm.link.model.Host
 import dev.local.ghostterm.ui.notices.LiveChip
 import dev.local.ghostterm.ui.notices.NoticeAction
 import dev.local.ghostterm.ui.notices.NoticeCandidate

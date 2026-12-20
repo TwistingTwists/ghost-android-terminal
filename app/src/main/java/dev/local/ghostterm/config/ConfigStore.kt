@@ -2,14 +2,10 @@ package dev.local.ghostterm.config
 
 import android.content.Context
 import android.net.Uri
-import android.os.FileObserver
 import androidx.core.content.FileProvider
 import java.io.File
 import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.Job
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.StateFlow
-import kotlinx.coroutines.launch
 
 /** The canonical file, handed to the guest as `~/.config/ghost-terminal/app/terminal.toml`. */
 internal const val TERMINAL_CONFIG_FILE = "terminal.toml"
@@ -31,36 +27,22 @@ private const val CONFIG_HISTORY_DIR = "config-history"
  */
 internal class ConfigStore(
     private val context: Context,
-    private val scope: CoroutineScope,
+    directory: ConfigDirectory,
     codec: ConfigCodec = CoreConfigCodec,
-    root: File = File(context.filesDir, TERMINAL_CONFIG_DIR),
     historyStore: ConfigHistory = ConfigHistory(File(context.filesDir, CONFIG_HISTORY_DIR)),
 ) {
+    constructor(context: Context, scope: CoroutineScope, root: File, historyStore: ConfigHistory) :
+        this(context, ConfigDirectory(scope, root), historyStore = historyStore)
+
     private val engine = ConfigEngine(
-        files = ConfigFiles(File(root, TERMINAL_CONFIG_FILE)),
+        files = directory.files(TERMINAL_CONFIG_FILE),
         codec = codec,
         historyStore = historyStore,
     )
     val file: File get() = engine.file
-    private val directory = file.parentFile ?: root
-    private var reloadJob: Job? = null
-    private val reloadLock = Any()
-
-    @Suppress("DEPRECATION")
-    private val observer = object : FileObserver(
-        directory.path,
-        CREATE or MOVED_TO or CLOSE_WRITE or DELETE or MOVED_FROM,
-    ) {
-        override fun onEvent(event: Int, path: String?) {
-            if (path == TERMINAL_CONFIG_FILE) scheduleReload()
-        }
-    }
 
     init {
-        directory.mkdirs()
-        // Register the watcher first, then take the first snapshot. An edit that lands in between
-        // schedules another reload instead of disappearing from both windows.
-        observer.startWatching()
+        directory.watch(file) { engine.reload() }
         engine.start()
     }
 
@@ -99,16 +81,5 @@ internal class ConfigStore(
         val stream = context.contentResolver.openInputStream(uri)
             ?: throw IllegalArgumentException("The chosen file could not be opened.")
         return stream.use { it.bufferedReader().readText() }
-    }
-
-    private fun scheduleReload() {
-        synchronized(reloadLock) {
-            reloadJob?.cancel()
-            reloadJob = scope.launch {
-                // Editors replace the file a few times in a row; settle before reading.
-                delay(150)
-                runCatching { reload() }
-            }
-        }
     }
 }

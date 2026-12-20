@@ -1,5 +1,6 @@
 package dev.local.ghostterm.link
 
+import dev.local.ghostterm.ui.link.multicastLease
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Test

@@ -98,8 +98,13 @@ class DictationEnginesTest {
             assertTrue(phonon.visible)
             assertEquals("phonon", take.transcribe(shortArrayOf(1), 16_000))
 
+            engines.setVisible(false)
+            assertFalse(whistle.visible)
+            assertEquals("phonon", take.transcribe(shortArrayOf(1), 16_000))
             take.release()
             take.release()
+            assertFalse(phonon.visible)
+            engines.setVisible(true)
             assertFalse(phonon.visible)
             assertTrue(whistle.visible)
 

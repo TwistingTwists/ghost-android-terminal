@@ -16,12 +16,7 @@ import dev.local.ghostterm.async.coroutineNoticeScheduler
 import dev.local.ghostterm.async.monotonicMillis
 import kotlinx.coroutines.flow.StateFlow
 
-internal const val EXPORT_NOTICE_DURATION_MS = 2_000L
-
-/** Typed transient confirmation owned by [SettingsOperation]'s private [NoticeQueue]. */
-internal data class DictationExportNotice(val count: Int) {
-    fun label(): String = "Exported $count dictations with audio."
-}
+internal const val SETTINGS_NOTICE_DURATION_MS = 2_000L
 
 /**
  * Confirmed settings operation lifecycle retained across navigation.
@@ -43,12 +38,12 @@ internal sealed interface OperationState {
 }
 
 /**
- * Retain a single confirmed operation, inline failure state, and an owner-private export
+ * Retain a single confirmed operation, inline failure state, and an owner-private operation
  * confirmation [NoticeQueue] across Activity recreation (rotation).
  *
  * ```
  *   Dialog open  --[beginDialogSession()]--> dialogSession = N
- *   Export ok    --[reportExported(c, N)]--> if N == dialogSession: queue.post(c, 2_000ms)
+ *   Success      --[reportSuccess(c, N)]--> if N == dialogSession: queue.post(c, 2_000ms)
  *   Rotation     (no clearNotice)        --> queue + dialogSession + remaining time survive
  *   onDismiss    --[clearNotice()]---------> dialogSession++; queue.clear() (queue stays OPEN)
  *   onCleared()  --------------------------> queue.close() (terminal); runner.close()
@@ -61,7 +56,7 @@ internal class SettingsOperation(
     constructor() : this(clock = ::monotonicMillis, scheduler = null)
 
     private val runner = SingleFlight(viewModelScope)
-    private val notices = NoticeQueue<DictationExportNotice>(
+    private val notices = NoticeQueue<String>(
         clock = clock,
         parentScope = viewModelScope,
         scheduler = scheduler ?: coroutineNoticeScheduler(viewModelScope),
@@ -74,31 +69,32 @@ internal class SettingsOperation(
     val error get() = (state as? OperationState.Failed)?.message
 
     fun beginDialogSession(): Long = synchronized(sessionLock) { ++dialogSession }
-    fun currentDialogSession(): Long = synchronized(sessionLock) { dialogSession }
 
-    fun observeNotice(): StateFlow<NoticeReceipt<DictationExportNotice>?> = notices.observe()
+    fun observeNotice(): StateFlow<NoticeReceipt<String>?> = notices.observe()
     fun presentNotice(id: NoticeId, token: PresentationToken): Boolean = notices.present(id, token)
     fun hideNotice(token: PresentationToken) = notices.hide(token)
     fun dismissNotice(id: NoticeId) = notices.dismiss(id)
 
     /**
-     * Admit an export confirmation only if [sessionId] still matches the active dialog session.
+     * Admit an operation confirmation only if [sessionId] still matches the active dialog session.
      * Returns `null` when dismissed, superseded, or permanently closed in [onCleared].
      */
-    fun reportExported(count: Int, sessionId: Long = currentDialogSession()): NoticeId? =
+    fun reportSuccess(message: String, sessionId: Long): NoticeId? =
         synchronized(sessionLock) {
             if (sessionId != dialogSession) null
-            else notices.post(DictationExportNotice(count), EXPORT_NOTICE_DURATION_MS)
+            else notices.post(message, SETTINGS_NOTICE_DURATION_MS)
         }
 
     /**
      * Non-terminal clear called on explicit dialog dismissal (`onDismiss`).
-     * Invalidates any in-flight export session so late completion cannot resurrect a confirmation,
+     * Invalidates any in-flight operation session so late completion cannot resurrect a confirmation,
      * while keeping the queue open for subsequent dialog opens in the same Activity.
      */
     fun clearNotice() {
-        synchronized(sessionLock) { dialogSession += 1L }
-        notices.clear()
+        synchronized(sessionLock) {
+            dialogSession += 1L
+            notices.clear()
+        }
     }
 
     fun clearError() { state = state.clear() }

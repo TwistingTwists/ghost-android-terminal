@@ -1,4 +1,4 @@
-package dev.local.ghostterm.link
+package dev.local.ghostterm.ui.link
 
 import android.os.Build
 import android.security.keystore.KeyPermanentlyInvalidatedException
@@ -15,21 +15,27 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.LifecycleStartEffect
 import com.journeyapps.barcodescanner.ScanContract
+import dev.local.ghostterm.link.AccessDenied
+import dev.local.ghostterm.link.AccessState
+import dev.local.ghostterm.link.CurrentPreview
+import dev.local.ghostterm.link.LinkWorkspace
+import dev.local.ghostterm.link.LockAction
+import dev.local.ghostterm.link.ObserveLinkNetwork
+import dev.local.ghostterm.link.authorize
+import dev.local.ghostterm.link.biometricAvailable
+import dev.local.ghostterm.link.model.Remote
+import dev.local.ghostterm.link.transport.LinkAccess
 import dev.local.ghostterm.reader.LocalHistoryStore
 import dev.local.ghostterm.ui.components.edgeToEdgeScroll
-import dev.local.ghostterm.ui.input.terminalIo
 import dev.local.ghostterm.ui.workspace.OpenLibrary
 import dev.local.ghostterm.ui.workspace.Workspace
 import dev.local.ghostterm.ui.workspace.WorkspaceWindow
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.withContext
 
-internal val CurrentLinks = staticCompositionLocalOf<LinkWorkspace> { error("Missing link workspace") }
-internal val CurrentAccess = staticCompositionLocalOf<LinkAccess> { error("Ghost Link is locked") }
-
 @Composable
 internal fun GhostLibrary(window: WorkspaceWindow, workspace: Workspace, links: LinkWorkspace, content: @Composable () -> Unit) {
-    val vault = Library.vault(LocalContext.current)
+    val vault = links.vault
     var show by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(vault.hasResume()) }
     if (!show) {
         CompositionLocalProvider(LocalHistoryStore provides vault, OpenLibrary provides { show = true }, content = content)
@@ -69,8 +75,8 @@ internal fun GhostLibrary(window: WorkspaceWindow, workspace: Workspace, links: 
         LaunchedEffect(request) {
             val action = request.action
             try {
-                val plain = if (action == LockAction.Open) withContext(terminalIo) {
-                    if (vault.protected()) null else LinkAccess(vault.secret())
+                val plain = if (action == LockAction.Open) withContext(vault.io) {
+                    if (vault.protected()) null else LinkAccess(vault.secret(), io = vault.io)
                 } else null
                 val next = plain ?: run {
                     check(Build.VERSION.SDK_INT >= 30 && biometricAvailable(context))
@@ -96,7 +102,7 @@ internal fun GhostLibrary(window: WorkspaceWindow, workspace: Workspace, links: 
             if (error.isNotEmpty()) Text(error)
             Button(enabled = pending == null && identity !is AccessState.Invalidated, onClick = { links.request(LockAction.Open) }) { Text("Unlock") }
             if (identity is AccessState.Invalidated) ResetLink {
-                Library.execSocket(context).clearPlainAccess()
+                links.clearPlainAccess()
                 runCatching { vault.resetInvalidIdentity() }
                     .onSuccess { dismiss() }
                     .onFailure { resetError = "Couldn’t reset Ghost Link." }
@@ -109,7 +115,7 @@ internal fun GhostLibrary(window: WorkspaceWindow, workspace: Workspace, links: 
         val preview = links.preview
         key(active) {
             CompositionLocalProvider(CurrentLinks provides links, CurrentAccess provides active, CurrentPicker provides picker, CurrentPreview provides preview) {
-                PreviewDialog(preview, active, window, links::startPreview)
+                PreviewDialog(preview, active, window, links::startPreview, links::retryPreview)
                 Hub(window, workspace, dismiss, invitation, { invitation = null }, { scan.launch(invitationScanOptions()) }) {
                     val available = biometricAvailable(context)
                     Row(verticalAlignment = Alignment.CenterVertically) {
@@ -131,10 +137,10 @@ internal fun GhostLibrary(window: WorkspaceWindow, workspace: Workspace, links: 
 @Composable
 private fun rememberLinkFilePicker(links: LinkWorkspace): FilePicker {
     val openLauncher = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
-        links.deliverPickedUri(uri)
+        links.filePicker.deliver(uri)
     }
     val saveLauncher = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/octet-stream")) { uri ->
-        links.deliverPickedUri(uri)
+        links.filePicker.deliver(uri)
     }
     val currentOpen by rememberUpdatedState(openLauncher)
     val currentSave by rememberUpdatedState(saveLauncher)

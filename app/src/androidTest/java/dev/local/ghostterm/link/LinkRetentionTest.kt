@@ -3,6 +3,9 @@ package dev.local.ghostterm.link
 import androidx.activity.ComponentActivity
 import androidx.lifecycle.ViewModelProvider
 import androidx.test.core.app.ActivityScenario
+import dev.local.ghostterm.link.model.Host
+import dev.local.ghostterm.link.model.Remote
+import dev.local.ghostterm.link.transport.LinkAccess
 import java.util.UUID
 import org.junit.Assert.*
 import org.junit.Test

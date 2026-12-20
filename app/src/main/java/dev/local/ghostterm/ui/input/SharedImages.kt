@@ -25,6 +25,7 @@ import dev.local.ghostterm.async.SingleFlight
 import dev.local.ghostterm.async.coroutineNoticeScheduler
 import dev.local.ghostterm.async.monotonicMillis
 import dev.local.ghostterm.core.input.*
+import dev.local.ghostterm.io.appDispatchers
 import dev.local.ghostterm.ui.notices.NoticeCandidate
 import dev.local.ghostterm.ui.notices.NoticeSourceOrder
 import dev.local.ghostterm.ui.notices.NoticeTone
@@ -202,9 +203,11 @@ internal class SharedImageState<T>(
 }
 
 internal class SharedImages(app: Application) : AndroidViewModel(app) {
+    private val ioDispatcher = app.appDispatchers.io
+
     init {
         // The system may have killed the previous activity without onCleared.
-        viewModelScope.launch(terminalIo) {
+        viewModelScope.launch(ioDispatcher) {
             val cutoff = System.currentTimeMillis() - 86_400_000L
             app.cacheDir.listFiles().orEmpty().filter {
                 (it.name.startsWith("share-") || (it.name.startsWith("image-") && it.name.endsWith(".upload"))) &&
@@ -215,7 +218,7 @@ internal class SharedImages(app: Application) : AndroidViewModel(app) {
 
     private val images = SharedImageState<Attachment>(
         scope = viewModelScope,
-        ioDispatcher = terminalIo,
+        ioDispatcher = ioDispatcher,
         onDispose = { it.file.delete() },
         openStream = { OpenImage(it.file.inputStream(), it.file.extension) },
     )

@@ -104,12 +104,13 @@ internal fun canSelectDictationEngine(info: DictationEngineInfo, installed: Bool
     !info.optional || installed
 
 /**
- * Owns the engines, the saved choice and the one native engine that is open.
+ * Owns the engines, the saved choice and each take's hold on its engine.
  *
- * The choice lives in [preferences] so it survives a process restart. The coordinator only opens
- * the selected model while the app is visible; selecting another engine closes the old one before
- * opening the new one. Installation failures never touch the selection, so a failed Whistle
- * download leaves the working Phonon engine exactly as it was.
+ *     Closed --[visible and selected, or held]--> Open
+ *     Closed <--[hidden or deselected, no holds]-- Open
+ *
+ * An engine finishes the final chunk even when the app backgrounds. Installation failures
+ * leave the previous choice available for the next recording.
  */
 internal class DictationEngines(
     val engines: List<DictationEngine>,
@@ -268,7 +269,7 @@ internal class DictationEngines(
         val shown = visible.value
         val activeId = effective(activeState.value.info.id).info.id
         for (engine in engines) {
-            val open = shown && (engine.info.id == activeId || (held[engine.info.id] ?: 0) > 0)
+            val open = (shown && engine.info.id == activeId) || engine.info.id in held
             if (opened[engine.info.id] == open) continue
             opened[engine.info.id] = open
             engine.model.setVisible(open)

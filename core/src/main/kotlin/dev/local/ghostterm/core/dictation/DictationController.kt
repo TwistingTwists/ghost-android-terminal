@@ -74,7 +74,8 @@ interface Dictation {
     /** Leaving the foreground stops capture. A completed recording can still be reviewed. */
     fun leaveForeground() {
         when (state.value) {
-            DictationState.Starting, is DictationState.Recording -> cancel()
+            DictationState.Starting -> cancel()
+            is DictationState.Recording -> stop()
             else -> Unit
         }
     }
@@ -84,6 +85,12 @@ interface Dictation {
  * Drives one recording at a time: capture, transcription, review, and the archive record that
  * outlives it. Every take that captured audio is kept, whether it was inserted, edited, or thrown
  * away, so the corpus also contains what the user rejected.
+ *
+ * ```
+ * Idle -> Starting -> Recording --[stop or leave foreground]--> Transcribing -> Review
+ *           |                                                      |           |
+ *           +--[leave foreground]--> Idle                          +-> Failure +-> Saving
+ * ```
  *
  * [transcriberForTake] is called once when a take starts and that transcriber serves the whole
  * take. A user who changes the speech engine while a recording is being transcribed still gets

@@ -20,10 +20,11 @@ class SelectionBeginTest {
     )
     private val flow = MutableStateFlow(displayed)
     private val edits = mutableListOf<SelectionEdit>()
+    private val lock = Any()
     private val guard = GuardedSelection(
-        lock = Any(),
-        onScreen = { flow.value },
-        apply = { _, _, edit -> edits.add(edit) },
+        lock = lock,
+        onScreen = { check(Thread.holdsLock(lock)); flow.value },
+        apply = { _, _, edit -> check(Thread.holdsLock(lock)); edits.add(edit) },
         applyRange = { error("Unexpected range") },
         readText = { "ab" },
         publish = {},
@@ -31,15 +32,15 @@ class SelectionBeginTest {
 
     @Test fun equalRepaintAfterIntermediateFrameAcceptsFirstHold() {
         flow.value = displayed.copy(background = 1)
-        flow.value = displayed.copy()
+        flow.value = displayed.copy(scrollBounds = ScrollBounds(0, 0, 3L, 0L))
         assertNotSame(displayed, flow.value)
-        assertNotNull(guard.beginDisplayed(displayed, flow.value, 0, 0, null))
+        assertNotNull(guard.begin(displayed, 0, 0, null))
         assertEquals(listOf(SelectionEdit.Begin), edits)
     }
 
     @Test fun cursorPaintDoesNotInvalidateTheDisplayedCells() {
         flow.value = displayed.copy(cursor = 1 to 0, cursorStyle = CursorStyle.Block, cursorBlinking = false)
-        assertNotNull(guard.beginDisplayed(displayed, flow.value, 0, 0, null))
+        assertNotNull(guard.begin(displayed, 0, 0, null))
         assertEquals(listOf(SelectionEdit.Begin), edits)
     }
 
@@ -52,19 +53,23 @@ class SelectionBeginTest {
             displayed.copy(continuedRows = setOf(0)),
             displayed.copy(lastRowWraps = true),
             displayed.copy(scrollBounds = ScrollBounds(1, 2, 3L, 4L)),
+            displayed.copy(scrollBounds = ScrollBounds(0, 0, 3L, 1L)),
+            displayed.copy(scrollBounds = ScrollBounds(0, 2, 3L, 0L)),
+            displayed.copy(scrollBounds = null),
         )
         for (changed in changes) {
             flow.value = changed
-            assertNull(guard.beginDisplayed(displayed, flow.value, 0, 0, null))
+            assertNull(guard.begin(displayed, 0, 0, null))
         }
         assertEquals(emptyList<SelectionEdit>(), edits)
     }
 
-    @Test fun runtimeRejectsAReplacementAfterCaptureEvenIfRepaintedIdentically() {
-        val captured = flow.value
-        flow.value = displayed.copy(background = 1)
-        flow.value = displayed.copy()
-        assertNull(guard.beginDisplayed(displayed, captured, 0, 0, null))
-        assertEquals(emptyList<SelectionEdit>(), edits)
+    @Test fun alternateScreenRepaintAcceptsCursorChangeButRejectsScreenSwitch() {
+        val alternate = displayed.copy(scrollBounds = null)
+        flow.value = alternate.copy(cursor = 1 to 0)
+        assertNotNull(guard.begin(alternate, 0, 0, null))
+        flow.value = displayed
+        assertNull(guard.begin(alternate, 0, 0, null))
+        assertEquals(listOf(SelectionEdit.Begin), edits)
     }
 }

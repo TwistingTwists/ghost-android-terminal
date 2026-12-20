@@ -1,6 +1,6 @@
 package dev.local.ghostterm.reader
 
-import dev.local.ghostterm.ui.input.terminalIo
+import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -16,6 +16,7 @@ import kotlinx.coroutines.launch
  */
 internal class HistoryPrivacy(
     private val owner: Any,
+    io: CoroutineDispatcher,
     private val persist: (String, Boolean) -> Unit,
 ) : ReaderPrivacy {
     enum class Mode { Public, MakingPrivate, Private, EnablingSave }
@@ -24,7 +25,7 @@ internal class HistoryPrivacy(
         val canSave get() = mode == Mode.Public
     }
 
-    private val scope = CoroutineScope(SupervisorJob() + terminalIo)
+    private val scope = CoroutineScope(SupervisorJob() + io)
     private val states = MutableStateFlow<Map<String, Status>>(emptyMap())
     private val public = Status(Mode.Public)
 

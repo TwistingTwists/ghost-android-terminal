@@ -7,12 +7,12 @@ import dev.local.ghostterm.core.FeedbackTone
 import dev.local.ghostterm.core.dictation.DictationState
 import dev.local.ghostterm.core.input.OpenImage
 import dev.local.ghostterm.link.Attach
-import dev.local.ghostterm.link.Host
 import dev.local.ghostterm.link.HubFeedbackState
-import dev.local.ghostterm.link.LinkAccess
 import dev.local.ghostterm.link.LinkConnection
-import dev.local.ghostterm.link.Remote
 import dev.local.ghostterm.link.Vault
+import dev.local.ghostterm.link.model.Host
+import dev.local.ghostterm.link.model.Remote
+import dev.local.ghostterm.link.transport.LinkAccess
 import dev.local.ghostterm.runtime.ModelInstallation
 import dev.local.ghostterm.ui.input.IMAGE_READY_DURATION_MS
 import dev.local.ghostterm.ui.input.IMAGE_READY_TEXT
@@ -422,8 +422,10 @@ class OriginFeedbackTest {
         assertFalse(isDictationModalOpen(DictationState.Idle, ModelInstallation.Absent, offerSetup = false, importing = false))
         assertTrue(isDictationModalOpen(DictationState.Idle, ModelInstallation.Absent, offerSetup = true, importing = false))
         assertTrue(isDictationModalOpen(DictationState.Idle, ModelInstallation.Installed, offerSetup = false, importing = true))
-        assertTrue(isDictationModalOpen(DictationState.Idle, ModelInstallation.Installing("dl", 0, 10), offerSetup = false, importing = false))
-        assertTrue(isDictationModalOpen(DictationState.Idle, ModelInstallation.Failed("err"), offerSetup = false, importing = false))
+        assertFalse(isDictationModalOpen(DictationState.Idle, ModelInstallation.Installing("dl", 0, 10), offerSetup = false, importing = false))
+        assertTrue(isDictationModalOpen(DictationState.Idle, ModelInstallation.Installing("dl", 0, 10), offerSetup = true, importing = false))
+        assertFalse(isDictationModalOpen(DictationState.Idle, ModelInstallation.Failed("err"), offerSetup = false, importing = false))
+        assertTrue(isDictationModalOpen(DictationState.Idle, ModelInstallation.Failed("err"), offerSetup = true, importing = false))
         assertFalse(isDictationModalOpen(DictationState.Recording(""), ModelInstallation.Installed, offerSetup = false, importing = false))
         assertTrue(isDictationModalOpen(DictationState.Recording(""), ModelInstallation.Installed, offerSetup = false, importing = true))
         assertTrue(isDictationModalOpen(DictationState.Transcribing, ModelInstallation.Installed, offerSetup = false, importing = false))

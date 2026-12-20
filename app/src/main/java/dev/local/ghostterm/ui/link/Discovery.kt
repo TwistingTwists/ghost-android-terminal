@@ -1,45 +1,28 @@
-package dev.local.ghostterm.link
+package dev.local.ghostterm.ui.link
 
 import androidx.compose.foundation.layout.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.platform.LocalContext
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.repeatOnLifecycle
 import dev.local.ghostterm.async.SingleFlight
-import dev.local.ghostterm.ui.input.terminalIo
-import kotlinx.coroutines.withContext
-
-private val shellId = Regex("[a-zA-Z0-9_-]{1,64}")
-
-internal fun runningIds(reply: String): List<String> {
-    if (reply.isEmpty()) return emptyList()
-    val ids = reply.lines()
-    require(ids.size <= 24 && ids.all { it.matches(shellId) })
-    return ids.distinct()
-}
-
-// The host may be unreachable or too old to support discovery. Only a valid
-// response for this phone can confirm that a previously saved shell is gone.
-internal suspend fun pruneShortcuts(vault: Vault, access: LinkAccess, host: Host, saved: List<Remote>): Boolean {
-    val snapshot = saved.filter { it.host == host.id }
-    if (snapshot.isEmpty()) return false
-    val live = withContext(terminalIo) {
-        runCatching { runningIds(access.call(host.ticket, "discover", "")) }.getOrNull()
-    } ?: return false
-    val stale = snapshot.filterNot { it.id in live }
-    if (stale.isEmpty()) return false
-    return withContext(terminalIo) {
-        runCatching { vault.removeShortcuts(stale) }.getOrDefault(false)
-    }
-}
+import dev.local.ghostterm.link.Vault
+import dev.local.ghostterm.link.model.Host
+import dev.local.ghostterm.link.model.Remote
+import dev.local.ghostterm.link.pruneShortcuts
+import dev.local.ghostterm.link.runningIds
+import dev.local.ghostterm.link.transport.LinkAccess
+import dev.local.ghostterm.link.transport.LinkError
+import dev.local.ghostterm.link.transport.LinkOp
+import dev.local.ghostterm.link.transport.LinkStatus
+import dev.local.ghostterm.link.transport.linkError
 
 /** Check only while the user is looking at a shell list. Recovery remains opt-in. */
 @Composable
-internal fun CheckShortcuts(hosts: List<Host>, remotes: List<Remote>, vault: Vault = Library.vault(LocalContext.current), onPruned: () -> Unit) {
+internal fun CheckShortcuts(hosts: List<Host>, remotes: List<Remote>, vault: Vault, onPruned: () -> Unit) {
     val access = CurrentAccess.current
     val owner = LocalLifecycleOwner.current
     for (host in hosts) key(host.id) {
@@ -85,7 +68,7 @@ internal fun rememberDiscovery(host: Host, saved: List<Remote>): DiscoveryContro
     val access = CurrentAccess.current
     val scope = rememberCoroutineScope()
     var state by remember(host.id, saved, access) { mutableStateOf<DiscoveryState>(DiscoveryState.Idle) }
-    val runner = remember(host.id, saved, access, scope) { SingleFlight(scope, terminalIo) }
+    val runner = remember(host.id, saved, access, scope) { SingleFlight(scope, access.io) }
     DisposableEffect(runner) { onDispose { runner.close() } }
     return DiscoveryController(
         state = state,
@@ -96,15 +79,15 @@ internal fun rememberDiscovery(host: Host, saved: List<Remote>): DiscoveryContro
                 onError = { failure ->
                     val message = when (failure) {
                         is java.io.IOException ->
-                            if ("unknown variant" in failure.message.orEmpty()) "Update ghostd to find shells."
-                            else LinkStatus.failure(failure.message.orEmpty()).message
+                            if (failure.linkError() == LinkError.Unsupported) "Update ghostd to find shells."
+                            else LinkStatus.failure(failure.linkError()).message
                         is IllegalArgumentException -> "Invalid shell list"
                         else -> throw failure
                     }
                     state = DiscoveryState.Failed(message)
                 },
             ) {
-                val reply = io { access.call(host.ticket, "discover", "") }
+                val reply = io { access.call(host.ticket, LinkOp.Discover, "") }
                 runningIds(reply)
             }
         },

@@ -6,9 +6,10 @@ import android.hardware.biometrics.BiometricPrompt
 import android.os.Build
 import android.os.CancellationSignal
 import android.security.keystore.KeyGenParameterSpec
-import android.security.keystore.KeyProperties
 import android.security.keystore.KeyPermanentlyInvalidatedException
+import android.security.keystore.KeyProperties
 import androidx.annotation.RequiresApi
+import dev.local.ghostterm.link.transport.LinkAccess
 import java.security.KeyStore
 import javax.crypto.Cipher
 import javax.crypto.KeyGenerator
@@ -17,60 +18,6 @@ import javax.crypto.spec.GCMParameterSpec
 import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
 import kotlinx.coroutines.suspendCancellableCoroutine
-
-/** Only the foreground Link UI owns an unlocked identity. Each call gets its own copy. */
-internal class LinkAccess(private val seed: ByteArray, val biometric: Boolean = false) : AutoCloseable {
-    val recorder = LinkRecorder()
-    private var closed = false
-    private val handler by lazy { android.os.Handler(android.os.Looper.getMainLooper()) }
-    private val lifetime = LinkLifetime(
-        open = { LinkNative.call(seed, "", "open", "", -1, -1).toLong() },
-        release = { LinkNative.call(ByteArray(32), "", "close", "", -1, -1, it) },
-        schedule = { task, delay -> handler.postDelayed(task, delay) },
-        cancel = { handler.removeCallbacks(it) },
-    )
-    fun networkKind(kind: NetworkKind) = recorder.network(kind)
-    fun addressesChanged() {
-        recorder.event(LinkEvent.AddressChanged)
-        networkChanged()
-    }
-
-    // Android tracks the default network. Only the transport knows if a peer is reachable.
-    fun updateRoute(handle: Long?) {
-        recorder.event(LinkEvent.RouteChanged)
-        recorder.network(if (handle == null) NetworkKind.NoDefault else NetworkKind.Unknown)
-        networkChanged()
-    }
-    init { require(seed.size == 32) }
-
-    fun call(ticket: String, operation: String, argument: String, data: Int = -1, control: Int = -1): String {
-        return lifetime.useConnection { owner ->
-            val copy = synchronized(this) {
-                check(!closed)
-                seed.copyOf()
-            }
-            val transferring = operation in listOf("upload", "file-image", "file-put", "file-get")
-            if (transferring) recorder.transfer(true)
-            try {
-                LinkNative.call(copy, ticket, operation, argument, data, control, owner)
-            } finally {
-                if (transferring) recorder.transfer(false)
-                copy.fill(0)
-            }
-        }
-    }
-
-    fun networkChanged() = lifetime.ifOpen {
-        LinkNative.call(ByteArray(32), "", "network", "", -1, -1, it)
-    }
-
-    @Synchronized override fun close() {
-        closed = true
-        recorder.clear()
-        lifetime.close()
-        seed.fill(0)
-    }
-}
 
 internal enum class LockAction { Open, Enable, Disable }
 
@@ -112,11 +59,11 @@ internal suspend fun authorize(context: Context, vault: Vault, action: LockActio
         if (enabling) {
             val wrapped = approved.iv + approved.doFinal(current)
             vault.replaceDevice(current, wrapped)
-            return LinkAccess(current.copyOf(), biometric = true)
+            return LinkAccess(current.copyOf(), biometric = true, io = vault.io)
         }
         val seed = approved.doFinal(current, 12, current.size - 12)
         if (action == LockAction.Disable) vault.replaceDevice(current, seed)
-        return LinkAccess(seed, biometric = action != LockAction.Disable)
+        return LinkAccess(seed, biometric = action != LockAction.Disable, io = vault.io)
     } finally {
         current.fill(0)
     }

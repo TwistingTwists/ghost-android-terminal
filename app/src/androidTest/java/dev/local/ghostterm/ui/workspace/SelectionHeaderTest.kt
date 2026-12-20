@@ -2,8 +2,6 @@ package dev.local.ghostterm.ui.workspace
 
 import android.view.MotionEvent
 import androidx.compose.foundation.layout.Box
-import androidx.core.view.ViewCompat
-import androidx.core.view.WindowInsetsCompat
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
@@ -25,6 +23,8 @@ import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.test.swipe
 import androidx.compose.ui.unit.dp
+import androidx.core.view.ViewCompat
+import androidx.core.view.WindowInsetsCompat
 import dev.local.ghostterm.core.Cell
 import dev.local.ghostterm.core.Environment
 import dev.local.ghostterm.core.Foreground
@@ -38,8 +38,8 @@ import dev.local.ghostterm.core.SessionInfo
 import dev.local.ghostterm.core.TerminalKey
 import dev.local.ghostterm.core.TerminalSession
 import dev.local.ghostterm.launcher.terminalGraph
-import dev.local.ghostterm.link.ConnectionBar
 import dev.local.ghostterm.link.RemoteTerminal
+import dev.local.ghostterm.ui.link.ConnectionBar
 import dev.local.ghostterm.ui.terminal.LocalTerminalServices
 import dev.local.ghostterm.ui.terminal.SessionNavigation
 import dev.local.ghostterm.ui.terminal.TerminalPane

@@ -1,9 +1,10 @@
-package dev.local.ghostterm.link
+package dev.local.ghostterm.ui.link
 
 import android.net.wifi.WifiManager
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.platform.LocalContext
 import androidx.lifecycle.compose.LifecycleStartEffect
+import dev.local.ghostterm.link.transport.LinkAccess
 
 /** Android may filter mDNS packets. Only request multicast while the unlocked Link UI is visible. */
 @Composable

@@ -10,7 +10,6 @@ import android.view.MenuItem
 import android.view.MotionEvent
 import android.view.View
 import android.view.ViewConfiguration
-import android.widget.Toast
 import androidx.compose.ui.graphics.toArgb
 import dev.local.ghostterm.core.Frame
 import dev.local.ghostterm.core.SelectionEdit
@@ -211,7 +210,7 @@ internal class TerminalSelectionController(
         session.move(attempt, x, y, edit)
 
     private fun notice(message: String) {
-        Toast.makeText(view.context, message, Toast.LENGTH_SHORT).show()
+        currentPort().selection.onNotice(message)
     }
 
     fun onLongPress(event: MotionEvent) {

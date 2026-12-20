@@ -28,6 +28,22 @@ class SelectionPreviewTest {
         assertEquals("界x\n界x", preview.text(0, 2))
     }
 
+    @Test fun previewKeepsPartialRowsAndClampsBothDirectionsAtTheWalls() {
+        val rows = listOf("abcdef", "ghijkl", "mnopqr").map { row -> row.map { Cell(it.toString(), 0, 0, 0) } }
+        val frame = Frame(rows, 0, null, selectionStart = 3 to 0, selectionEnd = 2 to 2,
+            selectionColumns = 2..4, continuedRows = setOf(1))
+        for (grid in listOf(frame, frame.copy(selectionStart = 2 to 2, selectionEnd = 3 to 0))) {
+            val preview = requireNotNull(ColumnPreview.create(grid))
+            assertEquals("defghijkl\nmno", preview.text(0, 5))
+            assertEquals("b\nh\nn", preview.text(1, 1))
+            assertEquals("de\nhijk\nno", preview.text(1, 4))
+            assertEquals("ef\nkl\nq", preview.text(4, 5))
+        }
+        val single = requireNotNull(ColumnPreview.create(frame.copy(selectionEnd = 1 to 0)))
+        assertEquals("bcd", single.text(0, 5))
+        assertEquals("e", single.text(4, 5))
+    }
+
     @Test fun partialEndpointsDoNotShrinkPaneWalls() {
         val row = List(8) { Cell("x", 0, 0, 0) }
         val frame = Frame(listOf(row), 0, null, selectionStart = 3 to 0, selectionEnd = 4 to 0)

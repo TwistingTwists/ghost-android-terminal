@@ -225,6 +225,18 @@ pub async fn handle(
                     }
                 }
             }
+            Action::Decline(offer) => {
+                // The offer publisher takes the same per-peer lock. Never remove a replacement.
+                if fs::try_exists(&offered).await? {
+                    ensure!(
+                        Offer::parse(&fs::read_to_string(&offered).await?)? == offer,
+                        "Offer changed"
+                    );
+                    fs::remove_file(&offered).await?;
+                    remove_part(&root.join("outgoing")).await?;
+                }
+                write(w, OK, b"declined").await?;
+            }
             Action::Cancel(offer) => {
                 offer.check()?;
                 let part = inbox.join(format!(".{}.part", offer.hash));
@@ -352,6 +364,43 @@ mod tests {
             files::receive(&part, &dest, offer, &mut br, &mut bw, &mut bp)
         )?;
         Ok(start)
+    }
+
+    #[tokio::test]
+    async fn decline_only_removes_matching_outgoing_offer() -> Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let state = test_state(tmp.path());
+        let dir = tmp.path().join("files/phone");
+        fs::create_dir_all(dir.join("inbox")).await?;
+        let file = dir.join("outgoing");
+        fs::write(&file, b"data").await?;
+        let offer = Offer::inspect(&file, "log.txt".into()).await?;
+        let partial = dir.join(format!("inbox/.{}.part", offer.hash));
+        fs::write(&partial, b"d").await?;
+        fs::write(dir.join("offer.json"), offer.json()?).await?;
+        let mut r: Reader = Box::new(tokio::io::empty());
+        let mut w: Writer = Box::new(tokio::io::sink());
+        let mut stale = offer.clone();
+        stale.name = "previous".into();
+        assert!(
+            handle(&state, "phone", Action::Decline(stale), &mut r, &mut w)
+                .await
+                .is_err()
+        );
+        assert!(file.exists());
+        for _ in 0..2 {
+            handle(
+                &state,
+                "phone",
+                Action::Decline(offer.clone()),
+                &mut r,
+                &mut w,
+            )
+            .await?;
+        }
+        assert!(!file.exists() && !dir.join("offer.json").exists());
+        assert!(partial.exists());
+        Ok(())
     }
 
     #[tokio::test]

@@ -29,6 +29,13 @@ class TouchScrollTest {
                 scroll.down(false)
                 drag(39f)
                 assertTrue(ticks.isEmpty())
+                scroll.close()
+                scroll.down(false)
+                drag(40f)
+                assertTrue(ticks.isEmpty())
+                scroll.attach()
+                scroll.down(false)
+                drag(39f)
                 drag(45f)
                 drag(-44f)
                 assertFalse(scroll.fling(3000f))
@@ -36,7 +43,7 @@ class TouchScrollTest {
                 drag(100f)
                 assertEquals(listOf(2, -1), ticks)
             } finally {
-                scroll.stop()
+                scroll.close()
                 start.recycle()
             }
         }
@@ -75,7 +82,7 @@ class TouchScrollTest {
                 assertNull(scroll.edge)
             }
         } finally {
-            runner.runOnMainSync { scroll.stop() }
+            runner.runOnMainSync { scroll.close() }
             start.recycle()
         }
     }
@@ -101,7 +108,7 @@ class TouchScrollTest {
                 assertEquals(0f, scroll.translationY, 0f)
                 assertNull(scroll.edge)
             } finally {
-                scroll.stop()
+                scroll.close()
                 start.recycle()
             }
         }

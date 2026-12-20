@@ -667,7 +667,7 @@ static bool screen_cell(GhosttyTerminal terminal, const GhosttyGridRef& ref, Gho
 
 // A frozen screen has no VT. Its immutable grid supplies one UTF-16 unit
 // per cell since all supported box-drawing glyphs are in the BMP.
-extern "C" JNIEXPORT jintArray JNICALL Java_dev_local_ghostterm_ui_terminal_FrozenPane_bounds(
+extern "C" JNIEXPORT jintArray JNICALL Java_dev_local_ghostterm_vt_FrozenPane_bounds(
     JNIEnv* env, jobject, jcharArray grid, jint columns, jint x, jint y
 ) {
     if (!grid || columns <= 0 || columns > UINT16_MAX || x < 0 || x >= columns || y < 0) return nullptr;
@@ -692,7 +692,7 @@ extern "C" JNIEXPORT jintArray JNICALL Java_dev_local_ghostterm_ui_terminal_Froz
 // Returns triples [row, firstColumn, lastColumn] in the caller's row coordinates,
 // or null when the arguments are invalid. An empty array means the range lies
 // outside the pane.
-extern "C" JNIEXPORT jintArray JNICALL Java_dev_local_ghostterm_ui_terminal_FrozenPane_rowSpans(
+extern "C" JNIEXPORT jintArray JNICALL Java_dev_local_ghostterm_vt_FrozenPane_rowSpans(
     JNIEnv* env, jobject, jint columns, jint startColumn, jint startRow, jint endColumn, jint endRow,
     jint left, jint top, jint right, jint bottom, jboolean clipsColumns
 ) {

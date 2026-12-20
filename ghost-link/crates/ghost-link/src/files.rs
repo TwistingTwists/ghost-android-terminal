@@ -33,6 +33,7 @@ pub enum Action {
     Put(Offer),
     Get(Offer),
     Cancel(Offer),
+    Decline(Offer),
 }
 
 impl Offer {

@@ -13,7 +13,7 @@ import dev.local.ghostterm.reader.LocalHistoryStore
 import dev.local.ghostterm.reader.Reader
 import dev.local.ghostterm.reader.ReaderSource
 import dev.local.ghostterm.reader.SavedPage
-import dev.local.ghostterm.ui.input.terminalIo
+import dev.local.ghostterm.ui.terminal.LocalTerminalServices
 import kotlinx.coroutines.channels.awaitClose
 import kotlinx.coroutines.flow.callbackFlow
 import kotlinx.coroutines.withContext
@@ -52,10 +52,11 @@ internal fun HistoryOrTerminal(
         live()
         return
     }
+    val io = LocalTerminalServices.current.dispatchers.io
     val available = rememberNetworkAvailable()
     val page by history.observe().collectAsStateWithLifecycle()
-    LaunchedEffect(session, available, info.disconnected) {
-        if (!available && info.connected) withContext(terminalIo) {
+    LaunchedEffect(session, available, info.disconnected, io) {
+        if (!available && info.connected) withContext(io) {
             if (session.foreground()?.program in setOf("ssh", "rssh", "mosh-client")) history.freeze()
         }
     }

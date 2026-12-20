@@ -82,6 +82,7 @@ internal class TerminalViewport(private val keyboard: KeyboardGate) {
             onSystemBars(fullscreen && !workspace.covered)
             onDispose { onSystemBars(false) }
         }
+        if (view?.selection?.selected == true) workspace.ReserveSelectionEdge()
         DisposableEffect(session) {
             onDispose { view?.selection?.clear() }
         }

@@ -28,9 +28,9 @@ import dev.local.ghostterm.core.config.configName
 import dev.local.ghostterm.runtime.GuestTools
 import dev.local.ghostterm.ui.components.edgeToEdgeScroll
 import dev.local.ghostterm.ui.components.settingsOperation
+import dev.local.ghostterm.ui.terminal.LocalTerminalServices
 import java.text.DateFormat
 import java.util.Date
-import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
 /**
@@ -48,6 +48,7 @@ internal fun TerminalConfigScreen(
     onDismiss: () -> Unit,
 ) {
     val context = LocalContext.current
+    val io = LocalTerminalServices.current.dispatchers.io
     val operation = settingsOperation("terminal-config")
     val busy = operation.busy
     val error = operation.error
@@ -55,7 +56,7 @@ internal fun TerminalConfigScreen(
     var confirmRollback by remember { mutableStateOf<ConfigVersion?>(null) }
 
     fun perform(action: () -> Unit) = operation.run("The config file could not be changed.") {
-        withContext(Dispatchers.IO) { action() }
+        withContext(io) { action() }
     }
 
     val export = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("text/plain")) { uri ->

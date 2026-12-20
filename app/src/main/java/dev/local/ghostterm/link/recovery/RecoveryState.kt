@@ -1,5 +1,7 @@
 package dev.local.ghostterm.link
 
+import dev.local.ghostterm.link.transport.LinkRetry
+import dev.local.ghostterm.link.transport.LinkStatus
 import dev.local.ghostterm.reader.SavedPage
 import dev.local.ghostterm.ui.notices.LiveChip
 import dev.local.ghostterm.ui.notices.NoticeAction

@@ -46,11 +46,10 @@ class OperationStateTest {
         val op = SettingsOperation(clock = clock::now, scheduler = scheduler)
 
         val session = op.beginDialogSession()
-        val id = requireNotNull(op.reportExported(count = 4, sessionId = session))
+        val id = requireNotNull(op.reportSuccess(message = "Saved 4", sessionId = session))
         val initial = requireNotNull(op.observeNotice().value)
-        assertEquals(DictationExportNotice(4), initial.value)
-        assertEquals("Exported 4 dictations with audio.", initial.value.label())
-        assertEquals(EXPORT_NOTICE_DURATION_MS, initial.remainingMs)
+        assertEquals("Saved 4", initial.value)
+        assertEquals(SETTINGS_NOTICE_DURATION_MS, initial.remainingMs)
         assertEquals(2_000L, initial.remainingMs)
 
         val oldToken = PresentationToken.next()
@@ -78,7 +77,7 @@ class OperationStateTest {
         val op = SettingsOperation(clock = clock::now, scheduler = scheduler)
 
         val firstSession = op.beginDialogSession()
-        assertNotNull(op.reportExported(count = 2, sessionId = firstSession))
+        assertNotNull(op.reportSuccess(message = "Saved 2", sessionId = firstSession))
         assertNotNull(op.observeNotice().value)
 
         // Explicit onDismiss calls clearNotice(): clears head and invalidates firstSession.
@@ -86,16 +85,16 @@ class OperationStateTest {
         assertNull(op.observeNotice().value)
 
         // An export started in firstSession finishing after dismissal must not resurrect.
-        assertNull(op.reportExported(count = 2, sessionId = firstSession))
+        assertNull(op.reportSuccess(message = "Saved 2", sessionId = firstSession))
         assertNull(op.observeNotice().value)
 
         // Reopening the dialog in the same Activity still accepts new confirmations.
         val secondSession = op.beginDialogSession()
         // Stale export from firstSession still rejected even after reopen.
-        assertNull(op.reportExported(count = 2, sessionId = firstSession))
+        assertNull(op.reportSuccess(message = "Saved 2", sessionId = firstSession))
 
-        assertNotNull(op.reportExported(count = 7, sessionId = secondSession))
-        assertEquals(DictationExportNotice(7), op.observeNotice().value?.value)
+        assertNotNull(op.reportSuccess(message = "Saved 7", sessionId = secondSession))
+        assertEquals("Saved 7", op.observeNotice().value?.value)
     }
 
     @Test fun closePermanentlyClosesQueueAndRejectsLateExports() {
@@ -104,12 +103,12 @@ class OperationStateTest {
         val op = SettingsOperation(clock = clock::now, scheduler = scheduler)
 
         val session = op.beginDialogSession()
-        assertNotNull(op.reportExported(count = 3, sessionId = session))
+        assertNotNull(op.reportSuccess(message = "Saved 3", sessionId = session))
         op.close()
         assertNull(op.observeNotice().value)
 
         val afterClose = op.beginDialogSession()
-        assertNull(op.reportExported(count = 5, sessionId = afterClose))
+        assertNull(op.reportSuccess(message = "Saved 5", sessionId = afterClose))
         assertNull(op.observeNotice().value)
     }
 }

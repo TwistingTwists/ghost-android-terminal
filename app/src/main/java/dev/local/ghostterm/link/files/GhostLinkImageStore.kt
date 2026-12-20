@@ -2,6 +2,11 @@ package dev.local.ghostterm.link
 
 import dev.local.ghostterm.core.input.*
 import dev.local.ghostterm.io.TransferChannel
+import dev.local.ghostterm.link.model.Host
+import dev.local.ghostterm.link.transport.LinkAccess
+import dev.local.ghostterm.link.transport.LinkError
+import dev.local.ghostterm.link.transport.LinkOp
+import dev.local.ghostterm.link.transport.linkError
 import java.io.DataOutputStream
 import java.io.IOException
 import kotlinx.coroutines.*
@@ -15,7 +20,7 @@ internal class GhostLinkImageStore(
         val ext = image.extension.lowercase().takeIf { it.matches(Regex("[a-z0-9]{1,8}")) } ?: "img"
         if (cache != null) return resumeImage(access, host, "$id:$generation", cache, image, ext, copied)
         val transfer = TransferChannel { data, cancel ->
-            access.call(host.ticket, "upload", "$id:$generation:$ext", data, cancel)
+            access.call(host.ticket, LinkOp.Upload, "$id:$generation:$ext", data, cancel)
         }
         val reply = try {
             transfer.send { upload(image, it, copied) }
@@ -72,15 +77,15 @@ private suspend fun resumeImage(
             }
             require(bytes > 0) { "Empty image." }
         }
-        val offer = access.call(host.ticket, "file-inspect", "$file\n$extension")
+        val offer = access.call(host.ticket, LinkOp.FileInspect, "$file\n$extension")
         val size = file.length()
-        val path = transferBytes(access, host, "file-image", "$file\n$shell\n$offer") {
+        val path = transferBytes(access, host, LinkOp.FileImage, "$file\n$shell\n$offer") {
             if (it == size) progress.waitingForHost() else progress.uploading(it)
         }
         return ImagePath(path)
     } catch (error: IOException) {
         currentCoroutineContext().ensureActive()
-        if (error.message?.contains("folder full") == true) throw ImageRejected("Host full. Run ghostd images on host.")
+        if (error.linkError() == LinkError.Full) throw ImageRejected("Host full. Run ghostd images on host.")
         throw IOException("Paste the same image here to resume.")
     } finally {
         file.delete()

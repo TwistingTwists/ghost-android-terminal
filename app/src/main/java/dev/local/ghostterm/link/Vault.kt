@@ -2,36 +2,32 @@ package dev.local.ghostterm.link
 
 import android.content.Context
 import dev.local.ghostterm.core.ReadingPage
+import dev.local.ghostterm.io.AppDispatchers
+import dev.local.ghostterm.link.model.Host
+import dev.local.ghostterm.link.model.Remote
 import dev.local.ghostterm.reader.HistoryCheckpoints
-import dev.local.ghostterm.reader.HistoryStore
 import dev.local.ghostterm.reader.HistoryPrivacy
+import dev.local.ghostterm.reader.HistoryStore
 import dev.local.ghostterm.reader.ReaderPrivacy
 import dev.local.ghostterm.reader.SavedPage
 import dev.local.ghostterm.storage.EncryptedBox
 import dev.local.ghostterm.storage.SecretBlob
 import java.io.File
+import kotlinx.coroutines.CoroutineDispatcher
 import org.json.JSONArray
 import org.json.JSONObject
 
-internal data class Host(val id: String, val label: String, val ticket: String)
-internal data class Remote(val id: String, val label: String, val host: String, val privateHistory: Boolean = false)
-
-internal object LinkNative {
-    init { System.loadLibrary("ghost_android") }
-    external fun call(secret: ByteArray, ticket: String, operation: String, argument: String, data: Int, control: Int, scope: Long = 0): String
-}
-
 /** Only rendered text is eligible for history. The identity and address book use separate keys. */
-internal class Vault(private val dir: File) : HistoryStore {
-    constructor(context: Context) : this(File(context.noBackupFilesDir, "ghost-link"))
+internal class Vault(private val dir: File, val io: CoroutineDispatcher = AppDispatchers().io) : HistoryStore {
+    constructor(context: Context, io: CoroutineDispatcher = AppDispatchers().io) : this(File(context.noBackupFilesDir, "ghost-link"), io)
 
     private val identityBox = EncryptedBox(dir, "ghost.identity.v1")
     private val historyBox = EncryptedBox(dir, "ghost.history.v1")
     private val device = SecretBlob(identityBox, "device")
-    private val policies = HistoryPrivacy(this, ::privateMode)
+    private val policies = HistoryPrivacy(this, io, ::privateMode)
     override val privacy: ReaderPrivacy get() = policies
     private val deleted = mutableSetOf<String>()
-    private val checkpoints = HistoryCheckpoints(this) { saved ->
+    private val checkpoints = HistoryCheckpoints(this, io) { saved ->
         save(saved.id, saved.title, saved.page, saved.time)
     }
 
@@ -193,20 +189,11 @@ internal class Vault(private val dir: File) : HistoryStore {
     }
 }
 
-internal object Library {
-    @Volatile private var instance: Vault? = null
-    @Volatile private var execInstance: LinkExecSocket? = null
-    fun vault(context: Context): Vault = instance ?: synchronized(this) {
-        instance ?: Vault(context.applicationContext).also { instance = it }
-    }
+internal interface LinkLibraryOwner {
+    val library: LinkLibrary
+}
 
-    fun execSocket(context: Context): LinkExecSocket = execInstance ?: synchronized(this) {
-        execInstance ?: run {
-            val app = context.applicationContext
-            LinkExecSocket(app, vault(app)).also { socket ->
-                socket.start()
-                execInstance = socket
-            }
-        }
-    }
+internal class LinkLibrary(context: Context, io: CoroutineDispatcher) {
+    val vault = Vault(context, io)
+    val socket = LinkExecSocket(context, vault).apply { start() }
 }

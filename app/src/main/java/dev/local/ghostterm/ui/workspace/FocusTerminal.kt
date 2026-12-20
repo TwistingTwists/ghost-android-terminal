@@ -16,11 +16,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import dev.local.ghostterm.core.CellRange
 import dev.local.ghostterm.core.Feedback
-import dev.local.ghostterm.core.Frame
-import dev.local.ghostterm.core.SessionSelection
-import dev.local.ghostterm.core.SelectionToken
 import dev.local.ghostterm.core.KeyModifiers
 import dev.local.ghostterm.core.TerminalInput
 import dev.local.ghostterm.core.TerminalKey
@@ -214,10 +210,8 @@ internal fun FocusTerminal(
 @Composable
 private fun terminalInsets(immersive: Boolean, imeOpen: Boolean): WindowInsets {
     if (!immersive) return WindowInsets.safeDrawing
-    val bottom = WindowInsets.ime.only(WindowInsetsSides.Bottom)
-    if (!imeOpen) return bottom
-    val top = WindowInsets.statusBarsIgnoringVisibility.union(WindowInsets.displayCutout)
-    return bottom.union(top.only(WindowInsetsSides.Top))
+    val safe = WindowInsets.displayCutout.union(WindowInsets.ime.only(WindowInsetsSides.Bottom))
+    return if (imeOpen) safe.union(WindowInsets.statusBarsIgnoringVisibility.only(WindowInsetsSides.Top)) else safe
 }
 
 @Composable
@@ -400,10 +394,11 @@ private fun terminalPort(
         keyboardOnTap = { tapShowsKeyboard(revealOnTap, it, remote) },
     ),
     selection = TerminalPort.Selection(
+        onNotice = { feedback.report(it) },
         onScroll = { if (!pane.reading) session.scroll(it) },
         begin = { displayed, column, row, range ->
             val source = session.selection
-            source.beginDisplayed(displayed, session.frame.value, column, row, range)?.let { token ->
+            source.begin(displayed, column, row, range)?.let { token ->
                 SelectionAttempt(
                     edit = { x, y, operation -> source.edit(token, x, y, operation) },
                     text = { source.text(token) },
@@ -416,19 +411,3 @@ private fun terminalPort(
         },
     ),
 )
-
-/**
- * Compose can still display the first A after the runtime publishes A -> B -> A.
- * Only cursor paint may differ. The runtime checks the captured reference under its lock,
- * so another publication between comparison and begin still fails without a retry.
- */
-internal fun SessionSelection.beginDisplayed(
-    displayed: Frame, current: Frame, column: Int, row: Int, range: CellRange?,
-): SelectionToken? {
-    if (displayed !== current) {
-        val painted = displayed.copy(cursor = current.cursor, cursorStyle = current.cursorStyle,
-            cursorBlinking = current.cursorBlinking)
-        if (painted != current) return null
-    }
-    return begin(current, column, row, range)
-}

@@ -1,7 +1,5 @@
 package dev.local.ghostterm.config
 
-import android.content.Context
-import android.os.FileObserver
 import dev.local.ghostterm.core.config.ConfigProblem
 import dev.local.ghostterm.core.config.ConfigSeverity
 import dev.local.ghostterm.core.config.DictationConfig
@@ -14,16 +12,9 @@ import dev.local.ghostterm.core.dictation.DictationLanguage
 import dev.local.ghostterm.core.dictation.dictationSingleLine
 import dev.local.ghostterm.core.dictation.spokenPhrase
 import java.io.File
-import java.nio.file.Files
-import java.nio.file.StandardCopyOption.ATOMIC_MOVE
-import java.nio.file.StandardCopyOption.REPLACE_EXISTING
-import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.Job
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
-import kotlinx.coroutines.launch
 
 /** The canonical dictation file, mounted in guests at `~/.config/ghost-terminal/app/dictation.toml`. */
 internal const val DICTATION_CONFIG_FILE = "dictation.toml"
@@ -41,35 +32,20 @@ internal data class DictationConfigState(
  * active across invalid external edits (for example from an editor or `rsync`).
  */
 internal class DictationConfigStore(
-    context: Context,
-    private val scope: CoroutineScope,
-    root: File = File(context.filesDir, TERMINAL_CONFIG_DIR),
+    directory: ConfigDirectory,
     seedConfig: () -> DictationConfig = { DictationConfig() },
 ) {
-    val file: File = File(root, DICTATION_CONFIG_FILE)
-    private val directory: File = file.parentFile ?: root
+    private val files = directory.files(DICTATION_CONFIG_FILE)
+    val file: File get() = files.file
     private val lock = Any()
-    private val reloadLock = Any()
-    private var reloadJob: Job? = null
     private val stateFlow = MutableStateFlow(DictationConfigState(file.path, DictationConfig()))
 
-    @Suppress("DEPRECATION")
-    private val observer = object : FileObserver(
-        directory.path,
-        CREATE or MOVED_TO or CLOSE_WRITE or DELETE or MOVED_FROM,
-    ) {
-        override fun onEvent(event: Int, path: String?) {
-            if (path == DICTATION_CONFIG_FILE) scheduleReload()
-        }
-    }
-
     init {
-        directory.mkdirs()
-        observer.startWatching()
         synchronized(lock) {
-            if (!file.isFile) {
+            directory.watch(file) { reload() }
+            if (!file.exists()) {
                 val seeded = sanitizeSeed(seedConfig())
-                writeAtomically(formatDictationConfig(seeded))
+                files.replace(formatDictationConfig(seeded))
                 stateFlow.value = DictationConfigState(file.path, seeded, valid = true)
             } else {
                 reloadLocked()
@@ -123,7 +99,7 @@ internal class DictationConfigStore(
         require(checked.valid) {
             checked.errors.firstOrNull()?.message ?: "Dictation config is invalid."
         }
-        writeAtomically(text)
+        files.replace(text)
         val updated = DictationConfigState(file.path, checked.config, valid = true, problems = checked.problems)
         stateFlow.value = updated
         return updated
@@ -131,34 +107,19 @@ internal class DictationConfigStore(
 
     private fun reloadLocked(): DictationConfigState {
         val previous = stateFlow.value.active
-        if (!file.isFile) {
-            val missing = DictationConfigState(
-                file.path,
-                previous,
-                valid = false,
-                problems = listOf(ConfigProblem(0, "dictation.toml is missing", ConfigSeverity.Error)),
-            )
-            stateFlow.value = missing
-            return missing
-        }
+        fun invalid(message: String): DictationConfigState = DictationConfigState(
+            file.path, previous, valid = false,
+            problems = listOf(ConfigProblem(0, message, ConfigSeverity.Error)),
+        ).also { stateFlow.value = it }
+
         if (file.length() > MAX_DICTATION_CONFIG_BYTES) {
-            val oversized = DictationConfigState(
-                file.path,
-                previous,
-                valid = false,
-                problems = listOf(
-                    ConfigProblem(
-                        0,
-                        "dictation.toml exceeds ${MAX_DICTATION_CONFIG_BYTES / 1024} KiB",
-                        ConfigSeverity.Error,
-                    ),
-                ),
-            )
-            stateFlow.value = oversized
-            return oversized
+            return invalid("dictation.toml exceeds ${MAX_DICTATION_CONFIG_BYTES / 1024} KiB")
         }
-        val text = runCatching { file.readText(Charsets.UTF_8) }.getOrNull() ?: return stateFlow.value
-        val parsed = parseDictationConfig(text)
+        val parsed = when (val result = files.read()) {
+            is ConfigReadResult.Text -> parseDictationConfig(result.text)
+            ConfigReadResult.Missing -> return invalid("dictation.toml is missing")
+            is ConfigReadResult.Failed -> return invalid("Could not read dictation.toml")
+        }
         val updated = if (parsed.valid) {
             DictationConfigState(file.path, parsed.config, valid = true, problems = parsed.problems)
         } else {
@@ -181,27 +142,5 @@ internal class DictationConfigStore(
         return raw.copy(
             aliases = deduped.entries.sortedBy { it.key }.map { DictationAlias(it.key, it.value) },
         )
-    }
-
-    private fun writeAtomically(text: String) {
-        directory.mkdirs()
-        val staged = File.createTempFile("dictation-", ".tmp", directory)
-        try {
-            staged.writeText(text, Charsets.UTF_8)
-            Files.move(staged.toPath(), file.toPath(), ATOMIC_MOVE, REPLACE_EXISTING)
-        } finally {
-            staged.delete()
-        }
-    }
-
-    private fun scheduleReload() {
-        synchronized(reloadLock) {
-            reloadJob?.cancel()
-            reloadJob = scope.launch {
-                // Editors and rsync replace the file atomically; settle briefly before reading.
-                delay(150)
-                runCatching { reload() }
-            }
-        }
     }
 }

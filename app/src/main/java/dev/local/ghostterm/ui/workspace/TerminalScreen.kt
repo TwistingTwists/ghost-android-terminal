@@ -9,7 +9,6 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import dev.local.ghostterm.core.SessionInfo
 import dev.local.ghostterm.reader.LocalHistoryStore
 import dev.local.ghostterm.ui.terminal.LocalTerminalServices
-import dev.local.ghostterm.ui.input.terminalIo
 import dev.local.ghostterm.ui.terminal.SessionNavigation
 import dev.local.ghostterm.ui.terminal.TerminalPane
 import dev.local.ghostterm.ui.terminal.feedbackNoticeCandidate
@@ -54,7 +53,7 @@ internal fun TerminalScreen(
                     open = navigation.openDrawer,
                     context = null,
                     readHistory = { privateMode ->
-                        scope.launch(terminalIo) {
+                        scope.launch(services.dispatchers.io) {
                             if (privateMode) historyStore.privateMode(current.id.value, true)
                             session.history?.freeze()
                         }

@@ -42,6 +42,7 @@ internal data class TerminalPort(
     )
 
     data class Selection(
+        val onNotice: (String) -> Unit = {},
         val onScroll: (Int) -> Unit = {},
         val begin: (Frame, Int, Int, CellRange?) -> SelectionAttempt? = { _, _, _, _ -> null },
     )

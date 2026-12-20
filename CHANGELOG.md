@@ -6,6 +6,7 @@ IDs, and notes. This file is only the index; write the entry before you release 
 <!-- changelog:index:start -->
 | Version | Released | Code | Notes |
 | --- | --- | --- | --- |
+| [0.24.15](changelog/0.24.15.md) | 2026-12-20 | 83 | Select on the first hold after a repaint and preview the text Apply keeps. |
 | [0.24.14](changelog/0.24.14.md) | 2026-12-20 | 82 | Keep selected text visible when the copy controls appear. |
 | [0.24.13](changelog/0.24.13.md) | 2026-12-20 | 81 | Open the same port on several Ghost Link hosts at once. |
 | [0.24.12](changelog/0.24.12.md) | 2026-12-20 | 80 | Copy text inside a terminal pane without picking up neighboring panes. |

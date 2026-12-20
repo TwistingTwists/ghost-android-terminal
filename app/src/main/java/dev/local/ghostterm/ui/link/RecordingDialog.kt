@@ -1,4 +1,4 @@
-package dev.local.ghostterm.link
+package dev.local.ghostterm.ui.link
 
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
@@ -8,6 +8,9 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.dp
+import dev.local.ghostterm.link.RemoteTerminal
+import dev.local.ghostterm.link.transport.LinkEvent
+import dev.local.ghostterm.link.transport.LinkStatus
 import dev.local.ghostterm.ui.workspace.WorkspaceWindow
 
 @Composable

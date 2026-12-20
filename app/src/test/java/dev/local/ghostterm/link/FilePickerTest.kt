@@ -1,6 +1,9 @@
 package dev.local.ghostterm.link
 
 import dev.local.ghostterm.async.NoticeScheduler
+import dev.local.ghostterm.link.model.Host
+import dev.local.ghostterm.ui.link.activeTransferHostIds
+import dev.local.ghostterm.ui.link.transferLiveChip
 import dev.local.ghostterm.ui.notices.NoticeTone
 import kotlin.coroutines.CoroutineContext
 import kotlinx.coroutines.CompletableDeferred
@@ -53,6 +56,7 @@ class FilePickerTest {
         override suspend fun prepare(source: TransferTarget): FileOffer = error("unused")
         override suspend fun transfer(offer: FileOffer, onProgress: (Long) -> Unit) = transferImpl(offer, onProgress)
         override fun export(destination: TransferTarget) = Unit
+        override fun notifyDiscard(offer: FileOffer) = Unit
         override fun discard(offer: FileOffer) = Unit
     }
 

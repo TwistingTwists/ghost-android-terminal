@@ -1,5 +1,13 @@
 package dev.local.ghostterm.link
 
+import dev.local.ghostterm.link.transport.FailureKind
+import dev.local.ghostterm.link.transport.LinkEvent
+import dev.local.ghostterm.link.transport.LinkFailure
+import dev.local.ghostterm.link.transport.LinkMetrics
+import dev.local.ghostterm.link.transport.LinkRecorder
+import dev.local.ghostterm.link.transport.LinkStatus
+import dev.local.ghostterm.link.transport.NetworkKind
+import dev.local.ghostterm.link.transport.linkError
 import org.junit.Assert.*
 import org.junit.Test
 
@@ -80,8 +88,9 @@ class LinkRecorderTest {
             now += 5
             recorder.output()
         }
-        recorder.failed(LinkStatus.Interrupted, FailureKind.classify("connection reset $secret"))
+        recorder.failed(LinkStatus.Interrupted, FailureKind.classify(LinkFailure(9, secret).linkError()))
         val report = recorder.report()
+        assertTrue(report.contains("Interrupted · Reset"))
         assertFalse(report.contains(secret))
         assertTrue(report.contains("Unknown rtt=20ms"))
         assertTrue(report.contains("sent=80 lost=3"))

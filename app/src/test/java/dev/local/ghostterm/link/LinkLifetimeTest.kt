@@ -1,5 +1,7 @@
 package dev.local.ghostterm.link
 
+import dev.local.ghostterm.link.transport.LinkLifetime
+import dev.local.ghostterm.link.transport.RouteChanges
 import org.junit.Assert.*
 import org.junit.Test
 

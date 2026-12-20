@@ -86,7 +86,7 @@ Application / ViewModel owners (survive Activity & Compose recreation)
 |---|---|---|
 | `PtyPhase`, `FrameGate` | `PtyShell` | `app/src/main/java/dev/local/ghostterm/runtime/PtyShell.kt` |
 | `ShellPhase`, `RecoveryPhase`, `ReaderMode`, `LinkedView` | `LinkConnection` / `LinkedScreen` | `app/src/main/java/dev/local/ghostterm/link/recovery/RecoveryState.kt` |
-| `ScreenSync`, `ResumeScreen.Slot` | `LinkProgress` / `ResumeScreen` | `app/src/main/java/dev/local/ghostterm/link/LinkSync.kt` |
+| `ScreenSync`, `ResumeScreen.Slot` | `LinkProgress` / `ResumeScreen` | `app/src/main/java/dev/local/ghostterm/link/transport/LinkSync.kt` |
 | `InputOwner` | `InputFocus` / `SessionWork` | `app/src/main/java/dev/local/ghostterm/ui/terminal/SessionWork.kt` |
 | `TransferState` | `HostTransfer` | `app/src/main/java/dev/local/ghostterm/link/files/HostTransfer.kt` |
 | `HistoryPrivacy.Mode`, `HistoryCheckpoints` | `Vault` | `app/src/main/java/dev/local/ghostterm/reader/{HistoryPrivacy,HistoryCheckpoints}.kt` |
@@ -95,14 +95,14 @@ Application / ViewModel owners (survive Activity & Compose recreation)
 | `HistoryMotion` | `TouchScroll` in `TerminalView` | `app/src/main/java/dev/local/ghostterm/ui/terminal/scroll/HistoryMotion.kt` |
 | `AccessState` | `LinkWorkspace` / `LinkGate` | `app/src/main/java/dev/local/ghostterm/link/recovery/LinkWorkspace.kt` |
 | `ShareState` | `SharedImages` | `app/src/main/java/dev/local/ghostterm/ui/input/SharedImages.kt` |
-| `PreviewState` | `PreviewController` | `app/src/main/java/dev/local/ghostterm/link/Preview.kt` |
-| `LinkLifetime.Lease` | `LinkLifetime` | `app/src/main/java/dev/local/ghostterm/link/recovery/LinkLifetime.kt` |
+| `PreviewState` | `PreviewController` | `app/src/main/java/dev/local/ghostterm/link/tunnels/PreviewRegistry.kt` |
+| `LinkLifetime.Lease` | `LinkLifetime` | `app/src/main/java/dev/local/ghostterm/link/transport/LinkLifetime.kt` |
 | `PairingState` | `Pairing` | `app/src/main/java/dev/local/ghostterm/link/recovery/Pairing.kt` |
-| `DiscoveryState` | `DiscoveryController` | `app/src/main/java/dev/local/ghostterm/link/Discovery.kt` |
+| `DiscoveryState` | `DiscoveryController` | `app/src/main/java/dev/local/ghostterm/ui/link/Discovery.kt` |
 | `DraftState` | `LinkTools` | `app/src/main/java/dev/local/ghostterm/link/recovery/RecoveryTools.kt` |
-| `RouteChanges.RouteState` | `RouteChanges` | `app/src/main/java/dev/local/ghostterm/link/recovery/RouteChanges.kt` |
+| `RouteChanges.RouteState` | `RouteChanges` | `app/src/main/java/dev/local/ghostterm/link/transport/RouteChanges.kt` |
 | `OperationState` | `SettingsOperation` | `app/src/main/java/dev/local/ghostterm/ui/components/SettingsOperation.kt` |
-| `DictationDialog` | `DictationSettings` | `app/src/main/java/dev/local/ghostterm/ui/components/DictationSettings.kt` |
+| `DictationDialog` | `DictationSettings` | `app/src/main/java/dev/local/ghostterm/ui/dictation/DictationSettings.kt` |
 | `LibraryState` | `ImageLibrary` | `app/src/main/java/dev/local/ghostterm/ui/input/ImageLibrary.kt` |
 | `NoticeQueue<T>` | Per-owner private instance | `core/src/main/kotlin/dev/local/ghostterm/async/NoticeQueue.kt` |
 | `Feedback` | `SessionWork` / `LinkConnection` / `HubFeedbackState` / `SetupRequests` | `core/src/main/kotlin/dev/local/ghostterm/core/Feedback.kt` |
@@ -137,3 +137,38 @@ Active or Dragging -- copy, clear, anchor loss, resize or detach --> Idle
 SelectionSession owns one attempt per terminal view. The header and floating toolbar act on the same attempt. Replacing it invalidates delayed menu actions, edits and edge scrolling. Gesture cancellation stops dragging without copying. A preview can only copy if its source text still matches.
 
 The live runtime validates the displayed frame under its lock and issues a selection token. A rejected begin preserves the current attempt. Only the current token may edit, adjust columns, read or clear the range. The engine reports whether the selection exists independently of endpoint visibility. The view observes token invalidation without guessing from the viewport. Repaint with intact anchors and viewport-only scrolling preserve it. Replay, a grid change or disconnection invalidates it. Ghost Link decides whether to keep a reading page before clearing the live range. Reader uses its captured frame and owns a separate range. The native row spans drive clipping for both sources.
+
+Equivalent repaints may change cursor paint and the history cache generation.
+GuardedSelection compares the grid and viewport under the engine lock.
+Preview clamps both endpoints before ordering rows. TouchScroll cancels its
+scope at detach and creates a fresh camera and scope on reattachment.
+
+## Operations across interruptions
+
+```text
+Pairing   Requesting -> Approved -> Saving -> Complete
+          Requesting -- cancel or Back --> Closed
+Hub       Reading -> Ready -> Changing -> Reading
+          Reading -- refresh --> discard old result -> Reading
+          Any -- lock --> Closed
+Files     Offered or Paused -> Discarding -> Idle
+Recording Capturing -- background --> Finishing -> Review
+Download  Installing -- hide --> Installing -- verified --> Installed
+          Installing -- interrupted --> Failed -- retry --> Installing
+```
+
+The pairing attempt owns its control socket. Closing it aborts the native wait.
+Only a current approval can start saving. The unlocked workspace owns hub reads
+and writes. Locking invalidates outstanding callbacks. A live shell stays
+attached until the user confirms Back. Retrying a tunnel preserves the open
+host draft, and biometric lock still closes all tunnels.
+
+Discard commits locally before the host request. Cancel removes an upload
+partial. Decline removes only the matching outgoing offer under the host's
+transfer lock. When notification fails the controller hides that offer until
+it changes or the unlocked transfer owner closes.
+
+Backgrounding during recorder startup cancels the attempt. Active recording
+finishes its last chunk for review. Hiding setup leaves installation running.
+Only incomplete HTTPS downloads retain a prefix. Retries validate the range
+and verify the whole file before activation.

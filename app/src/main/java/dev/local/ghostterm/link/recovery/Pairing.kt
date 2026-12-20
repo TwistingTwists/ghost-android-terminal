@@ -2,7 +2,10 @@ package dev.local.ghostterm.link
 
 import androidx.compose.runtime.*
 import dev.local.ghostterm.io.SocketPair
-import dev.local.ghostterm.ui.input.terminalIo
+import dev.local.ghostterm.link.model.Host
+import dev.local.ghostterm.link.transport.LinkAccess
+import dev.local.ghostterm.link.transport.LinkNative
+import dev.local.ghostterm.link.transport.LinkOp
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
@@ -28,11 +31,14 @@ import kotlinx.coroutines.withContext
  *     |                                                                          |
  *     +<---[cancel if fromCode]------ Requesting(resolved) <---------------------+
  *                                       |
- *                                     [ok]
+ *                                   [approved]
+ *                                       v
+ *                            Requesting(approved = true)
+ *                                    [saved]
  *                                       v
  *                                    Complete
  *
- *   [close()] from any state --> Closed (terminal; cancels active work & clears invitation)
+ *   [Cancel / Back / close()] from any state --> Closed (terminal; cancels active work & clears invitation)
  * ```
  */
 internal sealed interface PairingState {
@@ -49,7 +55,7 @@ internal sealed interface PairingState {
         val fromCode: Boolean,
     ) : PairingState
 
-    data class Requesting(val resolved: Resolved) : PairingState {
+    data class Requesting(val resolved: Resolved, val approved: Boolean = false) : PairingState {
         override val code: String get() = resolved.code
     }
 
@@ -81,7 +87,7 @@ internal sealed interface PairingState {
 
     fun startPair(): Requesting? = when (this) {
         is Resolved -> Requesting(this)
-        is Failed -> resolved?.let(::Requesting)
+        is Failed -> resolved?.let { Requesting(it) }
         is Editing, is Resolving, is Requesting, Complete, Closed -> null
     }
 }
@@ -99,24 +105,30 @@ private class LivePairingPort(
     private val access: LinkAccess,
     private val vault: Vault,
 ) : PairingPort {
-    override fun deviceId(): String = access.call("", "device", "")
+    override fun deviceId(): String = access.call("", LinkOp.Device, "")
 
     override fun parseInvitationHost(ticket: String): String =
-        LinkNative.call(ByteArray(32), ticket, "host", "", -1, -1)
+        LinkNative.invoke(ByteArray(32), ticket, LinkOp.Host, "", -1, -1)
 
     override fun validateCode(code: String): String =
-        LinkNative.call(ByteArray(32), "", "validate-code", code, -1, -1)
+        LinkNative.invoke(ByteArray(32), "", LinkOp.ValidateCode, code, -1, -1)
 
-    override suspend fun claimCode(code: String): String = withContext(terminalIo) {
+    override suspend fun claimCode(code: String): String = controlled("", LinkOp.ClaimCode, code)
+
+    override suspend fun pairHost(ticket: String, token: String) {
+        controlled(ticket, LinkOp.Pair, token)
+    }
+
+    private suspend fun controlled(ticket: String, operation: LinkOp, argument: String) = withContext(access.io) {
         SocketPair().use { pair ->
             // A child Job runs its completion handler immediately on cancellation even while JNI blocks.
             val abort = Job(coroutineContext.job)
             abort.invokeOnCompletion { pair.close() }
             try {
                 currentCoroutineContext().ensureActive()
-                val remote = pair.claimRemote() ?: throw CancellationException("Pairing lookup cancelled")
+                val remote = pair.claimRemote() ?: throw CancellationException("Pairing cancelled")
                 try {
-                    remote.use { fd -> access.call("", "claim-code", code, -1, fd.fd) }
+                    remote.use { fd -> access.call(ticket, operation, argument, -1, fd.fd) }
                 } catch (cancelled: CancellationException) {
                     throw cancelled
                 } catch (failure: Exception) {
@@ -129,14 +141,8 @@ private class LivePairingPort(
         }
     }
 
-    override suspend fun pairHost(ticket: String, token: String) {
-        withContext(terminalIo) {
-            access.call(ticket, "pair", token, -1, -1)
-        }
-    }
-
     override suspend fun rememberHost(host: Host) {
-        withContext(terminalIo) {
+        withContext(access.io) {
             vault.remember(host)
         }
     }
@@ -146,10 +152,10 @@ private class LivePairingPort(
 internal class Pairing(
     private val scope: CoroutineScope,
     private val port: PairingPort,
-    private val ioDispatcher: CoroutineDispatcher = terminalIo,
+    private val ioDispatcher: CoroutineDispatcher = dev.local.ghostterm.io.AppDispatchers().io,
 ) : AutoCloseable {
     constructor(scope: CoroutineScope, access: LinkAccess, vault: Vault) :
-        this(scope, LivePairingPort(access, vault))
+        this(scope, LivePairingPort(access, vault), access.io)
 
     private var state by mutableStateOf<PairingState>(PairingState.Editing())
     private var deviceJob: Job? = null
@@ -163,6 +169,7 @@ internal class Pairing(
     val error: String get() = state.error
     val complete: Boolean get() = state == PairingState.Complete
     val waiting: Boolean get() = state is PairingState.Requesting
+    val saving: Boolean get() = (state as? PairingState.Requesting)?.approved == true
     val resolving: Boolean get() = state is PairingState.Resolving
     val resolved: PairingState.Resolved?
         get() = when (val current = state) {
@@ -263,6 +270,8 @@ internal class Pairing(
             try {
                 port.pairHost(target.ticket, target.token)
                 currentCoroutineContext().ensureActive()
+                if (!isCurrentAttempt(attempt) || state !== request) return@launch
+                state = request.copy(approved = true)
                 port.rememberHost(host)
                 if (isCurrentAttempt(attempt) && state is PairingState.Requesting) {
                     activeJob = null

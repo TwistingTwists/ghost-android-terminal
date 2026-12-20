@@ -16,7 +16,7 @@ import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import dev.local.ghostterm.core.Feedback
-import dev.local.ghostterm.ui.components.DictationSettings
+import dev.local.ghostterm.ui.dictation.DictationSettings
 import dev.local.ghostterm.ui.notices.NoticeHostBar
 import dev.local.ghostterm.ui.terminal.LocalTerminalServices
 import dev.local.ghostterm.ui.terminal.feedbackNoticeCandidate
@@ -33,7 +33,16 @@ internal class WorkspaceNavigation(
     private val tab: WorkspaceTab,
     val openDrawer: () -> Unit,
     private val navigate: (WorkspaceTab) -> Unit,
+    private val selectionActive: MutableState<Boolean> = mutableStateOf(false),
 ) {
+    @Composable
+    fun ReserveSelectionEdge() {
+        DisposableEffect(selectionActive) {
+            selectionActive.value = true
+            onDispose { selectionActive.value = false }
+        }
+    }
+
     fun setFullscreen(enabled: Boolean) = changeFullscreen(enabled)
     fun show(tab: WorkspaceTab) = navigate(tab)
     fun sessionsVisible(reading: Boolean) =
@@ -59,6 +68,7 @@ internal fun WorkspaceScaffold(
 ) {
     BoxWithConstraints(Modifier.fillMaxSize()) {
         val permanent = maxWidth >= PermanentDrawerWidth && !fullscreen
+        val selectionActive = remember { mutableStateOf(false) }
         val drawer = rememberDrawerState(DrawerValue.Closed)
         val scope = rememberCoroutineScope()
         val visible = !permanent && (drawer.isOpen || drawer.targetValue == DrawerValue.Open)
@@ -94,9 +104,9 @@ internal fun WorkspaceScaffold(
             ) {
                 Box(Modifier.fillMaxSize()) {
                     content(WorkspaceNavigation(
-                        fullscreen, setFullscreen, permanent, visible, tab, open, show,
+                        fullscreen, setFullscreen, permanent, visible, tab, open, show, selectionActive,
                     ))
-                    if (!permanent && !visible) EdgeSwipe(open)
+                    if (!permanent && !visible && !selectionActive.value) EdgeSwipe(open)
                 }
                 BackHandler(enabled = visible, onBack = close)
             }
@@ -117,7 +127,7 @@ private fun WorkspaceSettings(
     if (tab == WorkspaceTab.Sessions) return
     val services = LocalTerminalServices.current
     if (tab == WorkspaceTab.Dictation) {
-        DictationSettings(services.dictationStore, services.dictationEngines, back)
+        DictationSettings(services.dictationStore, services.dictationEngines, services.dispatchers.io, back)
         return
     }
     Dialog(onDismissRequest = back, properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)) {

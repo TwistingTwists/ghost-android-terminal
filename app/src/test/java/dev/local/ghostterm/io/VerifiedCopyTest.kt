@@ -3,6 +3,8 @@ package dev.local.ghostterm.io
 import java.io.ByteArrayInputStream
 import java.io.File
 import java.io.IOException
+import java.net.HttpURLConnection
+import java.net.URL
 import java.security.MessageDigest
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
@@ -71,5 +73,64 @@ class VerifiedCopyTest {
         assertTrue(closed)
         assertEquals(listOf(copy.bytes), progress)
         assertFalse(target.exists())
+    }
+
+    private class Response(
+        private val status: Int,
+        private val body: String,
+        private val range: String? = null,
+    ) : HttpURLConnection(URL("https://example.test/model")) {
+        var closed = false
+        override fun connect() = Unit
+        override fun disconnect() { closed = true }
+        override fun usingProxy() = false
+        override fun getResponseCode() = status
+        override fun getHeaderField(name: String?) = if (name == "Content-Range") range else null
+        override fun getInputStream() = body.byteInputStream()
+    }
+
+    private fun download(response: Response, partial: File) =
+        VerifiedCopy.Source.Https(response.url.toString(), partial) { response }
+
+    @Test fun interruptedDownloadResumesAndVerifiesTheWholeFile() = runBlocking {
+        val target = File(directory.root, "weights")
+        val partial = File(directory.root, "weights.part")
+        val interrupted = Response(200, "ab")
+        assertTrue(runCatching { pin.stage(download(interrupted, partial), target) }.isFailure)
+        assertTrue(interrupted.closed)
+        assertFalse(target.exists())
+        assertEquals("ab", partial.readText())
+
+        val resumed = Response(206, "c", "bytes 2-2/3")
+        val progress = mutableListOf<Long>()
+        pin.stage(download(resumed, partial), target) { progress += it }
+        assertEquals("bytes=2-", resumed.getRequestProperty("Range"))
+        assertTrue(resumed.closed)
+        assertEquals(listOf(2L, 3L), progress)
+        assertFalse(partial.exists())
+        assertArrayEquals(bytes, target.readBytes())
+    }
+
+    @Test fun wholeResponseReplacesSavedPrefixWhenRangeIsUnsupported() = runBlocking {
+        val target = File(directory.root, "weights")
+        val partial = File(directory.root, "weights.part").apply { writeText("xy") }
+        pin.stage(download(Response(200, "abc"), partial), target)
+        assertFalse(partial.exists())
+        assertArrayEquals(bytes, target.readBytes())
+    }
+
+    @Test fun corruptPrefixOrInvalidRangeCannotActivateAndNextAttemptStartsFresh() = runBlocking {
+        val target = File(directory.root, "weights")
+        val partial = File(directory.root, "weights.part")
+        for (range in listOf("bytes 2-2/3", "bytes 1-2/3")) {
+            partial.writeText("xy")
+            val response = Response(206, "c", range)
+            assertTrue(runCatching { pin.stage(download(response, partial), target) }.isFailure)
+            assertTrue(response.closed)
+            assertFalse(partial.exists())
+            assertFalse(target.exists())
+        }
+        pin.stage(download(Response(200, "abc"), partial), target)
+        assertArrayEquals(bytes, target.readBytes())
     }
 }

@@ -1,5 +1,6 @@
 package dev.local.ghostterm.link
 
+import dev.local.ghostterm.link.model.Host
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertThrows
 import org.junit.Test

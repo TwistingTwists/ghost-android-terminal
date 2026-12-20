@@ -9,6 +9,7 @@ import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import dev.local.ghostterm.core.*
 import dev.local.ghostterm.core.input.*
+import dev.local.ghostterm.io.appDispatchers
 import dev.local.ghostterm.runtime.LocalImageStore
 import dev.local.ghostterm.runtime.PtyShell
 import dev.local.ghostterm.ui.terminal.TerminalPort
@@ -44,7 +45,7 @@ class PasteBehaviorTest {
         val gate = InputGate()
         var input = PasteTarget { writes.add(it) }
         var storage: ImageStore = LocalImageStore(root, Environment.Android)
-        val controller = PasteController(scope, terminalIo, capabilities, ImageStore { data, progress ->
+        val controller = PasteController(scope, context.appDispatchers.io, capabilities, ImageStore { data, progress ->
             storage.store(data, progress)
         }) { gate.capturePaste(input) }
         val paste = TerminalPaste(context.contentResolver, controller)

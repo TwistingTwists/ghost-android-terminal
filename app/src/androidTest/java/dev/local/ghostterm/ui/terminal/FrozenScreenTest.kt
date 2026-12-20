@@ -12,6 +12,7 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotEquals
 import org.junit.Test
 import dev.local.ghostterm.runtime.Native
+import dev.local.ghostterm.ui.terminal.selection.ColumnPreview
 import dev.local.ghostterm.runtime.NativeVtBackend
 import dev.local.ghostterm.runtime.HistoryNative
 
@@ -99,10 +100,17 @@ class FrozenScreenTest {
                 assertEquals(NativeVtBackend.selectionText(handle), reader.copy())
             }
             compare(0..7)
-            check(reader.adjustBounds(1, 3) && NativeVtBackend.adjustBounds(handle, 1, 3))
-            compare(1..3)
-            check(reader.adjustBounds(2, 2) && NativeVtBackend.adjustBounds(handle, 2, 2))
-            compare(2..2)
+            fun adjust(left: Int, right: Int) {
+                val preview = requireNotNull(ColumnPreview.create(reader.frame)).text(left, right)
+                val live = requireNotNull(NativeVtBackend.frame(handle))
+                assertEquals(preview, requireNotNull(ColumnPreview.create(live)).text(left, right))
+                check(reader.adjustBounds(left, right) && NativeVtBackend.adjustBounds(handle, left, right))
+                compare(left..right)
+                assertEquals(reader.copy(), preview)
+            }
+            adjust(1, 3)
+            adjust(0, 7)
+            adjust(2, 2)
             assertEquals("c", reader.copy())
             assertEquals(false, reader.select(-1, 0, SelectionEdit.Begin))
             compare(2..2)

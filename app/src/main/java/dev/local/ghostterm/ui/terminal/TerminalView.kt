@@ -71,6 +71,7 @@ internal class TerminalView(context: Context) : View(context) {
         hideKeyboard()
         cursor.reset()
         port = TerminalPort(selection = TerminalPort.Selection(
+            onNotice = port.selection.onNotice,
             begin = { displayed, column, row, link ->
                 val opened = displayed === screen.frame && (link?.let(screen::select)
                     ?: screen.select(column, row, SelectionEdit.Begin))
@@ -167,12 +168,13 @@ internal class TerminalView(context: Context) : View(context) {
 
     override fun onAttachedToWindow() {
         super.onAttachedToWindow()
+        gestures.scroll.attach()
         if (keyboardRequested && hasWindowFocus()) post(showRequestedKeyboard)
         cursor.reset()
     }
 
     override fun onDetachedFromWindow() {
-        gestures.scroll.stop()
+        gestures.scroll.close()
         renderer.release()
         selection.clear()
         removeCallbacks(cursor)

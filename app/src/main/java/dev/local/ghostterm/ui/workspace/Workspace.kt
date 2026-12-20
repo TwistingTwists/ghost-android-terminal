@@ -15,6 +15,7 @@ import dev.local.ghostterm.core.Mission
 import dev.local.ghostterm.core.SessionId
 import dev.local.ghostterm.core.SessionInfo
 import dev.local.ghostterm.core.Sessions
+import dev.local.ghostterm.io.AppDispatchers
 import dev.local.ghostterm.runtime.PhoneStorage
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Job
@@ -100,6 +101,9 @@ internal class Workspace(
     private val lifecycle: Lifecycle,
     saved: Bundle?,
     private val setups: SetupRequests,
+    dispatchers: AppDispatchers,
+    initialFontSize: Float = 13f,
+    private val saveFontSize: (Float) -> Unit = {},
 ) {
     val workspaceFeedback: Feedback get() = setups.workspaceFeedback
     val managementFeedback: Feedback get() = setups.managementFeedback
@@ -121,7 +125,7 @@ internal class Workspace(
         selected = saved?.getString("session")?.let(::SessionId),
         keyboardSession = saved?.getString("keyboard")?.let(::SessionId),
         fullscreen = saved?.getBoolean("fullscreen") ?: false,
-        fontSize = saved?.getFloat("fontSize", 13f) ?: 13f,
+        fontSize = (saved?.getFloat("fontSize", initialFontSize) ?: initialFontSize).takeIf { it in 7f..26f } ?: 13f,
         mountPhone = phoneStorage.mountEnabled,
         phonePermission = phoneStorage.hasPermission(),
         askForPhoneStorage = saved?.getBoolean("storagePrompt") ?: false,
@@ -133,7 +137,7 @@ internal class Workspace(
 
     init {
         setups.restore(saved, distros, activeFeedback())
-        setups.deliver(lifecycle) { openShell(it) }
+        setups.deliver(lifecycle, ::open)
         scope.launch {
             combine(sessions.list, distros.states, control.token) { active, installed, token ->
                 Triple(active, installed, token)
@@ -172,7 +176,7 @@ internal class Workspace(
             if (distros.states.value[Environment.Alpine]?.isReady == true &&
                 sessions.list.value.isEmpty() && snapshot.tab == WorkspaceTab.Sessions
             ) {
-                openShell(Environment.Alpine, showKeyboard = false)
+                if (!snapshot.openAfterStorageRequest) openLogin(Environment.Alpine, showKeyboard = false)
             }
         }
     }
@@ -190,11 +194,13 @@ internal class Workspace(
         mutableState.update { it.copy(fullscreen = fullscreen) }
     }
 
-    fun open(environment: Environment) {
+    fun open(environment: Environment) = openLogin(environment, showKeyboard = environment == Environment.Alpine)
+
+    private fun openLogin(environment: Environment, showKeyboard: Boolean) {
         if (environment == Environment.Alpine && phoneStorage.needsFirstPrompt) {
             mutableState.update { it.copy(askForPhoneStorage = true) }
         } else {
-            openShell(environment)
+            openShell(environment, showKeyboard = showKeyboard)
         }
     }
 
@@ -249,14 +255,16 @@ internal class Workspace(
 
     fun sessionActions() = switcher
 
-    private val switcher = SessionActions(sessions, mutableState, scope, ::attach)
+    private val switcher = SessionActions(sessions, mutableState, scope, dispatchers.io, ::attach)
 
     fun keyboardRequested() {
         mutableState.update { it.copy(keyboardSession = null) }
     }
 
     fun resizeFont(fontSize: Float) {
+        if (fontSize !in 7f..26f || state.value.fontSize == fontSize) return
         mutableState.update { it.copy(fontSize = fontSize) }
+        saveFontSize(fontSize)
     }
 
     fun rename(session: SessionInfo) {

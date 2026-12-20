@@ -1,4 +1,4 @@
-package dev.local.ghostterm.link
+package dev.local.ghostterm.ui.link
 
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.layout.*
@@ -15,11 +15,28 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import dev.local.ghostterm.async.NoticeReceipt
 import dev.local.ghostterm.core.Feedback
 import dev.local.ghostterm.core.SessionId
+import dev.local.ghostterm.link.Attach
+import dev.local.ghostterm.link.CurrentPreview
+import dev.local.ghostterm.link.DraftState
+import dev.local.ghostterm.link.HostTransferEntry
+import dev.local.ghostterm.link.LinkConnection
+import dev.local.ghostterm.link.LinkGapNotice
+import dev.local.ghostterm.link.LinkTools
+import dev.local.ghostterm.link.LinkedView
+import dev.local.ghostterm.link.RecoveryTools
+import dev.local.ghostterm.link.RemoteTerminal
+import dev.local.ghostterm.link.Vault
+import dev.local.ghostterm.link.intercept
+import dev.local.ghostterm.link.linkedConnectionChip
+import dev.local.ghostterm.link.model.Host
+import dev.local.ghostterm.link.model.Remote
+import dev.local.ghostterm.link.perform
+import dev.local.ghostterm.link.resolveLinkedView
+import dev.local.ghostterm.link.transport.LinkStatus
 import dev.local.ghostterm.reader.Reader
 import dev.local.ghostterm.reader.ReaderSource
 import dev.local.ghostterm.reader.SavedPage
 import dev.local.ghostterm.ui.components.edgeToEdgeScroll
-import dev.local.ghostterm.ui.input.terminalIo
 import dev.local.ghostterm.ui.notices.LiveChip
 import dev.local.ghostterm.ui.notices.NoticeCandidate
 import dev.local.ghostterm.ui.notices.NoticeSourceOrder
@@ -110,7 +127,19 @@ private fun LinkedAttachment(
     }
     val detach = { leave { show(null) } }
     RememberShortcut(status, view.holding, vault, remote, connection::reportFeedback, hubFeedback) { show(null) }
-    BackHandler(onBack = detach)
+    var confirmDetach by rememberSaveable { mutableStateOf(false) }
+    BackHandler {
+        if (view is LinkedView.Live) confirmDetach = true else detach()
+    }
+    if (confirmDetach) {
+        AlertDialog(
+            onDismissRequest = { confirmDetach = false },
+            title = { Text("Detach from ${remote.label}?") },
+            text = { Text("The shell will keep running on ${host.label}.") },
+            confirmButton = { TextButton(onClick = detach) { Text("Detach") } },
+            dismissButton = { TextButton(onClick = { confirmDetach = false }) { Text("Stay") } },
+        )
+    }
     (view as? LinkedView.Live)?.recoveryCopy?.let { SaveRecoveryCopy(vault, it) }
     val scope = rememberCoroutineScope()
     LinkedWorkspace(
@@ -118,7 +147,7 @@ private fun LinkedAttachment(
         onError = { connection.reportFeedback(it) },
         detach = detach, local = { destination -> leave { workspace.show(destination); local() } },
         readHistory = { privateMode ->
-            scope.launch(terminalIo) {
+            scope.launch(vault.io) {
                 connection.perform {
                     if (privateMode) vault.privateMode(remote.id, true)
                     session.freezeHistory()
@@ -213,7 +242,7 @@ private fun RememberShortcut(
     LaunchedEffect(status, holding) {
         when {
             status == LinkStatus.Live || status.retry -> try {
-                withContext(terminalIo) { vault.resume(remote.id, holding) }
+                withContext(vault.io) { vault.resume(remote.id, holding) }
             } catch (cancelled: kotlinx.coroutines.CancellationException) {
                 throw cancelled
             } catch (error: Exception) {
@@ -221,7 +250,7 @@ private fun RememberShortcut(
             }
             status == LinkStatus.Ended || status == LinkStatus.Unavailable -> {
                 try {
-                    withContext(terminalIo) { vault.removeShortcuts(listOf(remote)) }
+                    withContext(vault.io) { vault.removeShortcuts(listOf(remote)) }
                 } catch (cancelled: kotlinx.coroutines.CancellationException) {
                     throw cancelled
                 } catch (error: Exception) {
@@ -323,7 +352,7 @@ private fun LiveScreen(
             inputPaused = paused != null,
             displayFrame = { frame -> preview?.takeIf { it.base === frame }?.display ?: frame },
             debugAction = TerminalMenuAction(if (debug) "Hide connection details" else "Show connection details") {
-                scope.launch(terminalIo) {
+                scope.launch(services.dispatchers.io) {
                     connection.perform { services.config.set("link.debug", (!debug).toString()) }
                 }
             },

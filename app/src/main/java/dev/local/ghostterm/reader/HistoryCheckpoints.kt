@@ -1,7 +1,7 @@
 package dev.local.ghostterm.reader
 
 import dev.local.ghostterm.core.ReadingPage
-import dev.local.ghostterm.ui.input.terminalIo
+import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
@@ -20,10 +20,11 @@ import kotlinx.coroutines.launch
  */
 internal class HistoryCheckpoints(
     private val owner: Any,
+    io: CoroutineDispatcher,
     private val write: (SavedPage) -> Unit,
 ) {
     private class Pending(val saved: SavedPage, val report: (Boolean) -> Unit)
-    private val scope = CoroutineScope(SupervisorJob() + terminalIo.limitedParallelism(1))
+    private val scope = CoroutineScope(SupervisorJob() + io.limitedParallelism(1))
     private val pending = mutableMapOf<String, Pending>()
 
     fun submit(saved: SavedPage, report: (Boolean) -> Unit) {

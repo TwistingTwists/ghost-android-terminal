@@ -6,6 +6,9 @@ import android.net.LocalSocket
 import android.os.ParcelFileDescriptor
 import android.os.Process
 import dev.local.ghostterm.core.GuestPorts
+import dev.local.ghostterm.link.model.Host
+import dev.local.ghostterm.link.transport.LinkAccess
+import dev.local.ghostterm.link.transport.LinkOp
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.InputStream
@@ -170,7 +173,7 @@ internal class LinkExecSocket(
             writeReply(socket, JSONObject().put("ok", true))
             val dup = ParcelFileDescriptor.dup(socket.fileDescriptor)
             try {
-                access.call(host.ticket, "exec", command, dup.fd, -1)
+                access.call(host.ticket, LinkOp.Exec, command, dup.fd, -1)
             } catch (failure: Exception) {
                 writeErrFrame(socket, failure.message ?: "Exec connection failed.")
             } finally {
@@ -186,7 +189,7 @@ internal class LinkExecSocket(
             closePlainLocked()
             throw IllegalStateException("Ghost Link is locked. Unlock Ghost Link in the app first.")
         }
-        return sharedPlain ?: LinkAccess(vault.secret()).also { sharedPlain = it }
+        return sharedPlain ?: LinkAccess(vault.secret(), io = vault.io).also { sharedPlain = it }
     }
 
     private fun writeReply(socket: LocalSocket, payload: JSONObject) {

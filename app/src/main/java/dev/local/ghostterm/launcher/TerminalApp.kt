@@ -7,7 +7,9 @@ import android.content.Intent
 import android.database.sqlite.SQLiteDatabase
 import android.os.Bundle
 import android.system.Os
+import dev.local.ghostterm.config.ConfigDirectory
 import dev.local.ghostterm.config.ConfigStore
+import dev.local.ghostterm.config.TERMINAL_CONFIG_DIR
 import dev.local.ghostterm.config.DictationConfigStore
 import dev.local.ghostterm.control.ControlServer
 import dev.local.ghostterm.core.config.DictationConfig
@@ -20,7 +22,10 @@ import dev.local.ghostterm.core.PresenceSummary
 import dev.local.ghostterm.core.SessionStore
 import dev.local.ghostterm.core.Sessions
 import dev.local.ghostterm.core.distroRoot
-import dev.local.ghostterm.link.Library
+import dev.local.ghostterm.link.LinkLibrary
+import dev.local.ghostterm.link.LinkLibraryOwner
+import dev.local.ghostterm.io.AppDispatchers
+import dev.local.ghostterm.io.DispatcherOwner
 import dev.local.ghostterm.runtime.BackgroundServices
 import dev.local.ghostterm.runtime.DictationAudio
 import dev.local.ghostterm.runtime.DictationRecorder
@@ -49,17 +54,17 @@ internal val Context.terminalGraph: TerminalGraph
     get() = (applicationContext as? TerminalGraphOwner)?.graph
         ?: error("The application class does not provide a terminal graph.")
 
-internal class TerminalGraph(context: Context) : TerminalServices {
+internal class TerminalGraph(context: Context, override val dispatchers: AppDispatchers = AppDispatchers()) : TerminalServices {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
     private val distroDirectory = File(context.filesDir, "distros")
     val phoneStorage = PhoneStorage(context)
 
     // Created before any session can start: the canonical files must exist for the guest bind and
     // the bar, and the config watchers own every edit from here on.
-    override val config = ConfigStore(context, scope)
+    private val configDirectory = ConfigDirectory(scope, File(context.filesDir, TERMINAL_CONFIG_DIR))
+    override val config = ConfigStore(context, configDirectory)
     val dictationConfig: DictationConfigStore = DictationConfigStore(
-        context = context,
-        scope = scope,
+        directory = configDirectory,
         seedConfig = {
             val prefs = context.getSharedPreferences(
                 DictationEngines.PREFERENCES,
@@ -74,12 +79,10 @@ internal class TerminalGraph(context: Context) : TerminalServices {
     private val shells = LocalShells(context, { distroRoot(distroDirectory, it) }, phoneStorage)
     private val localDistros = DistroStore(distroDirectory, scope, guestBootstrap(shells), Os::chmod)
     val distros: Distros = localDistros
+    val library = LinkLibrary(context, dispatchers.io)
     val sessions: Sessions = SessionStore(shells, onExplicitClose = { id ->
-        Library.vault(context).deletePage(id.value)
+        library.vault.deletePage(id.value)
     })
-    init {
-        Library.execSocket(context)
-    }
     val control = ControlServer(sessions, distros, config, localDistros::installArchive) { dictationStore.readAliases() }
     val backgroundServices = shells.backgroundServices().values
     val presence = ForegroundPresence(
@@ -97,7 +100,7 @@ internal class TerminalGraph(context: Context) : TerminalServices {
         dev.local.ghostterm.runtime.LocalImageStore(context.filesDir, it)
     }
     private val dictationAudio = File(context.noBackupFilesDir, "dictation-audio")
-    override val dictationStore by lazy { DictationStore(context, dictationAudio, dictationConfig) }
+    override val dictationStore by lazy { DictationStore(context, dictationAudio, dictationConfig, dispatchers.io) }
     override val dictationEngines by lazy {
         val observedLanguage = dictationConfig.observe()
             .map { it.active.language }
@@ -130,7 +133,9 @@ private fun readLegacySqliteAliases(context: Context): List<DictationAlias> {
     }.getOrDefault(emptyList())
 }
 
-internal class TerminalApp : Application(), TerminalGraphOwner {
+internal class TerminalApp : Application(), TerminalGraphOwner, LinkLibraryOwner, DispatcherOwner {
+    override val dispatchers get() = graph.dispatchers
+    override val library get() = graph.library
     override val graph by lazy { TerminalGraph(this) }
 
     override fun onCreate() {

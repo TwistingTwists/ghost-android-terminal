@@ -5,6 +5,12 @@ import android.graphics.Bitmap
 import androidx.core.content.FileProvider
 import androidx.test.platform.app.InstrumentationRegistry
 import dev.local.ghostterm.core.input.*
+import dev.local.ghostterm.link.model.Host
+import dev.local.ghostterm.link.model.Remote
+import dev.local.ghostterm.link.transport.LinkAccess
+import dev.local.ghostterm.link.transport.LinkNative
+import dev.local.ghostterm.link.transport.LinkOp
+import dev.local.ghostterm.link.transport.LinkStatus
 import dev.local.ghostterm.ui.input.TerminalPaste
 import java.io.File
 import java.security.MessageDigest
@@ -24,12 +30,12 @@ class RemoteImageTest {
         assumeTrue(invite != null)
         val parts = requireNotNull(invite).split(".")
         val key = ByteArray(32).also { SecureRandom().nextBytes(it) }
-        val host = Host(LinkNative.call(key, parts[1], "host", "", -1, -1), "Test", parts[1])
-        val device = LinkNative.call(key, "", "device", "", -1, -1)
+        val host = Host(LinkNative.invoke(key, parts[1], LinkOp.Host, "", -1, -1), "Test", parts[1])
+        val device = LinkNative.invoke(key, "", LinkOp.Device, "", -1, -1)
         android.util.Log.i("RemoteImageTest", "Device $device")
         val remote = Remote(UUID.randomUUID().toString(), "image", host.id)
         LinkAccess(key).use { access ->
-            assertEquals("paired", access.call(host.ticket, "pair", parts[2]))
+            assertEquals("paired", access.call(host.ticket, LinkOp.Pair, parts[2]))
             RemoteTerminal(cache = InstrumentationRegistry.getInstrumentation().targetContext.cacheDir).use { session ->
                 session.start(access, host, remote, true)
                 withTimeout(if (args.getString("load") == "true") 120000L else 25000L) {
@@ -54,7 +60,7 @@ class RemoteImageTest {
         val source = File.createTempFile("load-", ".bin", context.cacheDir)
         try {
             java.io.RandomAccessFile(source, "rw").use { it.setLength(100L * 1024 * 1024) }
-            val offer = access.call(host.ticket, "file-inspect", "$source\nload.bin")
+            val offer = access.call(host.ticket, LinkOp.FileInspect, "$source\nload.bin")
             session.send("stty -echo; echo R'EA'DY; while read -r x; do [ \"\$x\" = done ] && break; echo \"\$x-END\"; done; stty echo\r".encodeToByteArray())
             session.frame.first { "READY" in it.text() }
             suspend fun sample(label: String) {
@@ -73,7 +79,7 @@ class RemoteImageTest {
             sample("IDLE")
             val started = CompletableDeferred<Unit>()
             val transfer = async(Dispatchers.IO) {
-                transferBytes(access, host, "file-put", "$source\n$offer") {
+                transferBytes(access, host, LinkOp.FilePut, "$source\n$offer") {
                     if (it > 0) started.complete(Unit)
                 }
             }

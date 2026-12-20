@@ -2,6 +2,16 @@ package dev.local.ghostterm.link
 
 import dev.local.ghostterm.core.*
 import dev.local.ghostterm.core.input.PasteTarget
+import dev.local.ghostterm.link.model.Host
+import dev.local.ghostterm.link.model.Remote
+import dev.local.ghostterm.link.transport.CommittedSync
+import dev.local.ghostterm.link.transport.FailureKind
+import dev.local.ghostterm.link.transport.LinkAccess
+import dev.local.ghostterm.link.transport.LinkEvent
+import dev.local.ghostterm.link.transport.LinkRecorder
+import dev.local.ghostterm.link.transport.LinkSockets
+import dev.local.ghostterm.link.transport.LinkStatus
+import dev.local.ghostterm.link.transport.ResumeScreen
 import dev.local.ghostterm.runtime.PtyShell
 import dev.local.ghostterm.vt.LiveVt
 import java.nio.ByteBuffer

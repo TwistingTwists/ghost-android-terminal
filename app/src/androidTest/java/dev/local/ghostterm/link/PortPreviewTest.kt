@@ -4,6 +4,10 @@ import android.net.Uri
 import android.os.ParcelFileDescriptor
 import android.util.Base64
 import androidx.test.platform.app.InstrumentationRegistry
+import dev.local.ghostterm.link.model.Host
+import dev.local.ghostterm.link.transport.LinkAccess
+import dev.local.ghostterm.link.transport.LinkNative
+import dev.local.ghostterm.link.transport.LinkOp
 import java.io.FileInputStream
 import java.net.Socket
 import java.security.SecureRandom
@@ -17,6 +21,8 @@ class PortPreviewTest {
     @Test fun remoteUrlsRequireConfirmation() {
         val controller = PreviewController()
         val host = Host("mac", "Mac", "ticket")
+        assertTrue(controller.intercept(host, Uri.parse("http://0.0.0.0:3000/dev")))
+        assertEquals(PreviewRequest(host, "3000", "/dev"), controller.current)
         assertFalse(controller.intercept(host, Uri.parse("http://localhost.example:6078/")))
         assertFalse(controller.intercept(host, Uri.parse("http://localhost@other.test/")))
         assertTrue(controller.intercept(host, Uri.parse("http://127.0.0.1:6078/a%20b?q=x#section")))
@@ -55,13 +61,13 @@ class PortPreviewTest {
         assumeTrue(invite != null)
         val parts = requireNotNull(invite).split(".")
         val key = ByteArray(32).also { SecureRandom().nextBytes(it) }
-        val phone = LinkNative.call(key, "", "device", "", -1, -1)
+        val phone = LinkNative.invoke(key, "", LinkOp.Device, "", -1, -1)
         android.util.Log.i("PortPreviewTest", "Device $phone")
         LinkAccess(key).use { access ->
-            assertEquals("paired", access.call(parts[1], "pair", parts[2]))
+            assertEquals("paired", access.call(parts[1], LinkOp.Pair, parts[2]))
             val channel = ParcelFileDescriptor.createSocketPair()
             val task = FutureTask {
-                channel[1].use { access.call(parts[1], "preview", "6078/test?q=x#frag", control = it.fd) }
+                channel[1].use { access.call(parts[1], LinkOp.Preview, "6078/test?q=x#frag", control = it.fd) }
             }
             Thread(task).start()
             val uri = channel[0].use { end ->

@@ -1,5 +1,9 @@
 package dev.local.ghostterm.link
 
+import dev.local.ghostterm.ui.link.conciseFileName
+import dev.local.ghostterm.ui.link.transferPresentation
+import dev.local.ghostterm.ui.link.transferProgressLabel
+import dev.local.ghostterm.ui.link.transferSize
 import dev.local.ghostterm.ui.notices.NoticeTone
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse

@@ -3,6 +3,15 @@ package dev.local.ghostterm.link
 import androidx.test.platform.app.InstrumentationRegistry
 import dev.local.ghostterm.core.Grid
 import dev.local.ghostterm.core.ReadingPage
+import dev.local.ghostterm.link.model.Host
+import dev.local.ghostterm.link.model.Remote
+import dev.local.ghostterm.link.transport.LinkAccess
+import dev.local.ghostterm.link.transport.LinkError
+import dev.local.ghostterm.link.transport.LinkFailure
+import dev.local.ghostterm.link.transport.LinkNative
+import dev.local.ghostterm.link.transport.LinkOp
+import dev.local.ghostterm.link.transport.LinkStatus
+import dev.local.ghostterm.link.transport.ResumeScreen
 import dev.local.ghostterm.reader.SavedPage
 import java.io.File
 import java.util.UUID
@@ -14,6 +23,14 @@ import org.junit.Test
 
 class LinkTest {
     private val context = InstrumentationRegistry.getInstrumentation().targetContext
+
+    @Test fun nativeAddressFailureIncludesAStableCodeAndDiagnostic() {
+        val failure = assertThrows(LinkFailure::class.java) {
+            LinkNative.invoke(ByteArray(32), "x".repeat(4097), LinkOp.Host, "", -1, -1)
+        }
+        assertEquals(LinkError.Invalid, failure.error)
+        assertEquals("invalid address", failure.message)
+    }
 
     @Test fun automaticCleanupKeepsHistoryOtherHostsAndNewShells() {
         val dir = File(context.cacheDir, UUID.randomUUID().toString())
@@ -168,10 +185,10 @@ class LinkTest {
         val parts = requireNotNull(invite).split(".")
         val vault = Vault(context)
         val key = vault.secret()
-        val host = Host(LinkNative.call(key, parts[1], "host", "", -1, -1), "Mac", parts[1])
-        val device = LinkNative.call(key, "", "device", "", -1, -1)
+        val host = Host(LinkNative.invoke(key, parts[1], LinkOp.Host, "", -1, -1), "Mac", parts[1])
+        val device = LinkNative.invoke(key, "", LinkOp.Device, "", -1, -1)
         android.util.Log.i("LinkTest", "Device $device")
-        check(LinkNative.call(key, host.ticket, "pair", parts[2], -1, -1) == "paired")
+        check(LinkNative.invoke(key, host.ticket, LinkOp.Pair, parts[2], -1, -1) == "paired")
         val remote = Remote(UUID.randomUUID().toString(), "check", host.id)
         suspend fun connected(terminal: RemoteTerminal) {
             val state = withTimeout(25_000) { terminal.observe().first { it != LinkStatus.Connecting } }
@@ -251,7 +268,7 @@ class LinkTest {
             val cycles = args.getString("cycles")?.toInt() ?: 0
             if (cycles > 0) {
                 LinkAccess(key.copyOf()).use { access ->
-                    repeat(3) { assertTrue(remote.id in access.call(host.ticket, "discover", "").lines()) }
+                    repeat(3) { assertTrue(remote.id in access.call(host.ticket, LinkOp.Discover, "").lines()) }
                     ResumeScreen().use { slot ->
                         for (i in 0..cycles) {
                             RemoteTerminal(slot).use { terminal ->
@@ -310,7 +327,7 @@ class LinkTest {
         } finally {
             owner.close()
             assertEquals("", owner.recorder.report())
-            LinkNative.call(key, host.ticket, "terminate", remote.id, -1, -1)
+            LinkNative.invoke(key, host.ticket, LinkOp.Terminate, remote.id, -1, -1)
         }
         Unit
     }

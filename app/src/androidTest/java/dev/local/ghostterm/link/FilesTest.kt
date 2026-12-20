@@ -11,9 +11,17 @@ import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
-import androidx.test.platform.app.InstrumentationRegistry
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.test.platform.app.InstrumentationRegistry
 import dev.local.ghostterm.async.NoticeScheduler
+import dev.local.ghostterm.link.model.Host
+import dev.local.ghostterm.link.transport.LinkAccess
+import dev.local.ghostterm.link.transport.LinkNative
+import dev.local.ghostterm.link.transport.LinkOp
+import dev.local.ghostterm.ui.link.HostFilesDialog
+import dev.local.ghostterm.ui.link.TransfersListDialog
+import dev.local.ghostterm.ui.link.conciseFileName
+import dev.local.ghostterm.ui.link.toTransferNoticeCandidate
 import dev.local.ghostterm.ui.notices.NoticeHostBar
 import java.io.File
 import java.io.IOException
@@ -96,6 +104,7 @@ class FilesTest {
         override suspend fun prepare(source: TransferTarget): FileOffer = prepareImpl(source)
         override suspend fun transfer(offer: FileOffer, onProgress: (Long) -> Unit) = transferImpl(offer, onProgress)
         override fun export(destination: TransferTarget) = exportImpl(destination)
+        override fun notifyDiscard(offer: FileOffer) = Unit
         override fun discard(offer: FileOffer) = discardImpl(offer)
     }
 
@@ -124,11 +133,11 @@ class FilesTest {
         val context = InstrumentationRegistry.getInstrumentation().targetContext
         val root = File(context.cacheDir, java.util.UUID.randomUUID().toString())
         val key = Vault(context).secret()
-        val host = Host(LinkNative.call(key, parts[1], "host", "", -1, -1), "Test", parts[1])
+        val host = Host(LinkNative.invoke(key, parts[1], LinkOp.Host, "", -1, -1), "Test", parts[1])
         LinkAccess(key).use { access ->
             try {
-                android.util.Log.i("FilesTest", "Device " + access.call("", "device", ""))
-                assertEquals("paired", access.call(host.ticket, "pair", parts[2]))
+                android.util.Log.i("FilesTest", "Device " + access.call("", LinkOp.Device, ""))
+                assertEquals("paired", access.call(host.ticket, LinkOp.Pair, parts[2]))
                 val files = LinkFiles(access, host, root)
                 val offer = withTimeout(30000) {
                     var item = files.offered()
@@ -159,6 +168,10 @@ class FilesTest {
                 File(dir, "pending").delete()
                 resumed.transfer(offer.copy(sending = true)) {}
                 assertNull(resumed.pending())
+                assertEquals(offer, resumed.offered())
+                resumed.discard(offer)
+                resumed.notifyDiscard(offer)
+                assertNull(resumed.offered())
             } finally {
                 root.deleteRecursively()
             }

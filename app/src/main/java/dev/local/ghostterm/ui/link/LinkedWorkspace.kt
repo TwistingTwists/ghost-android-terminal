@@ -1,4 +1,4 @@
-package dev.local.ghostterm.link
+package dev.local.ghostterm.ui.link
 
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
@@ -10,8 +10,11 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import dev.local.ghostterm.core.Environment
+import dev.local.ghostterm.link.Attach
+import dev.local.ghostterm.link.Vault
+import dev.local.ghostterm.link.model.Host
+import dev.local.ghostterm.link.model.Remote
 import dev.local.ghostterm.ui.components.edgeToEdgeScroll
-import dev.local.ghostterm.ui.input.terminalIo
 import dev.local.ghostterm.ui.terminal.SessionNavigation
 import dev.local.ghostterm.ui.workspace.*
 import kotlinx.coroutines.CancellationException
@@ -36,7 +39,7 @@ internal fun LinkedWorkspace(
     fun change(block: () -> Attach) {
         scope.launch {
             try {
-                show(withContext(terminalIo) { block() })
+                show(withContext(vault.io) { block() })
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (error: Exception) {

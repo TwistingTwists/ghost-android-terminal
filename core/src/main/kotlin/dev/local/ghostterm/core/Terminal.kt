@@ -67,6 +67,18 @@ interface SessionSelection {
     fun clear(token: SelectionToken)
 }
 
+// Primary-screen writes advance the history cache generation even on an A -> B -> A
+// repaint. Check the cells themselves and all viewport metadata under the engine lock.
+private fun Frame.matchesSelectionTarget(current: Frame): Boolean {
+    if (this === current) return true
+    return copy(
+        cursor = current.cursor,
+        cursorStyle = current.cursorStyle,
+        cursorBlinking = current.cursorBlinking,
+        scrollBounds = scrollBounds?.copy(generation = current.scrollBounds?.generation ?: return false),
+    ) == current
+}
+
 private fun Frame.columns(): Int? = rows.firstOrNull()?.size?.takeIf { it > 0 }
 
 private fun Frame.holds(point: Pair<Int, Int>, columns: Int, rows: Int) =
@@ -104,7 +116,7 @@ class GuardedSelection(
     override fun begin(displayed: Frame, column: Int, row: Int, range: CellRange?): SelectionToken? =
         synchronized(lock) {
             val current = onScreen() ?: return@synchronized null
-            if (displayed !== current) return@synchronized null
+            if (!displayed.matchesSelectionTarget(current)) return@synchronized null
             val columns = current.columns() ?: return@synchronized null
             val rows = current.rows.size
             if (!current.holds(column to row, columns, rows)) return@synchronized null

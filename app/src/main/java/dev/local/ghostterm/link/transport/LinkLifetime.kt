@@ -1,4 +1,4 @@
-package dev.local.ghostterm.link
+package dev.local.ghostterm.link.transport
 
 /**
  * Shared native Ghost Link endpoint lease.

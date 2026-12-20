@@ -1,14 +1,14 @@
 package dev.local.ghostterm.ui.workspace
 
-import android.view.WindowManager
-import androidx.activity.enableEdgeToEdge
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.os.ParcelFileDescriptor
 import android.view.KeyEvent
 import android.view.View
+import android.view.WindowManager
 import android.view.inputmethod.EditorInfo
 import androidx.activity.ComponentActivity
+import androidx.activity.enableEdgeToEdge
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.requiredWidth
@@ -36,9 +36,17 @@ import dev.local.ghostterm.core.Sessions
 import dev.local.ghostterm.core.TerminalSession
 import dev.local.ghostterm.launcher.terminalGraph
 import dev.local.ghostterm.link.*
+import dev.local.ghostterm.link.model.Host
+import dev.local.ghostterm.link.model.Remote
+import dev.local.ghostterm.link.transport.LinkAccess
+import dev.local.ghostterm.link.transport.LinkNative
+import dev.local.ghostterm.link.transport.LinkOp
+import dev.local.ghostterm.link.transport.LinkStatus
 import dev.local.ghostterm.reader.LocalHistoryStore
 import dev.local.ghostterm.reader.ReaderStateKey
 import dev.local.ghostterm.reader.SavedPage
+import dev.local.ghostterm.ui.link.CurrentAccess
+import dev.local.ghostterm.ui.link.LinkedScreen
 import dev.local.ghostterm.ui.terminal.LocalTerminalServices
 import dev.local.ghostterm.ui.terminal.SessionWork
 import dev.local.ghostterm.ui.terminal.TerminalView
@@ -82,7 +90,10 @@ internal abstract class WorkspaceNavigationFixture {
 
     private fun render(sessions: Sessions = graph.sessions, content: @Composable (Workspace) -> Unit) {
         val workspace = ui.runOnUiThread {
-            Workspace(sessions, graph.distros, graph.control, graph.phoneStorage, {}, {}, ui.activity.lifecycle, null, androidx.lifecycle.ViewModelProvider(ui.activity)[SetupRequests::class.java])
+            Workspace(
+                sessions, graph.distros, graph.control, graph.phoneStorage, {}, {}, ui.activity.lifecycle, null,
+                androidx.lifecycle.ViewModelProvider(ui.activity)[SetupRequests::class.java], graph.dispatchers,
+            )
         }
         ui.setContent {
             CompositionLocalProvider(LocalHistoryStore provides vault, LocalTerminalServices provides graph) {
@@ -257,6 +268,36 @@ internal class WorkspaceNavigationBehaviorTest : WorkspaceNavigationFixture() {
         text("Phone").performClick()
         drawer().assertIsDisplayed()
         text("Terminal config").assertExists()
+    }
+
+    @Test fun selectionReservesTheLeftEdgeUntilCleared() {
+        local()
+        val view = terminal()
+        ui.waitUntil(5000) { ui.runOnUiThread { view.frame?.rows?.isNotEmpty() == true } }
+        ui.runOnIdle { assertTrue(view.selection.begin(requireNotNull(view.frame), 0, 0)) }
+        swipe(4f)
+        drawer().assertDoesNotExist()
+        ui.runOnIdle { view.selection.clear() }
+        swipe(4f)
+        drawer().assertIsDisplayed()
+    }
+
+    @Test fun fontSizeSurvivesANewWorkspaceWithoutSavedState() {
+        ui.runOnUiThread {
+            val graph = context.terminalGraph
+            var preference = 13f
+            val setups = androidx.lifecycle.ViewModelProvider(ui.activity)[SetupRequests::class.java]
+            fun coldStart() = Workspace(
+                EmptySessions(), graph.distros, graph.control, graph.phoneStorage, {}, {},
+                ui.activity.lifecycle, null, setups, graph.dispatchers, initialFontSize = preference,
+                saveFontSize = { preference = it },
+            )
+            val first = coldStart()
+            first.resizeFont(17.5f)
+            first.resizeFont(Float.NaN)
+            first.resizeFont(27f)
+            assertEquals(17.5f, coldStart().observe().value.fontSize, 0f)
+        }
     }
 
     @Test fun onlyTheLeftEdgeOpensNavigation() {
@@ -512,10 +553,10 @@ internal class WorkspaceNavigationBehaviorTest : WorkspaceNavigationFixture() {
         assumeNotNull(invite)
         val parts = requireNotNull(invite).split(".")
         val key = vault.secret()
-        val target = Host(LinkNative.call(key, parts[1], "host", "", -1, -1), "Mac", parts[1])
-        val device = LinkNative.call(key, "", "device", "", -1, -1)
+        val target = Host(LinkNative.invoke(key, parts[1], LinkOp.Host, "", -1, -1), "Mac", parts[1])
+        val device = LinkNative.invoke(key, "", LinkOp.Device, "", -1, -1)
         android.util.Log.i("NavigationTest", "Device $device")
-        check(LinkNative.call(key, target.ticket, "pair", parts[2], -1, -1) == "paired")
+        check(LinkNative.invoke(key, target.ticket, LinkOp.Pair, parts[2], -1, -1) == "paired")
         val shell = Remote(UUID.randomUUID().toString(), "Live shell", target.id, privateHistory = true)
         vault.remember(target)
         vault.remember(shell)
@@ -529,10 +570,21 @@ internal class WorkspaceNavigationBehaviorTest : WorkspaceNavigationFixture() {
             ui.runOnUiThread { terminal().port.input.onInput("echo $label-\$\$\r") }
             val pattern = Regex("$label-([0-9]+)")
             fun output() = ui.runOnUiThread { pattern.find(terminal().frame?.text().orEmpty()) }
-            ui.waitUntil(8000) { output() != null }
-            return requireNotNull(output()).groupValues[1]
+            // A remount can repaint between the successful poll and a second frame read.
+            var observed: String? = null
+            ui.waitUntil(8000) {
+                observed = output()?.groupValues?.get(1)
+                observed != null
+            }
+            return requireNotNull(observed)
         }
         val original = pid("BEFORE")
+        ui.runOnIdle { view.hideKeyboard() }
+        awaitImeSettled(view, visible = false) { it > 0 }
+        back()
+        text("Stay").assertIsDisplayed().performClick()
+        assertEquals(0, exits)
+        assertEquals(original, pid("STAYED"))
         badge()
         text("Attached").assertExists()
         choose("Terminal config")
@@ -559,7 +611,9 @@ internal class WorkspaceNavigationBehaviorTest : WorkspaceNavigationFixture() {
         ui.waitForIdle()
         ui.runOnIdle { showLinked = true }
         ui.waitForIdle()
-        assertNotSame(view, terminal())
+        val remounted = terminal()
+        assertNotSame(view, remounted)
+        awaitImeSettled(remounted, visible = true) { it > 0 }
         assertEquals(original, pid("REMOUNTED"))
         val recording = requireNotNull(access).recorder.report()
         assertEquals(1, Regex("Creating").findAll(recording).count())

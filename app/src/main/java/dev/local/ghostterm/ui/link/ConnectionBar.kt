@@ -1,4 +1,4 @@
-package dev.local.ghostterm.link
+package dev.local.ghostterm.ui.link
 
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
@@ -7,6 +7,10 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import dev.local.ghostterm.link.RemoteTerminal
+import dev.local.ghostterm.link.model.Host
+import dev.local.ghostterm.link.transport.LinkStatus
+import dev.local.ghostterm.link.transport.SelectedPath
 
 @Composable
 internal fun ConnectionBar(session: RemoteTerminal, debug: Boolean, attempts: Int, recovery: Long) {

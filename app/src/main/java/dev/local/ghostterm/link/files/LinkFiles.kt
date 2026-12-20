@@ -4,10 +4,13 @@ import android.content.ContentResolver
 import android.net.Uri
 import android.provider.OpenableColumns
 import dev.local.ghostterm.io.TransferChannel
-import dev.local.ghostterm.ui.input.terminalIo
+import dev.local.ghostterm.link.model.Host
+import dev.local.ghostterm.link.transport.LinkAccess
+import dev.local.ghostterm.link.transport.LinkError
+import dev.local.ghostterm.link.transport.LinkFailure
+import dev.local.ghostterm.link.transport.LinkOp
 import java.io.EOFException
 import java.io.File
-import java.io.IOException
 import kotlinx.coroutines.*
 import org.json.JSONObject
 
@@ -42,7 +45,7 @@ internal class LinkFiles(private val access: LinkAccess, private val host: Host,
     fun ready(offer: FileOffer): Boolean =
         !offer.sending && received.isFile && received.length() == offer.size
 
-    fun offered(): FileOffer? = access.call(host.ticket, "file-list", "")
+    fun offered(): FileOffer? = access.call(host.ticket, LinkOp.FileList, "")
         .takeIf { it.isNotEmpty() }?.let { FileOffer(it, false) }
 
     suspend fun prepare(resolver: ContentResolver, uri: Uri): FileOffer {
@@ -60,12 +63,12 @@ internal class LinkFiles(private val access: LinkAccess, private val host: Host,
                         val n = input.read(buf)
                         if (n < 0) break
                         size += n
-                        if (size > 268435456L) throw IOException("File exceeds 256 MiB")
+                        if (size > 268435456L) throw LinkFailure(LinkError.TooLarge, "File exceeds 256 MiB")
                         out.write(buf, 0, n)
                     }
                 }
             }
-            return FileOffer(access.call(host.ticket, "file-inspect", "$upload\n$name"), true).also { save(it) }
+            return FileOffer(access.call(host.ticket, LinkOp.FileInspect, "$upload\n$name"), true).also { save(it) }
         } catch (error: Exception) {
             upload.delete()
             throw error
@@ -79,7 +82,7 @@ internal class LinkFiles(private val access: LinkAccess, private val host: Host,
         check(tmp.renameTo(manifest))
     }
 
-    suspend fun transfer(offer: FileOffer, progress: (Long) -> Unit) = withContext(terminalIo) {
+    suspend fun transfer(offer: FileOffer, progress: (Long) -> Unit) = withContext(access.io) {
         if (pending() == null) {
             if (!offer.sending) {
                 check(!received.exists() || received.delete())
@@ -88,7 +91,7 @@ internal class LinkFiles(private val access: LinkAccess, private val host: Host,
             save(offer)
         }
         check(pending() == offer)
-        val op = if (offer.sending) "file-put" else "file-get"
+        val op = if (offer.sending) LinkOp.FilePut else LinkOp.FileGet
         val path = if (offer.sending) upload else received
         check(transferBytes(access, host, op, "$path\n${offer.json}", progress) == "saved")
         if (offer.sending) clear()
@@ -103,17 +106,22 @@ internal class LinkFiles(private val access: LinkAccess, private val host: Host,
     }
 
     fun discard(offer: FileOffer) {
-        if (offer.sending) access.call(host.ticket, "file-cancel", offer.json)
+        val stored = pending()
+        check(stored == offer || (stored == null && !offer.sending))
         clear()
     }
 
+    fun notifyDiscard(offer: FileOffer) {
+        access.call(host.ticket, if (offer.sending) LinkOp.FileCancel else LinkOp.FileDecline, offer.json)
+    }
+
     private fun clear() {
-        listOf(upload, received, partial, manifest).forEach { it.delete() }
+        listOf(upload, received, partial, manifest).forEach { check(!it.exists() || it.delete()) }
     }
 }
 
 internal suspend fun transferBytes(
-    access: LinkAccess, host: Host, op: String, argument: String, progress: (Long) -> Unit,
+    access: LinkAccess, host: Host, op: LinkOp, argument: String, progress: (Long) -> Unit,
 ): String = TransferChannel { data, cancel ->
     access.call(host.ticket, op, argument, data, cancel)
 }.receive { input ->

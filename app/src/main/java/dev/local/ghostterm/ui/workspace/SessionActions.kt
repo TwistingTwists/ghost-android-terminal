@@ -3,7 +3,7 @@ package dev.local.ghostterm.ui.workspace
 import dev.local.ghostterm.core.SessionId
 import dev.local.ghostterm.core.Sessions
 import dev.local.ghostterm.core.TerminalSession
-import dev.local.ghostterm.ui.input.terminalIo
+import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.update
@@ -14,9 +14,10 @@ internal class SessionActions(
     private val sessions: Sessions,
     private val mutableState: MutableStateFlow<WorkspaceState>,
     private val scope: CoroutineScope,
+    private val io: CoroutineDispatcher,
     private val attach: (SessionId) -> TerminalSession?,
 ) {
-    suspend fun foreground(id: SessionId) = withContext(terminalIo) { attach(id)?.foreground() }
+    suspend fun foreground(id: SessionId) = withContext(io) { attach(id)?.foreground() }
 
     fun choose(open: Boolean) {
         mutableState.update { it.copy(choosing = open) }

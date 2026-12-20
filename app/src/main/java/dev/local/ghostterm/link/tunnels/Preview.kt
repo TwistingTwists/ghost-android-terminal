@@ -4,7 +4,9 @@ import android.net.Uri
 import androidx.compose.runtime.staticCompositionLocalOf
 import dev.local.ghostterm.io.SocketPair
 import dev.local.ghostterm.io.socketPairFlow
-import dev.local.ghostterm.ui.input.terminalIo
+import dev.local.ghostterm.link.model.Host
+import dev.local.ghostterm.link.transport.LinkAccess
+import dev.local.ghostterm.link.transport.LinkOp
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.launch
 
@@ -14,7 +16,7 @@ internal fun PreviewController() = PreviewRegistry<Uri>(::openPreview)
 
 internal fun PreviewController.intercept(host: Host, uri: Uri): Boolean {
     if (!uri.scheme.equals("http", true) || uri.userInfo != null ||
-        uri.host?.lowercase() !in setOf("localhost", "127.0.0.1", "[::1]")) return false
+        uri.host?.lowercase() !in setOf("localhost", "0.0.0.0", "127.0.0.1", "[::1]")) return false
     val path = buildString {
         append(uri.encodedPath?.ifEmpty { "/" } ?: "/")
         uri.encodedQuery?.let { append('?').append(it) }
@@ -43,11 +45,11 @@ private fun openPreview(
     val pair = SocketPair()
     val events = socketPairFlow<PreviewEvent>(
         workerName = "ghost-preview",
-        io = terminalIo,
+        io = access.io,
         ownedPair = pair,
         worker = { fd ->
             try {
-                access.call(request.host.ticket, "preview", request.port + request.path, control = fd)
+                access.call(request.host.ticket, LinkOp.Preview, request.port + request.path, control = fd)
             } catch (e: Exception) {
                 failure.set(e.message ?: "Preview failed")
             }

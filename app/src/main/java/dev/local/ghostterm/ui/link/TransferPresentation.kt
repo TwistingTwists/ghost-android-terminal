@@ -1,5 +1,6 @@
-package dev.local.ghostterm.link
+package dev.local.ghostterm.ui.link
 
+import dev.local.ghostterm.link.TransferState
 import dev.local.ghostterm.ui.notices.NoticeTone
 import java.util.Locale
 

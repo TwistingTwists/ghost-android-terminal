@@ -14,7 +14,10 @@ import dev.local.ghostterm.async.PresentationToken
 import dev.local.ghostterm.async.SingleFlight
 import dev.local.ghostterm.async.coroutineNoticeScheduler
 import dev.local.ghostterm.async.monotonicMillis
-import dev.local.ghostterm.ui.input.terminalIo
+import dev.local.ghostterm.link.model.Host
+import dev.local.ghostterm.link.transport.LinkAccess
+import dev.local.ghostterm.link.transport.LinkError
+import dev.local.ghostterm.link.transport.linkError
 import java.io.File
 import java.util.concurrent.atomic.AtomicLong
 import kotlinx.coroutines.CoroutineDispatcher
@@ -35,6 +38,7 @@ internal interface HostTransferIo {
     suspend fun transfer(offer: FileOffer, onProgress: (Long) -> Unit)
     fun export(destination: TransferTarget)
     fun discard(offer: FileOffer)
+    fun notifyDiscard(offer: FileOffer)
 }
 
 private class LinkHostTransferIo(
@@ -57,6 +61,7 @@ private class LinkHostTransferIo(
         files.export(resolver, destination.uri)
     }
 
+    override fun notifyDiscard(offer: FileOffer) = files.notifyDiscard(offer)
     override fun discard(offer: FileOffer) = files.discard(offer)
 }
 
@@ -173,8 +178,10 @@ private sealed interface TransferOutcome {
     data class Exported(val offer: FileOffer) : TransferOutcome {
         override val nextState: TransferState.Resting = TransferState.Idle("Saved on phone.")
     }
-    data class Discarded(val offer: FileOffer) : TransferOutcome {
-        override val nextState: TransferState.Resting = TransferState.Idle("Choose a file to send.")
+    data class Discarded(val notified: Boolean) : TransferOutcome {
+        override val nextState: TransferState.Resting = TransferState.Idle(
+            if (notified) "Choose a file to send." else "Removed on phone. Couldn’t notify the host.",
+        )
     }
 }
 
@@ -197,9 +204,11 @@ internal class HostTransfer(
             files = LinkFiles(access, host, File(app.noBackupFilesDir, "ghost-link")),
             resolver = app.contentResolver,
         ),
-        ioDispatcher = terminalIo,
+        ioDispatcher = access.io,
     )
 
+    // Only the serialized worker touches this. A legacy host may keep listing the same offer.
+    private var declined: FileOffer? = null
     private val stateLock = Any()
     private val nextAttemptId = AtomicLong(0L)
     private var activeAttemptId = 0L
@@ -345,7 +354,12 @@ internal class HostTransfer(
                 pending != null && io.ready(pending) -> TransferOutcome.Checked(TransferState.Verified(pending))
                 pending != null -> TransferOutcome.Checked(TransferState.Paused(pending))
                 source != null -> TransferOutcome.Prepared(io.prepare(source))
-                else -> TransferOutcome.Checked(io.offered()?.let { TransferState.Offered(it) } ?: TransferState.Idle())
+                else -> {
+                    val incoming = io.offered()
+                    if (incoming != declined) declined = null
+                    val visible = incoming?.takeUnless { it == declined }
+                    TransferOutcome.Checked(visible?.let { TransferState.Offered(it) } ?: TransferState.Idle())
+                }
             }
         }
     }
@@ -429,18 +443,24 @@ internal class HostTransfer(
         }
         runTask(TransferState.Discarding) {
             io.discard(file)
-            TransferOutcome.Discarded(file)
+            val notified = try {
+                io.notifyDiscard(file)
+                true
+            } catch (_: java.io.IOException) {
+                if (!file.sending) declined = file
+                false
+            }
+            TransferOutcome.Discarded(notified)
         }
     }
 
     private fun formatTransferError(error: Exception): String {
-        val detail = error.message.orEmpty()
-        return when {
-            "unknown variant" in detail -> "Update ghostd to use Files."
-            "256 MiB" in detail -> "Choose a file up to 256 MiB."
-            "Partial file" in detail -> "File differs. Discard the partial copy and try again."
-            "Destination exists" in detail -> "That name is taken. Rename the source."
-            "full" in detail || "space" in detail -> "Free space on the receiving device."
+        return when (error.linkError()) {
+            LinkError.Unsupported -> "Update ghostd to use Files."
+            LinkError.TooLarge -> "Choose a file up to 256 MiB."
+            LinkError.PartialMismatch -> "File differs. Discard the partial copy and try again."
+            LinkError.DestinationExists -> "That name is taken. Rename the source."
+            LinkError.Full -> "Free space on the receiving device."
             else -> "Interrupted. Check the host and retry."
         }
     }

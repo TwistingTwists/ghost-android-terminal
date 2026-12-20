@@ -1,4 +1,5 @@
 mod client;
+mod errors;
 mod exec_io;
 mod files_io;
 mod health;
@@ -327,7 +328,7 @@ async fn run(
     result
 }
 #[unsafe(no_mangle)]
-pub extern "system" fn Java_dev_local_ghostterm_link_LinkNative_call(
+pub extern "system" fn Java_dev_local_ghostterm_link_transport_LinkNative_call(
     mut env: JNIEnv,
     _this: JObject,
     secret: JByteArray,
@@ -380,12 +381,16 @@ pub extern "system" fn Java_dev_local_ghostterm_link_LinkNative_call(
         };
         Ok(env.new_string(value)?.into_raw())
     }));
-    let message = match result {
+    let (code, message) = match result {
         Ok(Ok(s)) => return s,
-        Ok(Err(e)) => format!("{e:#}"),
-        Err(_) => "Ghost Link stopped".into(),
+        Ok(Err(e)) => (errors::classify(&e), format!("{e:#}")),
+        Err(_) => (errors::Code::Other, "Ghost Link stopped".into()),
     };
-    let _ = env.throw_new("java/io/IOException", message);
+    if errors::throw(&mut env, code, &message).is_err()
+        && matches!(env.exception_check(), Ok(false))
+    {
+        let _ = env.throw_new("java/io/IOException", message);
+    }
     std::ptr::null_mut()
 }
 

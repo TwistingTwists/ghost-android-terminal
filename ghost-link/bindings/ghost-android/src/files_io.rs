@@ -33,6 +33,7 @@ pub async fn run(
             "file-list" => Action::List,
             "file-put" => Action::Put(Offer::parse(value)?),
             "file-get" => Action::Get(Offer::parse(value)?),
+            "file-decline" => Action::Decline(Offer::parse(value)?),
             "file-cancel" => Action::Cancel(Offer::parse(value)?),
             _ => anyhow::bail!("Invalid transfer"),
         };
@@ -80,7 +81,12 @@ pub async fn run(
         Ok(result)
     };
     if ctrl < 0 {
-        return timeout(Duration::from_secs(20), work).await?;
+        let seconds = if matches!(op, "file-cancel" | "file-decline") {
+            3
+        } else {
+            20
+        };
+        return timeout(Duration::from_secs(seconds), work).await?;
     }
     let mut cancel = socket(ctrl)?;
     tokio::select! {

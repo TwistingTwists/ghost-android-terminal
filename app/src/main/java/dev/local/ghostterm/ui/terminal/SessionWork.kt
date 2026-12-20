@@ -13,7 +13,6 @@ import dev.local.ghostterm.core.TerminalSession
 import dev.local.ghostterm.core.dictation.Dictation
 import dev.local.ghostterm.core.dictation.DictationController
 import dev.local.ghostterm.core.input.*
-import dev.local.ghostterm.ui.input.terminalIo
 import kotlinx.coroutines.*
 
 /**
@@ -116,7 +115,7 @@ internal class SessionWork(
         focus.bound?.takeIf { it.source === session && it.store === images && it.feedback === feedback }?.let { return it.binding }
         resetInput()
         val capabilities = if (images == null) PasteCapabilities.TextOnly else PasteCapabilities.TextAndImages
-        val controller = PasteController(scope, terminalIo, capabilities, images, session::capturePaste)
+        val controller = PasteController(scope, services.dispatchers.io, capabilities, images, session::capturePaste)
         val ordered = OrderedTerminal(session, controller)
         lateinit var attached: BoundInput
         val binding = InputBinding(

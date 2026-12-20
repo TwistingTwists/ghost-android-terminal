@@ -1,5 +1,7 @@
 package dev.local.ghostterm.link
 
+import dev.local.ghostterm.link.model.Host
+import dev.local.ghostterm.link.transport.LinkAccess
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.*
 import org.junit.Test
@@ -19,6 +21,21 @@ class PreviewNoticeTest {
         val transport = FakeTransport(ready, ended)
         transports += transport
         AutoCloseable { transport.closes++ }
+    }
+
+    @Test fun retryKeepsTheOtherHostsDraftAndRejectsStaleClicks() = runBlocking {
+        LinkAccess(ByteArray(32)).use { access ->
+            controller.request(other, "9000", "/dev")
+            controller.start(this, access, "9000")
+            val failed = controller.tunnels.single()
+            transports.single().ended("offline")
+            controller.request(mac, "3000", "/work")
+            repeat(2) { controller.retry(this, access, failed) }
+            assertEquals(PreviewRequest(mac, "3000", "/work"), controller.current)
+            assertEquals(PreviewRequest(other, "9000", "/dev"), controller.tunnels.single().request)
+            assertEquals(2, transports.size)
+            controller.close()
+        }
     }
 
     @Test fun independentHostsAndPortsSurviveSwitchesAndForget() = runBlocking {

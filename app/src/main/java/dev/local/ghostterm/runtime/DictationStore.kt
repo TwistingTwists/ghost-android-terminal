@@ -21,7 +21,7 @@ import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.util.zip.ZipEntry
 import java.util.zip.ZipOutputStream
-import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
 
@@ -43,7 +43,8 @@ internal fun recordedAudio(pcm: File?, rate: Int?): Pair<File, Int>? =
 internal class DictationStore(
     private val context: Context,
     private val audioDirectory: File,
-    private val configStore: DictationConfigStore? = null,
+    private val configStore: DictationConfigStore?,
+    private val io: CoroutineDispatcher,
 ) : Corrections {
     private companion object {
         const val FEEDBACK_LIMIT = 50_000
@@ -109,7 +110,7 @@ internal class DictationStore(
         )
     }
 
-    override suspend fun saveCorrection(correction: DictationCorrection): Unit = withContext(Dispatchers.IO) {
+    override suspend fun saveCorrection(correction: DictationCorrection): Unit = withContext(io) {
         val db = database.writableDatabase
         db.beginTransaction()
         try {
@@ -170,7 +171,7 @@ internal class DictationStore(
 
     fun configState(): StateFlow<DictationConfigState>? = configStore?.observe()
 
-    override suspend fun aliases(): List<DictationAlias> = withContext(Dispatchers.IO) { readAliases() }
+    override suspend fun aliases(): List<DictationAlias> = withContext(io) { readAliases() }
 
     fun readAliases(): List<DictationAlias> = configStore?.current()?.aliases ?: readSqliteAliases()
 
@@ -181,7 +182,7 @@ internal class DictationStore(
             }
         }
 
-    suspend fun saveAlias(original: String?, phrase: String, replacement: String): Unit = withContext(Dispatchers.IO) {
+    suspend fun saveAlias(original: String?, phrase: String, replacement: String): Unit = withContext(io) {
         if (configStore != null) {
             configStore.saveAlias(original, phrase, replacement)
             return@withContext
@@ -204,7 +205,7 @@ internal class DictationStore(
         }
     }
 
-    suspend fun deleteAlias(phrase: String): Unit = withContext(Dispatchers.IO) {
+    suspend fun deleteAlias(phrase: String): Unit = withContext(io) {
         if (configStore != null) {
             configStore.deleteAlias(phrase)
             return@withContext
@@ -212,7 +213,7 @@ internal class DictationStore(
         database.writableDatabase.delete("aliases", "phrase = ?", arrayOf(phrase))
     }
 
-    suspend fun clearCorrections(): Unit = withContext(Dispatchers.IO) {
+    suspend fun clearCorrections(): Unit = withContext(io) {
         database.writableDatabase.delete("feedback", null, null)
         audioDirectory.deleteRecursively()
     }
@@ -221,7 +222,7 @@ internal class DictationStore(
      * Writes `manifest.jsonl` plus one WAV per recording into a zip the user picked. The samples are
      * the ones Phonon consumed, so a WAV is 16-bit mono at its own `audio_sample_rate`.
      */
-    suspend fun export(uri: Uri): Int = withContext(Dispatchers.IO) {
+    suspend fun export(uri: Uri): Int = withContext(io) {
         val destination = checkNotNull(context.contentResolver.openOutputStream(uri, "wt")) {
             "Could not open the export file."
         }

@@ -6,12 +6,14 @@ import androidx.compose.runtime.*
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import dev.local.ghostterm.core.Feedback
-import dev.local.ghostterm.ui.input.terminalIo
+import dev.local.ghostterm.link.model.Host
+import dev.local.ghostterm.link.model.Remote
+import dev.local.ghostterm.link.transport.LinkAccess
+import dev.local.ghostterm.link.transport.LinkOp
 import dev.local.ghostterm.ui.terminal.SessionWork
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
-import kotlinx.coroutines.withContext
 
 /** Operation requested from the system document picker. */
 internal enum class FilePickOp {
@@ -236,8 +238,10 @@ internal class HubFeedbackState(
 
 /** Owns one unlocked library across activity recreation. Dismissal and locking end its lifetime. */
 internal class LinkWorkspace(app: Application) : AndroidViewModel(app) {
-    private val socket = Library.execSocket(app)
-    private val vault = Library.vault(app)
+    private val library = (app as? LinkLibraryOwner)?.library ?: error("Missing Link library")
+    private val socket = library.socket
+    val vault = library.vault
+    fun clearPlainAccess() = socket.clearPlainAccess()
     private val cache = app.cacheDir
     val access get() = identity.active
     var identity by mutableStateOf<AccessState>(AccessState.Locked)
@@ -254,20 +258,38 @@ internal class LinkWorkspace(app: Application) : AndroidViewModel(app) {
     val transfersSnapshot: StateFlow<List<HostTransferEntry>> = transferEntries.asStateFlow()
     private val drafts = mutableMapOf<Pair<String, String>, SessionWork>()
     private var pairing: Pairing? = null
+    var hub: HubController? = null
+        private set
 
-    val pickerActive: Boolean get() = filePicker.pickerActive
-    val selectedFilesHostId: String? get() = filePicker.selectedFilesHostId
-    val filesListOpen: Boolean get() = filePicker.filesListOpen
+    fun createShell(host: Host, remote: Remote) {
+        hub?.change(Attach(host, remote, true, null)) { vault.remember(remote) }
+    }
 
-    fun openFiles(hostId: String, hostsLoaded: Boolean = false, knownHostIds: Set<String> = emptySet()): Boolean =
-        filePicker.openFiles(hostId, hostsLoaded, knownHostIds)
+    fun recoverShell(shell: Remote) {
+        hub?.change {
+            check(vault.remotes().none { it.id == shell.id } && vault.hosts().none { it.id == shell.id }) {
+                "This shortcut already exists."
+            }
+            vault.remember(shell)
+        }
+    }
 
-    fun openFilesList(): Boolean = filePicker.openFilesList()
-    fun closeFiles() = filePicker.closeFiles()
-    fun closeFilesList() = filePicker.closeFilesList()
-    fun pruneFilesForHosts(hostsLoaded: Boolean, knownHostIds: Set<String>) =
-        filePicker.pruneMissingHosts(hostsLoaded, knownHostIds)
-    fun deliverPickedUri(uri: Uri?): Boolean = filePicker.deliver(uri)
+    fun terminateShell(host: Host, remote: Remote) {
+        val current = access ?: return
+        hub?.change {
+            current.call(host.ticket, LinkOp.Terminate, remote.id)
+            vault.forget(remote.id)
+        }
+    }
+
+    fun removeShortcut(remote: Remote) { hub?.change { vault.forget(remote.id) } }
+    fun clearHistory() { hub?.change { vault.clear() } }
+
+    fun showAttachment(next: Attach?) {
+        if (next == null) hubFeedback.perform { vault.resume(null) }
+        select(next)
+        hub?.refresh()
+    }
 
     private fun publishTransfers() {
         transferEntries.value = transferOwners.values.sortedBy { it.host.id }
@@ -277,6 +299,10 @@ internal class LinkWorkspace(app: Application) : AndroidViewModel(app) {
     fun endPairing() {
         pairing?.close()
         pairing = null
+    }
+
+    fun retryPreview(entry: PreviewMachine<Uri>) {
+        access?.let { preview.retry(viewModelScope, it, entry) }
     }
 
     fun startPreview(port: String) = preview.start(viewModelScope, checkNotNull(access), port)
@@ -316,6 +342,10 @@ internal class LinkWorkspace(app: Application) : AndroidViewModel(app) {
         identity = AccessState.Unlocked(next)
         filePicker.onUnlock()
         hubFeedbackState.onUnlock()
+        hub = HubController(viewModelScope, vault.io, hubFeedback, vault::loadHub) {
+            if (connection == null) select(it)
+        }
+        hub?.refresh()
     }
 
     fun select(next: Attach?) {
@@ -347,7 +377,11 @@ internal class LinkWorkspace(app: Application) : AndroidViewModel(app) {
         return created
     }
 
-    suspend fun forget(host: Host) {
+    fun forget(host: Host) {
+        hub?.change(before = { releaseHost(host) }) { vault.forget(host.id) }
+    }
+
+    private suspend fun releaseHost(host: Host) {
         filePicker.onHostForgotten(host.id)
         preview.forget(host.id)
         val removed = transferOwners.remove(host.id)
@@ -355,13 +389,14 @@ internal class LinkWorkspace(app: Application) : AndroidViewModel(app) {
             publishTransfers()
             removed.transfer.closeAndJoin()
         }
-        withContext(terminalIo) { vault.forget(host.id) }
     }
 
     fun lock() {
         val active = access
         identity = AccessState.Locked
         filePicker.onLock()
+        hub?.close()
+        hub = null
         hubFeedbackState.onLock()
         val existingTransfers = transferOwners.values.toList()
         transferOwners.clear()

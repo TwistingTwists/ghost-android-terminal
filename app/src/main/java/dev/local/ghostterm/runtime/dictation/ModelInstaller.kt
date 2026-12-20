@@ -25,6 +25,7 @@ internal class ModelInstaller(
     private val installed: () -> Boolean,
     private val activate: suspend (File) -> Unit,
 ) {
+    private val partial = File(staging.parentFile, "${staging.name}.part")
     private val runner = SingleFlight(scope + Dispatchers.IO)
     private val state = MutableStateFlow<ModelInstallation>(
         if (installed()) ModelInstallation.Installed else ModelInstallation.Absent,
@@ -32,7 +33,11 @@ internal class ModelInstaller(
     val installation = state.asStateFlow()
 
     /**
-     * Absent or Failed -> Installing -> Installed, Failed, or Absent on cancellation.
+     *     Absent or Failed -> Installing -> Installed
+     *                            |    +--[error]--> Failed
+     *                            +--[cancel]--> Absent
+     *
+     * Hiding the dialog has no effect. HTTPS retries reuse an incomplete prefix outside staging.
      * An engine may finish activation just as a cancellation arrives. Its installed file wins.
      */
     @Synchronized fun install(uri: Uri?) {
@@ -44,7 +49,7 @@ internal class ModelInstaller(
             onError = { result = ModelInstallation.Failed(it.message ?: "Could not install $label.") },
             onFinish = { state.value = if (installed()) ModelInstallation.Installed else result },
         ) {
-            val source = if (uri == null) VerifiedCopy.Source.Https(url) else VerifiedCopy.Source.Local {
+            val source = if (uri == null) VerifiedCopy.Source.Https(url, partial) else VerifiedCopy.Source.Local {
                 checkNotNull(context.contentResolver.openInputStream(uri)) { "Could not open the $label model." }
             }
             if (staging.exists()) check(staging.deleteRecursively()) {
@@ -57,6 +62,7 @@ internal class ModelInstaller(
                 currentCoroutineContext().ensureActive()
                 state.value = ModelInstallation.Installing("Installing $label")
                 activate(file)
+                partial.delete()
             } finally {
                 staging.deleteRecursively()
             }

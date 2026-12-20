@@ -17,6 +17,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -42,6 +43,7 @@ import dev.local.ghostterm.runtime.PermissionGrant
 import dev.local.ghostterm.runtime.appPermissionSettings
 import dev.local.ghostterm.runtime.dictation.DictationEngine
 import dev.local.ghostterm.runtime.dictation.DictationEngines
+import dev.local.ghostterm.ui.dictation.ModelProgress
 
 @Composable
 internal fun DictationSubtitle(state: DictationState, modifier: Modifier = Modifier) {
@@ -83,9 +85,7 @@ internal fun isDictationModalOpen(
     offerSetup: Boolean,
     importing: Boolean,
 ): Boolean = importing || when (state) {
-    DictationState.Idle -> installation is ModelInstallation.Installing ||
-        installation is ModelInstallation.Failed ||
-        (installation == ModelInstallation.Absent && offerSetup)
+    DictationState.Idle -> offerSetup && installation != ModelInstallation.Installed
     DictationState.Starting, is DictationState.Recording -> false
     DictationState.Transcribing,
     DictationState.PermissionDenied,
@@ -107,14 +107,17 @@ internal fun terminalDictationAction(
     val active by engines.active.collectAsStateWithLifecycle()
     val installation by active.model.installation.collectAsStateWithLifecycle()
     val phononInstallation by engines.phonon.model.installation.collectAsStateWithLifecycle()
-    var offerSetup by rememberSaveable { mutableStateOf(false) }
+    var offerSetup by rememberSaveable(active.info.id) { mutableStateOf(false) }
+    LaunchedEffect(installation == ModelInstallation.Installed) {
+        if (installation == ModelInstallation.Installed) offerSetup = false
+    }
     var importing by rememberSaveable { mutableStateOf<String?>(null) }
     val shown = if (state == DictationState.Idle) active else takeEngine ?: active
     val pickArchive = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { archive ->
         val target = importing
         importing = null
         if (archive != null && target != null) {
-            offerSetup = false
+            offerSetup = target == active.info.id
             engines.install(target, archive)
         }
     }
@@ -125,7 +128,6 @@ internal fun terminalDictationAction(
             installation = installation,
             offerSetup = offerSetup,
             onDownload = {
-                offerSetup = false
                 engines.install(active.info.id)
             },
             onImport = {
@@ -136,7 +138,10 @@ internal fun terminalDictationAction(
                 offerSetup = false
                 engines.dismissFailure(active.info.id)
             },
-            onCancel = { engines.cancelInstall(active.info.id) },
+            onCancel = {
+                offerSetup = false
+                engines.cancelInstall(active.info.id)
+            },
             onUseDefault = {
                 offerSetup = false
                 engines.useDefault()
@@ -276,23 +281,22 @@ private fun ModelSetupDialog(
     onCancel: () -> Unit,
     onUseDefault: () -> Unit,
 ) {
+    if (!offerSetup) return
     when (installation) {
         ModelInstallation.Installed -> Unit
         is ModelInstallation.Installing -> AlertDialog(
-            onDismissRequest = onCancel,
+            onDismissRequest = onDismiss,
             title = { Text(installation.stage) },
             text = {
-                val total = installation.total
-                if (total == null) LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
-                else LinearProgressIndicator(
-                    progress = { installation.bytes.toFloat() / total },
-                    modifier = Modifier.fillMaxWidth(),
-                )
+                Column {
+                    ModelProgress(installation)
+                    Text("Tap Dictate to check progress later.", style = MaterialTheme.typography.bodySmall)
+                }
             },
-            confirmButton = { TextButton(onClick = onCancel) { Text("Cancel") } },
+            confirmButton = { TextButton(onClick = onDismiss) { Text("Hide") } },
+            dismissButton = { TextButton(onClick = onCancel) { Text("Cancel") } },
         )
         ModelInstallation.Absent, is ModelInstallation.Failed -> {
-            if (!offerSetup && installation == ModelInstallation.Absent) return
             val failure = installation as? ModelInstallation.Failed
             AlertDialog(
                 onDismissRequest = onDismiss,

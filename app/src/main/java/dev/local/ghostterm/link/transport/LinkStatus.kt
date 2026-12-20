@@ -1,4 +1,4 @@
-package dev.local.ghostterm.link
+package dev.local.ghostterm.link.transport
 
 internal enum class LinkStatus(val message: String, val retry: Boolean = false) {
     Connecting("Connecting…"),
@@ -14,15 +14,14 @@ internal enum class LinkStatus(val message: String, val retry: Boolean = false) 
     Invalid("Couldn’t verify the host or session");
 
     companion object {
-        fun failure(detail: String) = when {
-            "not authorized" in detail || "access revoked" in detail -> Denied
-            "already attached" in detail -> Busy
-            "Session unavailable" in detail -> Unavailable
-            "Session ended" in detail -> Ended
-            "Session limit reached" in detail -> Limit
-            "host identity changed" in detail || "Invalid session" in detail ||
-                "already used" in detail || "invalid address" in detail -> Invalid
-            "unreachable" in detail -> Unreachable
+        fun failure(error: LinkError) = when (error) {
+            LinkError.Denied -> Denied
+            LinkError.Busy -> Busy
+            LinkError.Unavailable -> Unavailable
+            LinkError.Ended -> Ended
+            LinkError.Limit -> Limit
+            LinkError.Invalid -> Invalid
+            LinkError.Unreachable -> Unreachable
             else -> Interrupted
         }
     }

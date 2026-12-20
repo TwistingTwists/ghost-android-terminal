@@ -1,4 +1,4 @@
-package dev.local.ghostterm.link
+package dev.local.ghostterm.link.transport
 
 import dev.local.ghostterm.core.Grid
 import dev.local.ghostterm.runtime.NativeVtBackend
@@ -128,7 +128,7 @@ internal data class LinkMetrics(
 internal data class IncomingScreen(val engine: DetachedVt, val grid: Grid, val payload: ByteArray)
 
 /**
- * Screen parser sync lifecycle for one [RemoteTerminal] attempt.
+ * Screen parser sync lifecycle for one remote terminal attempt.
  *
  * ```
  *   Awaiting --[prepare()]--> Replaying(header, syncMode, unread, prior) --[replayed()]--> Live(header)

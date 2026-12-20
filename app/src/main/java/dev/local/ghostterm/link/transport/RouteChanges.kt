@@ -1,4 +1,4 @@
-package dev.local.ghostterm.link
+package dev.local.ghostterm.link.transport
 
 /**
  * Default Android network route tracking with debounced link/capability refresh.

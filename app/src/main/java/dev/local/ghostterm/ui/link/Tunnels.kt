@@ -1,4 +1,4 @@
-package dev.local.ghostterm.link
+package dev.local.ghostterm.ui.link
 
 import android.net.Uri
 import androidx.compose.foundation.layout.*
@@ -20,11 +20,21 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import androidx.compose.ui.window.SecureFlagPolicy
+import dev.local.ghostterm.link.PreviewController
+import dev.local.ghostterm.link.PreviewMachine
+import dev.local.ghostterm.link.PreviewRequest
+import dev.local.ghostterm.link.browserUrl
+import dev.local.ghostterm.link.model.Host
+import dev.local.ghostterm.link.transport.LinkAccess
 import dev.local.ghostterm.ui.workspace.WorkspaceWindow
 import kotlinx.coroutines.CancellationException
 
 @Composable
-internal fun PreviewDialog(controller: PreviewController, access: LinkAccess, window: WorkspaceWindow, start: (String) -> Unit) {
+internal fun PreviewDialog(
+    controller: PreviewController, access: LinkAccess, window: WorkspaceWindow,
+    start: (String) -> Unit,
+    retry: (PreviewMachine<Uri>) -> Unit,
+) {
     val draft = controller.current ?: return
     val entries = controller.tunnels
     var expanded by rememberSaveable(draft.host.id, draft.port, draft.path) { mutableStateOf(draft.port.isNotEmpty()) }
@@ -65,12 +75,7 @@ internal fun PreviewDialog(controller: PreviewController, access: LinkAccess, wi
                     }
                     entries.forEach { entry ->
                         key(entry) {
-                            TunnelCard(entry, window, stop = { controller.stop(entry) }, retry = {
-                                val request = entry.request
-                                controller.request(request.host, request.port, entry.path)
-                                start(request.port)
-                                expanded = false
-                            })
+                            TunnelCard(entry, window, access.biometric, stop = { controller.stop(entry) }, retry = { retry(entry) })
                         }
                     }
                 }
@@ -108,7 +113,7 @@ private fun NewTunnel(request: PreviewRequest, biometric: Boolean, start: (Strin
 }
 
 @Composable
-private fun TunnelCard(entry: PreviewMachine<Uri>, window: WorkspaceWindow, stop: () -> Unit, retry: () -> Unit) {
+private fun TunnelCard(entry: PreviewMachine<Uri>, window: WorkspaceWindow, biometric: Boolean, stop: () -> Unit, retry: () -> Unit) {
     val request = entry.request
     val url = entry.browserUrl()
     val colors = MaterialTheme.colorScheme
@@ -131,7 +136,7 @@ private fun TunnelCard(entry: PreviewMachine<Uri>, window: WorkspaceWindow, stop
             }
             entry.until?.let { Text("Expires at $it", style = type.bodySmall, color = colors.onSurfaceVariant) }
             entry.failure?.let { Text(it, style = type.bodyMedium, color = colors.error) }
-            if (url != null) BrowserActions(entry, window, url, stop)
+            if (url != null) BrowserActions(entry, window, url, biometric, stop)
             else FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 if (!entry.running) FilledTonalButton(onClick = retry) { Text("Retry") }
                 TextButton(onClick = stop) { Text(if (entry.running) "Cancel" else "Remove") }
@@ -149,18 +154,23 @@ private fun Port(label: String, port: String, modifier: Modifier) {
 }
 
 @Composable
-private fun BrowserActions(entry: PreviewMachine<Uri>, window: WorkspaceWindow, url: Uri, stop: () -> Unit) {
+private fun BrowserActions(entry: PreviewMachine<Uri>, window: WorkspaceWindow, url: Uri, biometric: Boolean, stop: () -> Unit) {
     var reveal by remember(entry) { mutableStateOf(false) }
     val colors = MaterialTheme.colorScheme
     HorizontalDivider(color = colors.outlineVariant)
     TextButton(onClick = { reveal = !reveal }) { Text(if (reveal) "Hide login" else "Show browser login") }
     if (reveal) {
         Text("Username   ghost\nPassword   ${entry.code}", fontFamily = FontFamily.Monospace)
+        TextButton(onClick = { entry.code?.let { window.copy("Tunnel password", it, true) } }) {
+            Text("Copy password")
+        }
         Text("Don’t save this password.", style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant)
     }
+    if (biometric) Text("Keep Ghost visible in split screen and paste the URL into your browser. Biometric lock stops tunnels when Ghost leaves the screen.",
+        color = colors.primary, style = MaterialTheme.typography.bodySmall)
     entry.browserError?.let { Text(it, color = colors.error) }
     FlowRow(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-        Button(onClick = {
+        if (!biometric) Button(onClick = {
             try {
                 window.openInBrowser(url)
                 entry.clearBrowserError()

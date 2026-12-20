@@ -1,4 +1,4 @@
-package dev.local.ghostterm.link
+package dev.local.ghostterm.link.transport
 
 import android.os.SystemClock
 
@@ -12,10 +12,10 @@ internal enum class FailureKind {
     Timeout, Reset, Closed, Read, Write, Other;
 
     companion object {
-        fun classify(detail: String): FailureKind = when {
-            "timed out" in detail || "timeout" in detail || "did not respond" in detail -> Timeout
-            "reset" in detail -> Reset
-            "closed" in detail || "end of file" in detail -> Closed
+        fun classify(error: LinkError): FailureKind = when (error) {
+            LinkError.Timeout -> Timeout
+            LinkError.Reset -> Reset
+            LinkError.Closed -> Closed
             else -> Other
         }
     }

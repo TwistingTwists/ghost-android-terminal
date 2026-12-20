@@ -2,6 +2,7 @@ package dev.local.ghostterm.ui.terminal.selection
 
 import androidx.compose.runtime.mutableStateMapOf
 import dev.local.ghostterm.core.Frame
+import dev.local.ghostterm.vt.SelectionRows
 
 /** Breaks stay intact unless the user explicitly selects the boundary in the preview. */
 internal class LinePreview(val original: String) {
@@ -26,7 +27,6 @@ internal class LinePreview(val original: String) {
 /** Preview rectangular limits on the visible selected rows, preserving terminal cell widths. */
 internal class ColumnPreview private constructor(
     private val frame: Frame,
-    private val rows: IntRange,
     val last: Int,
     val initial: IntRange,
 ) {
@@ -40,19 +40,9 @@ internal class ColumnPreview private constructor(
             if (columns.isEmpty() || columns.first < 0 || columns.last > last) return null
             val rows = minOf(start, end)..maxOf(start, end)
             if (rows.first < 0 || rows.last >= frame.rows.size) return null
-            return ColumnPreview(frame, rows, last, columns)
+            return ColumnPreview(frame, last, columns)
         }
     }
 
-    fun text(left: Int, right: Int): String {
-        return rows.joinToString("\n") { row ->
-            buildString {
-                val cells = frame.rows[row]
-                for (x in left..minOf(right, cells.lastIndex)) {
-                    val cell = cells[x]
-                    if (cell.columns > 0) append(cell.text.ifEmpty { " " })
-                }
-            }
-        }
-    }
+    fun text(left: Int, right: Int): String = SelectionRows.preview(frame, left..right).text()
 }

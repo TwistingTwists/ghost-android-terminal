@@ -4,8 +4,10 @@ import android.view.MotionEvent
 import android.view.View
 import android.widget.OverScroller
 import dev.local.ghostterm.core.Frame
-import dev.local.ghostterm.ui.input.terminalIo
+import dev.local.ghostterm.io.appDispatchers
 import kotlinx.coroutines.MainScope
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.isActive
 import kotlin.math.roundToInt
 
 /**
@@ -17,11 +19,26 @@ import kotlin.math.roundToInt
  *                        ^  |
  *                        +--+ [fling ticks until edge or new contact]
  * History --[local contact]--> History (inertia stopped, camera held or resting)
- * Any --[cancel, detach, resize]--> Stopped
+ * Any --[cancel, resize]--> Stopped
+ * Any --[detach]--> Closed --[attach with fresh scope]--> Stopped
  * ```
  */
-internal class TouchScroll(private val view: View, show: (Frame) -> Unit) : Runnable {
-    private val camera = HistoryMotion(MainScope(), terminalIo, show, view::invalidate)
+internal class TouchScroll(private val view: View, private val show: (Frame) -> Unit) : Runnable {
+    private val io = view.context.appDispatchers.io
+    private var scope = MainScope()
+    private var camera = HistoryMotion(scope, io, show, view::invalidate)
+
+    fun attach() {
+        if (scope.isActive) return
+        scope = MainScope()
+        camera = HistoryMotion(scope, io, show, view::invalidate)
+    }
+
+    fun close() {
+        stop()
+        scope.cancel()
+    }
+
     private val scroller = OverScroller(view.context)
     private var lastY = 0f
     private var travelScale = 1f
@@ -39,6 +56,7 @@ internal class TouchScroll(private val view: View, show: (Frame) -> Unit) : Runn
     val consumesTap get() = caughtFling
 
     fun down(local: Boolean, history: HistoryScroll? = null, rowHeight: Int = 0) {
+        if (!scope.isActive) return
         caughtFling = !scroller.isFinished || camera.engaged
         stopInertia()
         if (local) camera.hold() else camera.cancel()

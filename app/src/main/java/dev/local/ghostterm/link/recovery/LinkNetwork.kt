@@ -7,6 +7,9 @@ import android.net.NetworkCapabilities
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.ui.platform.LocalContext
+import dev.local.ghostterm.link.transport.LinkAccess
+import dev.local.ghostterm.link.transport.NetworkKind
+import dev.local.ghostterm.link.transport.RouteChanges
 
 /** A handoff often goes straight from one available network to another. */
 @Composable

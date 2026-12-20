@@ -2,6 +2,7 @@ package dev.local.ghostterm.link
 
 import dev.local.ghostterm.async.NoticeScheduler
 import dev.local.ghostterm.async.PresentationToken
+import dev.local.ghostterm.link.transport.LinkFailure
 import java.io.IOException
 import java.util.ArrayDeque
 import kotlin.coroutines.CoroutineContext
@@ -97,6 +98,13 @@ class HostTransferTest {
         override fun export(destination: TransferTarget) {
             exportCalls += 1
             exportImpl(destination)
+        }
+
+        val notifications = mutableListOf<FileOffer>()
+        var offline = false
+        override fun notifyDiscard(offer: FileOffer) {
+            notifications += offer
+            if (offline) throw java.io.IOException("offline")
         }
 
         override fun discard(offer: FileOffer) {
@@ -404,13 +412,14 @@ class HostTransferTest {
             h.drainAll()
             assertTrue(h.transfer.state is TransferState.Verified)
 
-            h.io.exportImpl = { throw IOException("no space left") }
+            h.io.exportImpl = { throw LinkFailure(15, "opaque diagnostic") }
             assertTrue(h.transfer.refreshTarget(null, FakeTarget("dest-fail")))
             h.drainAll()
 
             val failed = h.transfer.state as TransferState.Failed
             assertFalse(failed.fromCheck)
             assertTrue(failed.retry is TransferState.Verified)
+            assertEquals("Free space on the receiving device.", failed.message)
             val failNotice = requireNotNull(h.transfer.observeNotice().value)
             assertTrue(failNotice.value is TransferNotice.Failed)
             h.transfer.dismissNotice(failNotice.id)
@@ -432,6 +441,32 @@ class HostTransferTest {
             assertEquals(TransferNotice.Exported(incoming.name), h.transfer.observeNotice().value?.value)
         } finally {
             h.closeScope()
+        }
+    }
+
+    @Test
+    fun offlineDiscardReleasesPickerAndSuppressesOnlyTheDeclinedOffer() {
+        for (sending in listOf(true, false)) {
+            val h = Harness()
+            val file = sampleOffer(name = "first.bin", size = 5L, sending = sending)
+            if (sending) h.io.pendingOffer = file else h.io.offeredRemote = file
+            h.io.discardImpl = { h.io.pendingOffer = null }
+            h.io.offline = true
+            h.transfer.checkOnOpen()
+            h.drainAll()
+            h.transfer.discard()
+            h.drainAll()
+            assertEquals(listOf(file), h.io.notifications)
+            assertTrue(h.transfer.state is TransferState.Idle)
+            h.transfer.checkOnOpen()
+            h.drainAll()
+            assertTrue(h.transfer.state is TransferState.Idle)
+            h.io.offeredRemote = sampleOffer(name = "second.bin", size = 7L, sending = false)
+            h.transfer.checkOnOpen()
+            h.drainAll()
+            assertEquals(h.io.offeredRemote, h.transfer.state.file)
+            h.transfer.close()
+            h.scope.cancel()
         }
     }
 

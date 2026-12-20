@@ -30,7 +30,12 @@
 -keep class dev.local.ghostterm.runtime.HistoryNative {
     native <methods>;
 }
--keep class dev.local.ghostterm.link.LinkNative { native <methods>; }
+-keep class dev.local.ghostterm.link.transport.LinkNative { native <methods>; }
 -keep class dev.local.ghostterm.runtime.ReduxNative {
     native <methods>;
+}
+
+# Rust constructs this IOException subclass directly through JNI.
+-keep class dev.local.ghostterm.link.transport.LinkFailure {
+    <init>(int, java.lang.String);
 }

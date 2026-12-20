@@ -8,6 +8,7 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
+import dev.local.ghostterm.io.appDispatchers
 import java.io.File
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -29,12 +30,14 @@ private sealed interface LibraryState {
 
 @Composable
 internal fun ImageLibrary(close: () -> Unit) {
-    val folder = File(LocalContext.current.filesDir, "pasted-images")
+    val context = LocalContext.current
+    val io = context.appDispatchers.io
+    val folder = File(context.filesDir, "pasted-images")
     val scope = rememberCoroutineScope()
     var revision by remember { mutableIntStateOf(0) }
     var state by remember { mutableStateOf<LibraryState>(LibraryState.Browsing()) }
-    val files by produceState<List<Pair<File, Long>>?>(null, revision) {
-        value = withContext(terminalIo) {
+    val files by produceState<List<Pair<File, Long>>?>(null, revision, io) {
+        value = withContext(io) {
             folder.listFiles().orEmpty().filter {
                 it.name.startsWith("paste-") && !it.name.endsWith(".part") &&
                     !java.nio.file.Files.isSymbolicLink(it.toPath()) && it.isFile
@@ -66,7 +69,7 @@ internal fun ImageLibrary(close: () -> Unit) {
                 TextButton({
                     state = LibraryState.Browsing()
                     scope.launch {
-                        val failed = !withContext(terminalIo) { file.delete() }
+                        val failed = !withContext(io) { file.delete() }
                         state = LibraryState.Browsing(deleteFailed = failed)
                         revision++
                     }

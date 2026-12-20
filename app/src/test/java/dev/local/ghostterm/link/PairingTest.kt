@@ -1,5 +1,6 @@
 package dev.local.ghostterm.link
 
+import dev.local.ghostterm.link.model.Host
 import java.io.IOException
 import kotlin.coroutines.ContinuationInterceptor
 import kotlinx.coroutines.CancellationException
@@ -106,6 +107,7 @@ class PairingTest {
         pairGate.complete(Unit)
         yield()
         assertTrue(pairing.waiting)
+        assertTrue(pairing.saving)
         rememberGate.complete(Unit)
         yield()
 
@@ -333,6 +335,35 @@ class PairingTest {
         yield()
         assertFalse(pairing.resolving)
         assertEquals("host-fresh-000000", pairing.resolved?.hostId)
+    }
+
+    @Test fun cancellingApprovalSuppressesLateSuccessEvenAfterNewPairingCompletes() = runBlocking {
+        val port = FakePairingPort()
+        val waiting = CompletableDeferred<Unit>()
+        val lateApproval = CompletableDeferred<Unit>()
+        port.onPairHost = { ticket, _ ->
+            if (ticket == "stale") {
+                waiting.complete(Unit)
+                withContext(NonCancellable) { lateApproval.await() }
+            }
+        }
+        val old = Pairing(this, port, dispatcher())
+        old.edit("ghost1.stale.token")
+        old.pair("Old")
+        old.pair("Duplicate")
+        waiting.await()
+        old.close()
+        old.close()
+        val next = Pairing(this, port, dispatcher())
+        next.edit("ghost1.fresh.token")
+        next.pair("New")
+        yield()
+        lateApproval.complete(Unit)
+        yield()
+        assertFalse(old.complete)
+        assertTrue(next.complete)
+        assertEquals(listOf("stale", "fresh"), port.pairCalls.map { it.first })
+        assertEquals(listOf("New"), port.remembered.map { it.label })
     }
 
     @Test fun closeIsTerminalAndCancelsInFlightWork() = runBlocking {

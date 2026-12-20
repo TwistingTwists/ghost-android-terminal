@@ -7,6 +7,7 @@ import dev.local.ghostterm.core.Feedback
 import dev.local.ghostterm.core.FeedbackNotice
 import dev.local.ghostterm.core.FeedbackTone
 import dev.local.ghostterm.core.dictation.Recorder
+import dev.local.ghostterm.io.AppDispatchers
 import dev.local.ghostterm.runtime.DictationStore
 import dev.local.ghostterm.runtime.dictation.DictationEngines
 import dev.local.ghostterm.ui.notices.NoticeCandidate
@@ -15,6 +16,7 @@ import dev.local.ghostterm.ui.notices.NoticeTone
 
 /** Shared by the local and linked terminal surfaces and their settings. */
 internal interface TerminalServices {
+    val dispatchers: AppDispatchers
     val localWork: LocalSessionWork
     val config: ConfigStore
     val dictationStore: DictationStore
