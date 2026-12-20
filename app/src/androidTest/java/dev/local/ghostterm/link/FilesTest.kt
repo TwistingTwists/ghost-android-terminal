@@ -75,6 +75,8 @@ class FilesTest {
         }
     }
 
+    private class FakeTarget : TransferTarget
+
     private class FakeIo : HostTransferIo {
         var pendingOffer: FileOffer? = null
         var readyOffer: FileOffer? = null
@@ -289,6 +291,119 @@ class FilesTest {
             assertNull(transfer.observeNotice().value)
             ui.onAllNodesWithText("Sent notes.txt").assertCountEquals(0)
         } finally {
+            transfer.close()
+            scope.cancel()
+        }
+    }
+
+    @Test fun failureAfterOfferShowsInlineErrorWithoutStaleReceiptOrJump() {
+        val main = ManualDispatcher()
+        val ioDispatcher = ManualDispatcher()
+        val scope = CoroutineScope(SupervisorJob() + main)
+        val clock = FakeClock()
+        val scheduler = FakeScheduler(clock)
+        val host = Host("host-b", "Buildbox", "ticket")
+        val io = FakeIo()
+        val transfer = HostTransfer(scope, io, ioDispatcher, clock, scheduler)
+        try {
+            val offer = testOffer("quarterly-build-artifact-2026-12-20-final-report.pdf", sending = true, size = 1536L)
+            io.prepareImpl = { offer }
+            assertTrue(transfer.refreshTarget(FakeTarget(), null))
+            pump(main, ioDispatcher)
+            assertTrue(transfer.state is TransferState.Offered)
+            assertEquals(TransferNotice.Offered(offer), transfer.observeNotice().value?.value)
+
+            ui.setContent {
+                HostFilesDialog(host = host, task = transfer, picker = null, onClose = {})
+            }
+            ui.waitForIdle()
+            pump(main, ioDispatcher)
+            ui.waitForIdle()
+
+            val concise = conciseFileName(offer.name)
+            ui.onNodeWithText("Send to the host inbox?").assertIsDisplayed()
+            ui.onNodeWithText("$concise · 1.5 KiB").assertIsDisplayed()
+            ui.onAllNodesWithText("files/<", substring = true).assertCountEquals(0)
+            ui.onAllNodesWithText("bytes", substring = true).assertCountEquals(0)
+            ui.onAllNodesWithText("Send $concise?", substring = true).assertCountEquals(0)
+
+            // Failure replaces the old Send? receipt immediately instead of sitting behind it.
+            io.transferImpl = { _, _ -> throw IOException("network lost") }
+            transfer.transfer()
+            pump(main, ioDispatcher)
+            ui.waitForIdle()
+
+            val failed = transfer.state as TransferState.Failed
+            assertFalse(failed.fromCheck)
+            ui.onNodeWithText(failed.message).assertIsDisplayed()
+            ui.onNodeWithText("Retry").assertIsDisplayed()
+            ui.onAllNodesWithText("Send $concise?", substring = true).assertCountEquals(0)
+            ui.onAllNodesWithText("Send to the host inbox?").assertCountEquals(0)
+
+            // Waiting past the receipt duration does not promote a delayed duplicate.
+            scheduler.advanceAndFire(HostTransfer.NOTICE_DURATION_MS)
+            ui.waitForIdle()
+            ui.onNodeWithText(failed.message).assertIsDisplayed()
+            ui.onAllNodesWithText(failed.message).assertCountEquals(1)
+
+            // A repeated failure keeps one stable inline error and one Retry action.
+            ui.onNodeWithText("Retry").performClick()
+            pump(main, ioDispatcher)
+            ui.waitForIdle()
+            assertTrue(transfer.state is TransferState.Failed)
+            ui.onAllNodesWithText(failed.message).assertCountEquals(1)
+            ui.onNodeWithText("Retry").assertIsDisplayed()
+
+            // Retrying succeeds and shows one concise Sent receipt.
+            io.transferImpl = { _, _ -> }
+            ui.onNodeWithText("Retry").performClick()
+            pump(main, ioDispatcher)
+            ui.waitForIdle()
+            assertTrue(transfer.state is TransferState.Idle)
+            ui.onAllNodesWithText("Sent $concise").assertCountEquals(1)
+            ui.onAllNodesWithText("Saved in host inbox.").assertCountEquals(0)
+        } finally {
+            transfer.close()
+            scope.cancel()
+        }
+    }
+
+    @Test fun copyingDialogShowsConciseNameHumanProgressAndNoPlaceholderPath() {
+        val main = ManualDispatcher()
+        val ioDispatcher = ManualDispatcher()
+        val scope = CoroutineScope(SupervisorJob() + main)
+        val clock = FakeClock()
+        val scheduler = FakeScheduler(clock)
+        val host = Host("host-b", "Buildbox", "ticket")
+        val io = FakeIo()
+        val transfer = HostTransfer(scope, io, ioDispatcher, clock, scheduler)
+        val gate = CompletableDeferred<Unit>()
+        try {
+            val offer = testOffer("quarterly-build-artifact-2026-12-20-final.tar.gz", sending = true, size = 2L * 1024L * 1024L)
+            io.offeredRemote = offer
+            ui.setContent {
+                HostFilesDialog(host = host, task = transfer, picker = null, onClose = {})
+            }
+            ui.waitForIdle()
+            pump(main, ioDispatcher)
+            assertTrue(transfer.state is TransferState.Offered)
+
+            io.transferImpl = { _, onProgress ->
+                onProgress(1024L * 1024L)
+                gate.await()
+            }
+            transfer.transfer()
+            pump(main, ioDispatcher)
+            ui.waitForIdle()
+
+            val concise = conciseFileName(offer.name)
+            assertTrue(transfer.state is TransferState.Copying)
+            ui.onNodeWithText("Sending…").assertIsDisplayed()
+            ui.onNodeWithText("$concise · 1.0 MiB of 2.0 MiB · 50%").assertIsDisplayed()
+            ui.onAllNodesWithText("bytes", substring = true).assertCountEquals(0)
+            ui.onAllNodesWithText("files/<", substring = true).assertCountEquals(0)
+        } finally {
+            gate.complete(Unit)
             transfer.close()
             scope.cancel()
         }

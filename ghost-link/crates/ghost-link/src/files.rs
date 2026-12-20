@@ -44,7 +44,7 @@ impl Offer {
                 && self
                     .name
                     .bytes()
-                    .all(|b| b.is_ascii_alphanumeric() || b"._- ".contains(&b)),
+                    .all(|b| b.is_ascii_alphanumeric() || b"._- ()".contains(&b)),
             "Invalid filename"
         );
         ensure!(
@@ -145,38 +145,29 @@ pub async fn send(
     Ok(start)
 }
 
-pub async fn receive(
+/// Receive and verify the missing suffix into the private partial file. The
+/// caller resolves the final destination and sends the receipt after publish.
+pub async fn receive_partial(
     part: &Path,
-    dest: &Path,
     offer: &Offer,
     r: &mut Reader,
     w: &mut Writer,
     progress: &mut Writer,
 ) -> Result<()> {
     offer.check()?;
-    for path in [part, dest] {
-        match fs::symlink_metadata(path).await {
-            Ok(meta) => ensure!(meta.is_file(), "Invalid destination"),
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => (),
-            Err(error) => return Err(error.into()),
-        }
+    match fs::symlink_metadata(part).await {
+        Ok(meta) => ensure!(meta.is_file(), "Invalid destination"),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => (),
+        Err(error) => return Err(error.into()),
     }
-    let done = fs::try_exists(dest).await?;
-    let mut file = if done {
-        File::open(dest).await?
-    } else {
-        File::options()
-            .read(true)
-            .append(true)
-            .create(true)
-            .open(part)
-            .await?
-    };
+    let mut file = File::options()
+        .read(true)
+        .append(true)
+        .create(true)
+        .open(part)
+        .await?;
     let mut pos = file.metadata().await?.len();
-    ensure!(
-        pos <= offer.size && (!done || pos == offer.size),
-        "Destination exists"
-    );
+    ensure!(pos <= offer.size, "Destination exists");
     let mut digest = prefix(&mut file, pos).await?;
     write(w, OK, format!("{pos}:{}", digest.finalize()).as_bytes()).await?;
     progress.write_u64(pos).await?;
@@ -195,8 +186,40 @@ pub async fn receive(
         response(r).await? == offer.hash && digest.finalize().to_string() == offer.hash,
         "File verification failed"
     );
-    if !done {
-        file.sync_all().await?;
+    file.sync_all().await?;
+    Ok(())
+}
+
+pub async fn receive(
+    part: &Path,
+    dest: &Path,
+    offer: &Offer,
+    r: &mut Reader,
+    w: &mut Writer,
+    progress: &mut Writer,
+) -> Result<()> {
+    offer.check()?;
+    for path in [part, dest] {
+        match fs::symlink_metadata(path).await {
+            Ok(meta) => ensure!(meta.is_file(), "Invalid destination"),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => (),
+            Err(error) => return Err(error.into()),
+        }
+    }
+    let done = fs::try_exists(dest).await?;
+    if done {
+        let mut file = File::open(dest).await?;
+        let pos = file.metadata().await?.len();
+        ensure!(pos == offer.size, "Destination exists");
+        let digest = prefix(&mut file, pos).await?;
+        write(w, OK, format!("{pos}:{}", digest.finalize()).as_bytes()).await?;
+        progress.write_u64(pos).await?;
+        ensure!(
+            response(r).await? == offer.hash && digest.finalize().to_string() == offer.hash,
+            "File verification failed"
+        );
+    } else {
+        receive_partial(part, offer, r, w, progress).await?;
         // SELinux denies hard links on Android. Its destination is a private
         // staging slot, never the user-selected document.
         #[cfg(target_os = "android")]

@@ -35,7 +35,8 @@ internal class TransferChannel<T>(
                 coroutineScope {
                     // A child Job runs its completion handler on cancellation even when both
                     // I/O threads are blocked. Never dispatch this wakeup to a busy I/O pool.
-                    val abort = Job(coroutineContext.job)
+                    val owner = coroutineContext.job
+                    val abort = Job(owner)
                     abort.invokeOnCompletion {
                         stop.shutdown()
                         data.shutdown()
@@ -45,7 +46,14 @@ internal class TransferChannel<T>(
                         val reply = async(nativeWorkers) {
                             checkNotNull(data.claimRemote()).use { stream ->
                                 checkNotNull(stop.claimRemote()).use { signal ->
-                                    worker(stream.fd, signal.fd)
+                                    try {
+                                        worker(stream.fd, signal.fd)
+                                    } catch (failure: IOException) {
+                                        // JNI reports a closed cancellation socket as an I/O error.
+                                        // Preserve cancellation before the child can fail its parent.
+                                        owner.ensureActive()
+                                        throw failure
+                                    }
                                 }
                             }
                         }

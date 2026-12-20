@@ -75,7 +75,9 @@ internal fun collectTransferReceipts(
         val receipt = key(entry.host.id, entry.transfer) {
             entry.transfer.observeNotice().collectAsStateWithLifecycle().value
         }
-        if (receipt != null) add(entry to receipt)
+        if (receipt != null && !transferNoticeDuplicatesState(receipt.value, entry.transfer.state)) {
+            add(entry to receipt)
+        }
     }
 }
 
@@ -93,82 +95,32 @@ private fun buildTransferChip(
     entry: HostTransferEntry,
     openAction: NoticeAction?,
     isHostActive: (String) -> Boolean,
-): LiveChip? = when (val state = entry.transfer.state) {
-    is TransferState.Copying -> LiveChip(
-        key = "transfer-${entry.host.id}",
-        text = "${if (state.item.sending) "Sending" else "Receiving"} · ${entry.host.label}",
-        detail = "${state.item.name} · ${state.bytes} bytes",
-        progress = state.progress,
-        tone = NoticeTone.Progress,
-        action = NoticeAction("Pause") {
+): LiveChip? {
+    val state = entry.transfer.state
+    if (state is TransferState.Idle || state is TransferState.Checking) return null
+    if (state is TransferState.Failed && state.fromCheck) return null
+    val presentation = transferPresentation(state)
+    val action = if (state is TransferState.Copying) {
+        NoticeAction("Pause") {
             if (isHostActive(entry.host.id) && !entry.transfer.isClosed) {
                 entry.transfer.pauseAttempt(state.attemptId)
             }
-        },
-        hostId = entry.host.id,
-        source = NoticeSourceOrder.TRANSFER,
-        isTransfer = true,
-    )
-    TransferState.Preparing -> progressChip(entry, "Preparing", openAction)
-    TransferState.Exporting -> progressChip(entry, "Saving", openAction)
-    TransferState.Discarding -> progressChip(entry, "Discarding", openAction)
-    is TransferState.Offered -> LiveChip(
+        }
+    } else {
+        openAction
+    }
+    return LiveChip(
         key = "transfer-${entry.host.id}",
-        text = "${if (state.file?.sending == true) "Ready to send" else "Incoming file"} · ${entry.host.label}",
-        detail = state.file?.name,
-        tone = NoticeTone.Info,
-        action = openAction,
+        text = "${presentation.badge} · ${entry.host.label}",
+        detail = presentation.detail,
+        progress = presentation.progress,
+        tone = presentation.tone,
+        action = action,
         hostId = entry.host.id,
         source = NoticeSourceOrder.TRANSFER,
         isTransfer = true,
     )
-    is TransferState.Paused -> LiveChip(
-        key = "transfer-${entry.host.id}",
-        text = "Paused · ${entry.host.label}",
-        detail = state.file?.name,
-        tone = NoticeTone.Warning,
-        action = openAction,
-        hostId = entry.host.id,
-        source = NoticeSourceOrder.TRANSFER,
-        isTransfer = true,
-    )
-    is TransferState.Verified -> LiveChip(
-        key = "transfer-${entry.host.id}",
-        text = "Ready to save · ${entry.host.label}",
-        detail = state.file?.name,
-        tone = NoticeTone.Success,
-        action = openAction,
-        hostId = entry.host.id,
-        source = NoticeSourceOrder.TRANSFER,
-        isTransfer = true,
-    )
-    is TransferState.Failed -> if (state.fromCheck) null else LiveChip(
-        key = "transfer-${entry.host.id}",
-        text = "Transfer failed · ${entry.host.label}",
-        detail = state.file?.name,
-        tone = NoticeTone.Error,
-        action = openAction,
-        hostId = entry.host.id,
-        source = NoticeSourceOrder.TRANSFER,
-        isTransfer = true,
-    )
-    is TransferState.Idle, TransferState.Checking -> null
 }
-
-private fun progressChip(
-    entry: HostTransferEntry,
-    verb: String,
-    openAction: NoticeAction?,
-): LiveChip = LiveChip(
-    key = "transfer-${entry.host.id}",
-    text = "$verb · ${entry.host.label}",
-    progress = null,
-    tone = NoticeTone.Progress,
-    action = openAction,
-    hostId = entry.host.id,
-    source = NoticeSourceOrder.TRANSFER,
-    isTransfer = true,
-)
 
 internal fun toTransferNoticeCandidate(
     host: Host,
@@ -199,17 +151,30 @@ private fun transferNoticeCopy(
     notice: TransferNotice,
     openAction: NoticeAction?,
 ): TransferNoticeCopy = when (notice) {
-    is TransferNotice.Sent -> TransferNoticeCopy("Sent ${notice.fileName}", hostLabel, NoticeTone.Success, null)
-    is TransferNotice.Exported -> TransferNoticeCopy("Saved ${notice.fileName}", hostLabel, NoticeTone.Success, null)
-    is TransferNotice.Offered -> TransferNoticeCopy(
-        text = if (notice.offer.sending) "Send ${notice.offer.name}?" else "Incoming ${notice.offer.name}",
+    is TransferNotice.Sent -> TransferNoticeCopy(
+        text = "Sent ${conciseFileName(notice.fileName)}",
         detail = hostLabel,
-        tone = NoticeTone.Info,
-        action = openAction,
+        tone = NoticeTone.Success,
+        action = null,
     )
+    is TransferNotice.Exported -> TransferNoticeCopy(
+        text = "Saved ${conciseFileName(notice.fileName)}",
+        detail = hostLabel,
+        tone = NoticeTone.Success,
+        action = null,
+    )
+    is TransferNotice.Offered -> {
+        val name = conciseFileName(notice.offer.name)
+        TransferNoticeCopy(
+            text = if (notice.offer.sending) "Send $name?" else "Incoming $name",
+            detail = "${transferSize(notice.offer.size)} · $hostLabel",
+            tone = NoticeTone.Info,
+            action = openAction,
+        )
+    }
     is TransferNotice.Failed -> TransferNoticeCopy(
         text = notice.message,
-        detail = notice.retry.file?.name?.let { "$it · $hostLabel" } ?: hostLabel,
+        detail = notice.retry.file?.name?.let { "${conciseFileName(it)} · $hostLabel" } ?: hostLabel,
         tone = NoticeTone.Error,
         action = openAction,
     )
@@ -257,13 +222,15 @@ internal fun HostFilesDialog(
             FilePickOp.SAVE_DESTINATION -> task.refresh(source = null, destination = uri)
         }
     }
-    val noticeReceipt by key(task) { task.observeNotice().collectAsStateWithLifecycle() }
-    val noticeCandidate = remember(noticeReceipt, host.id, task) {
-        noticeReceipt?.let { toTransferNoticeCandidate(host, task, it, onOpenHost = null) }
-    }
     val state = task.state
-    val offer = state.file
-    val ready = state.available() is TransferState.Verified
+    val presentation = transferPresentation(state)
+    val noticeReceipt by key(task) { task.observeNotice().collectAsStateWithLifecycle() }
+    val suppressNotice = noticeReceipt?.let { transferNoticeDuplicatesState(it.value, state) } == true
+    val noticeCandidate = remember(noticeReceipt, host.id, task, suppressNotice) {
+        noticeReceipt
+            ?.takeUnless { suppressNotice }
+            ?.let { toTransferNoticeCandidate(host, task, it, onOpenHost = null) }
+    }
     AlertDialog(
         onDismissRequest = onClose,
         title = { Text("Files · ${host.label}") },
@@ -275,38 +242,38 @@ internal fun HostFilesDialog(
                     eligible = true,
                     compact = false,
                 )
-                HostFilesBody(state, offer, noticeReceipt)
+                if (state !is TransferState.Idle || noticeCandidate == null) {
+                    HostFilesBody(state, presentation)
+                }
             }
         },
-        confirmButton = { HostFilesConfirmButton(host, task, picker, state, offer, ready) },
-        dismissButton = { HostFilesDismissButton(task, state, offer, ready, onClose) },
+        confirmButton = { HostFilesConfirmButton(host, task, picker, state) },
+        dismissButton = { HostFilesDismissButton(task, state, onClose) },
     )
 }
 
-@Composable
-private fun HostFilesBody(
-    state: TransferState,
-    offer: FileOffer?,
-    noticeReceipt: NoticeReceipt<TransferNotice>?,
-) {
-    val failedNoticeShown = noticeReceipt?.value is TransferNotice.Failed
-    when {
-        state is TransferState.Failed && (state.fromCheck || !failedNoticeShown) ->
-            Text(state.message, color = MaterialTheme.colorScheme.error)
-        state is TransferState.Failed -> Unit
-        else -> Text(state.message)
+/** The live chip and Files dialog already show these outcomes. */
+private fun transferNoticeDuplicatesState(notice: TransferNotice, state: TransferState): Boolean =
+    when (notice) {
+        is TransferNotice.Offered -> state is TransferState.Offered && state.file == notice.offer
+        is TransferNotice.Failed -> state is TransferState.Failed && !state.fromCheck
+        is TransferNotice.Sent, is TransferNotice.Exported -> false
     }
-    offer?.let {
-        Text("${it.name} · ${it.size} bytes")
-        if (it.sending) Text("Host inbox · files/<phone ID>/inbox")
-        if (state is TransferState.Copying) {
-            val progress = state.progress
-            if (progress != null) {
-                LinearProgressIndicator(progress = { progress })
-            } else {
-                LinearProgressIndicator()
-            }
-            Text("${state.bytes} bytes")
+
+@Composable
+private fun HostFilesBody(state: TransferState, presentation: TransferPresentation) {
+    if (state is TransferState.Failed) {
+        Text(presentation.status, color = MaterialTheme.colorScheme.error)
+    } else {
+        Text(presentation.status)
+    }
+    presentation.detail?.let { Text(it) }
+    if (state is TransferState.Copying) {
+        val progress = presentation.progress
+        if (progress != null) {
+            LinearProgressIndicator(progress = { progress })
+        } else {
+            LinearProgressIndicator()
         }
     }
 }
@@ -317,22 +284,28 @@ private fun HostFilesConfirmButton(
     task: HostTransfer,
     picker: FilePicker?,
     state: TransferState,
-    offer: FileOffer?,
-    ready: Boolean,
 ) {
+    val available = state.available()
+    val offer = available?.file
     when {
         state is TransferState.Copying ->
             TextButton(onClick = { task.pauseAttempt(state.attemptId) }) { Text("Pause") }
         state is TransferState.Working ->
             CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp)
-        ready && offer != null ->
+        state is TransferState.Failed && state.fromCheck ->
+            Button(onClick = { task.refresh(null, null) }) { Text("Retry") }
+        available is TransferState.Verified && offer != null ->
             Button(
                 enabled = picker != null && !picker.pickerActive,
                 onClick = { picker?.save(host.id, offer.name) },
             ) { Text("Save as…") }
+        state is TransferState.Failed && offer != null ->
+            Button(onClick = task::transfer) { Text("Retry") }
+        state is TransferState.Paused && offer != null ->
+            Button(onClick = task::transfer) { Text("Resume") }
         offer != null ->
             Button(onClick = task::transfer) { Text(if (offer.sending) "Send" else "Receive") }
-        state.available() is TransferState.Idle ->
+        available is TransferState.Idle ->
             Button(
                 enabled = picker != null && !picker.pickerActive,
                 onClick = { picker?.open(host.id) },
@@ -344,13 +317,14 @@ private fun HostFilesConfirmButton(
 private fun HostFilesDismissButton(
     task: HostTransfer,
     state: TransferState,
-    offer: FileOffer?,
-    ready: Boolean,
     onClose: () -> Unit,
 ) {
     if (state is TransferState.Working) {
         TextButton(onClick = onClose) { Text("Hide") }
     } else {
+        val available = state.available()
+        val offer = available?.file
+        val ready = available is TransferState.Verified
         Row {
             offer?.let { file ->
                 TextButton(onClick = task::discard) { Text(if (file.sending || ready) "Discard" else "Decline") }
@@ -400,16 +374,17 @@ private fun TransferListRow(
     onOpenHost: () -> Unit,
 ) {
     val state = entry.transfer.state
+    val presentation = transferPresentation(state)
     val statusText = when {
-        state is TransferState.Copying -> "${if (state.item.sending) "Sending" else "Receiving"} · ${state.item.name}"
-        state !is TransferState.Idle -> state.message
-        receipt != null -> when (val notice = receipt.value) {
-            is TransferNotice.Sent -> "Sent ${notice.fileName}"
-            is TransferNotice.Exported -> "Saved ${notice.fileName}"
-            is TransferNotice.Offered -> notice.offer.name
-            is TransferNotice.Failed -> notice.message
-        }
-        else -> state.message
+        state !is TransferState.Idle -> presentation.badgeWithFile
+        receipt != null -> transferReceiptStatus(receipt.value)
+        else -> presentation.status
+    }
+    val detailText = when {
+        state is TransferState.Idle -> null
+        state is TransferState.Copying -> presentation.progressText ?: presentation.size
+        state is TransferState.Failed -> presentation.status
+        else -> presentation.size
     }
     Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
         Row(
@@ -420,6 +395,9 @@ private fun TransferListRow(
             Column(Modifier.weight(1f)) {
                 Text(entry.host.label, style = MaterialTheme.typography.titleSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 Text(statusText, style = MaterialTheme.typography.bodySmall, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                detailText?.let { detail ->
+                    Text(detail, style = MaterialTheme.typography.bodySmall, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                }
             }
             if (state is TransferState.Copying) {
                 TextButton(onClick = { entry.transfer.pauseAttempt(state.attemptId) }) { Text("Pause") }
@@ -427,7 +405,7 @@ private fun TransferListRow(
             TextButton(onClick = onOpenHost) { Text("Open") }
         }
         if (state is TransferState.Copying) {
-            val progress = state.progress
+            val progress = presentation.progress
             if (progress != null) {
                 LinearProgressIndicator(progress = { progress }, modifier = Modifier.fillMaxWidth())
             } else {
@@ -435,4 +413,14 @@ private fun TransferListRow(
             }
         }
     }
+}
+
+private fun transferReceiptStatus(notice: TransferNotice): String = when (notice) {
+    is TransferNotice.Sent -> "Sent ${conciseFileName(notice.fileName)}"
+    is TransferNotice.Exported -> "Saved ${conciseFileName(notice.fileName)}"
+    is TransferNotice.Offered -> {
+        val name = conciseFileName(notice.offer.name)
+        if (notice.offer.sending) "Send $name?" else "Incoming $name"
+    }
+    is TransferNotice.Failed -> notice.message
 }

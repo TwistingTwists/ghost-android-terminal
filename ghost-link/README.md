@@ -82,7 +82,7 @@ Paste the same image into the same live shell to resume. Ghost Link verifies the
 
 Use Ghost Terminal and Ghost Link host 0.23.18 or newer. The 0.24.0 installer below supports both Files and resumable image paste. Restarting ghostd ends running shells. Finish them before upgrading.
 
-Open **Ghost Link → Files** on the paired host card. Choose a file, check the name and size, then tap **Send**. The host stores uploads under `~/.ghost-link/files/PHONE_ID/inbox/`. If you set `GHOST_LINK_HOME`, use that directory in place of `~/.ghost-link`. Existing files are preserved. Rename a conflicting source before sending.
+Open **Ghost Link → Files** on the paired host card. Choose a file, check the name and size, then tap **Send**. The host stores uploads under `~/.ghost-link/files/PHONE_ID/inbox/`. If you set `GHOST_LINK_HOME`, use that directory in place of `~/.ghost-link`. If the name is taken, an updated host reuses an identical file or saves different contents under a numbered name such as `report (1).pdf`. Older hosts may still ask you to rename the source.
 
 To send from the computer, run `ghostctl list` and copy the trusted phone ID. Run `ghostctl offer PHONE_ID /path/to/artifact.zip`. This snapshots one file for that phone. Open Files again, select **Receive**, then **Save as** to export the verified copy. Declining skips the current download. The host retains the snapshot until the next offer replaces it. Use simple filenames of up to 120 ASCII letters, digits, spaces, underscores, hyphens and dots, without a leading dot.
 

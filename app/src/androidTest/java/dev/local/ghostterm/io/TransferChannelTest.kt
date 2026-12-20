@@ -51,6 +51,7 @@ class TransferChannelTest {
                     assertEquals(-1, FileInputStream(it.fileDescriptor).read())
                 }
                 stopped.complete(Unit)
+                throw IOException("Transfer cancelled")
             }.send { output ->
                 val chunk = ByteArray(64 * 1024)
                 output.writeByte(1)

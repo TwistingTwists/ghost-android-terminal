@@ -246,6 +246,10 @@ internal class HostTransfer(
                         state = workingState
                     }
                 }
+                // Starting real work invalidates any receipt from the previous outcome.
+                // An automatic check must keep an unrelated pending receipt (for example
+                // a Sent confirmation handed off when Files opens).
+                if (workingState !is TransferState.Checking) notices.clear()
             },
             onSuccess = { outcome ->
                 val shouldPublish = synchronized(stateLock) {
@@ -281,7 +285,7 @@ internal class HostTransfer(
                     }
                 }
                 if (shouldPublish && !isCheck) {
-                    notices.post(TransferNotice.Failed(message, retry), NOTICE_DURATION_MS)
+                    replaceNotice(TransferNotice.Failed(message, retry))
                 }
             },
             onFinish = {
@@ -297,21 +301,18 @@ internal class HostTransfer(
     private fun publishOutcome(outcome: TransferOutcome) {
         when (outcome) {
             is TransferOutcome.Checked -> Unit
-            is TransferOutcome.Prepared -> notices.post(TransferNotice.Offered(outcome.offer), NOTICE_DURATION_MS)
-            is TransferOutcome.Sent -> {
-                dismissOffered(outcome.offer)
-                notices.post(TransferNotice.Sent(outcome.offer.name), NOTICE_DURATION_MS)
-            }
+            is TransferOutcome.Prepared -> replaceNotice(TransferNotice.Offered(outcome.offer))
+            is TransferOutcome.Sent -> replaceNotice(TransferNotice.Sent(outcome.offer.name))
             is TransferOutcome.Received -> Unit
-            is TransferOutcome.Exported -> notices.post(TransferNotice.Exported(outcome.offer.name), NOTICE_DURATION_MS)
-            is TransferOutcome.Discarded -> dismissOffered(outcome.offer)
+            is TransferOutcome.Exported -> replaceNotice(TransferNotice.Exported(outcome.offer.name))
+            is TransferOutcome.Discarded -> notices.clear()
         }
     }
 
-    private fun dismissOffered(file: FileOffer) {
-        val current = notices.observe().value ?: return
-        val offered = current.value as? TransferNotice.Offered ?: return
-        if (offered.offer == file) notices.dismiss(current.id)
+    /** Replace any stale or duplicate head so the latest state transition shows immediately. */
+    private fun replaceNotice(notice: TransferNotice) {
+        notices.clear()
+        notices.post(notice, NOTICE_DURATION_MS)
     }
 
     /** Run an automatic check only when idle and open; never overwrites active or retryable state. */

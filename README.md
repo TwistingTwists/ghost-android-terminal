@@ -132,7 +132,7 @@ Tap the session name, or swipe in from the left edge, to open the sessions drawe
 
 Tap a web link to open it in your phone’s browser. Ctrl-click still works with a mouse. Other taps go to terminal apps such as Herdr when they enable mouse input. Long-press a printed URL to select it across wrapped rows and copy it as one string.
 
-Long-press a shell command to select it across wrapped rows and recognized continuation prompts. Long-press other output to select its line. Drag either handle to adjust the range, including after lifting your finger. Hold at the top or bottom edge to scroll. Tap **Copy** or **Paste** in the floating menu. To interrupt a foreground job, press **Ctrl-C**, tap **Ctrl** followed by **C**, or tap **^C**.
+Long-press a shell command to select it across wrapped rows and recognized continuation prompts. In a split terminal such as Herdr, long-press inside a pane to select text within its visible borders. If the boundaries are unclear, Ghost Terminal selects the usual line of output. Drag either handle to adjust the range, including after lifting your finger. Hold at the top or bottom edge to scroll. Tap **Copy** or **Paste** in the floating menu. To interrupt a foreground job, press **Ctrl-C**, tap **Ctrl** followed by **C**, or tap **^C**.
 
 Hide the keyboard to open a second row of keys: the arrows plus **PgUp** and **PgDn**. The single row scrolls to the same keys while you type.
 

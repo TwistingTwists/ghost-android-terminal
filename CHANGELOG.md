@@ -6,6 +6,7 @@ IDs, and notes. This file is only the index; write the entry before you release 
 <!-- changelog:index:start -->
 | Version | Released | Code | Notes |
 | --- | --- | --- | --- |
+| [0.24.12](changelog/0.24.12.md) | 2026-12-20 | 80 | Copy text inside a terminal pane without picking up neighboring panes. |
 | [0.24.11](changelog/0.24.11.md) | 2026-12-20 | 79 | Keep scrolling smoothly while live output trims older terminal history. |
 | [0.24.10](changelog/0.24.10.md) | 2026-12-20 | 78 | Touch moving scrollback to stop it without a jump under your finger. |
 | [0.24.9](changelog/0.24.9.md) | 2026-12-20 | 77 | Drag through terminal history smoothly and flick to keep scrolling. |

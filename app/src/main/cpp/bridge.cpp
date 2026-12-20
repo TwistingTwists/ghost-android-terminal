@@ -231,6 +231,7 @@ struct Engine {
     unsigned long long scanned = 0;
     vt_scan::Scanner scanner;
     bool automaticCommand = false;
+    std::optional<terminal_selection::Pane> pane;
     GhosttyTerminal terminal = nullptr;
     GhosttyRenderState render = nullptr;
     GhosttyRenderStateRowIterator rows = nullptr;
@@ -450,6 +451,10 @@ extern "C" JNIEXPORT jbyteArray JNICALL PASTE_JNI(pasteEncode)(
 
 static void apply_size(Engine& engine, int columns, int rows, int width, int height) {
     engine.generation = next_generation();
+    if (engine.pane && (columns != engine.gridColumns || rows != engine.gridRows)) {
+        set_selection(engine, nullptr);
+        engine.pane.reset();
+    }
     ghostty_terminal_resize(engine.terminal, columns, rows, width, height);
     engine.anchor.restart();
     engine.gridColumns = columns;
@@ -656,6 +661,25 @@ static bool viewport_cell(GhosttyTerminal terminal, uint16_t column, uint32_t ro
     return ghostty_terminal_grid_ref(terminal, point, &cell) == GHOSTTY_SUCCESS;
 }
 
+// A frozen screen has no VT. Its immutable grid supplies one UTF-16 unit
+// per cell since all supported box-drawing glyphs are in the BMP.
+extern "C" JNIEXPORT jintArray JNICALL Java_dev_local_ghostterm_ui_terminal_FrozenPane_bounds(
+    JNIEnv* env, jobject, jcharArray grid, jint columns, jint x, jint y
+) {
+    const auto count = env->GetArrayLength(grid);
+    if (columns <= 0 || columns > UINT16_MAX || count % columns || x < 0 || x >= columns || y < 0) return nullptr;
+    auto* cells = env->GetCharArrayElements(grid, nullptr);
+    if (!cells) return nullptr;
+    auto pane = terminal_selection::Pane::frozen(cells, columns, count / columns,
+                                                {static_cast<uint16_t>(x), static_cast<uint32_t>(y)});
+    env->ReleaseCharArrayElements(grid, cells, JNI_ABORT);
+    if (!pane) return nullptr;
+    const jint bounds[] = {pane->left, static_cast<jint>(pane->top), pane->right, static_cast<jint>(pane->bottom)};
+    auto result = env->NewIntArray(4);
+    if (result) env->SetIntArrayRegion(result, 0, 4, bounds);
+    return result;
+}
+
 extern "C" JNIEXPORT jboolean JNICALL JNI(selectCell)(
     JNIEnv*, jobject, jlong handle, jint col, jint row, jint operation
 ) {
@@ -663,6 +687,7 @@ extern "C" JNIEXPORT jboolean JNICALL JNI(selectCell)(
     auto term = engine.terminal;
     engine.automaticCommand = false;
     if (operation == 3) {
+        engine.pane.reset();
         set_selection(engine, nullptr);
         return false;
     }
@@ -671,9 +696,15 @@ extern "C" JNIEXPORT jboolean JNICALL JNI(selectCell)(
     GhosttyGridRef cell{};
     if (!viewport_cell(term, col, row, cell)) return false;
     if (operation == 0) {
-        engine.automaticCommand = terminal_selection::begin(term, cell, selection);
+        std::optional<terminal_selection::Pane> pane;
+        const bool command = terminal_selection::begin(term, cell, selection, pane);
+        if (!set_selection(engine, &selection)) return false;
+        engine.pane = pane;
+        engine.automaticCommand = command;
+        return true;
     } else {
         if (ghostty_terminal_get(term, GHOSTTY_TERMINAL_DATA_SELECTION, &selection) != GHOSTTY_SUCCESS) return false;
+        if (engine.pane && !engine.pane->clamp(term, cell)) return false;
         (operation == 1 ? selection.start : selection.end) = cell;
     }
     return set_selection(engine, &selection);
@@ -698,7 +729,7 @@ extern "C" JNIEXPORT void JNICALL Java_dev_local_ghostterm_runtime_HistoryNative
 
 extern "C" JNIEXPORT jbyteArray JNICALL JNI(selectionText)(JNIEnv* env, jobject, jlong handle) {
     auto& engine = *reinterpret_cast<Engine*>(handle);
-    auto text = terminal_selection::text(engine.terminal, engine.automaticCommand);
+    auto text = terminal_selection::text(engine.terminal, engine.automaticCommand, engine.pane);
     auto result = env->NewByteArray(text.size());
     if (result && !text.empty()) env->SetByteArrayRegion(result, 0, text.size(), reinterpret_cast<const jbyte*>(text.data()));
     return result;
@@ -711,9 +742,13 @@ extern "C" JNIEXPORT jboolean JNICALL JNI(selectRange)(
     GhosttySelection selection{};
     selection.size = sizeof(selection);
     if (!viewport_cell(engine.terminal, start_col, start_row, selection.start) ||
-        !viewport_cell(engine.terminal, end_col, end_row, selection.end) ||
-        !set_selection(engine, &selection)) return false;
+        !viewport_cell(engine.terminal, end_col, end_row, selection.end)) return false;
+    // Printed links enter through selectRange instead of a line-selection gesture.
+    auto pane = terminal_selection::Pane::containing(engine.terminal, selection.start);
+    if (pane && !pane->clamp(engine.terminal, selection.end)) return false;
+    if (!set_selection(engine, &selection)) return false;
     engine.automaticCommand = false;
+    engine.pane = pane;
     return true;
 }
 
@@ -852,7 +887,8 @@ static jbyteArray encode_frame(JNIEnv* env, Engine& engine, int previous_offset 
             style.size = sizeof(style);
             ghostty_render_state_row_cells_get(engine.cells, GHOSTTY_RENDER_STATE_ROW_CELLS_DATA_STYLE, &style);
             if (style.inverse) std::swap(cell_fg, cell_bg);
-            if (selected && column >= range.start_x && column <= range.end_x) {
+            if (selected && column >= range.start_x && column <= range.end_x &&
+                (!engine.pane || (column >= engine.pane->left && column <= engine.pane->right))) {
                 cell_bg = {0x32, 0x65, 0x59};
                 cell_fg = {0xff, 0xff, 0xff};
             }

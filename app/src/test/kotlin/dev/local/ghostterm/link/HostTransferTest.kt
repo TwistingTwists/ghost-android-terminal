@@ -640,6 +640,134 @@ class HostTransferTest {
     }
 
     @Test
+    fun failureReplacesOfferedReceiptImmediatelyAndRepeatsNeverQueueDuplicates() {
+        val h = Harness()
+        try {
+            val file = sampleOffer(name = "report.txt", size = 2048L, sending = true)
+            h.io.prepareImpl = { file }
+            assertTrue(h.transfer.refreshTarget(FakeTarget("src"), null))
+            h.drainAll()
+            val offered = requireNotNull(h.transfer.observeNotice().value)
+            assertEquals(TransferNotice.Offered(file), offered.value)
+            val offeredToken = PresentationToken.next()
+            assertTrue(h.transfer.presentNotice(offered.id, offeredToken))
+
+            // Failing the send replaces the still-visible Send? receipt immediately.
+            h.io.transferImpl = { _, _ -> throw IOException("network lost") }
+            h.transfer.transfer()
+            h.drainAll()
+            val failed = h.transfer.state as TransferState.Failed
+            assertTrue(failed.retry is TransferState.Paused)
+            val failure = requireNotNull(h.transfer.observeNotice().value)
+            assertEquals(TransferNotice.Failed(failed.message, failed.retry), failure.value)
+            assertNotEquals(offered.id, failure.id)
+            assertEquals(HostTransfer.NOTICE_DURATION_MS, failure.remainingMs)
+            assertFalse(h.transfer.presentNotice(offered.id, offeredToken))
+
+            // The failure receipt expires on its own timer; no Offered/Failed backlog promotes.
+            val failureToken = PresentationToken.next()
+            assertTrue(h.transfer.presentNotice(failure.id, failureToken))
+            h.scheduler.advanceAndFire(HostTransfer.NOTICE_DURATION_MS - 1L)
+            assertNotNull(h.transfer.observeNotice().value)
+            h.scheduler.advanceAndFire(1L)
+            assertNull(h.transfer.observeNotice().value)
+
+            // Retrying and failing twice keeps one current failure instead of stacking a second.
+            h.transfer.transfer()
+            h.drainAll()
+            val firstRepeat = requireNotNull(h.transfer.observeNotice().value)
+            assertTrue(firstRepeat.value is TransferNotice.Failed)
+            h.transfer.transfer()
+            h.drainAll()
+            val secondRepeat = requireNotNull(h.transfer.observeNotice().value)
+            assertTrue(secondRepeat.value is TransferNotice.Failed)
+            assertNotEquals(firstRepeat.id, secondRepeat.id)
+            assertEquals(HostTransfer.NOTICE_DURATION_MS, secondRepeat.remainingMs)
+            val token = PresentationToken.next()
+            assertTrue(h.transfer.presentNotice(secondRepeat.id, token))
+            h.scheduler.advanceAndFire(HostTransfer.NOTICE_DURATION_MS)
+            assertNull(h.transfer.observeNotice().value)
+        } finally {
+            h.closeScope()
+        }
+    }
+
+    @Test
+    fun startingCopyClearsStaleOfferReceiptAndStillHandsOffPausedSendReceipt() {
+        val h = Harness()
+        try {
+            val file = sampleOffer(name = "archive.tar", size = 4096L, sending = true)
+            h.io.prepareImpl = { file }
+            assertTrue(h.transfer.refreshTarget(FakeTarget("src"), null))
+            h.drainAll()
+            assertEquals(TransferNotice.Offered(file), h.transfer.observeNotice().value?.value)
+
+            val gate = CompletableDeferred<Unit>()
+            h.io.transferImpl = { _, _ -> gate.await() }
+            h.transfer.transfer()
+            h.main.drain()
+            h.ioDispatcher.drain()
+            val copying = h.transfer.state as TransferState.Copying
+            assertNull(h.transfer.observeNotice().value)
+
+            assertTrue(h.transfer.pauseAttempt(copying.attemptId))
+            h.drainAll()
+            assertTrue(h.transfer.state is TransferState.Paused)
+            assertNull(h.transfer.observeNotice().value)
+
+            val secondGate = CompletableDeferred<Unit>()
+            h.io.transferImpl = { _, _ -> secondGate.await() }
+            h.transfer.transfer()
+            h.main.drain()
+            assertTrue(h.transfer.state is TransferState.Copying)
+            secondGate.complete(Unit)
+            h.drainAll()
+            assertTrue(h.transfer.state is TransferState.Idle)
+
+            val sent = requireNotNull(h.transfer.observeNotice().value)
+            assertEquals(TransferNotice.Sent(file.name), sent.value)
+            val dialogToken = PresentationToken.next()
+            assertTrue(h.transfer.presentNotice(sent.id, dialogToken))
+            h.scheduler.advanceAndFire(2_000L)
+            h.transfer.hideNotice(dialogToken)
+            val hidden = requireNotNull(h.transfer.observeNotice().value)
+            assertEquals(sent.id, hidden.id)
+            assertFalse(hidden.presenting)
+            assertEquals(4_000L, hidden.remainingMs)
+        } finally {
+            h.closeScope()
+        }
+    }
+
+    @Test
+    fun automaticCheckKeepsPendingSentReceiptWhileOpeningFiles() {
+        val h = Harness()
+        try {
+            val file = sampleOffer(name = "handoff.txt", size = 100L, sending = true)
+            h.io.offeredRemote = file
+            assertTrue(h.transfer.checkOnOpen())
+            h.drainAll()
+            h.transfer.transfer()
+            h.drainAll()
+            val sent = requireNotNull(h.transfer.observeNotice().value)
+            assertEquals(TransferNotice.Sent(file.name), sent.value)
+
+            // Reopening Files runs an automatic check while Idle; the pending outcome survives
+            // until the dialog hands it off or its own presentation expires.
+            assertTrue(h.transfer.checkOnOpen())
+            h.main.drain()
+            assertSame(TransferState.Checking, h.transfer.state)
+            assertEquals(sent.id, h.transfer.observeNotice().value?.id)
+            h.ioDispatcher.drain()
+            h.main.drain()
+            assertTrue(h.transfer.state is TransferState.Offered)
+            assertEquals(sent.id, h.transfer.observeNotice().value?.id)
+        } finally {
+            h.closeScope()
+        }
+    }
+
+    @Test
     fun closeInvalidatesProtectedWorkAndReceiptsBeforeCancellation() {
         val h = Harness()
         try {

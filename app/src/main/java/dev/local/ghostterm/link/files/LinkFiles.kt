@@ -18,7 +18,7 @@ internal data class FileOffer(val json: String, val sending: Boolean) {
     val hash = meta.getString("hash")
     init {
         require(hash.matches(Regex("[0-9a-f]{64}")))
-        require(name.matches(Regex("[a-zA-Z0-9_ -][a-zA-Z0-9._ -]{0,119}")))
+        require(name.matches(Regex("[a-zA-Z0-9_ ()-][a-zA-Z0-9._ ()-]{0,119}")))
         require(size in 0L..268435456L)
     }
 }

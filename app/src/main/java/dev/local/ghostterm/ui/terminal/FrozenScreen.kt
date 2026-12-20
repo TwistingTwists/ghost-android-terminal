@@ -2,6 +2,7 @@ package dev.local.ghostterm.ui.terminal
 
 import android.graphics.Canvas
 import android.graphics.Paint
+import androidx.annotation.Keep
 import dev.local.ghostterm.core.CellRange
 import dev.local.ghostterm.core.Frame
 import dev.local.ghostterm.core.SelectionEdit
@@ -14,7 +15,9 @@ internal class FrozenScreen(
     private val cursorVisible: Boolean,
 ) {
     private val cells = renderer.cellSize()
-    private val contentWidth = (source.rows.maxOfOrNull { it.size } ?: 0) * cells.first
+    private val columns = source.rows.maxOfOrNull { it.size } ?: 0
+    private val contentWidth = columns * cells.first
+    private var pane: CellRange? = null
     private val contentHeight = source.rows.size * cells.second
     private val highlight = Paint().apply { color = 0x667caeee }
     var x = 0
@@ -31,8 +34,28 @@ internal class FrozenScreen(
         y = (y + dy.roundToInt()).coerceIn(0, (contentHeight - height).coerceAtLeast(0))
     }
 
+    private fun paneAt(point: Pair<Int, Int>): CellRange? {
+        if (columns == 0) return null
+        val grid = CharArray(columns * source.rows.size)
+        source.rows.forEachIndexed { y, row ->
+            row.forEachIndexed { x, cell -> grid[y * columns + x] = cell.text.firstOrNull() ?: ' ' }
+        }
+        val bounds = FrozenPane.bounds(grid, columns, point.first, point.second) ?: return null
+        return CellRange(bounds[0] to bounds[1], bounds[2] to bounds[3])
+    }
+
+    private fun clamp(point: Pair<Int, Int>): Pair<Int, Int> {
+        val area = pane ?: return point
+        val row = point.second.coerceIn(area.start.second, area.end.second)
+        val col = point.first.coerceIn(area.start.first, area.end.first)
+        val tail = source.rows[row].getOrNull(col)?.columns == 0
+        return (if (tail && col > area.start.first) col - 1 else col) to row
+    }
+
     fun select(column: Int, row: Int, edit: SelectionEdit): Boolean {
-        val point = column to row
+        if (edit == SelectionEdit.Begin) pane = paneAt(column to row)
+        if (edit == SelectionEdit.Clear) pane = null
+        val point = clamp(column to row)
         frame = when (edit) {
             SelectionEdit.Clear -> source
             SelectionEdit.Begin -> source.copy(selectionStart = point, selectionEnd = point)
@@ -43,7 +66,8 @@ internal class FrozenScreen(
     }
 
     fun select(range: CellRange) {
-        frame = source.copy(selectionStart = range.start, selectionEnd = range.end)
+        pane = paneAt(range.start)
+        frame = source.copy(selectionStart = clamp(range.start), selectionEnd = clamp(range.end))
     }
 
     private fun range(): CellRange? {
@@ -56,22 +80,26 @@ internal class FrozenScreen(
     private inline fun forRows(range: CellRange, visit: (Int, Int, Int) -> Unit) {
         for (row in range.start.second..range.end.second) {
             val line = source.rows.getOrNull(row) ?: continue
-            val first = if (row == range.start.second) range.start.first else 0
-            val last = if (row == range.end.second) range.end.first else line.lastIndex
+            val first = if (row == range.start.second) range.start.first else pane?.start?.first ?: 0
+            val last = if (row == range.end.second) range.end.first else pane?.end?.first ?: line.lastIndex
             val span = line.getOrNull(last)?.columns?.coerceAtLeast(1) ?: 1
-            visit(row, first, (last + span).coerceAtMost(line.size))
+            val end = minOf(last + span, line.size, (pane?.end?.first ?: line.lastIndex) + 1)
+            visit(row, minOf(first, end), end)
         }
     }
 
     fun copy(): String {
         val range = range() ?: return source.text()
+        val split = pane?.let { it.start.first > 0 || it.end.first < columns - 1 } == true
         return buildString {
             forRows(range) { row, start, end ->
-                if (row != range.start.second && row !in source.continuedRows) append('\n')
+                if (row != range.start.second && (split || row !in source.continuedRows)) append('\n')
+                val rowStart = length
                 for (column in start until end) {
                     val cell = source.rows[row][column]
                     if (cell.columns != 0) append(cell.text.ifEmpty { " " })
                 }
+                if (split) while (length > rowStart && last() == ' ') setLength(length - 1)
             }
         }
     }
@@ -88,4 +116,11 @@ internal class FrozenScreen(
             }
         }
     }
+}
+
+// Only invoked on selection start, using the same divider detector as the live VT.
+@Keep
+private object FrozenPane {
+    init { System.loadLibrary("ghostterm") }
+    external fun bounds(grid: CharArray, columns: Int, x: Int, y: Int): IntArray?
 }
