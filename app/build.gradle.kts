@@ -49,21 +49,6 @@ android {
             signingConfig = signingConfigs.getByName("debug")
         }
     }
-    // Opt-in, separately installed experiment. The release and debug APKs never see its JNI library.
-    if (providers.gradleProperty("ghostLinkProbe").isPresent) {
-        val probe = rootProject.file("ghost-link/experiments/iroh-smoke/android")
-        buildTypes.create("probe") {
-            initWith(buildTypes.getByName("release"))
-            applicationIdSuffix = ".probe"
-            matchingFallbacks += "release"
-            proguardFiles(probe.resolve("probe.pro"))
-            testProguardFile(probe.resolve("test.pro"))
-        }
-        sourceSets["probe"].java.srcDir(probe.resolve("kotlin"))
-        sourceSets["probe"].jniLibs.srcDir(rootProject.file("ghost-link/target/probe-libs"))
-        testBuildType = "probe"
-        sourceSets["androidTest"].java.setSrcDirs(listOf(probe.resolve("test")))
-    }
     externalNativeBuild.cmake { path = file("src/main/cpp/CMakeLists.txt"); version = "3.22.1" }
     sourceSets["main"].jniLibs.srcDir(rootProject.file("native-deps/jniLibs"))
     sourceSets["main"].jniLibs.srcDir(rootProject.file("ghost-link/target/android-libs"))

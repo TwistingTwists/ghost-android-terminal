@@ -39,9 +39,9 @@ With ~/bin on PATH and ghostd running on Ubuntu (tested with 0.23.22 and 0.23.23
 ```text
 Mac                                  Ubuntu
                                      ghostctl pair --text   # or --code
-ghost pair devbox  <--------------- paste the invitation or enter two-word code
+ghost pair devbox   <--------------- paste the invitation or enter two-word code
             compare both full IDs    approve with yes
-ghost devbox       <==== Iroh ====> ghostd --> persistent shell
+ghost devbox        <==== Iroh ====> ghostd --> persistent shell
 ```
 
 Use `ghost pair devbox --code` to prompt specifically for a two-word pairing code (or pass a code directly to `ghost pair devbox`, which auto-detects `ghost1.` vs two words). Each code expires after 120 seconds, is strictly single-use, and still requires comparing both full IDs and typing `yes` on the host within 90 seconds.
@@ -220,34 +220,3 @@ adb shell am instrument -w -e class dev.local.ghostterm.link.LinkTest \
     -e invite "$(ghostctl invite --text)" \
     dev.local.ghostterm.test/androidx.test.runner.AndroidJUnitRunner
 ```
-
-## Direct Iroh round trip
-
-Run the desktop tests from this directory with `cargo test --workspace --locked`. They exercise a real loopback Iroh connection with tiny in-memory buffers and a reader that closes early.
-
-From the Android project root, run the complete experiment with a booted ARM64 emulator. Use the existing Android build setup, Rust with the `aarch64-linux-android` target, and the Android NDK version in `app/build.gradle.kts`.
-
-```sh
-ANDROID_SERIAL=emulator-5556 just probe-iroh
-```
-
-The recipe builds a separate minified app with the suffix `.probe` and an instrumentation APK. Only the opt-in build loads the separate probe library. The test host listens on a random UDP port on IPv4 loopback, accepts one connection and exits. ADB passes its fresh endpoint ID and port to the test. The emulator reaches that socket via 10.0.2.2. No shell is started and no relay, saved identity or pairing service is required.
-
-1. The host sends ANSI truecolor text, a fresh marker from its endpoint ID and UTF-8 characters.
-2. Android Rust reads a bounded frame and writes small chunks to a Unix socket pair. The Ghostty engine reads the nonblocking peer through its existing pump. Ghost's frame decoder and renderer draw to an offscreen Android bitmap.
-3. The test checks the marker, Unicode, foreground color and rendered pixels. It returns the **decoded** marker through the engine's input path.
-4. A socket cannot deliver a PTY window-size change. The test reads back the resized grid and sends its dimensions via a separate local control socket. Rust forwards them over the same Iroh stream. The host must verify the marker and 96×32 dimensions before acknowledging.
-
-A passing run prints the Android test verdict, the pixel count, and a matching desktop marker and resize receipt. The test has no WAN, network handover, persistent shell, full-screen synchronization or latency coverage.
-
-## Evidence from 2026-12-12
-
-Three consecutive runs passed on the API 35 ARM64 emulator against a macOS ARM64 host using Iroh 1.7.0. Each desktop verified its own marker and received the grid change from 80×24 to 96×32.
-
-| Marker | Android pixels differing from the background | Desktop receipt |
-| --- | ---: | --- |
-| `c5eb4d5a5b45` | 5,317 | 96×32 |
-| `39f7d3cd19ae` | 5,266 | 96×32 |
-| `14a0f11dfedb` | 5,229 | 96×32 |
-
-The closed-reader test initially timed out. Explicitly closing the QUIC connection on local I/O failure made the host finish promptly. Keep this failure path when introducing real sessions.

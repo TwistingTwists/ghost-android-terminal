@@ -929,16 +929,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "ghost-probe"
-version = "0.0.0"
-dependencies = [
- "anyhow",
- "iroh-smoke",
- "jni 0.21.1",
- "tokio",
-]
-
-[[package]]
 name = "ghost-tty"
 version = "0.1.0"
 dependencies = [
@@ -1509,15 +1499,6 @@ dependencies = [
  "url",
  "webpki-roots",
  "ws_stream_wasm",
-]
-
-[[package]]
-name = "iroh-smoke"
-version = "0.0.0"
-dependencies = [
- "anyhow",
- "iroh",
- "tokio",
 ]
 
 [[package]]

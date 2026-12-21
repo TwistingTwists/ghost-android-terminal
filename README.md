@@ -57,11 +57,11 @@ Open **Terminal options → Dictation settings** to add or edit personal aliases
 
 When you edit a draft and tap **Insert**, Ghost Terminal saves the latest 500 corrections in a local database. Use **Export JSONL** to save a copy through Android’s file picker or **Clear dictation history** to remove the saved corrections. Microphone recordings stay in memory for transcription.
 
-## Release to Slack
+## Release
 
-Add an entry to `changelog/<version>.md` with its release date, Android version code, feature IDs, and notes, then run `./tools/check-release --write-index` to refresh the [index](CHANGELOG.md). Run `./tools/release` to bump the patch version and Android version code, build and verify the ARM64 APK, and upload it to `your-release-channel`. The release runs `./tools/check-release` first and refuses to build a version that has no entry. The Slack post uses that entry’s notes by default. Pass `--notes` to override the post text. The script uses the local Android SDK, JDK, and authenticated `slackcli`. The versioned APK and Slack receipt are under `app/build/outputs/apk/release/`.
+Add an entry to `changelog/<version>.md` with its release date, Android version code, feature IDs, and notes, then run `./tools/check-release --write-index` to refresh the [index](CHANGELOG.md). Run `./tools/release --build-only` to bump the patch version and Android version code, build and verify the ARM64 release APK under `app/build/outputs/apk/release/`. The release script runs `./tools/check-release` first and refuses to build a version that has no entry. Tag the release after committing it: `git tag v<version>`.
 
-Use `./tools/release --build-only` to build the bumped version for device testing, then `./tools/release --publish-current` to upload that exact APK. Use `--publish-current` to retry if an upload fails after the APK builds. Tag the release after committing it: `git tag v<version>`.
+To optionally publish a release APK to Slack with an authenticated `slackcli`, set `GHOST_SLACK_CHANNEL` to the target channel ID and run `./tools/release` (or `./tools/release --publish-current` to upload an already built APK or retry a failed upload). The Slack post uses the changelog entry’s notes by default; pass `--notes` to override the post text.
 
 ## Set up Alpine or Ubuntu
 

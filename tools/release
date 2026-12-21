@@ -15,7 +15,6 @@ import zipfile
 ROOT = Path(__file__).resolve().parent.parent
 BUILD_FILE = ROOT / "app/build.gradle.kts"
 APK_DIR = ROOT / "app/build/outputs/apk/release"
-CHANNEL = "REDACTED_CHANNEL"
 PROOT_LIBRARIES = ("libproot.so", "libproot-loader.so", "libtalloc.so", "libandroid-shmem.so")
 VERSION = re.compile(r'^([ \t]*versionName = ")(\d+\.\d+\.\d+)(")$', re.MULTILINE)
 VERSION_CODE = re.compile(r"^([ \t]*versionCode = )(\d+)$", re.MULTILINE)
@@ -83,6 +82,9 @@ def check_release(target=None):
 
 
 def publish(apk, version, notes):
+    channel = os.environ.get("GHOST_SLACK_CHANNEL", "").strip()
+    if not channel:
+        raise ValueError("Set GHOST_SLACK_CHANNEL to publish an APK to Slack, or pass --build-only.")
     digest = hashlib.sha256(apk.read_bytes()).hexdigest()
     receipt = apk.with_suffix(".slack.json")
     if receipt.is_file():
@@ -98,15 +100,15 @@ def publish(apk, version, notes):
         if notes:
             message += f"\n\n{notes.strip()}"
         result = json.loads(subprocess.check_output(
-            ["slackcli", "messages", "send", "--recipient-id", CHANNEL, "--file", apk,
+            ["slackcli", "messages", "send", "--recipient-id", channel, "--file", apk,
              "--message-file", "-", "--json"],
             input=message + "\n", text=True,
         ))
         file_id = result["file_id"]
-        if result["channel_id"] != CHANNEL:
+        if result["channel_id"] != channel:
             raise ValueError(f"Slack returned an unexpected channel for file {file_id}.")
         # Record the send before readback so a metadata failure can be retried without another upload.
-        uploaded = {"sha256": digest, "file_id": file_id, "channel_id": CHANNEL}
+        uploaded = {"sha256": digest, "file_id": file_id, "channel_id": channel}
         save(receipt, json.dumps(uploaded, indent=2).encode() + b"\n")
     for delay in (0, 0.5, 1, 2, 4):
         if delay:
@@ -119,7 +121,7 @@ def publish(apk, version, notes):
         if file["name"] != apk.name:
             raise ValueError(f"Slack returned a different filename for file {file_id}.")
         shares = file.get("groups", []) + file.get("channels", [])
-        if CHANNEL in shares:
+        if channel in shares:
             uploaded["permalink"] = file["permalink"]
             save(receipt, json.dumps(uploaded, indent=2).encode() + b"\n")
             print(file["permalink"])

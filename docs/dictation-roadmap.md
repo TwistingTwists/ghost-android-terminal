@@ -6,7 +6,7 @@
 
 Every finished recording is kept, not just the edited ones: an insert, an edited insert, a dismissed draft, and a take that produced no speech each become one row with its audio. The local SQLite database keeps up to 50,000 rows and the audio behind them for 180 days, in app-private storage that Android does not back up. **Export corpus** writes `manifest.jsonl` plus one WAV per recording as a zip; each WAV is the 16-bit mono capture Phonon 2.5 was given, at the rate the microphone opened, which is the sample the encoder actually scored.
 
-Version 0.18.0 adds live subtitles and assembles the draft from completed audio chunks. The OnePlus tests opened review in 186 ms and 207 ms on 21-second and 97-second narrations. Both finished decoding before Stop. [Release APK](https://example.invalid/files/U0AQKN83T5K/F0CRNU5L82C/ghost-terminal-0.18.0-arm64-release.apk) · [OnePlus test notes](../../.local/android-terminal-dictation-2026-12-09/v0-live/test-notes.md)
+Version 0.18.0 adds live subtitles and assembles the draft from completed audio chunks. The OnePlus tests opened review in 186 ms and 207 ms on 21-second and 97-second narrations. Both finished decoding before Stop.
 
 On the OnePlus CPH2569 running Android 15, version 0.16.3 showed the first draft about 1.3 seconds after Stop and the second about 1.2 seconds after Stop. Both recordings used the same short phrase played through the phone microphone. With Battery Saver active, the screen was awake after 16 seconds of recording and dozed after 17 seconds idle. OxygenOS reported a 10-second minimum screen timeout. The Stop timings are approximate readings from the screen recording.
 
