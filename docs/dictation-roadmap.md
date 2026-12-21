@@ -12,14 +12,10 @@ On the OnePlus CPH2569 running Android 15, version 0.16.3 showed the first draft
 
 ## V2. Test Phonon vocabulary hints
 
-[Vocabulary hint evaluation plan](experiments/003-dictation-personalization/plans/04-2026-12-09-07-10-39-v2-vocabulary-hint-evaluation.md)
-
 Ghost Terminal pins a Phonon 2.5 C runtime whose transcription API has no vocabulary-hint argument. Fermion's published hotword interface documents Phonon-2. A local prototype tested a similar word-piece score bonus in the pinned 2.5 decoder, using the same audio and encoder output with and without the hint. [Pinned Phonon 2.5 API](https://github.com/eschmidbauer/phonon-2.5-c/blob/510e1f77c7d596f36f70c0f4c793c66cc632c7fb/csrc/phonon25.h) · [Fermion hotword documentation](https://www.fermionresearch.com/docs/speech/#hotwords)
 
-The test used six synthesized target clips and four controls. The baseline spelled neither `kubectl` nor `GhostTerm` correctly in the target clips. A score bonus of 2 fixed two `GhostTerm` clips and none of the `kubectl` clips. A bonus of 4 fixed one `kubectl` clip but changed “cube root” to “kube root.” A bonus of 6 inserted `GhostTerm` into a control about the Hydra constellation and corrupted the rest of that transcript. These results cover a small synthetic set.
+The test used six synthesized target clips and four controls. The baseline spelled neither `kubectl` nor custom domain terms correctly in the target clips. A score bonus of 2 fixed two domain-term clips and none of the `kubectl` clips. A bonus of 4 fixed one `kubectl` clip but changed “cube root” to “kube root.” A bonus of 6 inserted the hinted term into an unrelated control clip and corrupted the rest of that transcript. These results cover a small synthetic set.
 
 1. Collect a small set of consented audio clips for errors that still reach review. Include recordings where a hint is absent but a similar-sounding word is present.
 2. Compare the same clips with hints on and off. Measure exact spelling of the intended term, changes to surrounding words, false term insertions, and Stop-to-review time on the OnePlus.
 3. Add audio hints to the app only if they improve the remaining errors while keeping confusable controls intact and review latency acceptable.
-
-[Current data and handoff checkpoint](experiments/003-dictation-personalization/checkpoints/01-2026-12-09-07-10-39-v0-data-and-handoff.md)

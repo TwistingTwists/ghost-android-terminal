@@ -3,8 +3,7 @@
 
 Reads the zip the app writes from **Terminal options -> Dictation settings -> Export corpus**,
 `ghost-terminal-dictation.zip`, without unpacking it: `manifest.jsonl` plus one WAV per row that still
-has audio. Nothing here talks to a device, the network, or a model. See
-`docs/experiments/004-dictation-corpus/plans/01-2026-12-09-10-52-50-corpus-outcomes.md`.
+has audio. Nothing here talks to a device, the network, or a model.
 
 What it answers
 ---------------

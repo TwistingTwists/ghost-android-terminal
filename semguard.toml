@@ -27,8 +27,7 @@ off = [
   # production call also binds to every same-named method in the project, test fakes included
   # (`PtyShell.kt:90 send(...)` -> `TerminalInputTest.RecordingSession.send`). Every one of the
   # sites has a `/src/test/` ref binding, no `src/main` file imports test code, and no module
-  # depends on its own test source set. See
-  # docs/experiments/008-semguard-guardrails/findings/01-2026-12-11-14-59-03-semguard-triage.md.
+  # depends on its own test source set.
   "structure/no-test-code-in-production",
   # The rule reads one catch clause in isolation, so it cannot see the
   # `catch (cancelled: CancellationException) { throw cancelled }` on the line above the clause

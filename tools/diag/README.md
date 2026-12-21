@@ -124,6 +124,4 @@ cut). It drives the app through its control API rather than the parser directly.
 
     python3 tools/diag/ssh-drop/run_baseline.py --token <token> --run /tmp/gt-a2 --only open,m1
 
-See [ssh-drop/README.md](ssh-drop/README.md) for the phases and the environment notes, and
-[finding 01](../../docs/experiments/007-ssh-drop-resume/findings/01-2026-12-11-14-33-56-ssh-drop-baseline-no-reconnect-no-gate-no-reset.md)
-for the results.
+See [ssh-drop/README.md](ssh-drop/README.md) for the phases and the environment notes.

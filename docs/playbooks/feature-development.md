@@ -27,7 +27,6 @@ Write a brief architecture note answering these questions in order:
      - Passes the litmus test: *Can the next feature reuse this guarantee without learning how it works?*
 
 **Subagent verification gate:** Before writing implementation code, send the user story and architecture overview to a read-only review subagent to check adherence against:
-- [Composable primitives principles and guidelines](../experiments/011-composable-primitives/plans/01-2026-12-16-04-12-27-principles-and-guidelines.md)
 - [Deep-module design notes](../refactor-deep-modules.md)
 - [Terminal lifecycle state machines](../state-machines.md)
 - [Explicit state machines learning](../learnings/2026-12-15-explicit-state-machines-recall-and-precision.md)

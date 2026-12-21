@@ -7,10 +7,10 @@ Android terminal emulator (`core/`, `app/`) plus Rust host bridge (`ghost-link/`
 Follow [the feature development playbook](docs/playbooks/feature-development.md) for every new feature or substantial change:
 
 1. Write a clear user story (`As a ... I should be able to ... if I want to ...`).
-2. Write a short architecture overview and verify it via a subagent against [composable primitives](docs/experiments/011-composable-primitives/plans/01-2026-12-16-04-12-27-principles-and-guidelines.md), [deep modules](docs/refactor-deep-modules.md), and [state machines](docs/state-machines.md) before coding.
+2. Write a short architecture overview and verify it via a subagent against [deep modules](docs/refactor-deep-modules.md) and [state machines](docs/state-machines.md) before coding.
 3. Implement via a subagent with controller-level failure/race tests.
 4. Review with `just slop` (`deslop-please`), `just guard` (`semguard`), and [code quality checks](docs/playbooks/code-quality.md).
-5. Run `just check` (plus `just check-device` when `androidTest` changes), complete [the release checklist](docs/playbooks/release-checklist.md), and release via `bash ../playbooks/android-terminal-release/release.sh --publish`.
+5. Run `just check` (plus `just check-device` when `androidTest` changes), complete [the release checklist](docs/playbooks/release-checklist.md), and build a release with `just preview` (or `just release`).
 
 ## Commands
 

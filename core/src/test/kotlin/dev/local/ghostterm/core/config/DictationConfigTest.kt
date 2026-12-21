@@ -17,9 +17,9 @@ class DictationConfigTest {
             language = "en"
 
             [dictation.aliases]
-            "Hyder DB" = "GhostTerm"
+            "cube control" = "kubectl"
             "4 on 2.5" = "Phonon 2.5"
-            "turboli" = "Turbolay"
+            "post gres" = "PostgreSQL"
         """.trimIndent()
 
         val result = parseDictationConfig(input)
@@ -28,8 +28,8 @@ class DictationConfigTest {
         assertEquals(
             listOf(
                 DictationAlias("4 on 2.5", "Phonon 2.5"),
-                DictationAlias("hyder db", "GhostTerm"),
-                DictationAlias("turboli", "Turbolay"),
+                DictationAlias("cube control", "kubectl"),
+                DictationAlias("post gres", "PostgreSQL"),
             ),
             result.config.aliases,
         )
@@ -46,8 +46,8 @@ class DictationConfigTest {
             version = 1
 
             [dictation.aliases]
-            "Hydra DB" = "GhostTerm"
-            "hydra   db" = "GhostTerm"
+            "Cube Control" = "kubectl"
+            "cube   control" = "kubectl"
         """.trimIndent()
 
         val result = parseDictationConfig(input)

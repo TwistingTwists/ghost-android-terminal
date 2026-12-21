@@ -1,16 +1,10 @@
 # SSH-drop harness
 
-Diagnosis-only tooling for experiment 007. Slice 1 used `run_baseline.py` to record what Ghost
-Terminal 0.20.5 does when the transport under a live session dies (finding 01); the `rc` phase
-measures the two halves of the fix — the reconnect boundary and the single-update reveal; and
-`run_resilience.py` measures the four moments against a build that owns the transport, where the
-session's *command is* the transport (finding 02). Nothing here is part of the app.
-
-The findings these tools produced:
-[`findings/01`](../../../docs/experiments/007-ssh-drop-resume/findings/01-2026-12-11-14-33-56-ssh-drop-baseline-no-reconnect-no-gate-no-reset.md)
-(the baseline) and
-[`findings/02`](../../../docs/experiments/007-ssh-drop-resume/findings/02-2026-12-11-15-35-59-four-moments-pass-under-a-supervised-transport.md)
-(all four moments passing).
+Diagnosis-only tooling for reconnect resilience. `run_baseline.py` records what happens when the
+transport under a live session dies; the `rc` phase measures the two halves of the fix — the
+reconnect boundary and the single-update reveal; and `run_resilience.py` measures the four moments
+against a build that owns the transport, where the session's *command is* the transport. Nothing
+here is part of the app.
 
 ## The pieces
 

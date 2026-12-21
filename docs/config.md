@@ -258,8 +258,8 @@ version = 1
 language = "en"
 
 [dictation.aliases]
-"turboli" = "Turbolay"
-"hyder db" = "GhostTerm"
+"cube control" = "kubectl"
+"post gres" = "PostgreSQL"
 ```
 
 - Maximum file size is `256 KiB` and up to `500` aliases.

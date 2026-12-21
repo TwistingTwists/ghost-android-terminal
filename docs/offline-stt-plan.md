@@ -12,7 +12,7 @@ Use an editable single-line draft for the first release. Normalize newlines and 
 
 ## What to take from Handy
 
-The local Handy checkout at revision `4a15bd4` separates capture, model installation, and transcription. Its catalog associates each model with an engine type, files, languages, and download metadata. The transcription manager loads the corresponding runtime and exposes one transcription operation over audio samples. Its custom-file discovery specifically recognizes Whisper GGML files. Supporting another model family requires a compatible decoder and its assets. [Model catalog and imports](../../../../Downloads/experiments/2026-06/handy/src-tauri/src/managers/model.rs) · [Engine dispatch](../../../../Downloads/experiments/2026-06/handy/src-tauri/src/managers/transcription.rs) · [Audio capture](../../../../Downloads/experiments/2026-06/handy/src-tauri/src/managers/audio.rs)
+The Handy reference design separates capture, model installation, and transcription. Its catalog associates each model with an engine type, files, languages, and download metadata. The transcription manager loads the corresponding runtime and exposes one transcription operation over audio samples. Its custom-file discovery specifically recognizes Whisper GGML files. Supporting another model family requires a compatible decoder and its assets.
 
 ## Android implementation
 
