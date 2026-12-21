@@ -1,0 +1,151 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1120 320" role="img" aria-label="Ghost Link delta-cursor reconnect and zero-replay guarantee: host 1 MiB RAM ring buffer compares shell generation, geometry, and byte offset to send either a DELTA suffix into Android's live Ghostty VT parser with replies muted, or a FULL screen plus up to 2,000 rows scrollback resync, while pausing input and never replaying keystrokes.">
+  <title>Ghost Link Delta-Cursor Reconnect and Zero-Replay Guarantee</title>
+  <defs>
+    <radialGradient id="rec-d-glow" cx="50%" cy="44%" r="48%">
+      <stop offset="0%" stop-color="#A8DBB5" stop-opacity="0.16"/>
+      <stop offset="55%" stop-color="#F3CE93" stop-opacity="0.06"/>
+      <stop offset="100%" stop-color="#A8DBB5" stop-opacity="0"/>
+    </radialGradient>
+    <marker id="rec-d-arr-sage" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto">
+      <path d="M0 1 L9 5 L0 9 z" fill="#A8DBB5"/>
+    </marker>
+    <marker id="rec-d-arr-sky" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto">
+      <path d="M0 1 L9 5 L0 9 z" fill="#7FD8FF"/>
+    </marker>
+    <style>
+      .flow      { stroke-dasharray: 5 7; animation: recFlow 1.5s linear infinite; }
+      .flow-slow { stroke-dasharray: 4 7; animation: recFlow 2.2s linear infinite; }
+      @keyframes recFlow { from { stroke-dashoffset: 0; } to { stroke-dashoffset: -24; } }
+      .pulse  { animation: recPulse 2.2s ease-in-out infinite; transform-origin: center; transform-box: fill-box; }
+      .pulse2 { animation: recPulse 2.2s ease-in-out 0.8s infinite; transform-origin: center; transform-box: fill-box; }
+      @keyframes recPulse { 0%,100% { opacity: 1; } 50% { opacity: 0.42; } }
+    </style>
+  </defs>
+
+  <ellipse cx="560" cy="140" rx="260" ry="118" fill="url(#rec-d-glow)"/>
+
+  <!-- Section headers -->
+  <g font-family="JetBrains Mono, ui-monospace, SFMono-Regular, Menlo, monospace" font-size="10.5" letter-spacing="0.20em" font-weight="700">
+    <text x="24" y="26" fill="#F3CE93">HOST · 1 MiB RING BUFFER</text>
+    <text x="560" y="26" fill="#A8DBB5" text-anchor="middle">RECONNECT · SYNC CURSOR</text>
+    <text x="1096" y="26" fill="#7FD8FF" text-anchor="end">ANDROID · VT PARSER + READER</text>
+  </g>
+
+  <!-- ==================== LEFT: HOST 1 MiB RING BUFFER ==================== -->
+  <g transform="translate(20, 44)" font-family="Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', system-ui, sans-serif">
+    <rect width="300" height="192" rx="11" fill="rgba(243,206,147,0.09)" stroke="#F3CE93" stroke-opacity="0.55" stroke-width="1.2"/>
+
+    <text x="16" y="25" font-size="14" font-weight="700" fill="#FFF7E9">ghostd Session Journal</text>
+    <circle class="pulse" cx="282" cy="21" r="4" fill="#A8DBB5"/>
+    <text x="16" y="42" font-family="JetBrains Mono, ui-monospace, monospace" font-size="10" fill="#C4BBB0">1 MiB RAM ring · vt100::Parser</text>
+
+    <!-- Visual ring buffer bar -->
+    <g transform="translate(16, 56)">
+      <rect width="268" height="34" rx="7" fill="rgba(16,18,20,0.75)" stroke="#FFF7E9" stroke-opacity="0.18" stroke-width="1"/>
+      <!-- Already synced prefix -->
+      <rect x="3" y="3" width="160" height="28" rx="5" fill="rgba(255,247,233,0.08)"/>
+      <text x="83" y="21" text-anchor="middle" font-family="JetBrains Mono, ui-monospace, monospace" font-size="9.5" fill="#B2AAA0">synced bytes (0..offset)</text>
+      <!-- Unseen Δ suffix -->
+      <rect x="167" y="3" width="98" height="28" rx="5" fill="rgba(168,219,181,0.22)" stroke="#A8DBB5" stroke-opacity="0.65" stroke-width="1"/>
+      <text x="216" y="21" text-anchor="middle" font-family="JetBrains Mono, ui-monospace, monospace" font-size="10" font-weight="700" fill="#C6D7BC">Δ suffix</text>
+
+      <!-- Offset & Head pointers -->
+      <line x1="165" y1="35" x2="165" y2="43" stroke="#F3CE93" stroke-width="1.4"/>
+      <text x="165" y="54" text-anchor="middle" font-family="JetBrains Mono, ui-monospace, monospace" font-size="9" font-weight="700" fill="#F3CE93">client offset</text>
+      <line x1="265" y1="35" x2="265" y2="43" stroke="#A8DBB5" stroke-width="1.4"/>
+      <text x="265" y="54" text-anchor="end" font-family="JetBrains Mono, ui-monospace, monospace" font-size="9" font-weight="700" fill="#A8DBB5">head</text>
+    </g>
+
+    <!-- Metadata pills -->
+    <g transform="translate(16, 124)" font-family="JetBrains Mono, ui-monospace, monospace" font-size="9.6">
+      <rect width="268" height="24" rx="6" fill="rgba(16,18,20,0.70)" stroke="#F3CE93" stroke-opacity="0.30" stroke-width="1"/>
+      <text x="10" y="15.5" fill="#F3CE93">generation</text>
+      <text x="258" y="15.5" text-anchor="end" fill="#C4BBB0">43-byte shell token</text>
+
+      <rect y="30" width="268" height="24" rx="6" fill="rgba(16,18,20,0.70)" stroke="#7FD8FF" stroke-opacity="0.30" stroke-width="1"/>
+      <text x="10" y="45.5" fill="#7FD8FF">geometry</text>
+      <text x="258" y="45.5" text-anchor="end" fill="#C4BBB0">cols × rows · alt barrier</text>
+    </g>
+  </g>
+
+  <!-- ==================== FLOW LINES: HOST → CASES ==================== -->
+  <g fill="none" stroke-width="1.7" stroke-linecap="round">
+    <path class="flow" stroke="#A8DBB5" d="M320 116 C 348 116, 350 88, 372 88" marker-end="url(#rec-d-arr-sage)"/>
+    <path class="flow-slow" stroke="#7FD8FF" d="M320 162 C 348 162, 350 192, 372 192" marker-end="url(#rec-d-arr-sky)" style="animation-delay:0.4s"/>
+  </g>
+
+  <!-- ==================== CENTER: CASE 1 (DELTA) & CASE 2 (FULL) ==================== -->
+  <g font-family="Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', system-ui, sans-serif">
+    <!-- Case 1: DELTA -->
+    <g transform="translate(376, 44)">
+      <rect width="368" height="88" rx="10" fill="rgba(198,215,188,0.11)" stroke="#A8DBB5" stroke-opacity="0.60" stroke-width="1.2"/>
+      <text x="14" y="23" font-size="13.5" font-weight="700" fill="#FFF7E9">Case 1 · DELTA Suffix Catch-Up</text>
+      <rect x="274" y="9" width="82" height="19" rx="9.5" fill="rgba(168,219,181,0.18)" stroke="#A8DBB5" stroke-opacity="0.5" stroke-width="0.9"/>
+      <text x="315" y="21.8" text-anchor="middle" font-family="JetBrains Mono, ui-monospace, monospace" font-size="8.8" font-weight="700" fill="#C6D7BC">FRAME 12</text>
+
+      <text x="14" y="42" font-family="JetBrains Mono, ui-monospace, monospace" font-size="9.6" fill="#A8DBB5">Same gen &amp; size · primary screen · within 1 MiB</text>
+      <text x="14" y="59" font-family="JetBrains Mono, ui-monospace, monospace" font-size="9.8" fill="#FFF7E9">Sends only Δ suffix → existing Ghostty VT parser</text>
+      <text x="14" y="75" font-family="JetBrains Mono, ui-monospace, monospace" font-size="9.5" fill="#C4BBB0">Terminal replies muted until catch-up finishes</text>
+    </g>
+
+    <!-- Case 2: FULL -->
+    <g transform="translate(376, 148)">
+      <rect width="368" height="88" rx="10" fill="rgba(127,216,255,0.10)" stroke="#7FD8FF" stroke-opacity="0.60" stroke-width="1.2"/>
+      <text x="14" y="23" font-size="13.5" font-weight="700" fill="#FFF7E9">Case 2 · Clean FULL Screen Resync</text>
+      <rect x="274" y="9" width="82" height="19" rx="9.5" fill="rgba(127,216,255,0.16)" stroke="#7FD8FF" stroke-opacity="0.5" stroke-width="0.9"/>
+      <text x="315" y="21.8" text-anchor="middle" font-family="JetBrains Mono, ui-monospace, monospace" font-size="8.8" font-weight="700" fill="#7FD8FF">FRAME 11</text>
+
+      <text x="14" y="42" font-family="JetBrains Mono, ui-monospace, monospace" font-size="9.6" fill="#7FD8FF">Alt-screen (Vim/htop) · resized · expired cursor</text>
+      <text x="14" y="59" font-family="JetBrains Mono, ui-monospace, monospace" font-size="9.8" fill="#FFF7E9">Visible screen + ≤2,000 rows scrollback (≤1 MiB)</text>
+      <text x="14" y="75" font-family="JetBrains Mono, ui-monospace, monospace" font-size="9.5" fill="#C4BBB0">Explicit gap &amp; truncation flags · no silent loss</text>
+    </g>
+  </g>
+
+  <!-- ==================== FLOW LINES: CASES → ANDROID ==================== -->
+  <g fill="none" stroke-width="1.7" stroke-linecap="round">
+    <path class="flow" stroke="#A8DBB5" d="M744 88 C 772 88, 774 102, 796 102" marker-end="url(#rec-d-arr-sage)" style="animation-delay:0.2s"/>
+    <path class="flow-slow" stroke="#7FD8FF" d="M744 192 C 772 192, 774 182, 796 182" marker-end="url(#rec-d-arr-sky)" style="animation-delay:0.6s"/>
+  </g>
+
+  <!-- ==================== RIGHT: ANDROID LIVE VT + READER ==================== -->
+  <g transform="translate(800, 44)" font-family="Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', system-ui, sans-serif">
+    <rect width="300" height="192" rx="11" fill="rgba(127,216,255,0.08)" stroke="#7FD8FF" stroke-opacity="0.52" stroke-width="1.2"/>
+
+    <!-- Subcard 1: Live Ghostty VT Parser -->
+    <g transform="translate(14, 14)">
+      <rect width="272" height="78" rx="8" fill="rgba(16,18,20,0.74)" stroke="#A8DBB5" stroke-opacity="0.40" stroke-width="1"/>
+      <text x="12" y="21" font-size="12.5" font-weight="700" fill="#A8DBB5">Live Ghostty VT Parser</text>
+      <circle class="pulse2" cx="256" cy="17" r="3.6" fill="#A8DBB5"/>
+      <text x="12" y="40" font-family="JetBrains Mono, ui-monospace, monospace" font-size="9.8" fill="#FFF7E9">Reuses parser · exact same shell PID</text>
+      <text x="12" y="57" font-family="JetBrains Mono, ui-monospace, monospace" font-size="9.4" fill="#C4BBB0">Backoff: 0, 1, 2, 4, 8, 16, 30 s</text>
+      <text x="12" y="70" font-family="JetBrains Mono, ui-monospace, monospace" font-size="9.2" fill="#B2AAA0">Fast retry resets after 15 s healthy</text>
+    </g>
+
+    <!-- Subcard 2: Encrypted Offline Reader -->
+    <g transform="translate(14, 102)">
+      <rect width="272" height="76" rx="8" fill="rgba(16,18,20,0.74)" stroke="#F3CE93" stroke-opacity="0.38" stroke-width="1"/>
+      <text x="12" y="21" font-size="12.5" font-weight="700" fill="#F3CE93">Encrypted Offline Reader</text>
+      <text x="260" y="21" text-anchor="end" font-family="JetBrains Mono, ui-monospace, monospace" font-size="9.2" fill="#B2AAA0">AES-GCM</text>
+      <text x="12" y="40" font-family="JetBrains Mono, ui-monospace, monospace" font-size="9.8" fill="#FFF7E9">Pins scroll line during network drops</text>
+      <text x="12" y="57" font-family="JetBrains Mono, ui-monospace, monospace" font-size="9.4" fill="#C4BBB0">Tap "New output ↓" to jump back live</text>
+      <text x="12" y="70" font-family="JetBrains Mono, ui-monospace, monospace" font-size="9.2" fill="#B2AAA0">Disabled on Private shells</text>
+    </g>
+  </g>
+
+  <!-- ==================== BOTTOM: ZERO-REPLAY INVARIANT CALLOUT ==================== -->
+  <g transform="translate(20, 252)" font-family="Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', system-ui, sans-serif">
+    <rect width="1080" height="52" rx="10" fill="rgba(232,153,141,0.11)" stroke="#E8998D" stroke-opacity="0.62" stroke-width="1.2"/>
+    <!-- Shield pause icon -->
+    <g transform="translate(26, 26)" stroke="#E8998D" stroke-width="1.7" fill="none" stroke-linecap="round" stroke-linejoin="round">
+      <path d="M0 -11 L9 -7 V1 C9 6.5, 5, 9.5, 0 11.5 C-5 9.5, -9 6.5, -9 1 V-7 Z"/>
+      <line x1="-2.6" y1="-3" x2="-2.6" y2="3.5"/>
+      <line x1="2.6" y1="-3" x2="2.6" y2="3.5"/>
+    </g>
+    <text x="48" y="22.5" font-family="JetBrains Mono, ui-monospace, monospace" font-size="11" font-weight="700" letter-spacing="0.10em" fill="#E8998D">ZERO KEYSTROKE REPLAY INVARIANT</text>
+    <text x="48" y="39.5" font-family="JetBrains Mono, ui-monospace, monospace" font-size="10" fill="#FFF7E9">Input pauses on disconnect · never journaled or retried · never sent in QUIC 0-RTT</text>
+
+    <!-- Right pill: Draft Command workflow -->
+    <rect x="656" y="10" width="410" height="32" rx="8" fill="rgba(16,18,20,0.72)" stroke="#F3CE93" stroke-opacity="0.45" stroke-width="1"/>
+    <text x="861" y="29.5" text-anchor="middle" font-family="JetBrains Mono, ui-monospace, monospace" font-size="10" font-weight="700" fill="#F3CE93">Draft Command: edit locally → check prompt → Insert</text>
+  </g>
+</svg>

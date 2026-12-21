@@ -1,0 +1,226 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1120 380" role="img" aria-label="Ghost Link P2P connectivity and live QUIC path migration over Iroh: Android phone and desktop CLI peers authenticate with Ed25519 Endpoint IDs and connect to ghostd across LAN hotspot direct UDP, internet direct UDP hole-punching, or encrypted relay fallback with live Wi-Fi to 5G migration and 6 second heartbeats.">
+  <title>Ghost Link P2P Connectivity and Live QUIC Path Migration</title>
+  <defs>
+    <radialGradient id="p2p-d-glow" cx="50%" cy="46%" r="48%">
+      <stop offset="0%" stop-color="#7FD8FF" stop-opacity="0.18"/>
+      <stop offset="52%" stop-color="#F3CE93" stop-opacity="0.06"/>
+      <stop offset="100%" stop-color="#7FD8FF" stop-opacity="0"/>
+    </radialGradient>
+    <marker id="p2p-d-arr-sage" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto">
+      <path d="M0 1 L9 5 L0 9 z" fill="#A8DBB5"/>
+    </marker>
+    <marker id="p2p-d-arr-sky" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto">
+      <path d="M0 1 L9 5 L0 9 z" fill="#7FD8FF"/>
+    </marker>
+    <marker id="p2p-d-arr-coral" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto">
+      <path d="M0 1 L9 5 L0 9 z" fill="#E8998D"/>
+    </marker>
+    <style>
+      .flow      { stroke-dasharray: 5 7; animation: p2pFlow 1.5s linear infinite; }
+      .flow-slow { stroke-dasharray: 4 7; animation: p2pFlow 2.4s linear infinite; }
+      @keyframes p2pFlow { from { stroke-dashoffset: 0; } to { stroke-dashoffset: -24; } }
+      .pulse  { animation: p2pPulse 2.2s ease-in-out infinite; transform-origin: center; transform-box: fill-box; }
+      .pulse2 { animation: p2pPulse 2.2s ease-in-out 0.7s infinite; transform-origin: center; transform-box: fill-box; }
+      .pulse3 { animation: p2pPulse 2.2s ease-in-out 1.4s infinite; transform-origin: center; transform-box: fill-box; }
+      @keyframes p2pPulse { 0%,100% { opacity: 1; transform: scale(1); } 50% { opacity: 0.45; transform: scale(0.85); } }
+      .hb { animation: p2pHb 1.6s ease-in-out infinite; transform-origin: center; transform-box: fill-box; }
+      @keyframes p2pHb { 0%,100% { transform: scale(1); opacity: 1; } 50% { transform: scale(1.32); opacity: 0.7; } }
+    </style>
+  </defs>
+
+  <!-- Subtle central QUIC glow halo (transparent outer canvas) -->
+  <ellipse cx="560" cy="186" rx="235" ry="155" fill="url(#p2p-d-glow)"/>
+
+  <!-- Section headers -->
+  <g font-family="JetBrains Mono, ui-monospace, SFMono-Regular, Menlo, monospace" font-size="10.5" letter-spacing="0.20em" font-weight="700">
+    <text x="24" y="26" fill="#F3CE93">TRUSTED PEERS · ED25519</text>
+    <text x="560" y="26" fill="#7FD8FF" text-anchor="middle">IROH QUIC P2P MESH · TLS 1.3</text>
+    <text x="1096" y="26" fill="#C6D7BC" text-anchor="end">HOST · GHOSTD</text>
+  </g>
+
+  <!-- ==================== LEFT: TRUSTED PEERS ==================== -->
+  <g font-family="Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', system-ui, sans-serif">
+    <!-- Card 1: Android Phone -->
+    <g transform="translate(20, 46)">
+      <rect width="272" height="126" rx="11" fill="rgba(243,206,147,0.10)" stroke="#F3CE93" stroke-opacity="0.55" stroke-width="1.2"/>
+      <!-- Phone icon -->
+      <g transform="translate(26, 30)" stroke="#F3CE93" stroke-width="1.6" fill="none" stroke-linecap="round" stroke-linejoin="round">
+        <rect x="-7.5" y="-12" width="15" height="24" rx="3"/>
+        <line x1="-2.5" y1="8.5" x2="2.5" y2="8.5"/>
+      </g>
+      <text x="48" y="27" font-size="14" font-weight="700" fill="#FFF7E9">Android Phone</text>
+      <text x="48" y="43" font-family="JetBrains Mono, ui-monospace, monospace" font-size="10" fill="#C4BBB0">Ghost Terminal · Iroh Node</text>
+      <circle class="pulse" cx="254" cy="24" r="4" fill="#A8DBB5"/>
+
+      <!-- Inner pill 1: Ed25519 ID -->
+      <rect x="14" y="58" width="244" height="25" rx="6" fill="rgba(16,18,20,0.68)" stroke="#F3CE93" stroke-opacity="0.28" stroke-width="1"/>
+      <text x="24" y="74.5" font-family="JetBrains Mono, ui-monospace, monospace" font-size="10" fill="#F3CE93">Ed25519</text>
+      <text x="248" y="74.5" text-anchor="end" font-family="JetBrains Mono, ui-monospace, monospace" font-size="10" fill="#C4BBB0">EndpointId · No IP/VPN</text>
+
+      <!-- Inner pill 2: Keystore biometric lock -->
+      <rect x="14" y="90" width="244" height="25" rx="6" fill="rgba(16,18,20,0.68)" stroke="#C6D7BC" stroke-opacity="0.30" stroke-width="1"/>
+      <!-- Lock mini icon -->
+      <g transform="translate(26, 102.5)" stroke="#C6D7BC" stroke-width="1.4" fill="none">
+        <rect x="-4.5" y="-1" width="9" height="6.5" rx="1.2"/>
+        <path d="M-2.5 -1 V-3.5 A2.5 2.5 0 0 1 2.5 -3.5 V-1"/>
+      </g>
+      <text x="38" y="106.5" font-family="JetBrains Mono, ui-monospace, monospace" font-size="10" fill="#C6D7BC">Keystore Biometric Lock</text>
+      <text x="248" y="106.5" text-anchor="end" font-family="JetBrains Mono, ui-monospace, monospace" font-size="9.5" fill="#B2AAA0">optional</text>
+    </g>
+
+    <!-- Card 2: Desktop CLI -->
+    <g transform="translate(20, 186)">
+      <rect width="272" height="100" rx="11" fill="rgba(127,216,255,0.10)" stroke="#7FD8FF" stroke-opacity="0.55" stroke-width="1.2"/>
+      <!-- CLI icon -->
+      <g transform="translate(26, 28)" stroke="#7FD8FF" stroke-width="1.7" fill="none" stroke-linecap="round" stroke-linejoin="round">
+        <rect x="-10" y="-8" width="20" height="16" rx="2.5"/>
+        <polyline points="-5,-2 -2,1 -5,4"/>
+        <line x1="1" y1="4" x2="6" y2="4"/>
+      </g>
+      <text x="48" y="26" font-size="14" font-weight="700" fill="#FFF7E9">Desktop CLI</text>
+      <text x="48" y="42" font-family="JetBrains Mono, ui-monospace, monospace" font-size="10" fill="#C4BBB0">ghost devbox · ghost doctor</text>
+      <circle class="pulse2" cx="254" cy="24" r="4" fill="#7FD8FF"/>
+
+      <rect x="14" y="57" width="244" height="29" rx="6" fill="rgba(16,18,20,0.68)" stroke="#7FD8FF" stroke-opacity="0.28" stroke-width="1"/>
+      <text x="24" y="75" font-family="JetBrains Mono, ui-monospace, monospace" font-size="10" fill="#7FD8FF">~/.ghost-link/desktop</text>
+      <text x="248" y="75" text-anchor="end" font-family="JetBrains Mono, ui-monospace, monospace" font-size="9.5" fill="#C4BBB0">own Ed25519</text>
+    </g>
+
+    <!-- Bottom invariant pill on left -->
+    <g transform="translate(20, 300)">
+      <rect width="272" height="54" rx="10" fill="rgba(243,206,147,0.06)" stroke="#F3CE93" stroke-opacity="0.32" stroke-width="1"/>
+      <text x="136" y="23" text-anchor="middle" font-family="JetBrains Mono, ui-monospace, monospace" font-size="10" font-weight="700" fill="#F3CE93">NO STATIC IP · NO SSH PORT · NO VPN</text>
+      <text x="136" y="40" text-anchor="middle" font-family="JetBrains Mono, ui-monospace, monospace" font-size="9.5" fill="#C4BBB0">Verified EndpointId before any PTY opens</text>
+    </g>
+  </g>
+
+  <!-- ==================== FLOW LINES: PEERS → MESH ==================== -->
+  <g fill="none" stroke-width="1.7" stroke-linecap="round">
+    <!-- Android → Path 1 (LAN) -->
+    <path class="flow" stroke="#A8DBB5" d="M292 88 C 330 88, 336 82, 372 82" marker-end="url(#p2p-d-arr-sage)"/>
+    <!-- Android → Path 2 (Internet Direct) -->
+    <path class="flow" stroke="#7FD8FF" d="M292 114 C 332 114, 336 156, 372 156" marker-end="url(#p2p-d-arr-sky)" style="animation-delay:0.25s"/>
+    <!-- Android → Path 3 (Relay) -->
+    <path class="flow-slow" stroke="#E8998D" d="M292 140 C 334 140, 332 242, 372 242" marker-end="url(#p2p-d-arr-coral)" style="animation-delay:0.5s"/>
+    <!-- Desktop → Path 2 (Internet Direct) -->
+    <path class="flow" stroke="#7FD8FF" d="M292 222 C 334 222, 334 180, 372 180" marker-end="url(#p2p-d-arr-sky)" style="animation-delay:0.4s"/>
+    <!-- Desktop → Path 3 (Relay) -->
+    <path class="flow-slow" stroke="#E8998D" d="M292 252 C 330 252, 336 266, 372 266" marker-end="url(#p2p-d-arr-coral)" style="animation-delay:0.8s"/>
+  </g>
+
+  <!-- ==================== CENTER: 3 QUIC PATHS + MIGRATION ==================== -->
+  <g font-family="Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', system-ui, sans-serif">
+    <!-- Path 1: LAN / Hotspot Direct -->
+    <g transform="translate(376, 46)">
+      <rect width="368" height="72" rx="10" fill="rgba(198,215,188,0.11)" stroke="#A8DBB5" stroke-opacity="0.58" stroke-width="1.2"/>
+      <!-- LAN / hotspot signal icon -->
+      <g transform="translate(24, 36)" stroke="#A8DBB5" stroke-width="1.6" fill="none" stroke-linecap="round">
+        <path d="M-9 -3 A12 12 0 0 1 9 -3"/>
+        <path d="M-5.5 1 A7.5 7.5 0 0 1 5.5 1"/>
+        <circle cx="0" cy="5.5" r="1.8" fill="#A8DBB5" stroke="none"/>
+      </g>
+      <text x="44" y="27" font-size="13.5" font-weight="700" fill="#FFF7E9">1 · LAN / Phone Hotspot Direct</text>
+      <rect x="266" y="13" width="90" height="19" rx="9.5" fill="rgba(168,219,181,0.18)" stroke="#A8DBB5" stroke-opacity="0.45" stroke-width="0.9"/>
+      <text x="311" y="25.8" text-anchor="middle" font-family="JetBrains Mono, ui-monospace, monospace" font-size="8.8" font-weight="700" fill="#C6D7BC">OFFLINE OK</text>
+      <text x="44" y="46" font-family="JetBrains Mono, ui-monospace, monospace" font-size="10" fill="#C4BBB0">MdnsAddressLookup · Private UDP</text>
+      <text x="44" y="61" font-family="JetBrains Mono, ui-monospace, monospace" font-size="9.5" fill="#A8DBB5">Works with mobile data off · never overrides ID</text>
+    </g>
+
+    <!-- Path 2: Internet Direct P2P -->
+    <g transform="translate(376, 132)">
+      <rect width="368" height="72" rx="10" fill="rgba(127,216,255,0.10)" stroke="#7FD8FF" stroke-opacity="0.58" stroke-width="1.2"/>
+      <!-- Direct P2P icon -->
+      <g transform="translate(24, 36)" stroke="#7FD8FF" stroke-width="1.6" fill="none" stroke-linecap="round" stroke-linejoin="round">
+        <circle cx="-7" cy="0" r="2.6" fill="#7FD8FF" stroke="none"/>
+        <circle cx="7" cy="0" r="2.6" fill="#7FD8FF" stroke="none"/>
+        <line x1="-3.5" y1="0" x2="3.5" y2="0"/>
+        <path d="M-4 -6 Q0 -10 4 -6"/>
+        <path d="M-4 6 Q0 10 4 6"/>
+      </g>
+      <text x="44" y="27" font-size="13.5" font-weight="700" fill="#FFF7E9">2 · Internet Direct P2P</text>
+      <rect x="256" y="13" width="100" height="19" rx="9.5" fill="rgba(127,216,255,0.16)" stroke="#7FD8FF" stroke-opacity="0.45" stroke-width="0.9"/>
+      <text x="306" y="25.8" text-anchor="middle" font-family="JetBrains Mono, ui-monospace, monospace" font-size="8.8" font-weight="700" fill="#7FD8FF">HOLE-PUNCH</text>
+      <text x="44" y="46" font-family="JetBrains Mono, ui-monospace, monospace" font-size="10" fill="#C4BBB0">Direct UDP · E2E QUIC TLS 1.3 encrypted</text>
+      <text x="44" y="61" font-family="JetBrains Mono, ui-monospace, monospace" font-size="9.5" fill="#7FD8FF">Caches verified direct IP hint in MemoryLookup</text>
+    </g>
+
+    <!-- Path 3: Encrypted Relay Fallback -->
+    <g transform="translate(376, 218)">
+      <rect width="368" height="72" rx="10" fill="rgba(232,153,141,0.10)" stroke="#E8998D" stroke-opacity="0.58" stroke-width="1.2"/>
+      <!-- Relay hop icon -->
+      <g transform="translate(24, 36)" stroke="#E8998D" stroke-width="1.6" fill="none" stroke-linecap="round">
+        <path d="M-9 5 Q0 -10 9 5"/>
+        <circle cx="0" cy="-3.5" r="2.3" fill="#E8998D" stroke="none"/>
+        <circle cx="-9" cy="5" r="1.8" fill="#E8998D" stroke="none"/>
+        <circle cx="9" cy="5" r="1.8" fill="#E8998D" stroke="none"/>
+      </g>
+      <text x="44" y="27" font-size="13.5" font-weight="700" fill="#FFF7E9">3 · Encrypted Relay Fallback</text>
+      <rect x="258" y="13" width="98" height="19" rx="9.5" fill="rgba(232,153,141,0.16)" stroke="#E8998D" stroke-opacity="0.45" stroke-width="0.9"/>
+      <text x="307" y="25.8" text-anchor="middle" font-family="JetBrains Mono, ui-monospace, monospace" font-size="8.8" font-weight="700" fill="#E8998D">AUTO-PROBE</text>
+      <text x="44" y="46" font-family="JetBrains Mono, ui-monospace, monospace" font-size="10" fill="#C4BBB0">Automatic when strict NAT blocks UDP</text>
+      <text x="44" y="61" font-family="JetBrains Mono, ui-monospace, monospace" font-size="9.5" fill="#E8998D">Continuously probes back to Direct without drop</text>
+    </g>
+
+    <!-- Bottom Center: Live Migration + Heartbeat Bar -->
+    <g transform="translate(376, 302)">
+      <rect width="368" height="52" rx="10" fill="rgba(243,206,147,0.10)" stroke="#F3CE93" stroke-opacity="0.52" stroke-width="1.2"/>
+      <circle class="hb" cx="22" cy="26" r="4.2" fill="#F3CE93"/>
+      <text x="36" y="22.5" font-size="12" font-weight="700" fill="#FFF7E9">Live Route Migration: Wi-Fi ⇄ 5G ⇄ Relay</text>
+      <text x="36" y="39.5" font-family="JetBrains Mono, ui-monospace, monospace" font-size="9.8" fill="#F3CE93">6 s PING/PONG heartbeats · 0-RTT Discover only</text>
+    </g>
+  </g>
+
+  <!-- ==================== FLOW LINES: MESH → HOST ==================== -->
+  <g fill="none" stroke-width="1.7" stroke-linecap="round">
+    <!-- Path 1 → Host -->
+    <path class="flow" stroke="#A8DBB5" d="M744 82 C 782 82, 788 134, 824 134" marker-end="url(#p2p-d-arr-sage)" style="animation-delay:0.15s"/>
+    <!-- Path 2 → Host -->
+    <path class="flow" stroke="#7FD8FF" d="M744 168 C 782 168, 788 176, 824 176" marker-end="url(#p2p-d-arr-sky)" style="animation-delay:0.35s"/>
+    <!-- Path 3 → Host -->
+    <path class="flow-slow" stroke="#E8998D" d="M744 254 C 782 254, 788 218, 824 218" marker-end="url(#p2p-d-arr-coral)" style="animation-delay:0.6s"/>
+  </g>
+
+  <!-- ==================== RIGHT: HOST (ghostd) ==================== -->
+  <g transform="translate(828, 46)" font-family="Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', system-ui, sans-serif">
+    <rect width="272" height="308" rx="11" fill="rgba(198,215,188,0.08)" stroke="#C6D7BC" stroke-opacity="0.55" stroke-width="1.2"/>
+
+    <!-- Host header -->
+    <g transform="translate(24, 29)" stroke="#C6D7BC" stroke-width="1.6" fill="none" stroke-linecap="round" stroke-linejoin="round">
+      <rect x="-10" y="-9" width="20" height="7" rx="1.8"/>
+      <rect x="-10" y="2" width="20" height="7" rx="1.8"/>
+      <circle cx="-5.5" cy="-5.5" r="1" fill="#C6D7BC" stroke="none"/>
+      <circle cx="-5.5" cy="5.5" r="1" fill="#C6D7BC" stroke="none"/>
+    </g>
+    <text x="44" y="27" font-size="14.5" font-weight="700" fill="#FFF7E9">ghostd</text>
+    <text x="103" y="27" font-family="JetBrains Mono, ui-monospace, monospace" font-size="10.5" fill="#C4BBB0">· Mac / Linux</text>
+    <circle class="pulse3" cx="254" cy="24" r="4" fill="#A8DBB5"/>
+    <text x="44" y="43" font-family="JetBrains Mono, ui-monospace, monospace" font-size="9.8" fill="#C6D7BC">User-space daemon · presets::N0</text>
+
+    <!-- Subcard 1: Trust store -->
+    <g transform="translate(14, 58)">
+      <rect width="244" height="68" rx="8" fill="rgba(16,18,20,0.72)" stroke="#F3CE93" stroke-opacity="0.34" stroke-width="1"/>
+      <text x="12" y="20" font-size="12" font-weight="700" fill="#F3CE93">Trust Store</text>
+      <text x="232" y="20" text-anchor="end" font-family="JetBrains Mono, ui-monospace, monospace" font-size="9.5" fill="#B2AAA0">~/.ghost-link</text>
+      <text x="12" y="38" font-family="JetBrains Mono, ui-monospace, monospace" font-size="9.8" fill="#FFF7E9">Approved Ed25519 device IDs</text>
+      <text x="12" y="54" font-family="JetBrains Mono, ui-monospace, monospace" font-size="9.5" fill="#C4BBB0">Revoke drops PTY, exec &amp; tunnels</text>
+    </g>
+
+    <!-- Subcard 2: Persistent PTY Manager -->
+    <g transform="translate(14, 138)">
+      <rect width="244" height="74" rx="8" fill="rgba(16,18,20,0.72)" stroke="#7FD8FF" stroke-opacity="0.34" stroke-width="1"/>
+      <text x="12" y="20" font-size="12" font-weight="700" fill="#7FD8FF">Persistent PTY Manager</text>
+      <text x="232" y="20" text-anchor="end" font-family="JetBrains Mono, ui-monospace, monospace" font-size="9.5" fill="#A8DBB5">≤ 24 shells</text>
+      <text x="12" y="39" font-family="JetBrains Mono, ui-monospace, monospace" font-size="9.8" fill="#FFF7E9">1 MiB RAM ring + vt100 per shell</text>
+      <text x="12" y="56" font-family="JetBrains Mono, ui-monospace, monospace" font-size="9.5" fill="#C4BBB0">Survives drops · 1 writer lock</text>
+    </g>
+
+    <!-- Subcard 3: ghostctl local admin -->
+    <g transform="translate(14, 224)">
+      <rect width="244" height="70" rx="8" fill="rgba(16,18,20,0.72)" stroke="#C6D7BC" stroke-opacity="0.34" stroke-width="1"/>
+      <text x="12" y="20" font-size="12" font-weight="700" fill="#C6D7BC">ghostctl Admin Socket</text>
+      <text x="232" y="20" text-anchor="end" font-family="JetBrains Mono, ui-monospace, monospace" font-size="9.5" fill="#B2AAA0">control.sock</text>
+      <text x="12" y="39" font-family="JetBrains Mono, ui-monospace, monospace" font-size="9.8" fill="#FFF7E9">pair · approve · revoke · offer</text>
+      <text x="12" y="55" font-family="JetBrains Mono, ui-monospace, monospace" font-size="9.5" fill="#C4BBB0">preview · forward · tunnel · list</text>
+    </g>
+  </g>
+</svg>

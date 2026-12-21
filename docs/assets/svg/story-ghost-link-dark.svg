@@ -1,0 +1,162 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1120 310" role="img" aria-label="Drop-proof remote shells across three stages: pairing at your desk, signal drops on transit, and delta catch-up back online">
+  <title>Drop-Proof Remote Shells Across Pairing, Transit Drops, and Delta Catch-Up</title>
+  <defs>
+    <radialGradient id="link-dark-glow" cx="50%" cy="50%" r="50%">
+      <stop offset="0%" stop-color="#F3CE93" stop-opacity="0.26" />
+      <stop offset="48%" stop-color="#F3CE93" stop-opacity="0.07" />
+      <stop offset="82%" stop-color="#F3CE93" stop-opacity="0.015" />
+      <stop offset="100%" stop-color="#F3CE93" stop-opacity="0" />
+    </radialGradient>
+    <radialGradient id="link-dark-sage-glow" cx="50%" cy="50%" r="50%">
+      <stop offset="0%" stop-color="#C6D7BC" stop-opacity="0.16" />
+      <stop offset="55%" stop-color="#C6D7BC" stop-opacity="0.03" />
+      <stop offset="100%" stop-color="#C6D7BC" stop-opacity="0" />
+    </radialGradient>
+    <filter id="link-dark-phone-shadow" x="-14%" y="-10%" width="128%" height="124%">
+      <feDropShadow dx="0" dy="10" stdDeviation="12" flood-color="#000000" flood-opacity="0.55" />
+    </filter>
+    <filter id="link-dark-term-shadow" x="-10%" y="-10%" width="120%" height="126%">
+      <feDropShadow dx="0" dy="6" stdDeviation="8" flood-color="#000000" flood-opacity="0.40" />
+    </filter>
+    <marker id="link-dark-arr-accent" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 1 1.5 L 9 5 L 1 8.5 z" fill="#F3CE93" />
+    </marker>
+    <marker id="link-dark-arr-sage" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 1 1.5 L 9 5 L 1 8.5 z" fill="#C6D7BC" />
+    </marker>
+    <marker id="link-dark-arr-amber" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 1 1.5 L 9 5 L 1 8.5 z" fill="#E2B86B" />
+    </marker>
+    <marker id="link-dark-arr-muted" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 1 1.5 L 9 5 L 1 8.5 z" fill="#9E968C" />
+    </marker>
+    <style>
+      .flow { stroke-dasharray: 5 7; animation: mv 1.4s linear infinite; }
+      .flow-rev { stroke-dasharray: 5 7; animation: mv-rev 1.6s linear infinite; }
+      @keyframes mv { from { stroke-dashoffset: 0 } to { stroke-dashoffset: -24 } }
+      @keyframes mv-rev { from { stroke-dashoffset: 0 } to { stroke-dashoffset: 24 } }
+      .pulse { animation: p 2.2s ease-in-out infinite; transform-origin: center; transform-box: fill-box; }
+      .pulse2 { animation: p 2.2s ease-in-out infinite; animation-delay: 0.6s; transform-origin: center; transform-box: fill-box; }
+      .pulse3 { animation: p 2.2s ease-in-out infinite; animation-delay: 1.2s; transform-origin: center; transform-box: fill-box; }
+      @keyframes p { 0%, 100% { opacity: 1; transform: scale(1) } 50% { opacity: 0.45; transform: scale(0.86) } }
+      .cursor { animation: cb 1.1s steps(1, end) infinite; }
+      @keyframes cb { 0%, 55% { opacity: 1 } 56%, 100% { opacity: 0.18 } }
+      .ring-pulse { animation: rp 2.8s ease-in-out infinite; transform-origin: center; transform-box: fill-box; }
+      @keyframes rp { 0%, 100% { opacity: 0.9; transform: scale(1) } 50% { opacity: 0.4; transform: scale(1.14) } }
+    </style>
+  </defs>
+
+  <!-- Subtle radial glow behind Act 3 resumed terminal -->
+  <circle cx="939" cy="145" r="145" fill="url(#link-dark-sage-glow)" />
+
+  <!-- Wide-tracked uppercase monospace micro-headers -->
+  <g font-family='"JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace' font-size="10.5" letter-spacing="0.22em" font-weight="700">
+    <text x="22" y="24" fill="#F3CE93">1 · AT YOUR DESK</text>
+    <text x="340" y="24" text-anchor="end" font-size="10" letter-spacing="0.16em" fill="rgba(255,247,233,0.70)">WI-FI</text>
+
+    <text x="401" y="24" fill="#E2B86B">2 · SIGNAL DROPS</text>
+    <text x="719" y="24" text-anchor="end" font-size="10" letter-spacing="0.16em" fill="rgba(255,247,233,0.70)">WI-FI <tspan font-family='Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif' font-size="11">→</tspan> 5G</text>
+
+    <text x="780" y="24" fill="#C6D7BC">3 · BACK ONLINE</text>
+    <text x="1098" y="24" text-anchor="end" font-size="10" letter-spacing="0.16em" fill="rgba(255,247,233,0.70)">QUIC DELTA</text>
+  </g>
+
+  <!-- Flowing Animated Connectors -->
+  <g fill="none" stroke-width="2" stroke-linecap="round">
+    <path class="flow" d="M 346 130 C 364 130, 374 130, 391 130" stroke="#E2B86B" marker-end="url(#link-dark-arr-amber)" />
+    <path class="flow" d="M 725 130 C 743 130, 753 130, 770 130" stroke="#F3CE93" marker-end="url(#link-dark-arr-accent)" />
+  </g>
+  <!-- Subtle Δ badge above 2->3 connector -->
+  <text x="749" y="114" text-anchor="middle" font-family='"JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace' font-size="11" font-weight="800" fill="#F3CE93">Δ</text>
+
+  <!-- ================= SCENE 1: AT YOUR DESK ================= -->
+  <g id="scene-1">
+    <g filter="url(#link-dark-term-shadow)">
+      <rect x="20" y="38" width="322" height="184" rx="12" fill="#101214" stroke="#F3CE93" stroke-opacity="0.52" stroke-width="1.2" />
+      <!-- Mini terminal titlebar -->
+      <rect x="20" y="38" width="322" height="24" rx="12" fill="rgba(255,247,233,0.04)" />
+      <rect x="20" y="50" width="322" height="12" fill="rgba(255,247,233,0.04)" />
+      <circle cx="35" cy="50" r="3" fill="#F3CE93" opacity="0.8" />
+      <circle cx="47" cy="50" r="3" fill="#C6D7BC" opacity="0.8" />
+      <text x="181" y="53.5" text-anchor="middle" font-family='"JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace' font-size="10" letter-spacing="0.14em" font-weight="700" fill="rgba(255,247,233,0.64)">ghostctl</text>
+
+      <g font-family='"JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace' font-size="12.5">
+        <text x="36" y="88"><tspan fill="#F3CE93" font-weight="700">$</tspan><tspan fill="#FFF7E9"> ghostctl pair --code</tspan></text>
+
+        <rect x="36" y="100" width="114" height="26" rx="6" fill="rgba(243,206,147,0.14)" stroke="rgba(243,206,147,0.48)" stroke-width="1" />
+        <text x="93" y="117" text-anchor="middle" fill="#F3CE93" font-weight="700">amber-cedar</text>
+        <text x="160" y="117" font-family='Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif' font-size="12" fill="rgba(255,247,233,0.74)">2-word pairing</text>
+
+        <text x="36" y="150"><tspan fill="#C6D7BC">●</tspan><tspan fill="#C6D7BC"> Live shell attached</tspan></text>
+        <text x="36" y="174"><tspan fill="#F3CE93" font-weight="700">$</tspan><tspan fill="#FFF7E9"> tail -f deploy.log</tspan></text>
+        <text x="36" y="198" fill="rgba(255,247,233,0.64)">[14:02] building image 14/20…</text>
+      </g>
+    </g>
+
+    <!-- Floating Translucent Sage Status Pill -->
+    <g transform="translate(20, 236)">
+      <rect width="322" height="46" rx="10" fill="rgba(198,215,188,0.09)" stroke="#C6D7BC" stroke-opacity="0.52" stroke-width="1.2" />
+      <circle class="pulse" cx="18" cy="23" r="4.2" fill="#C6D7BC" />
+      <text x="32" y="21" font-family='"JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace' font-size="12.5" font-weight="700" fill="#C6D7BC">PID 20515 · Direct 8 ms</text>
+      <text x="32" y="37" font-family='"JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace' font-size="10.5" fill="rgba(255,247,233,0.74)">encrypted QUIC · zero relay hop</text>
+    </g>
+  </g>
+
+  <!-- ================= SCENE 2: SIGNAL DROPS ================= -->
+  <g id="scene-2">
+    <g filter="url(#link-dark-term-shadow)">
+      <rect x="399" y="38" width="322" height="184" rx="12" fill="#101214" stroke="#E2B86B" stroke-opacity="0.65" stroke-width="1.2" stroke-dasharray="5 3" />
+      <!-- Mini header -->
+      <rect x="399" y="38" width="322" height="24" rx="12" fill="rgba(226,184,107,0.08)" />
+      <rect x="399" y="50" width="322" height="12" fill="rgba(226,184,107,0.08)" />
+      <text x="560" y="53.5" text-anchor="middle" font-family='"JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace' font-size="10" letter-spacing="0.14em" font-weight="700" fill="#E2B86B">SUBWAY · ELEVATOR · HANDOFF</text>
+
+      <!-- Frozen scrollback -->
+      <g font-family='"JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace' font-size="12" fill="rgba(255,247,233,0.64)">
+        <text x="415" y="92">[14:02] building image 14/20…</text>
+        <text x="415" y="114">[14:02] pushing layer 3/4…</text>
+        <text x="415" y="136" opacity="0.78">[14:02] waiting for network…</text>
+      </g>
+
+      <!-- Reader offline hold banner -->
+      <rect x="413" y="154" width="294" height="52" rx="8" fill="rgba(226,184,107,0.14)" stroke="rgba(226,184,107,0.48)" stroke-width="1" />
+      <text x="560" y="176" text-anchor="middle" font-family='Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif' font-size="12.5" font-weight="700" fill="#E2B86B">Reader holds scroll position offline</text>
+      <text x="560" y="195" text-anchor="middle" font-family='Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif' font-size="12" fill="rgba(255,247,233,0.74)">Input paused cleanly until link returns</text>
+    </g>
+
+    <!-- Floating Translucent Rose Status Pill -->
+    <g transform="translate(399, 236)">
+      <rect width="322" height="46" rx="10" fill="rgba(229,152,155,0.10)" stroke="#E5989B" stroke-opacity="0.52" stroke-width="1.2" />
+      <circle class="pulse2" cx="18" cy="23" r="4.2" fill="none" stroke="#E5989B" stroke-width="2" />
+      <text x="32" y="21" font-family='Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif' font-size="13" font-weight="700" fill="#E5989B">Reconnecting… · 0 keys replayed</text>
+      <text x="32" y="37" font-family='"JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace' font-size="10.5" fill="rgba(255,247,233,0.74)">no blind keystrokes · no dropped shell</text>
+    </g>
+  </g>
+
+  <!-- ================= SCENE 3: BACK ONLINE ================= -->
+  <g id="scene-3">
+    <g filter="url(#link-dark-term-shadow)">
+      <rect x="778" y="38" width="322" height="184" rx="12" fill="#101214" stroke="#C6D7BC" stroke-opacity="0.65" stroke-width="1.2" />
+
+      <!-- Delta catch-up pill inside terminal -->
+      <rect x="792" y="52" width="294" height="30" rx="8" fill="rgba(243,206,147,0.14)" stroke="rgba(243,206,147,0.48)" stroke-width="1" />
+      <text x="939" y="71.5" text-anchor="middle" font-family='"JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace' font-size="12.5" font-weight="700" fill="#F3CE93">Δ +4.2 KB missed bytes synced</text>
+
+      <g font-family='"JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace' font-size="12.5">
+        <text x="794" y="112" fill="#C6D7BC">[14:03] pushed layer 4/4 <tspan font-family='Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif' font-weight="700">✓</tspan></text>
+        <text x="794" y="135" fill="#FFF7E9">[14:03] deploy healthy</text>
+        <text x="794" y="164" font-family='Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif' font-size="12" fill="rgba(255,247,233,0.74)">Exact same Ghostty VT parser state</text>
+        <text x="794" y="196"><tspan fill="#F3CE93" font-weight="700">$</tspan></text>
+        <rect class="cursor" x="807" y="184" width="7.5" height="14" rx="1.5" fill="#F3CE93" />
+      </g>
+    </g>
+
+    <!-- Floating Translucent Sage Status Pill -->
+    <g transform="translate(778, 236)">
+      <rect width="322" height="46" rx="10" fill="rgba(198,215,188,0.09)" stroke="#C6D7BC" stroke-opacity="0.52" stroke-width="1.2" />
+      <circle class="pulse3" cx="18" cy="23" r="4.2" fill="#C6D7BC" />
+      <text x="32" y="21" font-family='"JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace' font-size="12.5" font-weight="700" fill="#C6D7BC">PID 20515 · Resumed</text>
+      <text x="32" y="37" font-family='"JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace' font-size="10.5" fill="rgba(255,247,233,0.74)">only missed delta replayed · live</text>
+    </g>
+  </g>
+</svg>

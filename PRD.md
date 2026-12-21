@@ -40,7 +40,7 @@ Offline dictation (GT-9), persistent remote shells via Ghost Link (GT-14) and se
 
 After I enroll two Android devices under the same identity, each appears in the other's sessions drawer. I can select either device by name and open a new shell in its Alpine environment without looking up an IP address or port. This works on the same Wi-Fi and when one device is on mobile data.
 
-Today, `ghost-ssh` accepts SSH connections to Alpine using an authorized key. The client still needs the phone's reachable address or Tailscale name. [Ghost Terminal SSH setup](README.md#ssh-into-alpine)
+Today, `ghost-ssh` accepts SSH connections to Alpine using an authorized key. The client still needs the phone's reachable address or Tailscale name. [Ghost Terminal SSH setup](docs/linux-guests.md#ssh-into-a-guest)
 
 #### Requirements
 

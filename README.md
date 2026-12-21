@@ -1,12 +1,258 @@
-# Ghost Terminal
+<div align="center">
 
-Native Kotlin Android terminal manager with Ghostty VT, interactive PTYs, Alpine and Ubuntu LTS, and a device-local control API. See [the PRD](PRD.md) for the release criteria and roadmap.
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/svg/hero-dark.svg" />
+  <source media="(prefers-color-scheme: light)" srcset="docs/assets/svg/hero-light.svg" />
+  <img src="docs/assets/svg/hero-dark.svg" width="100%" alt="Ghost Terminal: persistent remote shells over encrypted Iroh QUIC, offline dictation, private localhost previews, and on-device Linux guests." />
+</picture>
 
-For persistent remote shells and saved history see the [Ghost Link setup guide](ghost-link/README.md).
+<h1 align="center">Ghost Terminal</h1>
 
-## Build
+<p align="center"><em>Your terminal shouldn't stop when you step away from your desk.</em></p>
 
-Use stable Rust, JDK 17, Python 3, and the Android SDK with platform 36, NDK 28.2.13676358, and CMake 3.22.1.
+<p align="center">
+  Native Kotlin Android terminal powered by <strong>Ghostty VT</strong>. Stay attached to persistent shells on your Mac and Linux machines over encrypted Iroh QUIC — with offline dictation, screenshot-to-agent paste, private localhost previews, and full on-device Alpine and Ubuntu when you're offline.
+</p>
+
+<p align="center">
+  <a href="https://github.com/TwistingTwists/ghost-android-terminal/releases/latest">Download APK (v0.24.17)</a>
+  &nbsp;&middot;&nbsp;
+  <a href="ghost-link/README.md">Ghost Link</a>
+  &nbsp;&middot;&nbsp;
+  <a href="docs/ghost-link-architecture.md">QUIC &amp; P2P Architecture</a>
+  &nbsp;&middot;&nbsp;
+  <a href="#documentation">Documentation</a>
+  &nbsp;&middot;&nbsp;
+  <a href="docs/building.md">Build</a>
+</p>
+
+</div>
+
+### Get Started
+
+1. **Install the Android app** — download `Ghost-Terminal-0.24.17-arm64-release.apk` from the [latest release](https://github.com/TwistingTwists/ghost-android-terminal/releases/latest) (ARM64 Android).
+2. **Pair your Mac or Linux host** — install `ghostd` and `ghostctl` ([Ghost Link setup](ghost-link/README.md#install-on-linux)), run `ghostctl pair --code`, enter the two-word code in **Sessions → Ghost Link → Pair host**, verify both full Ed25519 IDs, and approve with `yes`.
+3. **Or start offline right away** — open the sessions drawer (`≡`) and tap **Set up Alpine** or **Set up Ubuntu LTS** for a full on-device Linux environment.
+
+<br />
+
+---
+
+## Walk away from your desk. Never lose the shell.
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/svg/story-ghost-link-dark.svg" />
+  <source media="(prefers-color-scheme: light)" srcset="docs/assets/svg/story-ghost-link-light.svg" />
+  <img src="docs/assets/svg/story-ghost-link-dark.svg" width="100%" alt="Walking from office Wi-Fi through an elevator dead zone onto 5G while a remote shell keeps running and catches up via delta cursor sync." />
+</picture>
+
+<br />
+
+<table>
+  <tr>
+    <td valign="top">
+
+You kick off a long build or a coding agent on your Mac or Linux box, then step away. Wi-Fi drops in the elevator, your phone switches to 5G, or you tether over a phone hotspot with mobile data turned off. The process on your host keeps running with the same PID.
+
+**Ghost Link** pairs your phone and computer with a single-use, 120-second two-word code (or QR/text invitation) backed by explicit full-ID approval on the host. Traffic rides directly over authenticated **Iroh QUIC**—LAN or hotspot mDNS when local, UDP hole-punching over the internet, and end-to-end encrypted relay fallback when firewalls block UDP.
+
+- **Offline Reader holds your place**: when the link drops, the last frame freezes into an encrypted local Reader snapshot. Scroll up to read logs and Ghost Terminal pins your position with a **New output ↓** pill instead of jumping the viewport when signal returns.
+- **Delta catch-up, zero replayed keystrokes**: on reconnect, `ghostd` sends only unseen bytes from its 1 MiB host ring buffer straight into your live Ghostty VT parser. Input pauses during drops and never replays a stale `Enter` onto a changed prompt.
+- **Desktop CLI & `rsync` over the same trust**: attach from another laptop with `ghost devbox`, or run remote commands and `rsync -e ghost-rsh` directly from Alpine or Ubuntu on the phone.
+
+```sh
+# On your Mac or Linux host: pair in two words
+ghostctl pair --code
+
+# From another laptop: attach to a named persistent shell
+ghost devbox --session work        # Ctrl+] detaches; process stays alive
+
+# From Alpine/Ubuntu on the phone: 8-bit clean exec & rsync over Iroh
+rsync -avz -e ghost-rsh mac:~/project/ ./project/
+```
+
+See the [Ghost Link setup & CLI guide](ghost-link/README.md) and [QUIC & P2P architecture](docs/ghost-link-architecture.md).
+
+    </td>
+    <td width="310" align="center" valign="top">
+      <img src="docs/assets/demos/demo-ghost-link.gif" width="290" alt="Ghost Link live mobile session with connection diagnostics and delta reconnect" />
+    </td>
+  </tr>
+</table>
+
+<br />
+
+---
+
+## Speak commands offline. Paste screenshots straight to your agent.
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/svg/story-mobile-input-dark.svg" />
+  <source media="(prefers-color-scheme: light)" srcset="docs/assets/svg/story-mobile-input-light.svg" />
+  <img src="docs/assets/svg/story-mobile-input-dark.svg" width="100%" alt="Offline on-device speech dictation with personal aliases and review-before-insert, plus Share-to-Ghost-Terminal 64 MiB BLAKE3 screenshot upload to a remote agent." />
+</picture>
+
+<br />
+
+<table>
+  <tr>
+    <td width="310" align="center" valign="top">
+      <img src="docs/assets/demos/demo-mobile-input.gif" width="290" alt="Offline dictation, personal aliases, screenshot paste, and customizable shortcut bar" />
+    </td>
+    <td valign="top">
+
+Typing flags on glass is slow, and getting a phone screenshot into a remote CLI agent shouldn't require AirDrop, `scp`, and a temporary filename.
+
+- **On-device offline dictation**: tap the microphone in the shortcut bar to transcribe locally—audio never leaves RAM. **Phonon 2.5** (183 MB) ships as the default across 25 languages, with **Whistle** (7 European languages) and experimental **Cohere Nano Redux** (175 MB, ARM64 dot-product devices) selectable in settings.
+- **Personal aliases and review-before-insert**: map spoken phrases like `"cube control"` to `kubectl`. Every transcript opens in a review draft before tapping **Insert**; Ghost Terminal never presses Enter for you. Your latest 500 edits stay in a local database with JSONL export.
+- **Screenshot straight to the cursor**: use **Share → Ghost Terminal** from Photos (or keyboard image paste) to stage an image up to 64 MiB. Switch to the target shell and tap **Paste image**—Ghost uploads the bytes over a separate paced QUIC connection with BLAKE3 verification and inserts the host file path right at the cursor so Codex or Claude can read it immediately.
+- **Live-reloading shortcut bar**: customize keys, labels, custom command buttons, and fullscreen visibility in `~/.config/ghost-terminal/app/terminal.toml`. Valid edits apply immediately; invalid edits keep the last accepted config.
+
+See [offline dictation](docs/dictation.md), [image paste](docs/image-paste.md), [shortcut bar configuration](docs/config.md), and [terminal workspace](docs/terminal-workspace.md).
+
+    </td>
+  </tr>
+</table>
+
+<br />
+
+---
+
+## Open your host's `localhost` in phone Chrome. Move artifacts safely.
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/svg/story-tunnel-dark.svg" />
+  <source media="(prefers-color-scheme: light)" srcset="docs/assets/svg/story-tunnel-light.svg" />
+  <img src="docs/assets/svg/story-tunnel-dark.svg" width="100%" alt="Private host localhost HTTP and WebSocket preview in Android Chrome via isolated per-tunnel origin, alongside resumable 256 MiB BLAKE3 file transfers." />
+</picture>
+
+<br />
+
+<table>
+  <tr>
+    <td valign="top">
+
+Inspect a dev server bound to `127.0.0.1` on your workstation right inside phone Chrome—no ngrok, no VPN, no public URL, and no third-party edge seeing plaintext HTTP.
+
+- **Isolated `<id>.localhost` previews**: run `ghost tunnel 8799` in your host shell, tap the link (or open **Tunnels**), and open the app in Android Chrome. Each preview binds a dedicated local origin with its own 8-digit HTTP Basic Auth password, supports HTTP/1.1 and WebSocket upgrades, and closes the moment you press `Ctrl-C`, disconnect, or lock Ghost Link.
+- **Resumable 256 MiB file transfers**: send builds, logs, or screenshots in either direction through **Ghost Link → Files** or `ghostctl offer`. Paused or interrupted transfers revalidate their prefix with **BLAKE3**, transmit only missing chunks, and verify a final digest receipt before publishing.
+
+```sh
+# Expose a host loopback server (HTTP/1.1 + WebSockets) to your paired phone
+ghost tunnel 8799                      # or --local 9001 for a fixed phone port
+
+# Snapshot a build artifact on the host for your phone to pull with BLAKE3 resume
+ghostctl offer PHONE_ID /path/to/artifact.zip
+```
+
+See the [host port preview guide](docs/ghost-link-preview.md) and [Ghost Link file transfers](ghost-link/README.md#transfer-a-file).
+
+    </td>
+    <td width="310" align="center" valign="top">
+      <img src="docs/assets/demos/demo-tunnels-files.gif" width="290" alt="Private localhost preview tunnel card and resumable BLAKE3 file transfer on Android" />
+    </td>
+  </tr>
+</table>
+
+<br />
+
+---
+
+## Under the hood — Iroh QUIC & P2P
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/svg/arch-ghost-link-p2p-dark.svg" />
+  <source media="(prefers-color-scheme: light)" srcset="docs/assets/svg/arch-ghost-link-p2p-light.svg" />
+  <img src="docs/assets/svg/arch-ghost-link-p2p-dark.svg" width="100%" alt="Ghost Link P2P architecture over Iroh QUIC with direct LAN/hotspot mDNS, UDP hole-punching, encrypted relay fallback, and live path migration." />
+</picture>
+
+<br />
+
+Ghost Link runs entirely in user space—no root, no kernel TUN device, no static IP, and no inbound firewall ports:
+
+- **Direct-first P2P with live QUIC migration**: peers mutually authenticate via Ed25519 Iroh Endpoint IDs inside the TLS 1.3 handshake. Connections prefer direct LAN/hotspot mDNS (`DirectPrivate`), punch through NAT over UDP (`Direct`), or fall back to an end-to-end encrypted relay (`Relayed`) while Android network callbacks migrate active paths across Wi-Fi and 5G with 6-second heartbeats.
+- **Traffic isolation across dedicated ALPNs**: interactive shells (`ghost/terminal/1`), browser previews & TCP forwards (`ghost/forward/1`), 8-bit clean remote exec (`ghost/exec/1`), and two-word rendezvous pairing (`ghost/pair-code/1`) run on separate protocols and connections. Bulk file and image transfers yield 12 ms per 64 KiB chunk whenever typing occurred in the last 750 ms, keeping shell echo around **~5 ms p95** during a 100 MiB upload.
+- **1 MiB host ring buffer & zero-replay invariant**: `ghostd` journals PTY bytes in RAM with a monotonic offset and generation token so reconnects catch up via `DELTA` suffix or clean `FULL` screen (up to 2,000 rows scrollback) without ever replaying queued input.
+
+**Read the full [Ghost Link QUIC & P2P architecture guide](docs/ghost-link-architecture.md)** — including stream multiplexing and delta-recovery diagrams.
+
+<br />
+
+---
+
+## No laptop, no network. Full Linux in your pocket.
+
+<table>
+  <tr>
+    <td width="310" align="center" valign="top">
+      <img src="docs/assets/demos/demo-local-linux.gif" width="290" alt="On-device Alpine and Ubuntu LTS shells rendered with Ghostty VT on Android" />
+    </td>
+    <td valign="top">
+
+On a flight or away from any remote host, Ghost Terminal runs full **Alpine** and **Ubuntu LTS** environments directly on Android via PRoot.
+
+- **One-tap bootstrapped Linux guests**: tap **Set up Alpine** or **Set up Ubuntu LTS** to install a pinned ARM64 rootfs pre-bootstrapped with **Zsh, mise, Herdr, PiG, OpenSSH, and Codex**. Both distros share one `~/.config/ghost-terminal/shared/ghost-shell.zsh` that survives reinstalls.
+- **Ghostty VT & native terminal UX**: 24-bit color rendering with JetBrains Mono and Noto Sans Symbols 2 fallback, pinch-to-zoom, Fullscreen, **Reader** snapshots, and smart split-pane text selection (**Adjust bounds** to clamp columns inside Herdr/tmux panes, **Join lines** to strip wrap breaks before copying).
+- **Daemons, phone storage, and incoming SSH**: run persistent background services per guest with `oxmgr enable`, opt into mounting shared phone storage at `/mnt/phone` (**Distros → Mount phone storage**), or expose incoming public-key SSH on port `2222` (Alpine) / `2223` (Ubuntu) with `ghost-ssh`.
+
+See [Linux guests (Alpine and Ubuntu)](docs/linux-guests.md) and [terminal workspace](docs/terminal-workspace.md).
+
+    </td>
+  </tr>
+</table>
+
+<br />
+
+---
+
+## Script the phone itself.
+
+Automate local sessions, inspect rendered frames, or drive distro installs over ADB without touching the screen. **Control** stays hidden behind Developer Mode by default: open **About** from the sessions drawer (`≡`) and tap the version card **10 times** to reveal **Control**, then enable the loopback listener and copy its revocable token.
+
+```sh
+adb forward tcp:4739 tcp:4739
+read -rs GHOSTTERM_TOKEN && export GHOSTTERM_TOKEN
+./tools/ghostterm ping
+./tools/ghostterm session.open '{"environment":"alpine","title":"Alpine work"}'
+./tools/ghostterm session.list
+```
+
+On Android 11+, you can also enable **Biometric lock** in **Sessions → Ghost Link → Biometric lock** to wrap the phone's Ghost Link pairing key inside Android Keystore strong biometric authentication locally—no biometric data leaves the device, and paired hosts keep trusting the exact same Ed25519 identity.
+
+See the [device-local Control API reference](docs/control-api.md) and [Android tools guest CLI](docs/agent-tools.md).
+
+<br />
+
+---
+
+## Documentation
+
+| Area | Guide | Covers |
+| --- | --- | --- |
+| **Ghost Link** | [ghost-link/README.md](ghost-link/README.md) | Host install (`ghostd`/`ghostctl`), two-word pairing, desktop `ghost` CLI, `ghost-rsh`, files, biometric lock |
+| | [docs/ghost-link-architecture.md](docs/ghost-link-architecture.md) | Iroh QUIC P2P paths, ALPN isolation, pacing, 1 MiB delta-cursor recovery, zero-replay invariants |
+| | [docs/ghost-link-preview.md](docs/ghost-link-preview.md) | `ghost tunnel` and `ghostctl preview` private Chrome HTTP/WebSocket previews |
+| | [docs/ghost-link-travel.md](docs/ghost-link-travel.md) | Travel, Wi-Fi/5G handoff, and connection-recorder diagnostics |
+| **Mobile Input & UI** | [docs/dictation.md](docs/dictation.md) | Offline Phonon 2.5, Whistle, Cohere Nano Redux, personal aliases, correction history ([technical notes](docs/offline-stt-plan.md)) |
+| | [docs/image-paste.md](docs/image-paste.md) | 64 MiB Share-to-terminal and clipboard/keyboard image upload state machine |
+| | [docs/config.md](docs/config.md) | `terminal.toml` schema for shortcut keys, labels, custom actions, and shared Zsh settings |
+| | [docs/terminal-workspace.md](docs/terminal-workspace.md) | Drawer navigation, split-pane selection (**Adjust bounds**, **Join lines**), Reader, fullscreen |
+| **On-Device Linux** | [docs/linux-guests.md](docs/linux-guests.md) | Alpine & Ubuntu LTS setup, `/mnt/phone` opt-in mount, `ghost-ssh`, `oxmgr` background services |
+| | [docs/agent-tools.md](docs/agent-tools.md) | `ghost-tools` guest CLI for config validation and dictation alias normalization |
+| **Automation & Build** | [docs/control-api.md](docs/control-api.md) | Developer Mode loopback JSON API (`127.0.0.1:4739`) and `./tools/ghostterm` methods |
+| | [docs/building.md](docs/building.md) | Native Rust/NDK build, Ghostty/Termux preparation, rendering details, release pipeline |
+| | [docs/playbooks/code-quality.md](docs/playbooks/code-quality.md) | Kotlin de-slop, Semguard, package boundary checks, and architecture reviews |
+| | [docs/playbooks/adb-device-test.md](docs/playbooks/adb-device-test.md) | On-device ADB verification and instrumentation runs |
+| **Project** | [docs/features.md](docs/features.md) | Feature index (`GT-1` through `GT-27`) and guest bootstrap acceptance checks |
+| | [PRD.md](PRD.md) | Product requirements, release criteria, and roadmap |
+| | [CHANGELOG.md](CHANGELOG.md) | Release index and per-version notes |
+| | [design.md](design.md) | Obsidian visual design system and typography |
+
+---
+
+## Build from Source & License
+
+Requires stable Rust, JDK 17, Python 3, and Android SDK (platform 36, NDK `28.2.13676358`, CMake `3.22.1`):
 
 ```sh
 rustup target add aarch64-linux-android
@@ -15,147 +261,6 @@ rustup target add aarch64-linux-android
 adb install -r app/build/outputs/apk/debug/app-debug.apk
 ```
 
-The debug APK targets ARM64. The preparation script checks the hashes of the Ghostty static library and Termux runtime packages. Runtime sources are [Ghostty at the packaged revision](https://github.com/ghostty-org/ghostty/tree/b0947378349eff70f7030dda0e6d022fae1e6fbd), [Termux PRoot](https://github.com/termux/proot/tree/v5.1.107.104), [Termux package recipes](https://github.com/termux/termux-packages/tree/master/packages), [talloc](https://talloc.samba.org/), and [libandroid-shmem](https://github.com/termux/libandroid-shmem). The distro importer uses pinned official ARM64 root filesystem archives and packages Termux's PRoot plus its loader. It implements the two-distro install workflow in Kotlin.
+Full build, rendering, and release steps are in [docs/building.md](docs/building.md).
 
-See the [code quality playbook](docs/playbooks/code-quality.md) for Kotlin de-slop, Semguard, package dependency checks and architecture reviews.
-
-## Customize the shortcut bar
-
-Open **Terminal options → Terminal config** to find `terminal.toml`, check the active
-settings, and export or import a copy. You can change the keys, their order and labels,
-or add a key that types a command. Use this setting to hide the bar in fullscreen until
-you tap the terminal and open the keyboard.
-
-```toml
-version = 1
-
-[bar]
-fullscreen = "keyboard"
-reveal_on_tap = true
-```
-
-From a new Alpine shell, you or your agent can edit
-`~/.config/ghost-terminal/app/terminal.toml`. The app applies valid edits while it is running
-and keeps the last accepted settings if an edit fails validation.
-[Terminal configuration reference](docs/config.md)
-
-## Dictate into a terminal
-
-Tap the microphone in the terminal shortcut bar. On first use, download Phonon 2.5 (183 MB), then tap the microphone again and grant microphone access. Phonon is the default and runs offline in 25 languages.
-
-To try Whistle, open **Terminal options → Dictation settings** and choose Whistle. Its weights download separately. Use the same mic button with any model and switch back to Phonon in settings. Whistle supports English, German, French, Spanish, Italian, Dutch, and Polish. [Whistle model](https://www.cactuscompute.com/blog/whistle)
-
-On ARM64 devices with dot-product instructions, open **Terminal options → Dictation settings → Cohere Nano Redux**. Tap **Download 175 MB**, wait for **Installed**, then select the engine. For offline setup, choose **Install from file** and select the [pinned model](https://huggingface.co/d-s-b/cohere-nano-redux-1.58bit/resolve/2631330c1dadf86fe153a32ca801e7b550dda504/cohere-nano-redux.bin). The app checks the file size and SHA-256. You can switch back to Phonon at any time.
-
-Redux is experimental. It detects the language on each chunk and can mishear names and short commands. Check the draft before inserting it. The app uses its own CPU runtime for the [Redux weights](https://huggingface.co/d-s-b/cohere-nano-redux-1.58bit), derived from [Cohere Transcribe 2 Nano](https://huggingface.co/CohereLabs/cohere-transcribe-2.0-nano).
-
-For manual Phonon setup, save the model archive to your phone. Tap the microphone, choose **Install from file**, and select the archive. The app verifies the archive before installation. [Phonon 2.5 model archive](https://huggingface.co/eschmidbauer/phonon-2.5-c/resolve/d137463efa79e61f8eecd528fe3760f53af5a1f5/phonon-2.5-c-weights-v1.tar.gz)
-
-Speak and watch for subtitles above the shortcuts. Tap **Stop dictation** to review the full transcript. Edit it if needed, then tap **Insert** to paste it at the terminal cursor. Press Enter separately to submit a shell command. [Dictation details and attribution](docs/offline-stt-plan.md)
-
-Open **Terminal options → Dictation settings** to add or edit personal aliases. A spoken phrase such as “cube control” appears as `kubectl` in the review draft.
-
-When you edit a draft and tap **Insert**, Ghost Terminal saves the latest 500 corrections in a local database. Use **Export JSONL** to save a copy through Android’s file picker or **Clear dictation history** to remove the saved corrections. Microphone recordings stay in memory for transcription.
-
-## Release
-
-Add an entry to `changelog/<version>.md` with its release date, Android version code, feature IDs, and notes, then run `./tools/check-release --write-index` to refresh the [index](CHANGELOG.md). Run `./tools/release --build-only` to bump the patch version and Android version code, build and verify the ARM64 release APK under `app/build/outputs/apk/release/`. The release script runs `./tools/check-release` first and refuses to build a version that has no entry. Tag the release after committing it: `git tag v<version>`.
-
-To optionally publish a release APK to Slack with an authenticated `slackcli`, set `GHOST_SLACK_CHANNEL` to the target channel ID and run `./tools/release` (or `./tools/release --publish-current` to upload an already built APK or retry a failed upload). The Slack post uses the changelog entry’s notes by default; pass `--notes` to override the post text.
-
-## Set up Alpine or Ubuntu
-
-Tap **Set up Alpine** or **Set up Ubuntu LTS** to install the distro and its shell tools, including Zsh, mise, Herdr, PiG, OpenSSH, and Codex. The first setup needs internet access. If interrupted, tap the same action or **Retry setup** to continue in the same distro; the setup holds a lock, so a second run waits instead of duplicating work. For an existing install, the setup adds tools in place and keeps your files and SSH keys. An Ubuntu image installed by an older version gets the same setup on its next start.
-
-Open the sessions drawer (≡) and choose **SSH** for Alpine or **Ubuntu SSH** for Ubuntu to pair a public key or reuse the existing keys. Ghost Terminal runs each listener through its own Oxmgr service and shows the connection command and host-key fingerprint.
-
-Both guests source one Zsh configuration at `~/.config/ghost-terminal/shared/ghost-shell.zsh`. It holds the prompt, completion, fzf bindings, mise activation, the `SHELL` fix, and the Git aliases. Edit it in either guest and the next prompt in both uses the change; a guest can add its own settings in `~/.config/ghost-terminal/local.zsh`.
-
-## Use Android tools from the shell
-
-Open a new Alpine or Ubuntu session and run `ghost-tools list --json`. The
-[guest CLI](docs/agent-tools.md) checks staged TOML or the file on disk and
-applies the phone’s personal dictation aliases to text. Discovery works offline.
-Running either tool uses **Control** (unlock Developer Mode by opening **About**
-from the sessions drawer and tapping the version/About card 10 times to reveal
-**Control**). Normalization also needs **Allow dictation normalization**.
-
-## Phone storage in Alpine
-
-Phone storage mounting is opt-in and off by default, so the first Alpine launch does not prompt for file access. Turn on **Distros → Mount phone storage** to grant Android file access and mount the phone’s primary shared storage (such as `Download` and `DCIM`) at `/mnt/phone` in new Alpine sessions.
-
-After changing the switch or granting access, open a new Alpine session to apply the setting. UI and API sessions use the same setting.
-
-## SSH into a guest
-
-Open a new Alpine or Ubuntu session in Ghost Terminal and run `ghost-ssh`. The first run installs OpenSSH in that guest. If the guest has no authorized keys yet, paste the contents of `~/.ssh/id_ed25519.pub` from the Mac when prompted. Each guest keeps its own keys and host key.
-
-From the Mac, run `ssh -p 2222 root@PHONE_ADDRESS` for Alpine or `ssh -p 2223 root@PHONE_ADDRESS` for Ubuntu, using the phone’s reachable IP address or Tailscale name. `ghost-ssh --port PORT` picks another port. OpenSSH listens on all local addresses by default, including addresses that become available after startup. Pass an IP to `ghost-ssh` to select one address. Compare the host-key fingerprint in the SSH prompt with the one printed in Ghost Terminal. Keep the session open while using SSH. Press Ctrl-C in that session to stop the listener.
-
-## Run services in the background
-
-In Alpine or Ubuntu, run `oxmgr enable` once. Ghost Terminal keeps the manager running when you close the terminal tab. It restores enabled services when you reopen the app. Each guest has its own manager and its own state, so enabling services in one does not start the other.
-
-Run any command with `oxmgr start 'COMMAND' --name NAME`. Use `oxmgr list`, `oxmgr logs NAME`, `oxmgr stop NAME`, and `oxmgr restart NAME` to manage services.
-
-To move SSH into the background, stop any foreground SSH listener first. Run `ghost-ssh --background` after enabling Oxmgr, or use the drawer's **SSH** and **Ubuntu SSH** actions, which do both. It reuses your existing SSH keys and registers the `ghost-ssh` service. Existing background SSH jobs also accept connections on all local addresses after upgrading. Use `oxmgr stop ghost-ssh` to stop SSH or `oxmgr disable` to turn off the manager.
-
-## Terminal workspace
-
-When a shell exits or is killed, Ghost Terminal removes it from the drawer and frees its slot, even if it was pinned. Reconnecting sessions keep their place. Any saved reading copies remain in **Saved history**.
-
-Tap the session name, or swipe in from the left edge, to open the sessions drawer. It switches between running shells, starts a new one, opens SSH, and reaches distro management (plus programmatic control once Developer Mode is unlocked from **About**). Above 600 dp the drawer stays open beside the terminal instead of covering it. In fullscreen the same drawer is the way to switch sessions or exit fullscreen without leaving the terminal.
-
-Tap a web link to open it in your phone’s browser. Ctrl-click still works with a mouse. Other taps go to terminal apps such as Herdr when they enable mouse input. Long-press a printed URL to select it across wrapped rows and copy it as one string.
-
-Long-press a shell command to select it across wrapped rows and recognized continuation prompts. In a split terminal such as Herdr, long-press inside a pane to select text within its visible borders. If the boundaries are unclear, Ghost Terminal selects the usual line of output. Drag either handle to adjust the range, including after lifting your finger. Hold at the top or bottom edge to scroll. Tap **Copy** or **Paste** in the floating menu. To interrupt a foreground job, press **Ctrl-C**, tap **Ctrl** followed by **C**, or tap **^C**.
-
-In a split pane, use **Adjust bounds** in the floating menu to set the left and right limits for your selection. Drag the handles again to include more text. **Join lines** shows a preview where you can choose which line breaks to remove before copying. Ordinary Copy keeps the visible breaks in split panes.
-
-Hide the keyboard to open a second row of keys: the arrows plus **PgUp** and **PgDn**. The single row scrolls to the same keys while you type.
-
-Use **Share → Ghost Terminal** in Photos to stage one image up to 64 MiB. Switch to the intended shell and tap **Paste image**. Sharing does not send anything to a host or change your clipboard. **Remove** discards the pending copy. **Terminal options → Saved images** shows files already pasted on this phone and lets you delete them individually.
-
-Choose **Paste** in terminal options, press **Ctrl-Shift-V**, or select an image from a keyboard that supports image insertion. Ghost Terminal copies the image into app-private storage and inserts its path at the cursor. Alpine and Ubuntu expose the files under `/mnt/pasted-images`. The files stay available after the session ends and can be removed from the shell.
-
-In a paired Ghost Link shell, **Paste** and keyboard image insertion upload the original image to a compatible host and insert its path without pressing Enter. The host retains the file, including for private shells. Older hosts remain text-only. See [image paste](docs/image-paste.md) for storage, limits and verification.
-
-**Reader** captures the visible terminal text in a selectable snapshot. The shell continues to run with its current grid while you read. **Back to live** returns to the same session. The fullscreen button hides the system bars and trims the terminal controls. Tap **Exit** at the end of the shortcut row or use Android Back to return to the normal view.
-
-## Terminal rendering
-
-The Android renderer adapts the drawing passes, glyph fallback, and cursor shapes from [Chuchu’s TerminalCanvas](https://github.com/jossephus/chuchu/blob/d224458331894c7741b6e1d8fb3c75d7b6729e94/android/app/src/main/java/com/jossephus/chuchu/ui/terminal/TerminalCanvas.kt) to Ghost Terminal’s local sessions. Pinch to change text size or use the size buttons above the terminal. The terminal uses JetBrains Mono and falls back to Android system fonts and Noto Sans Symbols 2. The default cursor is a blinking vertical bar. The APK includes the renderer and font license notices.
-
-## Control from a script
-
-**Control** is behind Developer Mode by default. Open **About** from the sessions drawer (≡) and tap the version/About card 10 times to unlock Developer Mode, which reveals **Control** in the drawer. Then open **Control**, tap **Enable control**, and copy the access token. For access from an ADB-connected computer:
-
-```sh
-adb forward tcp:4739 tcp:4739
-read -rs GHOSTTERM_TOKEN
-export GHOSTTERM_TOKEN
-./tools/ghostterm ping
-./tools/ghostterm distro.install '{"environment":"alpine"}'
-./tools/ghostterm distro.list
-./tools/ghostterm session.open '{"environment":"alpine","title":"Alpine work"}'
-./tools/ghostterm session.list
-```
-
-Paste the token at the silent `read` prompt, then press Enter. Use the ID returned by `session.open` in subsequent calls.
-
-| Method | Fields |
-| --- | --- |
-| `ping` | None. Returns the protocol version. |
-| `session.list` | None. Lists open sessions, including reconnecting ones. Each reports `command` (`argv`, `environment`, `mode`), `exitCode` (null), `disconnected`, `attempt` and `lastError`. A final exit removes the ID. |
-| `session.open` | `environment` (`android`, `alpine`, `ubuntu`), optional `title`, `columns`, `rows` |
-| `session.rename` | `id`, `title` |
-| `session.send`, `session.paste` | `id`, `text`. Send a carriage return with `"\r"` to submit a command. |
-| `session.key` | `id`, `key`, such as `Enter` or `Up` |
-| `session.screen`, `session.close` | `id`. `session.screen` also reports `frames`, the number of frames the session has published, so a script can count how many updates a redraw took. |
-| `session.resync` | `id`. The reconnect boundary: cancel a half-read escape sequence, put the modes back to their defaults, nudge the grid a column and back to force a repaint, and hold the frame until the repainted screen is finished. Reports `state` (the parser state it found: `ground`, `escape`, `csi`, `osc`, `string`), `cancelled`, `softReset`, `jiggled`, `ready` (`event` for a prompt mark, `idle` for a quiet window, `timeout` for the deadline), `ms`, and the byte counters `scanned`/`written`. |
-| `session.resize` | `id`, `columns`, `rows` |
-| `session.scroll` | `id`, signed `lines`. Zero returns to the live viewport. |
-| `distro.list` | None |
-| `distro.install`, `distro.cancel` | `environment` (`alpine`, `ubuntu`) |
-
-Each TCP connection accepts one UTF-8 JSON request and returns one JSON response, both newline-terminated. The request contains `token`, `method`, and the method fields. A response contains `ok` and either `result` or `error`. The listener binds to device loopback and grants the token access to terminal input and output. Disable control in the app to revoke the token. Clear the ADB mapping with `adb forward --remove tcp:4739` when it is no longer needed.
+Licensed under the [Apache License 2.0](LICENSE). Ghost Terminal builds on [Ghostty](https://github.com/ghostty-org/ghostty/tree/b0947378349eff70f7030dda0e6d022fae1e6fbd), [Termux PRoot](https://github.com/termux/proot/tree/v5.1.107.104), [Chuchu's TerminalCanvas](https://github.com/jossephus/chuchu/blob/d224458331894c7741b6e1d8fb3c75d7b6729e94/android/app/src/main/java/com/jossephus/chuchu/ui/terminal/TerminalCanvas.kt), [Iroh](https://github.com/n0-computer/iroh), and [Phonon](https://huggingface.co/eschmidbauer/phonon-2.5-c).

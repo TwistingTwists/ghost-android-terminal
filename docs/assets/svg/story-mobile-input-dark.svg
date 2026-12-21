@@ -1,0 +1,155 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1120 300" role="img" aria-label="Mobile-first input flows: offline voice to shell draft with personal aliases, and screenshot sharing over BLAKE3 resumable QUIC">
+  <title>Mobile-First Input Flows: Offline Voice Drafts and Resumable Screenshot Transfer</title>
+  <defs>
+    <radialGradient id="input-dark-glow" cx="50%" cy="50%" r="50%">
+      <stop offset="0%" stop-color="#F3CE93" stop-opacity="0.26" />
+      <stop offset="48%" stop-color="#F3CE93" stop-opacity="0.07" />
+      <stop offset="82%" stop-color="#F3CE93" stop-opacity="0.015" />
+      <stop offset="100%" stop-color="#F3CE93" stop-opacity="0" />
+    </radialGradient>
+    <radialGradient id="input-dark-sage-glow" cx="50%" cy="50%" r="50%">
+      <stop offset="0%" stop-color="#C6D7BC" stop-opacity="0.16" />
+      <stop offset="55%" stop-color="#C6D7BC" stop-opacity="0.03" />
+      <stop offset="100%" stop-color="#C6D7BC" stop-opacity="0" />
+    </radialGradient>
+    <filter id="input-dark-phone-shadow" x="-14%" y="-10%" width="128%" height="124%">
+      <feDropShadow dx="0" dy="10" stdDeviation="12" flood-color="#000000" flood-opacity="0.55" />
+    </filter>
+    <filter id="input-dark-term-shadow" x="-10%" y="-10%" width="120%" height="126%">
+      <feDropShadow dx="0" dy="6" stdDeviation="8" flood-color="#000000" flood-opacity="0.40" />
+    </filter>
+    <marker id="input-dark-arr-accent" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 1 1.5 L 9 5 L 1 8.5 z" fill="#F3CE93" />
+    </marker>
+    <marker id="input-dark-arr-sage" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 1 1.5 L 9 5 L 1 8.5 z" fill="#C6D7BC" />
+    </marker>
+    <marker id="input-dark-arr-amber" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 1 1.5 L 9 5 L 1 8.5 z" fill="#E2B86B" />
+    </marker>
+    <marker id="input-dark-arr-muted" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 1 1.5 L 9 5 L 1 8.5 z" fill="#9E968C" />
+    </marker>
+    <style>
+      .flow { stroke-dasharray: 5 7; animation: mv 1.4s linear infinite; }
+      .flow-rev { stroke-dasharray: 5 7; animation: mv-rev 1.6s linear infinite; }
+      @keyframes mv { from { stroke-dashoffset: 0 } to { stroke-dashoffset: -24 } }
+      @keyframes mv-rev { from { stroke-dashoffset: 0 } to { stroke-dashoffset: 24 } }
+      .pulse { animation: p 2.2s ease-in-out infinite; transform-origin: center; transform-box: fill-box; }
+      .pulse2 { animation: p 2.2s ease-in-out infinite; animation-delay: 0.6s; transform-origin: center; transform-box: fill-box; }
+      .pulse3 { animation: p 2.2s ease-in-out infinite; animation-delay: 1.2s; transform-origin: center; transform-box: fill-box; }
+      @keyframes p { 0%, 100% { opacity: 1; transform: scale(1) } 50% { opacity: 0.45; transform: scale(0.86) } }
+      .cursor { animation: cb 1.1s steps(1, end) infinite; }
+      @keyframes cb { 0%, 55% { opacity: 1 } 56%, 100% { opacity: 0.18 } }
+      .ring-pulse { animation: rp 2.8s ease-in-out infinite; transform-origin: center; transform-box: fill-box; }
+      @keyframes rp { 0%, 100% { opacity: 0.9; transform: scale(1) } 50% { opacity: 0.4; transform: scale(1.14) } }
+    </style>
+  </defs>
+
+  <!-- Soft ambient radial glow -->
+  <circle cx="968" cy="84" r="105" fill="url(#input-dark-glow)" />
+  <circle cx="968" cy="236" r="105" fill="url(#input-dark-sage-glow)" />
+
+  <!-- ================= TRACK A: OFFLINE VOICE -> SHELL ================= -->
+  <g id="track-a">
+    <circle class="pulse" cx="26" cy="24" r="4" fill="#F3CE93" />
+    <text x="38" y="28" font-family='"JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace' font-size="10.5" letter-spacing="0.22em" font-weight="700" fill="#F3CE93">OFFLINE VOICE <tspan font-family='Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif' font-size="11.5">→</tspan> SHELL</text>
+    <text x="1096" y="28" text-anchor="end" font-family='"JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace' font-size="10" letter-spacing="0.18em" font-weight="700" fill="#C6D7BC">NEVER AUTO-RUNS · REVIEW FIRST</text>
+
+    <!-- Flowing Champagne arrows -->
+    <g fill="none" stroke="#F3CE93" stroke-width="1.9" stroke-linecap="round">
+      <path class="flow" d="M 237 86 L 261 86" marker-end="url(#input-dark-arr-accent)" />
+      <path class="flow" d="M 505 86 L 529 86" marker-end="url(#input-dark-arr-accent)" style="animation-delay:0.35s" />
+      <path class="flow" d="M 811 86 L 835 86" marker-end="url(#input-dark-arr-accent)" style="animation-delay:0.7s" />
+    </g>
+
+    
+    <g transform="translate(22, 46)">
+      <rect width="212" height="78" rx="10" fill="rgba(243,206,147,0.09)" stroke="#F3CE93" stroke-opacity="0.52" stroke-width="1.2" />
+      <g transform="translate(24, 39)"><rect x="-3.5" y="-8.5" width="7" height="11" rx="3.5" fill="none" stroke="#F3CE93" stroke-width="1.8"/><path d="M-7 0 A7 7 0 0 0 7 0 M0 7 L0 10" fill="none" stroke="#F3CE93" stroke-width="1.8" stroke-linecap="round"/></g>
+      <text x="48" y="31" font-family='Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif' font-size="13.5" font-weight="700" fill="#FFF7E9">Tap Mic</text>
+      <text x="48" y="54" font-family='"JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace' font-size="11.5" fill="rgba(255,247,233,0.74)">shortcut bar · <tspan fill="#F3CE93" font-weight="700">1 tap</tspan></text>
+      
+    </g>
+    
+    <g transform="translate(266, 46)">
+      <rect width="236" height="78" rx="10" fill="rgba(243,206,147,0.09)" stroke="#F3CE93" stroke-opacity="0.52" stroke-width="1.2" />
+      <g transform="translate(24, 39)"><g stroke="#F3CE93" stroke-width="1.9" stroke-linecap="round"><line x1="-8" y1="-2" x2="-8" y2="2"/><line x1="-4" y1="-6" x2="-4" y2="6"/><line x1="0" y1="-9" x2="0" y2="9"/><line x1="4" y1="-5" x2="4" y2="5"/><line x1="8" y1="-2" x2="8" y2="2"/></g></g>
+      <text x="48" y="31" font-family='Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif' font-size="13.5" font-weight="700" fill="#FFF7E9">Phonon 2.5</text>
+      <text x="48" y="54" font-family='"JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace' font-size="11.5" fill="rgba(255,247,233,0.74)">on-device · <tspan fill="#F3CE93" font-weight="700">offline</tspan></text>
+      
+    </g>
+    
+    <g transform="translate(534, 46)">
+      <rect width="274" height="78" rx="10" fill="rgba(243,206,147,0.09)" stroke="#F3CE93" stroke-opacity="0.52" stroke-width="1.2" />
+      <g transform="translate(24, 22)"><path d="M-7 -3.5 L6 -3.5 M3 -6.5 L6.5 -3.5 L3 -0.5 M7 3.5 L-6 3.5 M-3 0.5 L-6.5 3.5 L-3 6.5" fill="none" stroke="#F3CE93" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></g>
+      <text x="48" y="27" font-family='Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif' font-size="13.5" font-weight="700" fill="#FFF7E9">Personal Alias</text>
+      
+        <rect x="14" y="42" width="246" height="26" rx="6" fill="#101214" stroke="rgba(255,247,233,0.18)" stroke-width="1" />
+        <text x="23" y="59" font-family='"JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace' font-size="12" fill="#F3CE93">&quot;cube control&quot; <tspan font-family='Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif' font-weight="700">→</tspan> kubectl</text>
+      
+      
+    </g>
+    
+    <g transform="translate(840, 46)">
+      <rect width="258" height="78" rx="10" fill="rgba(243,206,147,0.14)" stroke="#F3CE93" stroke-opacity="0.52" stroke-width="1.2" />
+      <g transform="translate(24, 39)"><path d="M-7 -6 L4 -6 L7 -3 L7 7 L-7 7 Z" fill="none" stroke="#F3CE93" stroke-width="1.6" stroke-linejoin="round"/><path d="M-3 1 L-0.5 3.5 L4 -1.5" fill="none" stroke="#C6D7BC" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></g>
+      <text x="48" y="31" font-family='Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif' font-size="13.5" font-weight="700" fill="#FFF7E9">Review Draft → Insert</text>
+      <text x="48" y="54" font-family='"JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace' font-size="11.5" fill="rgba(255,247,233,0.74)">never auto-runs · <tspan fill="#C6D7BC" font-weight="700">safe</tspan></text>
+      <circle class="pulse2" cx="242" cy="20" r="4" fill="#C6D7BC" />
+    </g>
+  </g>
+
+  <!-- Hairline divider -->
+  <line x1="28" y1="150" x2="1092" y2="150" stroke="#FFF7E9" stroke-opacity="0.12" stroke-width="1" />
+
+  <!-- ================= TRACK B: SCREENSHOT -> AGENT ================= -->
+  <g id="track-b">
+    <circle class="pulse2" cx="26" cy="178" r="4" fill="#C6D7BC" />
+    <text x="38" y="182" font-family='"JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace' font-size="10.5" letter-spacing="0.22em" font-weight="700" fill="#C6D7BC">SCREENSHOT <tspan font-family='Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif' font-size="11.5">→</tspan> AGENT</text>
+    <text x="1096" y="182" text-anchor="end" font-family='"JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace' font-size="10" letter-spacing="0.18em" font-weight="700" fill="#F3CE93">RESUMABLE · ZERO MANUAL SCP</text>
+
+    <!-- Flowing Sage arrows -->
+    <g fill="none" stroke="#C6D7BC" stroke-width="1.9" stroke-linecap="round">
+      <path class="flow" d="M 237 240 L 261 240" marker-end="url(#input-dark-arr-sage)" />
+      <path class="flow" d="M 505 240 L 529 240" marker-end="url(#input-dark-arr-sage)" style="animation-delay:0.35s" />
+      <path class="flow" d="M 811 240 L 835 240" marker-end="url(#input-dark-arr-sage)" style="animation-delay:0.7s" />
+    </g>
+
+    
+    <g transform="translate(22, 200)">
+      <rect width="212" height="78" rx="10" fill="rgba(198,215,188,0.09)" stroke="#C6D7BC" stroke-opacity="0.52" stroke-width="1.2" />
+      <g transform="translate(24, 39)"><rect x="-8.5" y="-6.5" width="17" height="13" rx="2" fill="none" stroke="#C6D7BC" stroke-width="1.6"/><circle cx="-3.5" cy="-2" r="1.6" fill="#C6D7BC"/><path d="M-8 4 L-2 -1 L2.5 3 L8 -2.5" fill="none" stroke="#C6D7BC" stroke-width="1.5" stroke-linejoin="round"/></g>
+      <text x="48" y="31" font-family='Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif' font-size="13.5" font-weight="700" fill="#FFF7E9">Photos Share / Paste</text>
+      <text x="48" y="54" font-family='"JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace' font-size="11.5" fill="rgba(255,247,233,0.74)">gallery or <tspan fill="#C6D7BC" font-weight="700">clipboard</tspan></text>
+      
+    </g>
+    
+    <g transform="translate(266, 200)">
+      <rect width="236" height="78" rx="10" fill="rgba(198,215,188,0.09)" stroke="#C6D7BC" stroke-opacity="0.52" stroke-width="1.2" />
+      <g transform="translate(24, 39)"><rect x="-8" y="-7.5" width="16" height="5" rx="1.6" fill="none" stroke="#C6D7BC" stroke-width="1.5"/><rect x="-8" y="-0.5" width="16" height="5" rx="1.6" fill="none" stroke="#C6D7BC" stroke-width="1.5"/><line x1="-5" y1="8" x2="5" y2="8" stroke="#C6D7BC" stroke-width="1.6" stroke-linecap="round"/></g>
+      <text x="48" y="31" font-family='Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif' font-size="13.5" font-weight="700" fill="#FFF7E9">Stage in Ghost</text>
+      <text x="48" y="54" font-family='"JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace' font-size="11.5" fill="rgba(255,247,233,0.74)">local queue · <tspan fill="#C6D7BC" font-weight="700">≤ 64 MiB</tspan></text>
+      
+    </g>
+    
+    <g transform="translate(534, 200)">
+      <rect width="274" height="78" rx="10" fill="rgba(198,215,188,0.09)" stroke="#C6D7BC" stroke-opacity="0.52" stroke-width="1.2" />
+      <g transform="translate(24, 39)"><path d="M0 -8.5 L7.5 -5.5 L7.5 1.5 C7.5 5.5 4 8 0 9.5 C-4 8 -7.5 5.5 -7.5 1.5 L-7.5 -5.5 Z" fill="none" stroke="#C6D7BC" stroke-width="1.6" stroke-linejoin="round"/><path d="M-3 0.5 L-0.5 3 L3.5 -2" fill="none" stroke="#C6D7BC" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/></g>
+      <text x="48" y="31" font-family='Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif' font-size="13.5" font-weight="700" fill="#FFF7E9">BLAKE3 Resumable QUIC</text>
+      <text x="48" y="54" font-family='"JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace' font-size="11.5" fill="rgba(255,247,233,0.74)">chunked · <tspan fill="#C6D7BC" font-weight="700">hash verified</tspan></text>
+      
+    </g>
+    
+    <g transform="translate(840, 200)">
+      <rect width="258" height="78" rx="10" fill="rgba(198,215,188,0.14)" stroke="#C6D7BC" stroke-opacity="0.52" stroke-width="1.2" />
+      <g transform="translate(24, 22)"><path d="M-7 -4.5 L-2 0 L-7 4.5 M1 4.5 L7 4.5" fill="none" stroke="#C6D7BC" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></g>
+      <text x="48" y="27" font-family='Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif' font-size="13.5" font-weight="700" fill="#FFF7E9">Path at Cursor</text>
+      
+        <rect x="14" y="42" width="230" height="26" rx="6" fill="#101214" stroke="rgba(255,247,233,0.18)" stroke-width="1" />
+        <text x="23" y="59" font-family='"JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace' font-size="12" fill="#C6D7BC">/mnt/pasted-images/…</text>
+      
+      <circle class="pulse3" cx="242" cy="22" r="4" fill="#C6D7BC" />
+    </g>
+  </g>
+</svg>

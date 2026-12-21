@@ -1,0 +1,210 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1120 380" role="img" aria-label="Ghost Link multiplexed ALPNs and traffic isolation over Iroh QUIC: interactive terminal stream, paced BLAKE3 resumable file and image transfer stream, ghost/forward/1 per-socket preview and TCP forwarding, ghost/exec/1 8-bit clean PTY-free remote execution, and ghost/pair-code/1 ephemeral rendezvous pairing.">
+  <title>Ghost Link Multiplexed Protocols and Traffic Isolation Over Iroh QUIC</title>
+  <defs>
+    <radialGradient id="str-d-glow" cx="50%" cy="50%" r="54%">
+      <stop offset="0%" stop-color="#F3CE93" stop-opacity="0.24"/>
+      <stop offset="55%" stop-color="#7FD8FF" stop-opacity="0.08"/>
+      <stop offset="100%" stop-color="#F3CE93" stop-opacity="0"/>
+    </radialGradient>
+    <marker id="str-d-arr-champ" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6" markerHeight="6" orient="auto">
+      <path d="M0 1 L9 5 L0 9 z" fill="#F3CE93"/>
+    </marker>
+    <marker id="str-d-arr-sage" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6" markerHeight="6" orient="auto">
+      <path d="M0 1 L9 5 L0 9 z" fill="#A8DBB5"/>
+    </marker>
+    <marker id="str-d-arr-sky" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6" markerHeight="6" orient="auto">
+      <path d="M0 1 L9 5 L0 9 z" fill="#7FD8FF"/>
+    </marker>
+    <marker id="str-d-arr-lav" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6" markerHeight="6" orient="auto">
+      <path d="M0 1 L9 5 L0 9 z" fill="#C9B3FF"/>
+    </marker>
+    <marker id="str-d-arr-coral" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6" markerHeight="6" orient="auto">
+      <path d="M0 1 L9 5 L0 9 z" fill="#E8998D"/>
+    </marker>
+    <style>
+      .flow      { stroke-dasharray: 5 7; animation: strFlow 1.4s linear infinite; }
+      .flow-pace { stroke-dasharray: 3 8; animation: strFlow 2.3s linear infinite; }
+      @keyframes strFlow { from { stroke-dashoffset: 0; } to { stroke-dashoffset: -24; } }
+      .orbit { animation: strOrbit 14s linear infinite; transform-origin: 136px 146px; }
+      @keyframes strOrbit { to { transform: rotate(360deg); } }
+      .pulse  { animation: strPulse 2.2s ease-in-out infinite; transform-origin: center; transform-box: fill-box; }
+      .pulse2 { animation: strPulse 2.2s ease-in-out 0.6s infinite; transform-origin: center; transform-box: fill-box; }
+      .pulse3 { animation: strPulse 2.2s ease-in-out 1.2s infinite; transform-origin: center; transform-box: fill-box; }
+      @keyframes strPulse { 0%,100% { opacity: 1; } 50% { opacity: 0.4; } }
+    </style>
+  </defs>
+
+  <!-- Section headers -->
+  <g font-family="JetBrains Mono, ui-monospace, SFMono-Regular, Menlo, monospace" font-size="10.5" letter-spacing="0.20em" font-weight="700">
+    <text x="24" y="26" fill="#F3CE93">PAIRED IDENTITY</text>
+    <text x="424" y="26" fill="#7FD8FF" text-anchor="middle">ALPN · STREAM CLASS</text>
+    <text x="1096" y="26" fill="#C6D7BC" text-anchor="end">ISOLATED WORKLOADS · HARD LIMITS</text>
+  </g>
+
+  <!-- ==================== LEFT: IROH QUIC CORE ==================== -->
+  <circle cx="136" cy="146" r="88" fill="url(#str-d-glow)"/>
+
+  <g transform="translate(20, 48)" font-family="Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', system-ui, sans-serif">
+    <rect width="232" height="310" rx="12" fill="rgba(243,206,147,0.08)" stroke="#F3CE93" stroke-opacity="0.52" stroke-width="1.2"/>
+
+    <!-- Top chip -->
+    <rect x="34" y="16" width="164" height="22" rx="11" fill="rgba(16,18,20,0.72)" stroke="#F3CE93" stroke-opacity="0.38" stroke-width="1"/>
+    <text x="116" y="30.5" text-anchor="middle" font-family="JetBrains Mono, ui-monospace, monospace" font-size="9.5" font-weight="700" fill="#F3CE93">IROH QUIC · TLS 1.3</text>
+
+    <!-- Central emblem (center at local 116,98 -> global 136,146) -->
+    <circle cx="116" cy="98" r="42" fill="none" stroke="#F3CE93" stroke-opacity="0.22" stroke-width="1" stroke-dasharray="3 4"/>
+    <polygon points="116,66 144,82 144,114 116,130 88,114 88,82" fill="rgba(16,18,20,0.78)" stroke="#F3CE93" stroke-width="1.6"/>
+    <text x="116" y="95" text-anchor="middle" font-family="JetBrains Mono, ui-monospace, monospace" font-size="11.5" font-weight="700" fill="#FFF7E9">QUIC</text>
+    <text x="116" y="110" text-anchor="middle" font-family="JetBrains Mono, ui-monospace, monospace" font-size="9" fill="#F3CE93">Ed25519</text>
+
+    <text x="116" y="160" text-anchor="middle" font-size="14" font-weight="700" fill="#FFF7E9">One Paired Identity</text>
+    <text x="116" y="177" text-anchor="middle" font-family="JetBrains Mono, ui-monospace, monospace" font-size="10" fill="#C4BBB0">4 ALPNs · isolated streams</text>
+
+    <!-- 3 guarantee strips -->
+    <g transform="translate(14, 194)" font-family="JetBrains Mono, ui-monospace, monospace" font-size="9.6">
+      <rect width="204" height="29" rx="6" fill="rgba(16,18,20,0.70)" stroke="#A8DBB5" stroke-opacity="0.32" stroke-width="1"/>
+      <circle class="pulse" cx="14" cy="14.5" r="3.2" fill="#A8DBB5"/>
+      <text x="26" y="18" fill="#FFF7E9">Zero head-of-line stall</text>
+
+      <rect y="36" width="204" height="29" rx="6" fill="rgba(16,18,20,0.70)" stroke="#7FD8FF" stroke-opacity="0.32" stroke-width="1"/>
+      <circle class="pulse2" cx="14" cy="50.5" r="3.2" fill="#7FD8FF"/>
+      <text x="26" y="54" fill="#FFF7E9">Per-ALPN admission caps</text>
+
+      <rect y="72" width="204" height="29" rx="6" fill="rgba(16,18,20,0.70)" stroke="#E8998D" stroke-opacity="0.32" stroke-width="1"/>
+      <circle class="pulse3" cx="14" cy="86.5" r="3.2" fill="#E8998D"/>
+      <text x="26" y="90" fill="#FFF7E9">Revoke closes all lanes</text>
+    </g>
+  </g>
+
+  <!-- Orbiting dots around QUIC hexagon -->
+  <g class="orbit">
+    <circle cx="136" cy="104" r="3.2" fill="#F3CE93"/>
+    <circle cx="178" cy="146" r="3.2" fill="#7FD8FF"/>
+    <circle cx="136" cy="188" r="3.2" fill="#A8DBB5"/>
+    <circle cx="94"  cy="146" r="3.2" fill="#C9B3FF"/>
+  </g>
+
+  <!-- ==================== FAN-OUT FLOW LINES: CORE → 5 ALPN LANES ==================== -->
+  <g fill="none" stroke-width="1.7" stroke-linecap="round">
+    <path class="flow" stroke="#F3CE93" d="M252 150 C 292 150, 294 75,  324 75"  marker-end="url(#str-d-arr-champ)"/>
+    <path class="flow-pace" stroke="#A8DBB5" d="M252 176 C 290 176, 294 139, 324 139" marker-end="url(#str-d-arr-sage)" style="animation-delay:0.2s"/>
+    <path class="flow" stroke="#7FD8FF" d="M252 203 C 290 203, 294 203, 324 203" marker-end="url(#str-d-arr-sky)"  style="animation-delay:0.4s"/>
+    <path class="flow" stroke="#C9B3FF" d="M252 230 C 290 230, 294 267, 324 267" marker-end="url(#str-d-arr-lav)"  style="animation-delay:0.6s"/>
+    <path class="flow-pace" stroke="#E8998D" d="M252 256 C 292 256, 294 331, 324 331" marker-end="url(#str-d-arr-coral)" style="animation-delay:0.8s"/>
+  </g>
+
+  <!-- ==================== 5 MULTIPLEXED LANES ==================== -->
+  <g font-family="Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', system-ui, sans-serif">
+
+    <!-- LANE 1: Interactive Terminal (ghost/terminal/1) -->
+    <g transform="translate(328, 48)">
+      <rect width="192" height="54" rx="10" fill="rgba(243,206,147,0.11)" stroke="#F3CE93" stroke-opacity="0.58" stroke-width="1.2"/>
+      <text x="14" y="23" font-family="JetBrains Mono, ui-monospace, monospace" font-size="11.5" font-weight="700" fill="#F3CE93">ghost/terminal/1</text>
+      <text x="14" y="40" font-family="JetBrains Mono, ui-monospace, monospace" font-size="9.5" fill="#C4BBB0">Ordered reliable stream</text>
+
+      <line class="flow" x1="192" y1="27" x2="220" y2="27" stroke="#F3CE93" stroke-width="1.7" marker-end="url(#str-d-arr-champ)"/>
+
+      <g transform="translate(224, 0)">
+        <rect width="548" height="54" rx="10" fill="rgba(243,206,147,0.08)" stroke="#F3CE93" stroke-opacity="0.48" stroke-width="1.2"/>
+        <!-- Terminal icon -->
+        <g transform="translate(22, 27)" stroke="#F3CE93" stroke-width="1.6" fill="none" stroke-linecap="round" stroke-linejoin="round">
+          <polyline points="-7,-5 -2,0 -7,5"/>
+          <line x1="1" y1="5" x2="7" y2="5"/>
+        </g>
+        <text x="42" y="23" font-size="13" font-weight="700" fill="#FFF7E9">Interactive PTY &amp; Session Control</text>
+        <text x="42" y="40" font-family="JetBrains Mono, ui-monospace, monospace" font-size="9.8" fill="#C4BBB0">PTY I/O · RESIZE · DELTA/FULL cursor · 6 s PING/PONG</text>
+        <rect x="404" y="13" width="132" height="28" rx="7" fill="rgba(16,18,20,0.72)" stroke="#F3CE93" stroke-opacity="0.45" stroke-width="1"/>
+        <text x="470" y="30.5" text-anchor="middle" font-family="JetBrains Mono, ui-monospace, monospace" font-size="9.6" font-weight="700" fill="#F3CE93">ECHO p95 ~5 ms</text>
+      </g>
+    </g>
+
+    <!-- LANE 2: Paced Bulk Transfers (Files & Images) -->
+    <g transform="translate(328, 112)">
+      <rect width="192" height="54" rx="10" fill="rgba(198,215,188,0.11)" stroke="#A8DBB5" stroke-opacity="0.58" stroke-width="1.2"/>
+      <text x="14" y="23" font-family="JetBrains Mono, ui-monospace, monospace" font-size="11.5" font-weight="700" fill="#A8DBB5">ghost/terminal/1</text>
+      <text x="14" y="40" font-family="JetBrains Mono, ui-monospace, monospace" font-size="9.5" fill="#C4BBB0">Separate paced bulk conn</text>
+
+      <line class="flow-pace" x1="192" y1="27" x2="220" y2="27" stroke="#A8DBB5" stroke-width="1.7" marker-end="url(#str-d-arr-sage)"/>
+
+      <g transform="translate(224, 0)">
+        <rect width="548" height="54" rx="10" fill="rgba(198,215,188,0.08)" stroke="#A8DBB5" stroke-opacity="0.48" stroke-width="1.2"/>
+        <!-- File transfer icon -->
+        <g transform="translate(22, 27)" stroke="#A8DBB5" stroke-width="1.6" fill="none" stroke-linecap="round" stroke-linejoin="round">
+          <path d="M-6 -8 H2 L6 -4 V8 H-6 Z"/>
+          <path d="M-2 2 L0 0 L2 2 M0 0 V5"/>
+        </g>
+        <text x="42" y="23" font-size="13" font-weight="700" fill="#FFF7E9">Resumable Files (≤256 MiB) &amp; Images (≤64 MiB)</text>
+        <text x="42" y="40" font-family="JetBrains Mono, ui-monospace, monospace" font-size="9.8" fill="#C4BBB0">BLAKE3 prefix + digest · yields 12 ms on typing (750 ms)</text>
+        <rect x="404" y="13" width="132" height="28" rx="7" fill="rgba(16,18,20,0.72)" stroke="#A8DBB5" stroke-opacity="0.45" stroke-width="1"/>
+        <text x="470" y="30.5" text-anchor="middle" font-family="JetBrains Mono, ui-monospace, monospace" font-size="9.6" font-weight="700" fill="#A8DBB5">PACED · 0 STALL</text>
+      </g>
+    </g>
+
+    <!-- LANE 3: Preview & TCP Forward (ghost/forward/1) -->
+    <g transform="translate(328, 176)">
+      <rect width="192" height="54" rx="10" fill="rgba(127,216,255,0.10)" stroke="#7FD8FF" stroke-opacity="0.58" stroke-width="1.2"/>
+      <text x="14" y="23" font-family="JetBrains Mono, ui-monospace, monospace" font-size="11.5" font-weight="700" fill="#7FD8FF">ghost/forward/1</text>
+      <text x="14" y="40" font-family="JetBrains Mono, ui-monospace, monospace" font-size="9.5" fill="#C4BBB0">Per-socket QUIC streams</text>
+
+      <line class="flow" x1="192" y1="27" x2="220" y2="27" stroke="#7FD8FF" stroke-width="1.7" marker-end="url(#str-d-arr-sky)"/>
+
+      <g transform="translate(224, 0)">
+        <rect width="548" height="54" rx="10" fill="rgba(127,216,255,0.08)" stroke="#7FD8FF" stroke-opacity="0.48" stroke-width="1.2"/>
+        <!-- Globe / tunnel icon -->
+        <g transform="translate(22, 27)" stroke="#7FD8FF" stroke-width="1.5" fill="none">
+          <circle cx="0" cy="0" r="7.5"/>
+          <ellipse cx="0" cy="0" rx="3.4" ry="7.5"/>
+          <line x1="-7.5" y1="0" x2="7.5" y2="0"/>
+        </g>
+        <text x="42" y="23" font-size="13" font-weight="700" fill="#FFF7E9">&lt;id&gt;.localhost Preview &amp; TCP Forwarding</text>
+        <text x="42" y="40" font-family="JetBrains Mono, ui-monospace, monospace" font-size="9.8" fill="#C4BBB0">Chrome HTTP/1.1 + WS · ghost tunnel / forward · Basic Auth</text>
+        <rect x="404" y="13" width="132" height="28" rx="7" fill="rgba(16,18,20,0.72)" stroke="#7FD8FF" stroke-opacity="0.45" stroke-width="1"/>
+        <text x="470" y="30.5" text-anchor="middle" font-family="JetBrains Mono, ui-monospace, monospace" font-size="9.6" font-weight="700" fill="#7FD8FF">4 CONNS × 32 STR</text>
+      </g>
+    </g>
+
+    <!-- LANE 4: Remote Exec & rsync (ghost/exec/1) -->
+    <g transform="translate(328, 240)">
+      <rect width="192" height="54" rx="10" fill="rgba(201,179,255,0.10)" stroke="#C9B3FF" stroke-opacity="0.58" stroke-width="1.2"/>
+      <text x="14" y="23" font-family="JetBrains Mono, ui-monospace, monospace" font-size="11.5" font-weight="700" fill="#C9B3FF">ghost/exec/1</text>
+      <text x="14" y="40" font-family="JetBrains Mono, ui-monospace, monospace" font-size="9.5" fill="#C4BBB0">8-bit clean · PTY-free</text>
+
+      <line class="flow" x1="192" y1="27" x2="220" y2="27" stroke="#C9B3FF" stroke-width="1.7" marker-end="url(#str-d-arr-lav)"/>
+
+      <g transform="translate(224, 0)">
+        <rect width="548" height="54" rx="10" fill="rgba(201,179,255,0.08)" stroke="#C9B3FF" stroke-opacity="0.48" stroke-width="1.2"/>
+        <!-- Lightning / exec icon -->
+        <g transform="translate(22, 27)" stroke="#C9B3FF" stroke-width="1.7" fill="none" stroke-linecap="round" stroke-linejoin="round">
+          <polyline points="2,-8 -4,1 1,1 -2,8 5,-1 0,-1 2,-8"/>
+        </g>
+        <text x="42" y="23" font-size="13" font-weight="700" fill="#FFF7E9">ghost-rsh &amp; rsync Remote Execution</text>
+        <text x="42" y="40" font-family="JetBrains Mono, ui-monospace, monospace" font-size="9.8" fill="#C4BBB0">SO_PEERCRED UID · /run/ghost-terminal-exec/socket</text>
+        <rect x="404" y="13" width="132" height="28" rx="7" fill="rgba(16,18,20,0.72)" stroke="#C9B3FF" stroke-opacity="0.45" stroke-width="1"/>
+        <text x="470" y="30.5" text-anchor="middle" font-family="JetBrains Mono, ui-monospace, monospace" font-size="9.6" font-weight="700" fill="#C9B3FF">SIGKILL PGID</text>
+      </g>
+    </g>
+
+    <!-- LANE 5: Pairing Rendezvous (ghost/pair-code/1) -->
+    <g transform="translate(328, 304)">
+      <rect width="192" height="54" rx="10" fill="rgba(232,153,141,0.10)" stroke="#E8998D" stroke-opacity="0.58" stroke-width="1.2"/>
+      <text x="14" y="23" font-family="JetBrains Mono, ui-monospace, monospace" font-size="11.5" font-weight="700" fill="#E8998D">ghost/pair-code/1</text>
+      <text x="14" y="40" font-family="JetBrains Mono, ui-monospace, monospace" font-size="9.5" fill="#C4BBB0">Ephemeral rendezvous</text>
+
+      <line class="flow-pace" x1="192" y1="27" x2="220" y2="27" stroke="#E8998D" stroke-width="1.7" marker-end="url(#str-d-arr-coral)"/>
+
+      <g transform="translate(224, 0)">
+        <rect width="548" height="54" rx="10" fill="rgba(232,153,141,0.08)" stroke="#E8998D" stroke-opacity="0.48" stroke-width="1.2"/>
+        <!-- Key / pairing icon -->
+        <g transform="translate(22, 27)" stroke="#E8998D" stroke-width="1.6" fill="none" stroke-linecap="round" stroke-linejoin="round">
+          <circle cx="-4" cy="0" r="3.8"/>
+          <path d="M0 0 H8 M5 0 V3.2 M8 0 V2.4"/>
+        </g>
+        <text x="42" y="23" font-size="13" font-weight="700" fill="#FFF7E9">Two-Word Code &amp; QR Pairing Handshake</text>
+        <text x="42" y="40" font-family="JetBrains Mono, ui-monospace, monospace" font-size="9.8" fill="#C4BBB0">120 s single-use (≤8 tries) · 90 s full-ID host approve</text>
+        <rect x="404" y="13" width="132" height="28" rx="7" fill="rgba(16,18,20,0.72)" stroke="#E8998D" stroke-opacity="0.45" stroke-width="1"/>
+        <text x="470" y="30.5" text-anchor="middle" font-family="JetBrains Mono, ui-monospace, monospace" font-size="9.6" font-weight="700" fill="#E8998D">1-USE · 120s/90s</text>
+      </g>
+    </g>
+
+  </g>
+</svg>

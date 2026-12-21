@@ -35,4 +35,4 @@ adb -s "$serial" shell sha256sum "$installed"
 ```
 
 To send commands and read terminal output over ADB, use the
-[Ghost Terminal control API](../../README.md#control-from-a-script).
+[Ghost Terminal control API](../control-api.md).

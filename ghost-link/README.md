@@ -2,6 +2,8 @@
 
 A remote shell for Ghost Terminal. Hosts from 0.23.9 onward support incremental sync and shell discovery. The Android app talks to a Rust host over authenticated Iroh QUIC streams. SSH, tmux and an HTTP server are optional. Existing SSH commands keep their own configuration. See the [host changelog](CHANGELOG.md).
 
+For P2P transport paths, QUIC ALPN isolation, and delta-cursor reconnect diagrams, see the [Ghost Link QUIC & P2P architecture guide](../docs/ghost-link-architecture.md).
+
 ## Working over a phone hotspot
 
 A paired phone can attach to a reachable Mac with mobile data off. Leave the
