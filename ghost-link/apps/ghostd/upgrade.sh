@@ -7,7 +7,7 @@ shift 2
 mode=${1:---install}
 case "$mode" in --check|--install|--rollback) ;; *) echo 'ghostd upgrade [--check|--rollback]' >&2; exit 2;; esac
 [[ $# -le 1 ]] || exit 2
-repo=TwistingTwists/ghost-terminal
+repo=TwistingTwists/ghost-android-terminal
 previous="$bin/.ghost-link-previous"
 if [[ $mode != --rollback ]]; then
     tag=$(gh release list -R "$repo" --limit 100 --exclude-drafts --exclude-pre-releases --json tagName --jq '.[].tagName | select(test("^ghost-link-v[0-9]+[.][0-9]+[.][0-9]+$"))' | awk -Fv '{print $2}' | sort -t. -k1,1nr -k2,2nr -k3,3nr | sed -n '1p')

@@ -22,11 +22,11 @@ Restarting ghostd ends its running shells. Finish them before upgrading.
 
 Use the standalone `ghost` binary on Apple Silicon or Linux x86_64/ARM64.
 Download the archive for your client and SHA256SUMS from the
-[0.24.8 release](https://github.com/TwistingTwists/ghost-terminal/releases/tag/ghost-link-v0.24.8).
+[0.24.8 release](https://github.com/TwistingTwists/ghost-android-terminal/releases/tag/ghost-link-v0.24.8).
 On a Mac, run these commands in a new directory with authenticated GitHub CLI access.
 
 ```sh
-gh release download ghost-link-v0.24.8 -R TwistingTwists/ghost-terminal -p '*macos-arm64.tar.gz' -p SHA256SUMS
+gh release download ghost-link-v0.24.8 -R TwistingTwists/ghost-android-terminal -p '*macos-arm64.tar.gz' -p SHA256SUMS
 grep 'macos-arm64.tar.gz$' SHA256SUMS | shasum -a 256 -c - &&
   tar xzf ghost-link-0.24.8-macos-arm64.tar.gz ghost
 mkdir -p ~/bin
@@ -82,7 +82,7 @@ For a standalone installation, keep ghostd and ghostctl together in a user-writa
 - `ghostd upgrade --rollback` swaps the previous pair back. The service configuration, device identity and trusted phones stay in place.
 - For an opt-in two-hour check and install on Linux, copy [the service](linux/ghostd-update.service) and [timer](linux/ghostd-update.timer) to `~/.config/systemd/user/` and run `systemctl --user daemon-reload` followed by `systemctl --user enable --now ghostd-update.timer`. This assumes a standalone install in `~/.local/bin`. Disable with `systemctl --user disable --now ghostd-update.timer`.
 
-The repository provides `mise run ghostd-check` and `mise run ghostd-upgrade` for standalone installations on PATH. For mise-managed installs, pin the published tag instead, for example `mise exec github:TwistingTwists/ghost-terminal@ghost-link-v0.24.8 -- ghostd --version`. Advance the pin when a new tag is available. The [release workflow](../.github/workflows/host-release.yml) publishes matching Linux x86_64, Linux ARM64 and Apple Silicon archives on a matching host tag.
+The repository provides `mise run ghostd-check` and `mise run ghostd-upgrade` for standalone installations on PATH. For mise-managed installs, pin the published tag instead, for example `mise exec github:TwistingTwists/ghost-android-terminal@ghost-link-v0.24.8 -- ghostd --version`. Advance the pin when a new tag is available. The [release workflow](../.github/workflows/host-release.yml) publishes matching Linux x86_64, Linux ARM64 and Apple Silicon archives on a matching host tag.
 
 Paste the same image into the same live shell to resume. Ghost Link verifies the prefix and returns the same path if the file already arrived. To inspect saved copies and interrupted transfers, run `ghostd images` as the host user. Delete an individual file or checkpoint with `ghostd images --remove NAME`. The directory is shared across sessions, including private shells. Deleting a file invalidates paths already inserted into commands.
 
@@ -101,14 +101,14 @@ Transfers support up to 256 MiB per file and one active transfer per peer. The h
 On x86_64 or ARM64 Linux with a systemd user manager, run this as the account that will own the shells. Use an authenticated GitHub CLI with access to this private repository.
 
 ```sh
-installer=$(gh release download ghost-link-v0.24.8 -R TwistingTwists/ghost-terminal -p install.sh -O -) && sh -c "$installer"
+installer=$(gh release download ghost-link-v0.24.8 -R TwistingTwists/ghost-android-terminal -p install.sh -O -) && sh -c "$installer"
 ```
 
 The installer checks the archive against its embedded SHA-256 digest, installs ghost, ghostctl and ghostd in `~/.local/bin` and enables `ghostd.service` for your user. Repeating the same install leaves the daemon and `~/.ghost-link` intact. If different files are already installed, review them before moving them aside. Stopping or restarting the daemon ends its shells.
 
 To pair, run `~/.local/bin/ghostctl pair` in a terminal or `ssh -t HOST '~/.local/bin/ghostctl pair'` from another machine. Add `--text` for a paste-only invitation or `--code` for a short-lived, single-use two-word code (120 s TTL). In **Sessions → Ghost Link & saved history → Pair host**, scan, paste an invitation, or enter the two-word code and tap **Look up host**, check the full host ID and tap **Request pairing**. Compare the full phone ID in the terminal with **This phone** before typing `yes`. This grants shell access as your Linux user. Select **New shell** on Android.
 
-For an offline install, download `install.sh` and the matching archive from the [Linux release](https://github.com/TwistingTwists/ghost-terminal/releases/tag/ghost-link-v0.24.8) on a trusted machine. Copy both to one directory on the host and run `sh install.sh --from .` there. Use `--no-service` on systems without systemd, then run `~/.local/bin/ghostd` under your own supervisor.
+For an offline install, download `install.sh` and the matching archive from the [Linux release](https://github.com/TwistingTwists/ghost-android-terminal/releases/tag/ghost-link-v0.24.8) on a trusted machine. Copy both to one directory on the host and run `sh install.sh --from .` there. Use `--no-service` on systems without systemd, then run `~/.local/bin/ghostd` under your own supervisor.
 
 Check `systemctl --user status ghostd` and `journalctl --user -u ghostd`. For service across logouts and reboots, check `loginctl show-user "$USER" -p Linger`. If needed, enable it with `loginctl enable-linger "$USER"` where permitted. To stop automatic startup and end all sessions, use `systemctl --user disable --now ghostd`.
 

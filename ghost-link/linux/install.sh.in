@@ -39,7 +39,7 @@ install_ghost_link() {
     if [ -n "$from" ]; then
         cp "$from/$name" "$tmp/archive.tar.gz"
     else
-        gh release download "ghost-link-v$version" -R TwistingTwists/ghost-terminal \
+        gh release download "ghost-link-v$version" -R TwistingTwists/ghost-android-terminal \
             -p "$name" -O "$tmp/archive.tar.gz"
     fi
     (cd "$tmp" && printf '%s  archive.tar.gz\n' "$digest" | sha256sum -c -)
