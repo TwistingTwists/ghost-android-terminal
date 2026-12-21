@@ -66,7 +66,7 @@ internal abstract class WorkspaceNavigationFixture {
     protected val context = InstrumentationRegistry.getInstrumentation().targetContext
     private val graph get() = context.terminalGraph
     protected var copied: String? = null
-    private val window = WorkspaceWindow({ _, text, _ -> copied = text }, { null }, {}, {}, {}, {})
+    private val window = WorkspaceWindow({ _, text, _ -> copied = text }, { null }, {}, {})
     private val dir by lazy { File(context.cacheDir, UUID.randomUUID().toString()) }
     protected val vault by lazy { Vault(dir) }
     protected var access: LinkAccess? = null
@@ -509,11 +509,12 @@ internal class WorkspaceNavigationBehaviorTest : WorkspaceNavigationFixture() {
         fun retries() = Regex("Retry scheduled").findAll(report()).count()
         // A malformed ticket is a permanent failure. Navigating must not trigger another dial.
         assertEquals(0, retries())
-        for (destination in listOf("Distros", "Control", "Dictation settings", "Terminal config")) {
+        for (destination in listOf("Distros", "About", "Dictation settings", "Terminal config")) {
             val before = attempts()
             val scheduled = retries()
             text("Sessions").performClick()
             text("Attached").assertExists()
+            if (destination == "Distros") text("Control").assertDoesNotExist()
             val actions = ui.onAllNodesWithText("+ New").assertCountEquals(2)
             actions[0].assertIsEnabled()
             actions[1].assertIsEnabled()
@@ -521,6 +522,13 @@ internal class WorkspaceNavigationBehaviorTest : WorkspaceNavigationFixture() {
             when (destination) {
                 "Dictation settings" -> text("Done").performClick()
                 "Terminal config" -> { text("Reload").assertIsDisplayed(); back() }
+                "About" -> {
+                    text("Ghost Terminal").assertIsDisplayed()
+                    text("Detach and manage on phone").assertDoesNotExist()
+                    repeat(DeveloperMode.REQUIRED_TAPS) { text("Ghost Terminal").performClick() }
+                    text("Developer mode enabled").assertIsDisplayed()
+                    back()
+                }
                 else -> {
                     text("Detach and manage on phone").assertExists()
                     text("Mount phone storage").assertDoesNotExist()
@@ -534,6 +542,18 @@ internal class WorkspaceNavigationBehaviorTest : WorkspaceNavigationFixture() {
             assertEquals("$destination must not touch the connection", before, attempts())
             assertEquals("$destination must not retry the link", scheduled, retries())
         }
+        val beforeControl = attempts()
+        val retriesBeforeControl = retries()
+        text("Sessions").performClick()
+        choose("Control")
+        text("Detach and manage on phone").assertExists()
+        text("Enable control").assertDoesNotExist()
+        text("Disable control").assertDoesNotExist()
+        text("‹ Terminal").assertIsDisplayed()
+        back()
+        text(LinkStatus.Invalid.message).assertExists()
+        assertEquals("Control must not touch the connection", beforeControl, attempts())
+        assertEquals("Control must not retry the link", retriesBeforeControl, retries())
         assertEquals(1, attempts()["Attaching"])
         assertEquals(0, exits)
         text("Sessions").performClick()

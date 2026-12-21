@@ -12,7 +12,7 @@ import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.unit.dp
 
-internal enum class WorkspaceIcon { Menu, Settings, Shell, Link, Mic, Distros, Control }
+internal enum class WorkspaceIcon { Menu, Settings, Shell, Link, Mic, Distros, Control, About }
 
 /** The label supplies the accessible name. Icons use the terminal header's rounded line style. */
 @Composable
@@ -68,6 +68,11 @@ internal fun WorkspaceGlyph(icon: WorkspaceIcon) {
                     box(2, y, 20, 7, 2)
                     drawCircle(tint, 1.2f * u, Offset(6 * u, (y + 3.5f) * u))
                 }
+            }
+            WorkspaceIcon.About -> {
+                drawCircle(tint, 9.5f * u, point(12, 12), style = stroke)
+                drawCircle(tint, 1.2f * u, Offset(12 * u, 7.5f * u))
+                line(12, 11, 12, 17)
             }
         }
     }

@@ -62,6 +62,9 @@ Application / ViewModel owners (survive Activity & Compose recreation)
     +-- OperationState        Idle -> Running -> Idle | Failed
     +-- DictationDialog       Overview <-> EditAlias | ConfirmClear
     +-- LibraryState          Browsing(deleteFailed) <-> ConfirmDelete(file)
+    +-- StorageAccess         Off -> Requesting -> Active | Off
+    |                         Active <-> MissingPermission -> Off | Requesting
+    +-- DeveloperMode         Locked(taps in 0..9) -> Enabled
 ```
 
 ## Isolation rules
@@ -110,6 +113,8 @@ Application / ViewModel owners (survive Activity & Compose recreation)
 | `GuardedSelection` | Local and linked session runtimes | `core/src/main/kotlin/dev/local/ghostterm/core/Terminal.kt` |
 | `SelectionSession` | `TerminalSelectionController` | `app/src/main/java/dev/local/ghostterm/ui/terminal/selection/SelectionSession.kt` |
 | `NoticePresentationSlot` | `TerminalNoticeOverlay` / `NoticeHostBar` | `app/src/main/java/dev/local/ghostterm/ui/notices/NoticeSelection.kt` |
+| `StorageAccess` | `Workspace` | `app/src/main/java/dev/local/ghostterm/ui/workspace/Workspace.kt` |
+| `DeveloperMode` | `Workspace` | `app/src/main/java/dev/local/ghostterm/ui/workspace/Workspace.kt` |
 
 ## Ghost Link tunnels
 

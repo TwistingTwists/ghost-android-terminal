@@ -25,7 +25,6 @@ import androidx.compose.ui.unit.sp
 import dev.local.ghostterm.control.ControlServer
 import dev.local.ghostterm.core.DistroState
 import dev.local.ghostterm.core.Environment
-import dev.local.ghostterm.ui.components.CatalogBridgeControls
 import dev.local.ghostterm.ui.components.RowStatus
 import dev.local.ghostterm.ui.components.StatusDot
 import dev.local.ghostterm.ui.components.edgeToEdgeScroll
@@ -75,12 +74,6 @@ internal fun ControlScreen(state: WorkspaceState, actions: Workspace, window: Wo
             )
         }
 
-        HorizontalDivider()
-        CatalogBridgeControls(
-            onSettings = window.openAccessibilitySettings,
-            onStartStore = window.startStore,
-            onCopy = { window.copy("PiG Android bridge setup", it, false) },
-        )
         val alpine = state.distro(Environment.Alpine)
         if (alpine.isReady) {
             HorizontalDivider()

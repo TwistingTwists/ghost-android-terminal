@@ -25,7 +25,87 @@ import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 
-internal enum class WorkspaceTab { Sessions, Distros, Control, Config, Dictation }
+internal enum class WorkspaceTab { Sessions, Distros, Control, Config, Dictation, About }
+
+/**
+ * Opt-in lifecycle for mounting phone shared storage into new Alpine shells.
+ *
+ * ```
+ * Off -- enable [granted]  --> Active
+ * Off -- enable [!granted] --> Requesting -- settle [granted]  --> Active
+ *                                         \- settle [!granted] --> Off
+ * Active <--> MissingPermission (on permission refresh)
+ * Any -- disable --> Off
+ * Requesting -- enable --> Requesting (ignored while settings are open)
+ * ```
+ */
+internal enum class StorageAccess {
+    Off,
+    Requesting,
+    Active,
+    MissingPermission;
+
+    val enabled: Boolean get() = this == Active || this == MissingPermission
+    val needsGrant: Boolean get() = this == MissingPermission
+
+    fun enable(hasPermission: Boolean): StorageAccess = when (this) {
+        Off -> if (hasPermission) Active else Requesting
+        Requesting -> Requesting
+        Active -> Active
+        MissingPermission -> if (hasPermission) Active else MissingPermission
+    }
+
+    fun settle(hasPermission: Boolean): StorageAccess = when (this) {
+        Off -> Off
+        Requesting -> if (hasPermission) Active else Off
+        Active, MissingPermission -> if (hasPermission) Active else MissingPermission
+    }
+
+    fun disable(): StorageAccess = Off
+
+    companion object {
+        fun resolve(mountEnabled: Boolean, hasPermission: Boolean, requesting: Boolean = false): StorageAccess = when {
+            requesting -> Requesting
+            !mountEnabled -> Off
+            hasPermission -> Active
+            else -> MissingPermission
+        }
+    }
+}
+
+/**
+ * Unlock state for Developer Mode, which reveals the local Control API screen.
+ *
+ * ```
+ * Locked(0) -- tap --> Locked(1) ... Locked(9) -- tap --> Enabled
+ * Enabled   -- tap --> Enabled
+ * Any       -- disable --> Locked(0)
+ * ```
+ */
+internal sealed interface DeveloperMode {
+    val enabled: Boolean get() = this is Enabled
+
+    data class Locked(val taps: Int = 0) : DeveloperMode {
+        init { require(taps in 0 until REQUIRED_TAPS) }
+        val remaining: Int get() = REQUIRED_TAPS - taps
+        val showProgress: Boolean get() = taps >= PROGRESS_THRESHOLD
+    }
+
+    data object Enabled : DeveloperMode
+
+    fun tap(): DeveloperMode = when (this) {
+        Enabled -> Enabled
+        is Locked -> if (taps + 1 >= REQUIRED_TAPS) Enabled else Locked(taps + 1)
+    }
+
+    fun disable(): DeveloperMode = Locked(0)
+
+    companion object {
+        const val REQUIRED_TAPS = 10
+        const val PROGRESS_THRESHOLD = 3
+        fun from(enabled: Boolean): DeveloperMode = if (enabled) Enabled else Locked(0)
+    }
+}
 
 internal data class RenameSession(val id: SessionId, val name: String)
 
@@ -38,10 +118,8 @@ internal data class WorkspaceState(
     val keyboardSession: SessionId?,
     val fullscreen: Boolean,
     val fontSize: Float,
-    val mountPhone: Boolean,
-    val phonePermission: Boolean,
-    val askForPhoneStorage: Boolean,
-    val openAfterStorageRequest: Boolean,
+    val storage: StorageAccess = StorageAccess.Off,
+    val developerMode: DeveloperMode = DeveloperMode.Locked(),
     val openedOnLaunch: Boolean,
     val pinned: Set<SessionId> = emptySet(),
     val confirmClose: SessionId? = null,
@@ -79,6 +157,15 @@ internal data class WorkspaceState(
     }
 
     fun distro(environment: Environment): DistroState = distros[environment] ?: DistroState.Absent
+
+    fun allowedTab(requested: WorkspaceTab): WorkspaceTab =
+        if (requested == WorkspaceTab.Control && !developerMode.enabled) WorkspaceTab.Sessions else requested
+
+    fun withDeveloperMode(next: DeveloperMode): WorkspaceState = copy(
+        developerMode = next,
+        revealToken = revealToken && next.enabled,
+        tab = if (tab == WorkspaceTab.Control && !next.enabled) WorkspaceTab.Sessions else tab,
+    )
 }
 
 internal val DistroState.hasShell: Boolean
@@ -104,6 +191,8 @@ internal class Workspace(
     dispatchers: AppDispatchers,
     initialFontSize: Float = 13f,
     private val saveFontSize: (Float) -> Unit = {},
+    initialDeveloperMode: Boolean = false,
+    private val saveDeveloperMode: (Boolean) -> Unit = {},
 ) {
     val workspaceFeedback: Feedback get() = setups.workspaceFeedback
     val managementFeedback: Feedback get() = setups.managementFeedback
@@ -116,23 +205,29 @@ internal class Workspace(
         }
 
     private val scope = lifecycle.coroutineScope
-    private val mutableState = MutableStateFlow(WorkspaceState(
-        sessions = sessions.list.value,
-        distros = distros.states.value,
-        token = control.token.value,
-        allowNormalization = control.allowNormalization,
-        tab = WorkspaceTab.entries.firstOrNull { it.name == saved?.getString("tab") } ?: WorkspaceTab.Sessions,
-        selected = saved?.getString("session")?.let(::SessionId),
-        keyboardSession = saved?.getString("keyboard")?.let(::SessionId),
-        fullscreen = saved?.getBoolean("fullscreen") ?: false,
-        fontSize = (saved?.getFloat("fontSize", initialFontSize) ?: initialFontSize).takeIf { it in 7f..26f } ?: 13f,
-        mountPhone = phoneStorage.mountEnabled,
-        phonePermission = phoneStorage.hasPermission(),
-        askForPhoneStorage = saved?.getBoolean("storagePrompt") ?: false,
-        openAfterStorageRequest = saved?.getBoolean("storageResult") ?: false,
-        pinned = saved?.getStringArrayList("pins").orEmpty().map(::SessionId).toSet(),
-        openedOnLaunch = saved?.getBoolean("openedOnLaunch") ?: false,
-    ))
+    private val mutableState = MutableStateFlow(run {
+        val developerMode = DeveloperMode.from(initialDeveloperMode)
+        val restoredTab = WorkspaceTab.entries.firstOrNull { it.name == saved?.getString("tab") } ?: WorkspaceTab.Sessions
+        WorkspaceState(
+            sessions = sessions.list.value,
+            distros = distros.states.value,
+            token = control.token.value,
+            allowNormalization = control.allowNormalization,
+            tab = if (restoredTab == WorkspaceTab.Control && !developerMode.enabled) WorkspaceTab.Sessions else restoredTab,
+            selected = saved?.getString("session")?.let(::SessionId),
+            keyboardSession = saved?.getString("keyboard")?.let(::SessionId),
+            fullscreen = saved?.getBoolean("fullscreen") ?: false,
+            fontSize = (saved?.getFloat("fontSize", initialFontSize) ?: initialFontSize).takeIf { it in 7f..26f } ?: 13f,
+            storage = StorageAccess.resolve(
+                mountEnabled = phoneStorage.mountEnabled,
+                hasPermission = phoneStorage.hasPermission(),
+                requesting = saved?.getBoolean("storageRequesting") ?: false,
+            ),
+            developerMode = developerMode,
+            pinned = saved?.getStringArrayList("pins").orEmpty().map(::SessionId).toSet(),
+            openedOnLaunch = saved?.getBoolean("openedOnLaunch") ?: false,
+        )
+    })
     private val state = mutableState.asStateFlow()
 
     init {
@@ -162,8 +257,7 @@ internal class Workspace(
             putString("keyboard", keyboardSession?.value)
             putBoolean("fullscreen", fullscreen)
             putFloat("fontSize", fontSize)
-            putBoolean("storagePrompt", askForPhoneStorage)
-            putBoolean("storageResult", openAfterStorageRequest)
+            putBoolean("storageRequesting", storage == StorageAccess.Requesting)
             setups.save(this)
             putBoolean("openedOnLaunch", openedOnLaunch)
         }
@@ -176,13 +270,13 @@ internal class Workspace(
             if (distros.states.value[Environment.Alpine]?.isReady == true &&
                 sessions.list.value.isEmpty() && snapshot.tab == WorkspaceTab.Sessions
             ) {
-                if (!snapshot.openAfterStorageRequest) openLogin(Environment.Alpine, showKeyboard = false)
+                openShell(Environment.Alpine, showKeyboard = false)
             }
         }
     }
 
     fun show(tab: WorkspaceTab) {
-        mutableState.update { it.copy(tab = tab) }
+        mutableState.update { it.copy(tab = it.allowedTab(tab)) }
     }
 
     /** Selecting a session never leaves fullscreen: switching or exiting are separate gestures. */
@@ -194,15 +288,7 @@ internal class Workspace(
         mutableState.update { it.copy(fullscreen = fullscreen) }
     }
 
-    fun open(environment: Environment) = openLogin(environment, showKeyboard = environment == Environment.Alpine)
-
-    private fun openLogin(environment: Environment, showKeyboard: Boolean) {
-        if (environment == Environment.Alpine && phoneStorage.needsFirstPrompt) {
-            mutableState.update { it.copy(askForPhoneStorage = true) }
-        } else {
-            openShell(environment, showKeyboard = showKeyboard)
-        }
-    }
+    fun open(environment: Environment) = openShell(environment, showKeyboard = environment == Environment.Alpine)
 
     /** Open the SSH listener of one guest; the command and port are the runtime's. */
     fun openSsh(environment: Environment) = openShell(environment, Mission.ServeSsh, showKeyboard = false)
@@ -286,37 +372,43 @@ internal class Workspace(
     }
 
     fun mountPhone(enabled: Boolean) {
-        phoneStorage.mountEnabled = enabled
-        mutableState.update { it.copy(mountPhone = enabled) }
+        if (!enabled) {
+            phoneStorage.mountEnabled = false
+            mutableState.update { it.copy(storage = it.storage.disable()) }
+            return
+        }
+        val current = state.value.storage
+        if (current == StorageAccess.Requesting) return
+        val next = current.enable(phoneStorage.hasPermission())
+        mutableState.update { it.copy(storage = next) }
+        if (next == StorageAccess.Active) phoneStorage.mountEnabled = true
+        if (next == StorageAccess.Requesting) launchStoragePermission()
+    }
+
+    fun grantPhoneStorage() {
+        if (state.value.storage == StorageAccess.MissingPermission) launchStoragePermission()
     }
 
     fun refreshPhonePermission() {
-        mutableState.update { it.copy(phonePermission = phoneStorage.hasPermission()) }
-    }
-
-    fun requestPhoneStorage(openAlpineAfter: Boolean) {
-        phoneStorage.markPrompted()
-        mutableState.update { it.copy(askForPhoneStorage = false, openAfterStorageRequest = openAlpineAfter) }
-        launchStoragePermission()
-    }
-
-    fun storageRequestFinished() {
-        refreshPhonePermission()
-        if (state.value.openAfterStorageRequest) {
-            mutableState.update { it.copy(openAfterStorageRequest = false) }
-            openShell(Environment.Alpine)
+        val granted = phoneStorage.hasPermission()
+        var wasRequesting = false
+        var settled = StorageAccess.Off
+        mutableState.update { current ->
+            wasRequesting = current.storage == StorageAccess.Requesting
+            settled = current.storage.settle(granted)
+            current.copy(storage = settled)
         }
+        if (wasRequesting) phoneStorage.mountEnabled = settled == StorageAccess.Active
     }
 
-    fun continueWithoutStorage() {
-        mutableState.update { it.copy(askForPhoneStorage = false) }
-        phoneStorage.markPrompted()
-        openShell(Environment.Alpine)
-    }
+    fun storageRequestFinished() = refreshPhonePermission()
 
-    fun enableControl() = managementFeedback.perform("Operation failed.") {
-        keepRunning()
-        control.enable()
+    fun enableControl() {
+        if (!state.value.developerMode.enabled) return
+        managementFeedback.perform("Operation failed.") {
+            keepRunning()
+            control.enable()
+        }
     }
 
     fun setNormalization(enabled: Boolean) {
@@ -331,6 +423,22 @@ internal class Workspace(
 
     fun toggleTokenReveal() {
         mutableState.update { it.copy(revealToken = !it.revealToken) }
+    }
+
+    fun tapDeveloperUnlock() {
+        var unlocked = false
+        mutableState.update { current ->
+            val next = current.developerMode.tap()
+            unlocked = !current.developerMode.enabled && next.enabled
+            current.withDeveloperMode(next)
+        }
+        if (unlocked) saveDeveloperMode(true)
+    }
+
+    fun disableDeveloperMode() {
+        disableControl()
+        saveDeveloperMode(false)
+        mutableState.update { it.withDeveloperMode(it.developerMode.disable()) }
     }
 }
 

@@ -10,11 +10,9 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import dev.local.ghostterm.bridge.CatalogBridgeService.Target
 import dev.local.ghostterm.core.DistroState
 import dev.local.ghostterm.core.Environment
 import dev.local.ghostterm.core.SessionInfo
-import dev.local.ghostterm.runtime.PhoneStorage
 import dev.local.ghostterm.ui.input.LocalSharedImages
 import dev.local.ghostterm.ui.input.noticeCandidate
 import dev.local.ghostterm.ui.notices.NoticeHostBar
@@ -25,8 +23,7 @@ internal class WorkspaceWindow(
     val clip: () -> ClipData?,
     val openInBrowser: (Uri) -> Unit,
     val systemBars: (fullscreen: Boolean) -> Unit,
-    val openAccessibilitySettings: () -> Unit,
-    val startStore: (Target) -> Unit,
+    val appVersion: String = "",
 )
 
 /** The launcher and every local shell use the same sidebar and settings destinations. */
@@ -39,8 +36,7 @@ internal fun WorkspaceScreen(
     val state by actions.observe().collectAsStateWithLifecycle()
     val shares = LocalSharedImages.current
     val shareDialogOpen = shares?.dialogOpen == true
-    val workspaceDialogOpen = state.askForPhoneStorage ||
-        state.pendingClose != null ||
+    val workspaceDialogOpen = state.pendingClose != null ||
         state.choosing ||
         state.pendingRename != null
     LaunchedEffect(actions) { actions.enter() }
@@ -49,9 +45,14 @@ internal fun WorkspaceScreen(
         tab = state.tab, show = actions::show,
         managementFeedback = actions.managementFeedback,
         managementCovered = workspaceDialogOpen || shareDialogOpen,
+        developerMode = state.developerMode.enabled,
         management = { tab ->
-            if (tab == WorkspaceTab.Distros) DistrosScreen(state, actions)
-            else ControlScreen(state, actions, window)
+            when (tab) {
+                WorkspaceTab.Distros -> DistrosScreen(state, actions)
+                WorkspaceTab.Control -> if (state.developerMode.enabled) ControlScreen(state, actions, window)
+                WorkspaceTab.About -> AboutScreen(state, actions, window.appVersion)
+                else -> Unit
+            }
         },
         title = if (state.running.isEmpty()) "Workspace" else "Sessions · ${state.running.size}",
         create = { actions.sessionActions().choose(true) },
@@ -84,7 +85,6 @@ internal fun WorkspaceScreen(
 
 @Composable
 private fun dialogs(state: WorkspaceState, actions: Workspace) {
-    if (state.askForPhoneStorage) PhoneStoragePrompt(actions)
     state.pendingClose?.let { session ->
         AlertDialog(
             onDismissRequest = actions.sessionActions()::cancelClose,
@@ -162,21 +162,6 @@ internal fun sshLabel(environment: Environment): String = when (environment) {
     Environment.Alpine -> "SSH"
     Environment.Ubuntu -> "Ubuntu SSH"
     Environment.Android -> throw IllegalArgumentException("Android has no SSH listener.")
-}
-
-@Composable
-private fun PhoneStoragePrompt(actions: Workspace) {
-    AlertDialog(
-        onDismissRequest = actions::continueWithoutStorage,
-        title = { Text("Mount phone storage in Alpine?") },
-        text = { Text("Grant Android file access to let Alpine programs read and change shared files at ${PhoneStorage.ALPINE_PATH}.") },
-        confirmButton = {
-            TextButton(onClick = { actions.requestPhoneStorage(openAlpineAfter = true) }) { Text("Grant storage access") }
-        },
-        dismissButton = {
-            TextButton(onClick = actions::continueWithoutStorage) { Text("Continue without storage") }
-        },
-    )
 }
 
 @Composable

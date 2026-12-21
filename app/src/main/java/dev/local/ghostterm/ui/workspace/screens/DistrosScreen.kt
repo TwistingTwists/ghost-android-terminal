@@ -33,10 +33,9 @@ internal fun DistrosScreen(state: WorkspaceState, actions: Workspace) {
             DistroSection(environment, state.distro(environment), actions)
         }
         PhoneStorageControls(
-            enabled = state.mountPhone,
-            hasPermission = state.phonePermission,
+            storage = state.storage,
             onToggle = actions::mountPhone,
-            onGrant = { actions.requestPhoneStorage(openAlpineAfter = false) },
+            onGrant = actions::grantPhoneStorage,
         )
     }
 }
@@ -134,13 +133,13 @@ private fun DistroProgress(environment: Environment, stage: String, bytes: Long,
  * still ungranted.
  */
 @Composable
-private fun PhoneStorageControls(enabled: Boolean, hasPermission: Boolean, onToggle: (Boolean) -> Unit, onGrant: () -> Unit) {
+private fun PhoneStorageControls(storage: StorageAccess, onToggle: (Boolean) -> Unit, onGrant: () -> Unit) {
     HorizontalDivider()
     SectionLabel("Storage")
     Surface(shape = MaterialTheme.shapes.large, color = MaterialTheme.colorScheme.surfaceContainerHigh) {
         Column(Modifier.fillMaxWidth()) {
             Row(
-                Modifier.fillMaxWidth().toggleable(value = enabled, role = Role.Switch, onValueChange = onToggle)
+                Modifier.fillMaxWidth().toggleable(value = storage.enabled, role = Role.Switch, onValueChange = onToggle)
                     .heightIn(min = 48.dp).padding(horizontal = 14.dp, vertical = 10.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(12.dp),
@@ -153,16 +152,20 @@ private fun PhoneStorageControls(enabled: Boolean, hasPermission: Boolean, onTog
                         overflow = TextOverflow.Ellipsis,
                     )
                     Text(
-                        "${PhoneStorage.ALPINE_PATH} · new Alpine shells",
+                        if (storage == StorageAccess.Requesting) {
+                            "Waiting for Android storage access…"
+                        } else {
+                            "${PhoneStorage.ALPINE_PATH} · new Alpine shells"
+                        },
                         style = MaterialTheme.typography.labelMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                     )
                 }
-                Switch(checked = enabled, onCheckedChange = null)
+                Switch(checked = storage.enabled, onCheckedChange = null)
             }
-            if (enabled && !hasPermission) {
+            if (storage.needsGrant) {
                 TextButton(onClick = onGrant, modifier = Modifier.heightIn(min = 48.dp).padding(start = 4.dp)) {
                     Text("Grant storage access")
                 }

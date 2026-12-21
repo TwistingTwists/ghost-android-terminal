@@ -45,6 +45,7 @@ import dev.local.ghostterm.ui.terminal.LocalTerminalServices
 import dev.local.ghostterm.ui.terminal.SessionNavigation
 import dev.local.ghostterm.ui.terminal.TerminalMenuAction
 import dev.local.ghostterm.ui.terminal.TerminalPane
+import dev.local.ghostterm.ui.workspace.AboutScreen
 import dev.local.ghostterm.ui.workspace.FocusTerminal
 import dev.local.ghostterm.ui.workspace.Workspace
 import dev.local.ghostterm.ui.workspace.WorkspaceNavigation
@@ -155,6 +156,7 @@ private fun LinkedAttachment(
             }
         },
         show = { next -> if (next.remote.id == remote.id) show(next) else leave { show(next) } },
+        about = { AboutScreen(state, workspace, window.appVersion) },
     ) { navigation, sessions ->
         if (navigation.sessionsVisible(reading = view is LinkedView.Reading)) {
             CheckShortcuts(hosts, remotes.filterNot { it.id == remote.id }, vault, onPruned)

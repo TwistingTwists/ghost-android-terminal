@@ -64,6 +64,7 @@ internal fun WorkspaceScaffold(
     show: (WorkspaceTab) -> Unit,
     managementFeedback: Feedback? = null,
     managementCovered: Boolean = false,
+    developerMode: Boolean = false,
     content: @Composable (WorkspaceNavigation) -> Unit,
 ) {
     BoxWithConstraints(Modifier.fillMaxSize()) {
@@ -81,7 +82,7 @@ internal fun WorkspaceScaffold(
         Row(Modifier.fillMaxSize()) {
             if (permanent) {
                 Box(Modifier.width(DrawerColumnWidth).fillMaxHeight().background(MaterialTheme.colorScheme.surfaceContainerLow)) {
-                    SessionDrawer(title, create, rows, null, show, dismissible = false, onDismiss = {})
+                    SessionDrawer(title, create, rows, null, show, dismissible = false, onDismiss = {}, developerMode = developerMode)
                 }
                 VerticalDivider(color = MaterialTheme.colorScheme.surfaceVariant)
             }
@@ -97,8 +98,11 @@ internal fun WorkspaceScaffold(
                         drawerContainerColor = MaterialTheme.colorScheme.surfaceContainerLow,
                         windowInsets = WindowInsets.safeDrawing,
                     ) {
-                        if (visible) SessionDrawer(title, create, rows,
-                            if (fullscreen) ({ setFullscreen(false) }) else null, show, dismissible = true, onDismiss = close)
+                        if (visible) SessionDrawer(
+                            title, create, rows,
+                            if (fullscreen) ({ setFullscreen(false) }) else null,
+                            show, dismissible = true, onDismiss = close, developerMode = developerMode,
+                        )
                     }
                 },
             ) {

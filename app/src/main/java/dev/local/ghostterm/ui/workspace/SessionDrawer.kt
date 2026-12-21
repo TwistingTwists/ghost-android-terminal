@@ -69,6 +69,7 @@ internal fun SessionDrawer(
     show: (WorkspaceTab) -> Unit,
     dismissible: Boolean,
     onDismiss: () -> Unit,
+    developerMode: Boolean = false,
 ) {
     Column(
         Modifier.fillMaxWidth()
@@ -121,9 +122,15 @@ internal fun SessionDrawer(
             onDismiss()
             show(WorkspaceTab.Distros)
         }
-        WorkspaceAction(WorkspaceIcon.Control, "Control", "Local API and Android bridge") {
+        if (developerMode) {
+            WorkspaceAction(WorkspaceIcon.Control, "Control", "Local API") {
+                onDismiss()
+                show(WorkspaceTab.Control)
+            }
+        }
+        WorkspaceAction(WorkspaceIcon.About, "About", "Version and licenses") {
             onDismiss()
-            show(WorkspaceTab.Control)
+            show(WorkspaceTab.About)
         }
     }
 }

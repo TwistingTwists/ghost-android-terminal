@@ -28,11 +28,15 @@ internal fun LinkedWorkspace(
     fullscreen: MutableState<Boolean>, hosts: List<Host>, remotes: List<Remote>,
     onError: (String) -> Unit,
     detach: () -> Unit, local: (WorkspaceTab) -> Unit, readHistory: (Boolean) -> Unit, show: (Attach) -> Unit,
+    about: @Composable () -> Unit = {},
     content: @Composable (WorkspaceNavigation, SessionNavigation) -> Unit,
 ) {
     val (host, remote) = attachment
     val scope = rememberCoroutineScope()
     var tab by rememberSaveable { mutableStateOf(WorkspaceTab.Sessions) }
+    LaunchedEffect(state.developerMode.enabled) {
+        if (tab == WorkspaceTab.Control && !state.developerMode.enabled) tab = WorkspaceTab.Sessions
+    }
     var editing by remember { mutableStateOf(false) }
     var creating by remember { mutableStateOf<Host?>(null) }
     val shells = remotes.filter { it.host == host.id }.ifEmpty { listOf(remote) }
@@ -56,10 +60,16 @@ internal fun LinkedWorkspace(
     WorkspaceScaffold(
         title = "Ghost Link", create = add,
         management = { destination ->
-            PhoneStatus(state, destination) { local(destination) }
+            when (destination) {
+                WorkspaceTab.About -> about()
+                WorkspaceTab.Distros -> PhoneStatus(state, destination) { local(destination) }
+                WorkspaceTab.Control -> if (state.developerMode.enabled) PhoneStatus(state, destination) { local(destination) }
+                else -> Unit
+            }
         },
         fullscreen = fullscreen.value, setFullscreen = { fullscreen.value = it },
-        tab = tab, show = { tab = it },
+        tab = tab, show = { tab = state.allowedTab(it) },
+        developerMode = state.developerMode.enabled,
         rows = { dismiss ->
             RemoteRows(hosts, remotes, remote,
                 select = { target, shell -> dismiss(); switch(target, shell) },

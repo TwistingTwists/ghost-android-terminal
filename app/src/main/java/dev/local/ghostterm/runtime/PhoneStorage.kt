@@ -8,15 +8,12 @@ internal class PhoneStorage(private val context: Context) {
     private val preferences = context.getSharedPreferences("phone_storage", Context.MODE_PRIVATE)
 
     var mountEnabled: Boolean
-        get() = preferences.getBoolean("mount_enabled", true)
+        get() = if (preferences.contains("mount_enabled")) {
+            preferences.getBoolean("mount_enabled", false)
+        } else {
+            preferences.getBoolean("prompted", false) && hasPermission()
+        }
         set(enabled) { preferences.edit().putBoolean("mount_enabled", enabled).apply() }
-
-    val needsFirstPrompt: Boolean
-        get() = mountEnabled && !hasPermission() && !preferences.getBoolean("prompted", false)
-
-    fun markPrompted() {
-        preferences.edit().putBoolean("prompted", true).apply()
-    }
 
     fun hasPermission(): Boolean = phoneStorageGrant(context).granted(context)
 

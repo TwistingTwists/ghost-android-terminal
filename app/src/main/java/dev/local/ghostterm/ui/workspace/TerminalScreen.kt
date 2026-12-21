@@ -31,8 +31,7 @@ internal fun TerminalScreen(
         val workspaceNotices = remember(actions.workspaceFeedback, workspaceReceipt) {
             workspaceReceipt?.let { listOf(feedbackNoticeCandidate(actions.workspaceFeedback, it)) }.orEmpty()
         }
-        val workspaceDialogOpen = state.askForPhoneStorage ||
-            state.pendingClose != null ||
+        val workspaceDialogOpen = state.pendingClose != null ||
             state.choosing ||
             state.pendingRename != null
         HistoryOrTerminal(session, current, state.fontSize, navigation.drawerButton, backEnabled = !navigation.covered) {

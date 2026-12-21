@@ -159,7 +159,6 @@ private class GuestLauncher(
             Mount(execDirectory.path, GuestPorts.EXEC_GUEST_DIR),
             tool("ghost-ssh"),
             tool("ghost-rsh"),
-            tool("ghost-android-mcp"),
         )
     }
 

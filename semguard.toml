@@ -32,6 +32,6 @@ off = [
   "structure/no-test-code-in-production",
   # The rule reads one catch clause in isolation, so it cannot see the
   # `catch (cancelled: CancellationException) { throw cancelled }` on the line above the clause
-  # it flags (`LocalBridgeSocket.kt:78`, `BackgroundServices.kt:95`). Both sites already rethrow.
+  # it flags (`BackgroundServices.kt:95`). That site already rethrows.
   "kotlin/catch-cancellation",
 ]

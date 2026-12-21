@@ -8,7 +8,6 @@ import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
-import android.provider.Settings
 import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
 import androidx.activity.compose.setContent
@@ -19,10 +18,10 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.material3.Surface
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.Modifier
+import androidx.core.content.pm.PackageInfoCompat
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
-import dev.local.ghostterm.bridge.CatalogBridgeService
 import dev.local.ghostterm.link.LinkWorkspace
 import dev.local.ghostterm.runtime.PermissionGrant
 import dev.local.ghostterm.runtime.phoneStorageGrant
@@ -51,16 +50,7 @@ class MainActivity : ComponentActivity() {
     private val graph get() = terminalGraph
     private val clipboard get() = getSystemService(ClipboardManager::class.java)
     private lateinit var workspace: Workspace
-    // Idle -> Waiting(target) -> Idle on grant or denial. Ordinary shell requests have no target.
-    private var pendingStore: CatalogBridgeService.Target? = null
-    private val notifications = registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
-        val target = pendingStore
-        pendingStore = null
-        if (target != null) {
-            if (granted) launchStore(target)
-            else setups.managementFeedback.report("Allow notifications to start a store session.")
-        }
-    }
+    private val notifications = registerForActivityResult(ActivityResultContracts.RequestPermission()) {}
     private val allFilesAccess = registerForActivityResult(ActivityResultContracts.StartActivityForResult()) {
         workspace.storageRequestFinished()
     }
@@ -71,7 +61,6 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         if (savedInstanceState == null) shares.accept(intent)
-        pendingStore = CatalogBridgeService.Target.entries.firstOrNull { it.name == savedInstanceState?.getString("pendingStore") }
         val preferences = getPreferences(MODE_PRIVATE)
         workspace = Workspace(
             sessions = graph.sessions,
@@ -85,6 +74,8 @@ class MainActivity : ComponentActivity() {
             dispatchers = graph.dispatchers,
             initialFontSize = preferences.getFloat("fontSize", 13f),
             saveFontSize = { preferences.edit().putFloat("fontSize", it).apply() },
+            initialDeveloperMode = preferences.getBoolean("developerMode", false),
+            saveDeveloperMode = { preferences.edit().putBoolean("developerMode", it).apply() },
             saved = savedInstanceState?.getBundle("workspace"),
         )
         val platform = WorkspaceWindow(
@@ -92,8 +83,7 @@ class MainActivity : ComponentActivity() {
             clip = { clipboard.primaryClip?.takeIf { it.itemCount > 0 } },
             openInBrowser = ::openInBrowser,
             systemBars = ::setTerminalSystemBars,
-            openAccessibilitySettings = ::openAccessibilitySettings,
-            startStore = ::startStore,
+            appVersion = appVersion(),
         )
 
         enableEdgeToEdge(
@@ -119,7 +109,6 @@ class MainActivity : ComponentActivity() {
     override fun onSaveInstanceState(outState: Bundle) {
         super.onSaveInstanceState(outState)
         outState.putBundle("workspace", workspace.save())
-        outState.putString("pendingStore", pendingStore?.name)
     }
 
     override fun onResume() {
@@ -127,9 +116,19 @@ class MainActivity : ComponentActivity() {
         workspace.refreshPhonePermission()
     }
 
+    private fun appVersion(): String = runCatching {
+        val info = if (Build.VERSION.SDK_INT >= 33) {
+            packageManager.getPackageInfo(packageName, PackageManager.PackageInfoFlags.of(0))
+        } else {
+            @Suppress("DEPRECATION")
+            packageManager.getPackageInfo(packageName, 0)
+        }
+        "${info.versionName ?: "dev"} (${PackageInfoCompat.getLongVersionCode(info)})"
+    }.getOrDefault("dev")
+
     private fun keepRunning() {
         graph.presence.request()
-        if (pendingStore != null || PermissionGrant.Notifications.granted(this)) return
+        if (PermissionGrant.Notifications.granted(this)) return
         val preferences = getPreferences(MODE_PRIVATE)
         if (!preferences.getBoolean("askedForSessionNotifications", false)) {
             preferences.edit().putBoolean("askedForSessionNotifications", true).apply()
@@ -151,29 +150,6 @@ class MainActivity : ComponentActivity() {
             workspace.storageRequestFinished()
             workspace.activeFeedback().report("Android storage settings are unavailable.")
         }
-    }
-
-    private fun openAccessibilitySettings() = setups.managementFeedback.perform("Operation failed.") {
-        startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
-    }
-
-    private fun startStore(target: CatalogBridgeService.Target) {
-        if (pendingStore != null) return
-        if (PermissionGrant.Notifications.granted(this)) return launchStore(target)
-        pendingStore = target
-        try {
-            requestNotifications()
-        } catch (_: ActivityNotFoundException) {
-            pendingStore = null
-            setups.managementFeedback.report("Could not request notification permission.")
-        } catch (error: RuntimeException) {
-            pendingStore = null
-            throw error
-        }
-    }
-
-    private fun launchStore(target: CatalogBridgeService.Target) {
-        setups.managementFeedback.perform("Operation failed.") { CatalogBridgeService.startSession(target) }
     }
 
     private fun setTerminalSystemBars(fullscreen: Boolean) {

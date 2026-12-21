@@ -22,10 +22,7 @@ class DrawerActionsTest {
         keyboardSession = null,
         fullscreen = false,
         fontSize = 13f,
-        mountPhone = true,
-        phonePermission = true,
-        askForPhoneStorage = false,
-        openAfterStorageRequest = false,
+        storage = StorageAccess.Active,
         openedOnLaunch = true,
     )
 

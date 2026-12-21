@@ -22,7 +22,7 @@ class TunnelsTest {
         val linux = Host("xyz", "Linux", "ticket-b")
         var copied = ""
         var opened: Uri? = null
-        val window = WorkspaceWindow({ _, text, _ -> copied = text }, { null }, { opened = it }, {}, {}, {})
+        val window = WorkspaceWindow({ _, text, _ -> copied = text }, { null }, { opened = it }, {})
         val tunnels = PreviewController { _, _, request, ready, _ ->
             val port = if (request.host == mac) 8791 else 8792
             ready(0, "code-$port", Uri.parse("http://${request.host.id}.localhost:$port/"))

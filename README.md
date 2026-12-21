@@ -76,39 +76,15 @@ Both guests source one Zsh configuration at `~/.config/ghost-terminal/shared/gho
 Open a new Alpine or Ubuntu session and run `ghost-tools list --json`. The
 [guest CLI](docs/agent-tools.md) checks staged TOML or the file on disk and
 applies the phone’s personal dictation aliases to text. Discovery works offline.
-Running either tool uses Control. Normalization also needs **Allow dictation normalization**.
-
-## Search the demo catalog with PiG
-
-1. In Ghost Terminal, open the sessions drawer (≡) → **Control → Android bridge**.
-2. Tap **Open Accessibility settings**. Enable **Ghost Terminal catalog bridge**, then return to Ghost Terminal.
-3. Tap **Start demo catalog session**.
-4. Open a new Alpine shell and run these commands.
-
-   ```sh
-   apk add python3
-   pig mcp add android --exposure direct -- /usr/local/bin/ghost-android-mcp
-   pig mcp list
-   ```
-
-5. In PiG on the phone, reload the chat configuration with `/reload` or start a new chat. Ask PiG to open the Ghost Terminal demo catalog, search for `mug`, and read the result. The catalog returns `Demo Mug • ₹499 • In stock`.
-6. Tap **Stop bridge** in the catalog or in **Control** to end the session.
-
-**Copy PiG setup command** copies the MCP registration command. If PiG is installed through mise and is missing from your shell's PATH, run the PiG commands with `mise exec --`. If Android blocks the Accessibility toggle for a sideloaded APK, use the **Allow restricted settings** option in Ghost Terminal's Android app info. [Android restricted settings](https://support.google.com/android/answer/12623953)
-
-The five MCP tools connect over a Unix socket that checks the app's Android UID. PiG runs in Ghost Terminal's Alpine environment. The service reads the search field, Search button, and result while the catalog is visible. Each action needs a current revision from `android_screen`. [Bridge source](app/src/main/java/dev/local/ghostterm/bridge)
-
-## Search a store with PiG
-
-After setting up the Android MCP server above, open the sessions drawer (≡) → **Control → Android bridge**. Start an Amazon Shopping or Blinkit session, then bring that app to the foreground. First-time setup may ask for notifications so the bridge can show its **Stop bridge** action.
-
-Ask PiG in Ghost Terminal's Alpine environment to call `search_products` with a product name and an optional result limit from 1 to 8. It reports the visible listings, pack sizes, and displayed prices it finds. Tap **Stop bridge** from the notification or Control when you finish.
+Running either tool uses **Control** (unlock Developer Mode by opening **About**
+from the sessions drawer and tapping the version/About card 10 times to reveal
+**Control**). Normalization also needs **Allow dictation normalization**.
 
 ## Phone storage in Alpine
 
-New Alpine sessions mount the phone’s primary shared storage at `/mnt/phone` after you grant Android file access. That includes folders such as `Download` and `DCIM`. The first Alpine launch offers the permission or lets you continue without storage.
+Phone storage mounting is opt-in and off by default, so the first Alpine launch does not prompt for file access. Turn on **Distros → Mount phone storage** to grant Android file access and mount the phone’s primary shared storage (such as `Download` and `DCIM`) at `/mnt/phone` in new Alpine sessions.
 
-Use **Distros → Alpine → Mount phone storage** to opt out for new sessions. After changing the switch or granting access, open a new Alpine session to apply the setting. UI and API sessions use the same setting.
+After changing the switch or granting access, open a new Alpine session to apply the setting. UI and API sessions use the same setting.
 
 ## SSH into a guest
 
@@ -128,7 +104,7 @@ To move SSH into the background, stop any foreground SSH listener first. Run `gh
 
 When a shell exits or is killed, Ghost Terminal removes it from the drawer and frees its slot, even if it was pinned. Reconnecting sessions keep their place. Any saved reading copies remain in **Saved history**.
 
-Tap the session name, or swipe in from the left edge, to open the sessions drawer. It switches between running shells, starts a new one, opens SSH, and reaches distro management and programmatic control. Above 600 dp the drawer stays open beside the terminal instead of covering it. In fullscreen the same drawer is the way to switch sessions or exit fullscreen without leaving the terminal.
+Tap the session name, or swipe in from the left edge, to open the sessions drawer. It switches between running shells, starts a new one, opens SSH, and reaches distro management (plus programmatic control once Developer Mode is unlocked from **About**). Above 600 dp the drawer stays open beside the terminal instead of covering it. In fullscreen the same drawer is the way to switch sessions or exit fullscreen without leaving the terminal.
 
 Tap a web link to open it in your phone’s browser. Ctrl-click still works with a mouse. Other taps go to terminal apps such as Herdr when they enable mouse input. Long-press a printed URL to select it across wrapped rows and copy it as one string.
 
@@ -152,7 +128,7 @@ The Android renderer adapts the drawing passes, glyph fallback, and cursor shape
 
 ## Control from a script
 
-In the app, open **Control**, tap **Enable control**, and copy the access token. For access from an ADB-connected computer:
+**Control** is behind Developer Mode by default. Open **About** from the sessions drawer (≡) and tap the version/About card 10 times to unlock Developer Mode, which reveals **Control** in the drawer. Then open **Control**, tap **Enable control**, and copy the access token. For access from an ADB-connected computer:
 
 ```sh
 adb forward tcp:4739 tcp:4739

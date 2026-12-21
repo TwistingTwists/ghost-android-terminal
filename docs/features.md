@@ -11,8 +11,8 @@ Use the `GT-` ID when referring to a feature in a plan, changelog entry, or comm
 | GT-3 | Alpine and Ubuntu installation | Available |
 | GT-4 | Ghostty terminal rendering and keyboard input | Available |
 | GT-5 | Scrollback selection and clipboard paste | Available |
-| GT-6 | Device-local control API and CLI | Available |
-| GT-7 | Phone storage mount in Alpine | Available |
+| GT-6 | Device-local control API and CLI (behind Developer Mode) | Available |
+| GT-7 | Opt-in phone storage mount in Alpine | Available |
 | GT-8 | [Incoming public-key SSH for Alpine and Ubuntu](../README.md#ssh-into-a-guest) | Available |
 | GT-9 | [Offline dictation into a session](offline-stt-plan.md) | Available |
 | GT-10 | [Offline read-aloud for terminal text](offline-tts-plan.md) | Planned |
