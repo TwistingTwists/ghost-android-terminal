@@ -6,6 +6,7 @@ IDs, and notes. This file is only the index; write the entry before you release 
 <!-- changelog:index:start -->
 | Version | Released | Code | Notes |
 | --- | --- | --- | --- |
+| [0.24.17](changelog/0.24.17.md) | 2026-12-21 | 85 | Remove Android bridge, opt-in phone storage, and Developer Mode Control. |
 | [0.24.16](changelog/0.24.16.md) | 2026-12-20 | 84 | Keep cancelled discards, downloads, and fullscreen overlays consistent. |
 | [0.24.15](changelog/0.24.15.md) | 2026-12-20 | 83 | Select on the first hold after a repaint and preview the text Apply keeps. |
 | [0.24.14](changelog/0.24.14.md) | 2026-12-20 | 82 | Keep selected text visible when the copy controls appear. |
