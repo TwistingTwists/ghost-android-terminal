@@ -1,10 +1,5 @@
 package dev.local.ghostterm.ui.shortcuts
 
-import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.expandVertically
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.fadeOut
-import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
@@ -127,11 +122,9 @@ internal fun TerminalShortcutBar(
                     BarEntries(model.trailing, keyWidth, ctrlLatched, false, dictation, onShortcut)
                 }
             }
-            AnimatedVisibility(
-                visible = model.expandedVisible && expandedAllowed,
-                enter = expandVertically() + fadeIn(),
-                exit = shrinkVertically() + fadeOut(),
-            ) {
+            // The IME already animates the viewport. A second height animation here
+            // would keep resizing the PTY after the keyboard reaches its target.
+            if (model.expandedVisible && expandedAllowed) {
                 Row(Modifier.fillMaxWidth().padding(top = 2.dp)) {
                     BarEntries(model.expanded, keyWidth, ctrlLatched, true, dictation, onShortcut)
                 }
