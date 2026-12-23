@@ -45,7 +45,8 @@ internal class SelectionRows(
         }
     }
 
-    fun text(): String {
+    /** Reader copies literal cells. The column preview and split panes trim line padding. */
+    fun text(preserveLiteralSpaces: Boolean = false): String {
         val maxColumn = source.rows.maxOfOrNull { it.lastIndex } ?: -1
         val split = walls.first > 0 || walls.last < maxColumn
         return buildString {
@@ -67,7 +68,7 @@ internal class SelectionRows(
                     (row + 1) in source.continuedRows ||
                         (row == source.rows.lastIndex && source.lastRowWraps)
                 )
-                if (!wrapsToNext) while (length > rowStart && last() == ' ') setLength(length - 1)
+                if (!wrapsToNext && (split || !preserveLiteralSpaces)) while (length > rowStart && last() == ' ') setLength(length - 1)
             }
         }
     }

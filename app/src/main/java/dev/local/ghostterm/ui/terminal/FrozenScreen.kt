@@ -81,7 +81,7 @@ internal class FrozenScreen(
         return true
     }
 
-    fun copy(): String = selectedRows?.text() ?: source.text()
+    fun copy(): String = selectedRows?.text(preserveLiteralSpaces = true) ?: source.text()
 
     /** Leave the canvas in cell coordinates for the selection handles. */
     fun draw(canvas: Canvas) {
