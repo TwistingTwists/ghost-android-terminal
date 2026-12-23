@@ -1,6 +1,6 @@
 # Ghost Terminal configuration file
 
-Ghost Terminal reads `terminal.toml` for terminal margins, shortcut bar visibility, key order, labels, and custom
+Ghost Terminal reads `terminal.toml` for scrollback behavior, terminal margins, shortcut bar visibility, key order, labels, and custom
 actions. Open **Terminal options → Terminal config** to see the active settings and file path.
 
 The same settings apply to local and attached Ghost Link shells. Tap the fullscreen icon in the header to enter fullscreen. Keep `"keyboard"` in `bar.keys` for the keyboard toggle. With `reveal_on_tap = true`, tapping a remote terminal also opens the keyboard when a full-screen program handles the click.
@@ -60,6 +60,7 @@ version = 1
 # Extra space inside the terminal viewport, in dp (0–64). Applies in fullscreen too.
 margin_top_dp = 0
 margin_left_dp = 0
+scroll_on_input = "stay"    # "stay" | "follow" | "back"
 
 [bar]
 # When the bar is shown. "always" shows it always, "keyboard" only while the
@@ -101,6 +102,27 @@ Only `version` is required. All omitted settings use their defaults.
 To hide the bar in fullscreen until you tap the terminal, set `fullscreen = "keyboard"`
 and `reveal_on_tap = true` under `[bar]`. Keep `visible = "always"` to keep the bar
 visible outside fullscreen.
+
+### Typing or pasting in scrollback
+
+Open **Terminal options → Terminal config** and choose a mode, or set
+`scroll_on_input` under `[terminal]`. The setting applies to all shells immediately.
+
+| Mode | TOML value | What happens when you send input while scrolled up |
+| --- | --- | --- |
+| Stay where I am (default) | `"stay"` | Keep reading while the shell receives your input. |
+| Follow input | `"follow"` | Jump to live output. |
+| Back to reading | `"back"` | Jump to live output and offer a button to return to your reading position. |
+
+Tap **Live output** to catch up. Input always goes to the running shell, even while
+you are looking at earlier output. Return to live output to check a prompt before submitting it.
+
+Ghost Terminal tracks the top row in normal scrollback. A full-screen program may
+handle swipes itself and repaint its own history. After you scroll back to earlier
+output, Ghost Terminal can keep the visible screen as a snapshot when you type.
+A snapshot holds one screen in memory. Tap **Live output** to resume interacting
+with the program's own scroll controls. Ghost Terminal never sends extra keystrokes
+to scroll a program back to a guessed position.
 
 ### Keys
 

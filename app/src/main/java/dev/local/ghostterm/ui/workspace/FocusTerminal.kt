@@ -17,9 +17,11 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import dev.local.ghostterm.core.Feedback
+import dev.local.ghostterm.core.Frame
 import dev.local.ghostterm.core.KeyModifiers
 import dev.local.ghostterm.core.TerminalInput
 import dev.local.ghostterm.core.TerminalKey
+import dev.local.ghostterm.core.config.ScrollOnInput
 import dev.local.ghostterm.core.config.effectiveBar
 import dev.local.ghostterm.core.dictation.DictationState
 import dev.local.ghostterm.ui.terminal.TerminalReaderHeader
@@ -35,10 +37,13 @@ import dev.local.ghostterm.ui.input.noticeCandidate
 import dev.local.ghostterm.ui.input.pasteLabel
 import dev.local.ghostterm.ui.input.rememberTerminalPaste
 import dev.local.ghostterm.ui.notices.LiveChip
+import dev.local.ghostterm.ui.notices.LiveStatusChip
+import dev.local.ghostterm.ui.notices.NoticeAction
 import dev.local.ghostterm.ui.notices.NoticeCandidate
 import dev.local.ghostterm.ui.notices.NoticeSourceOrder
 import dev.local.ghostterm.ui.notices.NoticeTone
 import dev.local.ghostterm.ui.notices.TerminalNoticeOverlay
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.delay
 import dev.local.ghostterm.ui.shortcuts.BarModel
 import dev.local.ghostterm.ui.shortcuts.TerminalShortcut
@@ -53,6 +58,7 @@ import dev.local.ghostterm.ui.terminal.TerminalDisplay
 import dev.local.ghostterm.ui.terminal.TerminalPane
 import dev.local.ghostterm.ui.terminal.TerminalPort
 import dev.local.ghostterm.ui.terminal.scroll.HistoryScroll
+import dev.local.ghostterm.ui.terminal.scroll.ReadingPosition
 import dev.local.ghostterm.ui.terminal.InputBinding
 import dev.local.ghostterm.ui.terminal.feedbackNoticeCandidate
 import androidx.lifecycle.compose.LifecycleStartEffect
@@ -84,10 +90,6 @@ internal fun FocusTerminal(
     val services = LocalTerminalServices.current
     val feedback = binding.feedback
     val session = binding.terminal
-    val history = remember(session) {
-        HistoryScroll({ session.frame.value }, session::previewHistory, session::moveHistory)
-    }
-    val pasteController = binding.paste
     val pane = rememberViewport(session, workspace, showKeyboardOnOpen, onKeyboardRequested, onSystemBars)
     val snapshot = pane.snapshot
     val liveFrame = if (snapshot == null) session.frame.collectAsStateWithLifecycle() else null
@@ -101,9 +103,11 @@ internal fun FocusTerminal(
     }
     val dictationState by dictation.state.collectAsStateWithLifecycle()
     val configState by services.config.observe().collectAsStateWithLifecycle()
+    val scope = rememberCoroutineScope()
+    val history = rememberHistory(binding, pane, configState.config.terminal.scrollOnInput)
     val input = remember(session) { TerminalInput(session) }
     val ctrl by input.ctrlLatched.collectAsStateWithLifecycle()
-    val paste = rememberTerminalPaste(pasteController)
+    val paste = rememberTerminalPaste(binding.paste)
     var library by remember { mutableStateOf(false) }
     if (library) ImageLibrary { library = false }
     val interactive = !workspace.covered && !pane.reading
@@ -141,13 +145,13 @@ internal fun FocusTerminal(
                 liveHeader = {
                     if (!immersive) pane.Header(info, binding, header, workspace, onCopy, onClose,
                         fontSize, onFontSizeChange, ::pasteClipboard) { library = true }
-                    if (interactive) SharedImageBar(pasteController, info.destination, navigation.inputPaused || notice != null)
+                    if (interactive) SharedImageBar(binding.paste, info.destination, navigation.inputPaused || notice != null)
                 },
                 readerHeader = {
                     val frozen = snapshot ?: return@HeaderSlot
                     TerminalReaderHeader(info, header, { onCopy(frozen.copy()) }, pane::closeReader)
                     navigation.statusBar?.invoke()
-                    SharedImageBar(pasteController, info.destination, paused = true, readOnly = true)
+                    SharedImageBar(binding.paste, info.destination, paused = true, readOnly = true)
                 },
             )
             BoxWithConstraints(Modifier.weight(1f).fillMaxWidth()) {
@@ -162,14 +166,17 @@ internal fun FocusTerminal(
                     factory = pane::createView,
                     update = { terminalView ->
                         pane.present(terminalView, workspace.covered, onCopy, liveFrame?.value) { frame ->
+                            val visible = binding.reading.display(frame)
                             terminalView.bind(
                                 display = TerminalDisplay(
-                                    frame = navigation.displayFrame?.invoke(frame) ?: frame,
+                                    frame = if (visible !== frame) visible else navigation.displayFrame?.invoke(frame) ?: frame,
+                                    readingSnapshot = visible !== frame,
                                     fontSizeSp = fontSize,
                                     inputSuspended = !interactive || notice != null || navigation.inputPaused,
                                 ),
                                 port = terminalPort(
-                                    interactive, pane, session, history, workspace, input, feedback, paste,
+                                    interactive, pane, session, history.takeIf { visible === frame }, binding.reading,
+                                    workspace, input, feedback, paste,
                                     onCopy, onOpenLink, onFontSizeChange,
                                     revealOnTap = configState.config.bar.revealOnTap,
                                     remote = info.local == null,
@@ -179,6 +186,9 @@ internal fun FocusTerminal(
                         }
                     },
                 )
+                if (interactive && !pane.selecting && notice == null && !navigation.inputPaused && !library &&
+                    !noticeCovered && dictationState !is DictationState.Recording && liveFrame != null
+                ) ReadingAction(binding.reading, liveFrame, scope)
                 if (!pane.reading) {
                     DictationSubtitle(dictationState, Modifier.align(Alignment.BottomCenter).padding(12.dp))
                 }
@@ -190,7 +200,7 @@ internal fun FocusTerminal(
                     barVisible = barRows.visible,
                     sessionOverlay = notice,
                     onNewSession = onNewSession,
-                    pasteController = pasteController,
+                    pasteController = binding.paste,
                     feedback = feedback,
                     liveChips = liveChips,
                     notices = notices,
@@ -203,6 +213,45 @@ internal fun FocusTerminal(
         // A custom config can hide the entire shortcut bar, including its sidebar button.
         if (immersive && !barRows.visible) FullscreenOverlay(workspace.openDrawer, keyboardHeight > 0)
     }
+}
+
+@Composable
+private fun rememberHistory(binding: InputBinding, pane: TerminalViewport, policy: ScrollOnInput): HistoryScroll {
+    val session = binding.terminal
+    val history = remember(session) {
+        HistoryScroll({ session.frame.value }, session::previewHistory, session::moveHistory)
+    }
+    DisposableEffect(binding, history, pane, policy) {
+        binding.reading.attach(history, policy) {
+            pane.stopScroll()
+            session.scroll(0)
+        }
+        onDispose { binding.reading.detach(history) }
+    }
+    return history
+}
+
+@Composable
+private fun BoxScope.ReadingAction(position: ReadingPosition, frame: State<Frame>, scope: CoroutineScope) {
+    val current by remember(position, frame) { derivedStateOf { position.action(frame.value) } }
+    val action = current ?: return
+    val worker = LocalTerminalServices.current.dispatchers.io
+    val back = action == ReadingPosition.Action.Back
+    LiveStatusChip(
+        chip = LiveChip(
+            key = "reading-position",
+            text = when (action) {
+                ReadingPosition.Action.Back -> "Live"
+                ReadingPosition.Action.Live -> "Input goes to live"
+                ReadingPosition.Action.Snapshot -> "Snapshot · input is live"
+            },
+            tone = NoticeTone.Info,
+            action = if (back) NoticeAction("↑ Back to reading") { position.restore(scope, worker) }
+                else NoticeAction("↓ Live output", position::live),
+        ),
+        compact = true,
+        modifier = Modifier.align(if (back) Alignment.TopEnd else Alignment.BottomEnd).padding(8.dp),
+    )
 }
 
 // The keyboard can cover the status bar area even when the bars themselves are hidden.
@@ -361,7 +410,8 @@ private fun terminalPort(
     interactive: Boolean,
     pane: TerminalViewport,
     session: dev.local.ghostterm.core.TerminalSession,
-    history: HistoryScroll,
+    history: HistoryScroll?,
+    position: ReadingPosition,
     workspace: WorkspaceNavigation,
     input: TerminalInput,
     feedback: Feedback,
@@ -383,10 +433,18 @@ private fun terminalPort(
         isCtrlLatched = input::isCtrlLatched,
     ),
     viewport = TerminalPort.Viewport(
-        onGrid = { grid -> pane.resize(session, grid, workspace.covered) },
+        onGrid = { grid ->
+            if (!position.deferResize(session.frame.value)) pane.resize(session, grid, workspace.covered)
+        },
+        onHistoryDrag = { if (history != null && session.frame.value.scrollBounds != null) position.release() },
         history = history,
-        onTouchScroll = { lines, x, y -> if (!pane.reading) session.scrollAt(lines, x, y) },
-        onTap = { x, y, modifiers -> !pane.reading && input.tap(x, y, modifiers) },
+        onTouchScroll = { lines, x, y ->
+            if (history != null && !pane.reading) {
+                session.scrollAt(lines, x, y)
+                position.applicationScroll(lines)
+            }
+        },
+        onTap = { x, y, modifiers -> history != null && !pane.reading && input.tap(x, y, modifiers) },
         onOpenLink = { uri ->
             if (!pane.reading) {
                 input.clearCtrl()
@@ -398,10 +456,10 @@ private fun terminalPort(
     ),
     selection = TerminalPort.Selection(
         onNotice = { feedback.report(it) },
-        onScroll = { if (!pane.reading) session.scroll(it) },
+        onScroll = { if (history != null && !pane.reading) session.scroll(it) },
         begin = { displayed, column, row, range ->
-            val source = session.selection
-            source.begin(displayed, column, row, range)?.let { token ->
+            val source = session.selection.takeIf { history != null }
+            source?.begin(displayed, column, row, range)?.let { token ->
                 SelectionAttempt(
                     edit = { x, y, operation -> source.edit(token, x, y, operation) },
                     text = { source.text(token) },

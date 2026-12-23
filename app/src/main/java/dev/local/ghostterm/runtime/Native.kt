@@ -195,7 +195,7 @@ private fun decodeTerminalFrame(data: ByteArray, previous: Frame? = null): Frame
     val left = number()
     val right = number()
     val selectionColumns = if (hasSelection && left <= right && right < columns) left..right else null
-    val offset = number32()
+    val offset = number32() // -2 for mouse reporting, -1 for other application screens.
     val maxOffset = number32()
     fun number64() = (number32().toLong() shl 32) or (number32().toLong() and 0xffffffffL)
     val generation = number64()
@@ -233,5 +233,5 @@ private fun decodeTerminalFrame(data: ByteArray, previous: Frame? = null): Frame
     val cursor = if (x < columns && y < rows) x to y else null
     return Frame(cells, background, cursor, cursorStyle, cursorBlinking,
         selectionStart, selectionEnd, continuedRows, lastRowWraps, bounds,
-        hasSelection = hasSelection, selectionColumns = selectionColumns)
+        hasSelection = hasSelection, selectionColumns = selectionColumns, mouseTracking = offset == -2)
 }

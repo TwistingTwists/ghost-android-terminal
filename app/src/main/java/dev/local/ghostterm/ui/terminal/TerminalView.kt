@@ -36,6 +36,8 @@ internal class TerminalView(context: Context) : View(context) {
     private var paintedRenderer: TerminalRenderer? = null
     private var paintedCursor = false
     private var frozen: FrozenScreen? = null
+    // Unlike Reader, a held screen keeps the live input connection and keyboard.
+    private var held: FrozenScreen? = null
     private var inputGeneration = 0
     private var fontSizeSp = 13f
     private var inputSuspended = false
@@ -50,7 +52,7 @@ internal class TerminalView(context: Context) : View(context) {
     private val composition = TerminalComposition()
     private val cursor = CursorBlink(this) { !inputSuspended && frame?.cursor != null && frame?.cursorBlinking == true }
     private val gestures = TerminalGestures(
-        this, selection, TouchScroll(this, ::presentFrame), { renderer }, { frozen }, { fontSizeSp }, { !inputSuspended },
+        this, selection, TouchScroll(this, ::presentFrame), { renderer }, { frozen }, { held }, { fontSizeSp }, { !inputSuspended },
     )
     private var keyboardRequested = false
 
@@ -64,6 +66,7 @@ internal class TerminalView(context: Context) : View(context) {
         gestures.scroll.stop()
         selection.clear()
         inputGeneration++
+        held = null
         frozen = screen
         frame = screen.frame
         inputSuspended = true
@@ -116,6 +119,7 @@ internal class TerminalView(context: Context) : View(context) {
         if (display != null) {
             if (fontSizeSp != display.fontSizeSp) {
                 gestures.scroll.stop()
+                held = null
                 renderer.release()
                 fontSizeSp = display.fontSizeSp
                 renderer = TerminalRenderer(context, display.fontSizeSp)
@@ -129,6 +133,13 @@ internal class TerminalView(context: Context) : View(context) {
                     selection.stopDrag()
                 }
                 cursor.reset()
+            }
+            if (!display.readingSnapshot || display.frame == null) held = null
+            else if (held?.frame !== display.frame) {
+                gestures.stop()
+                selection.clear()
+                held = FrozenScreen(display.frame, renderer, false)
+                invalidate()
             }
             if (gestures.scroll.accept(this.port.viewport.history, display.frame)) presentFrame(display.frame)
         }
@@ -200,8 +211,11 @@ internal class TerminalView(context: Context) : View(context) {
 
     override fun onSizeChanged(width: Int, height: Int, oldWidth: Int, oldHeight: Int) {
         gestures.scroll.stop()
+        held?.pan(0f, 0f, width, height)
         frozen?.pan(0f, 0f, width, height) ?: reportGrid()
     }
+
+    fun stopScroll() = gestures.scroll.stop()
 
     fun measureGrid(): Grid? = if (width > 0 && height > 0) renderer.gridFor(width, height) else null
 
@@ -223,7 +237,7 @@ internal class TerminalView(context: Context) : View(context) {
             if (screen == null) canvas.drawColor(0xff101214.toInt())
             else {
                 val motion = gestures.scroll
-                renderer.draw(canvas, screen, cursor.visible, motion.translationY, motion.edge, motion.preview)
+                held?.draw(canvas) ?: renderer.draw(canvas, screen, cursor.visible, motion.translationY, motion.edge, motion.preview)
                 selection.drawHandles(canvas, screen)
                 painted = screen
                 paintedRenderer = renderer
@@ -368,6 +382,7 @@ private class TerminalGestures(
     val scroll: TouchScroll,
     private val renderer: () -> TerminalRenderer,
     private val frozen: () -> FrozenScreen?,
+    private val held: () -> FrozenScreen?,
     private val fontSize: () -> Float,
     private val interactive: () -> Boolean,
 ) {
@@ -407,6 +422,10 @@ private class TerminalGestures(
                 return true
             }
             if (scroll.consumesTap) return true
+            if (held() != null) {
+                if (port.viewport.keyboardOnTap(false)) view.performClick() else view.requestFocus()
+                return true
+            }
             val meta = KeyEvent.normalizeMetaState(event.metaState)
             val ctrl = port.input.isCtrlLatched() || meta and KeyEvent.META_CTRL_ON != 0
             val hadSelection = selection.selected
@@ -436,18 +455,19 @@ private class TerminalGestures(
 
         override fun onLongPress(event: MotionEvent) {
             scroll.stop()
-            selection.onLongPress(event)
+            if (held() == null) selection.onLongPress(event)
         }
 
         override fun onFling(first: MotionEvent?, last: MotionEvent, vx: Float, vy: Float) = scroll.fling(vy)
 
         override fun onScroll(first: MotionEvent?, last: MotionEvent, dx: Float, dy: Float): Boolean {
-            frozen()?.let {
+            (frozen() ?: held())?.let {
                 it.pan(dx, dy, view.width, view.height)
                 view.invalidate()
                 return true
             }
             val viewport = port.viewport
+            viewport.onHistoryDrag()
             scroll.drag(dy, renderer().rowHeight, viewport.history, first ?: last, viewport.onTouchScroll)
             return true
         }

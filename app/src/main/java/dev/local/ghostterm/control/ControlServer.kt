@@ -287,6 +287,7 @@ internal class ControlServer(
                 bar.custom.forEach { put(it.json()) }
             }))
         .put("terminal", JSONObject()
+            .put("scroll_on_input", terminal.scrollOnInput.configName)
             .put("margin_top_dp", terminal.marginTopDp)
             .put("margin_left_dp", terminal.marginLeftDp))
 

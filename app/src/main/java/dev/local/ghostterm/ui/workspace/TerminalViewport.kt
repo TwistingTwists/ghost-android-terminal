@@ -65,6 +65,8 @@ internal class TerminalViewport(private val keyboard: KeyboardGate) {
         }
     }
 
+    fun stopScroll() { view?.stopScroll() }
+
     fun toggleKeyboard(visible: Boolean) {
         if (visible) view?.hideKeyboard() else view?.performClick()
     }
@@ -171,10 +173,10 @@ internal class TerminalViewport(private val keyboard: KeyboardGate) {
             onDetach = onClose,
             actions = listOfNotNull(
                 TerminalMenuAction("Reader", { openReader(binding, onCopy) }),
-                TerminalMenuAction("Live output") { session.scroll(0) },
+                TerminalMenuAction("Live output", binding.reading::live),
                 TerminalMenuAction("Smaller text") { onFontSizeChange((fontSize - 1).coerceAtLeast(7f)) },
                 TerminalMenuAction("Larger text") { onFontSizeChange((fontSize + 1).coerceAtMost(26f)) },
-                TerminalMenuAction("Copy screen") { onCopy(session.frame.value.text()) },
+                TerminalMenuAction("Copy screen") { onCopy((view?.frame ?: session.frame.value).text()) },
                 TerminalMenuAction("Paste", pasteClipboard),
                 TerminalMenuAction("Saved images") { library() },
                 TerminalMenuAction("Dictation settings") { settings(WorkspaceTab.Dictation) },

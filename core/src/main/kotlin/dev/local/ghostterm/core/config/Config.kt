@@ -54,12 +54,16 @@ data class CustomKey(
     val description: String = "",
 )
 
+/** What typing or pasting does while the terminal is showing scrollback. */
+enum class ScrollOnInput(val configName: String) { Stay("stay"), Follow("follow"), Back("back") }
+
 /** The terminal surface itself, under `[terminal]`. */
 data class TerminalLayoutConfig(
     /** Space between the terminal and the top edge, in dp. */
     val marginTopDp: Int = MIN_TERMINAL_MARGIN_DP,
     /** Space between the terminal and the left edge, in dp. */
     val marginLeftDp: Int = MIN_TERMINAL_MARGIN_DP,
+    val scrollOnInput: ScrollOnInput = ScrollOnInput.Stay,
 )
 
 /** The whole file, resolved. */

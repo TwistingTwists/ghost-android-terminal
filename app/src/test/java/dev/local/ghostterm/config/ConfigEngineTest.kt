@@ -2,6 +2,7 @@ package dev.local.ghostterm.config
 
 import dev.local.ghostterm.core.config.BarVisibility
 import dev.local.ghostterm.core.config.ConfigSeverity
+import dev.local.ghostterm.core.config.ScrollOnInput
 import dev.local.ghostterm.core.config.TerminalConfig
 import dev.local.ghostterm.core.config.TerminalLayoutConfig
 import dev.local.ghostterm.core.config.defaultConfigText
@@ -266,6 +267,26 @@ class ConfigEngineTest {
         assertEquals(BarVisibility.Keyboard, state.config.bar.visible)
         assertTrue(file.readText().contains("visible = \"keyboard\""))
         assertEquals(2, history.versions().size)
+    }
+
+    @Test
+    fun scrollModeEditsSurviveRestartAndRejectedWrites() {
+        val file = File(temporary.newFolder("config"), "terminal.toml").apply { writeText(custom) }
+        val history = ConfigHistory(temporary.newFolder("history"))
+        val engine = engine(file, history)
+        assertEquals(ScrollOnInput.Stay, engine.start().config.terminal.scrollOnInput)
+        val key = "terminal.scroll_on_input"
+        for (mode in listOf(ScrollOnInput.Follow, ScrollOnInput.Back, ScrollOnInput.Stay)) {
+            val accepted = engine.set(key, mode.configName)
+            assertEquals(mode, accepted.config.terminal.scrollOnInput)
+            val saved = file.readText()
+            assertTrue(saved.startsWith(custom))
+            assertTrue(saved.contains("scroll_on_input = \"${mode.configName}\""))
+            assertThrows(IllegalArgumentException::class.java) { engine.set(key, "invalid") }
+            assertEquals(accepted, engine.state())
+            assertEquals(saved, file.readText())
+            assertEquals(mode, engine(file, history).start().config.terminal.scrollOnInput)
+        }
     }
 
     @Test

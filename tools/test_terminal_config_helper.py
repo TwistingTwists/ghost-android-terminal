@@ -85,6 +85,7 @@ def config_result(problems=None, bar=None, valid=None):
         "active": {"status": "file", "savedAt": 1765363200000},
         "config": {
             "version": 1,
+            "terminal": {"scroll_on_input": "back"},
             "bar": bar or {
                 "visible": "always",
                 "fullscreen": "follow",
@@ -176,6 +177,8 @@ def test_show_ignores_the_file_beside_it():
             control.close()
         check(result.returncode == 0, f"show exits 0: {result.returncode} {result.stderr!r}")
         check("always" in result.stdout, f"show prints the app's visible rule: {result.stdout!r}")
+        check('"scroll_on_input"' in result.stdout and '"back"' in result.stdout,
+              f"show reports the active scroll mode: {result.stdout!r}")
         check('"hidden"' not in result.stdout, f"show does not parse the local file: {result.stdout!r}")
         check(result.stdout.startswith(f"Path: {helper_path(home)}"), f"show names the guest path: {result.stdout!r}")
 

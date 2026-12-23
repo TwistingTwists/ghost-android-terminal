@@ -13,6 +13,7 @@ import dev.local.ghostterm.core.TerminalSession
 import dev.local.ghostterm.core.dictation.Dictation
 import dev.local.ghostterm.core.dictation.DictationController
 import dev.local.ghostterm.core.input.*
+import dev.local.ghostterm.ui.terminal.scroll.ReadingPosition
 import kotlinx.coroutines.*
 
 /**
@@ -72,6 +73,7 @@ internal class InputFocus<T : Any> {
 }
 
 internal class InputBinding(
+    val reading: ReadingPosition,
     val terminal: TerminalSession, val paste: PasteController, val dictation: Dictation,
     val feedback: Feedback, val engine: () -> DictationEngine?, val focus: () -> Unit, val blur: () -> Unit,
 )
@@ -115,11 +117,16 @@ internal class SessionWork(
         focus.bound?.takeIf { it.source === session && it.store === images && it.feedback === feedback }?.let { return it.binding }
         resetInput()
         val capabilities = if (images == null) PasteCapabilities.TextOnly else PasteCapabilities.TextAndImages
-        val controller = PasteController(scope, services.dispatchers.io, capabilities, images, session::capturePaste)
-        val ordered = OrderedTerminal(session, controller)
+        val reading = ReadingPosition()
+        val controller = PasteController(scope, services.dispatchers.io, capabilities, images) {
+            session.capturePaste()?.let { target ->
+                PasteTarget { text -> target.submit(text).also { if (it) reading.input() } }
+            }
+        }
+        val ordered = OrderedTerminal(session, controller, reading::input)
         lateinit var attached: BoundInput
         val binding = InputBinding(
-            ordered, controller, dictation(services), feedback, { takeEngine },
+            reading, ordered, controller, dictation(services), feedback, { takeEngine },
             { focus.focus(attached) }, { blur(attached) },
         )
         attached = BoundInput(session, ordered, controller, images, feedback, binding)

@@ -238,6 +238,8 @@ data class Frame(
     val scrollBounds: ScrollBounds? = null,
     val hasSelection: Boolean = selectionStart != null || selectionEnd != null,
     val selectionColumns: IntRange? = null,
+    /** Wheel gestures reach the program as mouse events, not emulated arrow keys. */
+    val mouseTracking: Boolean = false,
 ) {
     fun text(): String = rows.joinToString("\n") { row ->
         row.joinToString("") { if (it.columns == 0) "" else it.text.ifEmpty { " " } }.trimEnd()

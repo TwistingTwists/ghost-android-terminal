@@ -921,7 +921,9 @@ static jbyteArray encode_frame(JNIEnv* env, Engine& engine, int previous_offset 
     output.push_back(selected);
     output.push_back(selected && engine.pane ? engine.pane->left : UINT16_MAX);
     output.push_back(selected && engine.pane ? engine.pane->right : UINT16_MAX);
-    number32(output, local ? bar.offset : UINT32_MAX);
+    // Negative offsets distinguish wheel input (-2) from alternate-screen keys (-1).
+    const uint32_t unavailable = !local && mouse_tracking(engine) ? UINT32_MAX - 1 : UINT32_MAX;
+    number32(output, local ? bar.offset : unavailable);
     number32(output, local ? bar.total - bar.len : 0);
     number32(output, engine.generation >> 32);
     number32(output, engine.generation);

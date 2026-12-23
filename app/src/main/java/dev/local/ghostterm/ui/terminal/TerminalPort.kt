@@ -15,6 +15,7 @@ internal data class TerminalDisplay(
     val frame: Frame?,
     val fontSizeSp: Float,
     val inputSuspended: Boolean,
+    val readingSnapshot: Boolean = false,
 )
 
 /** Immutable callback port bound atomically onto [TerminalView]. */
@@ -34,6 +35,7 @@ internal data class TerminalPort(
     data class Viewport(
         val onGrid: (Grid) -> Unit = {},
         val history: HistoryScroll? = null,
+        val onHistoryDrag: () -> Unit = {},
         val onTouchScroll: (Int, Float, Float) -> Unit = { _, _, _ -> },
         val onTap: (Float, Float, KeyModifiers) -> Boolean = { _, _, _ -> false },
         val onOpenLink: (Uri) -> Unit = {},

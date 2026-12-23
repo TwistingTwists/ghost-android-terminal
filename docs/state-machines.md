@@ -95,6 +95,7 @@ Application / ViewModel owners (survive Activity & Compose recreation)
 | `HistoryPrivacy.Mode`, `HistoryCheckpoints` | `Vault` | `app/src/main/java/dev/local/ghostterm/reader/{HistoryPrivacy,HistoryCheckpoints}.kt` |
 | `ModelInstallation` | `ModelInstaller` | `app/src/main/java/dev/local/ghostterm/runtime/dictation/ModelInstaller.kt` |
 | `KeyboardGate.Phase`, `TerminalFocus.Phase` | `TerminalViewport` | `app/src/main/java/dev/local/ghostterm/ui/workspace/{KeyboardGate,TerminalViewport}.kt` |
+| `ReadingPosition` | One per `InputBinding` | `app/src/main/java/dev/local/ghostterm/ui/terminal/scroll/ReadingPosition.kt` |
 | `HistoryMotion` | `TouchScroll` in `TerminalView` | `app/src/main/java/dev/local/ghostterm/ui/terminal/scroll/HistoryMotion.kt` |
 | `AccessState` | `LinkWorkspace` / `LinkGate` | `app/src/main/java/dev/local/ghostterm/link/recovery/LinkWorkspace.kt` |
 | `ShareState` | `SharedImages` | `app/src/main/java/dev/local/ghostterm/ui/input/SharedImages.kt` |
@@ -177,3 +178,18 @@ Backgrounding during recorder startup cancels the attempt. Active recording
 finishes its last chunk for review. Hiding setup leaves installation running.
 Only incomplete HTTPS downloads retain a prefix. Retries validate the range
 and verify the whole file before activation.
+
+## Reading while sending input
+
+`ReadingPosition` owns one in-memory bookmark for the current terminal attachment. An accepted
+write while reading local history moves Free to Holding (stay) or Away (back). Follow requests
+live output. For application-owned scrolling, upward wheel movement first enters Browsing.
+Downward movement offsets it. The app controls its own scroll position, so a bookmark there
+holds the last displayed screen and never replays mouse or keyboard input.
+
+Back moves Away through Restoring to Holding. The history owner validates the frame and
+offset under its lock. If the row was pruned, reflowed or rewritten, Holding presents a
+snapshot while the session continues accepting input. A manual history drag or Live output
+releases the bookmark. Detaching cancels a pending restore and drops the view callbacks.
+The viewport reports its current grid again on returning live, applying deferred keyboard
+resizes without replaying intermediate sizes.

@@ -7,12 +7,15 @@ import android.content.Intent
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -24,6 +27,7 @@ import dev.local.ghostterm.config.ConfigVersion
 import dev.local.ghostterm.config.TERMINAL_CONFIG_FILE
 import dev.local.ghostterm.core.config.ConfigProblem
 import dev.local.ghostterm.core.config.ConfigSeverity
+import dev.local.ghostterm.core.config.ScrollOnInput
 import dev.local.ghostterm.core.config.configName
 import dev.local.ghostterm.runtime.GuestTools
 import dev.local.ghostterm.ui.components.edgeToEdgeScroll
@@ -37,8 +41,8 @@ import kotlinx.coroutines.withContext
  * Terminal options → Terminal config.
  *
  * Shows the canonical file's absolute path, the values the bar is actually using, and every
- * warning and error with its line. The buttons are the file's only app-side writers: the editor
- * and the import picker go through the same atomic replace as `config.set` and the guest, and the
+ * warning and error with its line. The mode picker, editor and import picker
+ * go through the same atomic replace as `config.set` and the guest, and the
  * screen follows the watcher, so an edit made in Alpine appears here without a reload tap.
  */
 @Composable
@@ -98,6 +102,9 @@ internal fun TerminalConfigScreen(
             error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
 
             ConfigLocation(state.path, busy, ::openInEditor)
+            ScrollOnInputPicker(state.config.terminal.scrollOnInput, enabled = !busy && state.valid) { mode ->
+                perform { config.set("terminal.scroll_on_input", mode.configName) }
+            }
             ConfigDetails(state)
 
             SectionLabel("File actions")
@@ -168,6 +175,36 @@ internal fun TerminalConfigScreen(
             },
             dismissButton = { TextButton(enabled = !busy, onClick = { confirmRollback = null }) { Text("Cancel") } },
         )
+    }
+}
+
+@Composable
+private fun ScrollOnInputPicker(current: ScrollOnInput, enabled: Boolean, choose: (ScrollOnInput) -> Unit) {
+    SectionLabel("Typing or pasting in scrollback")
+    Surface(shape = MaterialTheme.shapes.large, color = MaterialTheme.colorScheme.surfaceContainerHigh) {
+        Column(Modifier.selectableGroup()) {
+            ScrollOnInput.entries.forEach { mode ->
+                val selected = current == mode
+                val (label, detail) = when (mode) {
+                    ScrollOnInput.Stay -> "Stay where I am" to "Keep reading while the terminal receives input."
+                    ScrollOnInput.Follow -> "Follow input" to "Jump to live output."
+                    ScrollOnInput.Back -> "Back to reading" to "Jump to live output and show a button to return."
+                }
+                Row(
+                    Modifier.fillMaxWidth()
+                        .selectable(selected, enabled, Role.RadioButton) { if (!selected) choose(mode) }
+                        .heightIn(min = 48.dp).padding(12.dp),
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    RadioButton(selected, onClick = null, enabled = enabled)
+                    Column(Modifier.weight(1f)) {
+                        Text(label, style = MaterialTheme.typography.bodyLarge)
+                        Text(detail, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                }
+            }
+        }
     }
 }
 
@@ -268,6 +305,7 @@ private fun ConfigDetails(state: ConfigState) {
             ResolvedValue("version", state.config.version.toString())
             ResolvedValue("terminal.margin_top_dp", state.config.terminal.marginTopDp.toString())
             ResolvedValue("terminal.margin_left_dp", state.config.terminal.marginLeftDp.toString())
+            ResolvedValue("terminal.scroll_on_input", state.config.terminal.scrollOnInput.configName)
             ResolvedValue("bar.visible", state.config.bar.visible.name.lowercase())
             ResolvedValue("bar.fullscreen", state.config.bar.fullscreen.name.lowercase())
             ResolvedValue("bar.reveal_on_tap", state.config.bar.revealOnTap.toString())

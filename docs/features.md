@@ -33,6 +33,7 @@ Use the `GT-` ID when referring to a feature in a plan, changelog entry, or comm
 | GT-25 | Generic TCP forwarding to an approved host loopback port. Keep GT-20 for authenticated Android browser previews. | Implemented |
 | GT-26 | Run `ghost tunnel 6078` in a remote shell or a persistent terminal pane. Choose a running remote shell with `--session ID` and an exact phone port with `--local PHONE_PORT`. The forward closes when the command exits. | Implemented |
 | GT-27 | Package the client, daemon and administration commands in one `ghost` binary per platform. | Nice to have |
+| GT-28 | Keep your place in terminal scrollback during input and return to live output. | Implemented |
 
 The [product requirements](../PRD.md) describe the terminal features and roadmap. The [changelog](../CHANGELOG.md) indexes shipped versions, with one entry per version in [`changelog/`](../changelog/).
 

@@ -1,12 +1,12 @@
 ---
 name: terminal-config
-description: Change Ghost Terminal's margins, shortcut bar, keys, labels and fullscreen rules in terminal.toml from inside the Alpine or Ubuntu shell, check the edit with ghost-terminal-config validate, and only then replace the file. Use when asked to add, remove, relabel or reorder a terminal shortcut key, hide the bar, or change what the bar does in fullscreen.
+description: Change Ghost Terminal's scrollback behavior, margins, shortcut bar, keys, labels and fullscreen rules in terminal.toml from inside the Alpine or Ubuntu shell, check the edit with ghost-terminal-config validate, and only then replace the file. Use when asked to change scrolling on input, add, remove, relabel or reorder a terminal shortcut key, hide the bar, or change what the bar does in fullscreen.
 ---
 
 # Terminal config
 
-Ghost Terminal reads one TOML file for terminal margins and the shortcut bar. Edit it in place from this shell; the app
-watches the file and the bar changes without a restart.
+Ghost Terminal reads one TOML file for scrollback behavior, margins and the shortcut bar.
+Edit it in place from this shell. The app applies changes without a restart.
 
 ```sh
 ghost-terminal-config path              # the file, usually ~/.config/ghost-terminal/app/terminal.toml
@@ -15,7 +15,7 @@ ghost-terminal-config validate          # warnings and errors for the file on di
 ghost-terminal-config validate FILE     # check a staged candidate before mv
 ```
 
-`show` reports the settings the bar uses. `validate` checks the current file on disk,
+`show` reports the active settings. `validate` checks the current file on disk,
 which may have changed since the last reload. Both need
 **Terminal options → Control → Enable control**; copy the token once per shell and run
 `export GHOSTTERM_TOKEN=<token>`. The helper never stores the token, and disabling control revokes
@@ -70,6 +70,7 @@ version = 1
 # Extra space inside the terminal viewport, in dp (0–64). Applies in fullscreen too.
 margin_top_dp = 0
 margin_left_dp = 0
+scroll_on_input = "stay"    # "stay" | "follow" | "back"
 
 [bar]
 visible = "always"          # "always" | "keyboard" | "hidden"
@@ -88,6 +89,9 @@ label = "Clr"
 send = "clear\n"
 ```
 
+- When typing or pasting in terminal scrollback, `scroll_on_input` keeps your place by
+  default (`"stay"`). Use `"follow"` to jump to live output or `"back"` to jump and
+  show a button to return to your reading position.
 - Outside fullscreen, `visible` decides. Inside fullscreen, `fullscreen` decides: `follow` uses
   the `visible` rule, `always` and `hidden` are strict, and `keyboard` shows the bar only while the
   keyboard is up (a fullscreen-only keyboard accessory).

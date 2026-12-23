@@ -273,7 +273,7 @@ internal class ConfigEngine(
     private fun ConfigResult.rejection(prefix: String): IllegalArgumentException =
         IllegalArgumentException(prefix + ". " + errors.joinToString("; ") { it.describe() })
 
-    /** `version`, the `[bar]` keys and the `[terminal]` margins the contract lets a caller set. */
+    /** Settings that the editor can safely address by dotted key. */
     private fun isSettableKey(key: String): Boolean =
         key == "version" || key == "link.debug" ||
             key in SETTABLE_BAR_KEYS ||
@@ -294,6 +294,7 @@ internal class ConfigEngine(
         private val SETTABLE_TERMINAL_KEYS = setOf(
             "terminal.margin_top_dp",
             "terminal.margin_left_dp",
+            "terminal.scroll_on_input",
         )
     }
 }

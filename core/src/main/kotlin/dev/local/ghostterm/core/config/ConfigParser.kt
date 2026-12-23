@@ -91,6 +91,8 @@ fun defaultConfigText(): String = """
     # Extra space inside the terminal viewport, in dp. 0 to 64, applies in fullscreen too.
     margin_top_dp = 0
     margin_left_dp = 0
+    # "stay" where you are, "follow" input, or "back" to follow with a return button.
+    scroll_on_input = "stay"
 
     [bar]
     # "always", "keyboard" while the keyboard is up, or "hidden".
@@ -223,6 +225,7 @@ private fun readBar(document: TomlDocument, problems: Problems): BarConfig {
 private fun readTerminal(document: TomlDocument, problems: Problems): TerminalLayoutConfig {
     var marginTopDp = MIN_TERMINAL_MARGIN_DP
     var marginLeftDp = MIN_TERMINAL_MARGIN_DP
+    var scrollOnInput = ScrollOnInput.Stay
 
     for (entry in document.entries) {
         val table = entry.table ?: continue
@@ -234,11 +237,14 @@ private fun readTerminal(document: TomlDocument, problems: Problems): TerminalLa
             "margin_left_dp" -> marginLeftDp = readMarginDp(
                 entry, "terminal.margin_left_dp", marginLeftDp, problems,
             )
+            "scroll_on_input" -> scrollOnInput = readEnum(
+                entry, ScrollOnInput.entries, { it.configName }, scrollOnInput, "terminal.scroll_on_input", problems,
+            )
             else -> problems.warn(entry.line, "unknown setting `terminal.${entry.key}`")
         }
     }
 
-    return TerminalLayoutConfig(marginTopDp = marginTopDp, marginLeftDp = marginLeftDp)
+    return TerminalLayoutConfig(marginTopDp, marginLeftDp, scrollOnInput)
 }
 
 /** Reads a dp margin, which must be a whole number inside the accepted range. */
