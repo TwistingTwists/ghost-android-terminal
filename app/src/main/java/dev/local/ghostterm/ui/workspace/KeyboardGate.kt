@@ -1,5 +1,7 @@
 package dev.local.ghostterm.ui.workspace
 
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.withTimeoutOrNull
 
 /**
@@ -43,6 +45,38 @@ internal class KeyboardGate(savedHeight: Int = 0) {
             }
         } finally {
             if (phase === attempt) phase = paused
+        }
+    }
+}
+
+/**
+ * Keep the PTY at the last settled grid while the IME moves. Read the insets again at
+ * resize time because Android can lay out the view before the flow delivers its event.
+ *
+ * ```
+ * Ready --[insets change]--> Waiting --[layout settled]--> Ready (remeasure)
+ *                               +--[new insets]----------> Waiting (cancel old wait)
+ * Any --[view detached]--> Closed
+ * ```
+ */
+internal class ImeGridGate(private val read: () -> Insets) {
+    data class Insets(val bottom: Int, val target: Int)
+
+    private var settled: Insets? = null
+    val ready get() = settled == read()
+
+    suspend fun observe(changes: Flow<Insets>, awaitLayout: suspend (inMotion: Boolean) -> Unit, reportGrid: () -> Unit) {
+        try {
+            changes.collectLatest { insets ->
+                settled = null
+                awaitLayout(insets.bottom != insets.target)
+                if (read() == insets) {
+                    settled = insets
+                    reportGrid()
+                }
+            }
+        } finally {
+            settled = null
         }
     }
 }

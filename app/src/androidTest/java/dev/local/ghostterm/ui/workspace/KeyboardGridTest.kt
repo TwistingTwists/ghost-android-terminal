@@ -230,12 +230,18 @@ internal class KeyboardGridTest : WorkspaceNavigationFixture() {
 
             fun runImeSettledGrids(): Pair<Grid, Grid> {
                 val fullHeight = ui.runOnIdle { view.height }
+                resizes.clear()
                 ui.runOnUiThread { view.performClick() }
                 awaitImeSettled(view, true) { it < fullHeight }
                 val shown = ui.runOnIdle { requireNotNull(view.measureGrid()) }
+                ui.waitUntil(5000) { resizes.lastOrNull() == shown }
+                assertEquals("Only the open keyboard grid should reach the PTY", listOf(shown), resizes.toList())
+                resizes.clear()
                 ui.runOnUiThread { view.hideKeyboard() }
                 awaitImeSettled(view, false) { it == fullHeight }
                 val hidden = ui.runOnIdle { requireNotNull(view.measureGrid()) }
+                ui.waitUntil(5000) { resizes.lastOrNull() == hidden }
+                assertEquals("Only the closed keyboard grid should reach the PTY", listOf(hidden), resizes.toList())
                 return shown to hidden
             }
 

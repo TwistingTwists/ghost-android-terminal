@@ -54,6 +54,7 @@ Application / ViewModel owners (survive Activity & Compose recreation)
     +-- InputOwner            Unbound -> Suspended(bound) <-> Focused(bound) -> Closed
     +-- ShareState            Empty -> Staging -> Pending <-> Replacing -> Pasting
     +-- KeyboardGate.Phase    Ready -> Suppressed(height) -> Restoring(height) -> Ready
+    +-- ImeGridGate           Ready -> Waiting -> Ready; detach -> Closed
     +-- TerminalFocus.Phase   Idle <-> Captured
     +-- HistoryMotion         Idle -> Resting -> Moving -> Settling -> Idle
     |   |                             Resting -> Idle; Moving or Settling -> Held -> Moving or Settling
@@ -94,7 +95,7 @@ Application / ViewModel owners (survive Activity & Compose recreation)
 | `TransferState` | `HostTransfer` | `app/src/main/java/dev/local/ghostterm/link/files/HostTransfer.kt` |
 | `HistoryPrivacy.Mode`, `HistoryCheckpoints` | `Vault` | `app/src/main/java/dev/local/ghostterm/reader/{HistoryPrivacy,HistoryCheckpoints}.kt` |
 | `ModelInstallation` | `ModelInstaller` | `app/src/main/java/dev/local/ghostterm/runtime/dictation/ModelInstaller.kt` |
-| `KeyboardGate.Phase`, `TerminalFocus.Phase` | `TerminalViewport` | `app/src/main/java/dev/local/ghostterm/ui/workspace/{KeyboardGate,TerminalViewport}.kt` |
+| `KeyboardGate.Phase`, `ImeGridGate`, `TerminalFocus.Phase` | `TerminalViewport` | `app/src/main/java/dev/local/ghostterm/ui/workspace/{KeyboardGate,TerminalViewport}.kt` |
 | `ReadingPosition` | One per `InputBinding` | `app/src/main/java/dev/local/ghostterm/ui/terminal/scroll/ReadingPosition.kt` |
 | `HistoryMotion` | `TouchScroll` in `TerminalView` | `app/src/main/java/dev/local/ghostterm/ui/terminal/scroll/HistoryMotion.kt` |
 | `AccessState` | `LinkWorkspace` / `LinkGate` | `app/src/main/java/dev/local/ghostterm/link/recovery/LinkWorkspace.kt` |
@@ -193,3 +194,11 @@ snapshot while the session continues accepting input. A manual history drag or L
 releases the bookmark. Detaching cancels a pending restore and drops the view callbacks.
 The viewport reports its current grid again on returning live, applying deferred keyboard
 resizes without replaying intermediate sizes.
+
+## Keyboard motion and terminal size
+
+While Android animates the keyboard, `ImeGridGate` keeps the last terminal grid. Each inset
+change cancels the pending measurement. Once the final layout includes the shortcut rail,
+the view measures the current grid through the normal Reader, scrollback and keyboard
+restoration checks. An interrupted animation can settle at a quiet height even when the
+platform still reports the original target. Detaching the view cancels the observer.

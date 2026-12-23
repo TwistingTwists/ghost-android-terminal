@@ -3,7 +3,17 @@ package dev.local.ghostterm.ui.workspace
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.layout.*
 import androidx.compose.material3.*
-import androidx.compose.runtime.Composable
+import androidx.compose.runtime.*
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.ui.focus.focusProperties
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.style.TextOverflow
+import dev.local.ghostterm.ui.terminal.scroll.ReadingPosition
+import kotlinx.coroutines.delay
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
@@ -12,13 +22,13 @@ import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.unit.dp
 
-internal enum class WorkspaceIcon { Menu, Settings, Shell, Link, Mic, Distros, Control, About }
+internal enum class WorkspaceIcon { Menu, Settings, Shell, Link, Mic, Distros, Control, About, Down }
 
 /** The label supplies the accessible name. Icons use the terminal header's rounded line style. */
 @Composable
-internal fun WorkspaceGlyph(icon: WorkspaceIcon) {
+internal fun WorkspaceGlyph(icon: WorkspaceIcon, modifier: Modifier = Modifier) {
     val tint = MaterialTheme.colorScheme.primary
-    Canvas(Modifier.size(22.dp)) {
+    Canvas(modifier.size(22.dp)) {
         val u = size.width / 24f
         val stroke = Stroke(1.8f * u, cap = StrokeCap.Round)
         fun point(x: Int, y: Int) = Offset(x * u, y * u)
@@ -28,6 +38,11 @@ internal fun WorkspaceGlyph(icon: WorkspaceIcon) {
             tint, point(x, y), Size(w * u, h * u), androidx.compose.ui.geometry.CornerRadius(radius * u), style = stroke,
         )
         when (icon) {
+            WorkspaceIcon.Down -> {
+                line(12, 4, 12, 20)
+                line(5, 13, 12, 20)
+                line(19, 13, 12, 20)
+            }
             WorkspaceIcon.Menu -> for (y in listOf(5, 12, 19)) line(3, y, 21, y)
             WorkspaceIcon.Settings -> {
                 for ((x, y) in listOf(8 to 5, 16 to 12, 10 to 19)) {
@@ -104,5 +119,38 @@ internal fun WorkspaceAction(
                 }
             }
         }
+    }
+}
+
+/** A stream of new frames and the switch to a snapshot share one visible interval. */
+@Composable
+internal fun LiveOutputOverlay(position: ReadingPosition, snapshot: Boolean, modifier: Modifier = Modifier) {
+    var expanded by remember(position) { mutableStateOf(true) }
+    LaunchedEffect(position) {
+        delay(3_000)
+        expanded = false
+    }
+    val colors = MaterialTheme.colorScheme
+    Row(
+        modifier.focusProperties { canFocus = false }
+            .semantics { if (!expanded) contentDescription = "Live output" }
+            .clickable(role = Role.Button, onClick = position::live)
+            .padding(8.dp)
+            .background(colors.surfaceContainerHigh, CircleShape)
+            .heightIn(min = 32.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        if (expanded) {
+            Text(
+                if (snapshot) "Snapshot · input is live" else "Input goes to live",
+                Modifier.weight(1f, fill = false).padding(horizontal = 12.dp),
+                style = MaterialTheme.typography.labelMedium,
+                color = colors.onSurfaceVariant,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            Text("Live output", style = MaterialTheme.typography.labelMedium, color = colors.primary, maxLines = 1)
+        }
+        WorkspaceGlyph(WorkspaceIcon.Down, Modifier.padding(8.dp).size(16.dp))
     }
 }

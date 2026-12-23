@@ -5,7 +5,9 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.ime
+import androidx.compose.foundation.layout.imeAnimationTarget
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.Saver
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -25,11 +27,13 @@ import dev.local.ghostterm.ui.terminal.TerminalPane
 import dev.local.ghostterm.ui.terminal.TerminalSelectionActions
 import dev.local.ghostterm.ui.terminal.TerminalSessionHeader
 import dev.local.ghostterm.ui.terminal.TerminalView
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
 
 /** One per shell. Keep focus, Reader and keyboard lifetimes independent. */
 internal class TerminalViewport(private val keyboard: KeyboardGate) {
     private val focus = TerminalFocus()
+    private var imeGrid: ImeGridGate? = null
     var snapshot by mutableStateOf<FrozenScreen?>(null)
         private set
     private var headerHeight = 0
@@ -42,7 +46,7 @@ internal class TerminalViewport(private val keyboard: KeyboardGate) {
     fun createView(context: android.content.Context) = TerminalView(context).also { view = it }
 
     fun resize(session: TerminalSession, grid: Grid, covered: Boolean) {
-        if (!covered && !reading && keyboard.ready) session.resize(grid)
+        if (!covered && !reading && keyboard.ready && imeGrid?.ready == true) session.resize(grid)
     }
 
     fun present(
@@ -71,6 +75,7 @@ internal class TerminalViewport(private val keyboard: KeyboardGate) {
         if (visible) view?.hideKeyboard() else view?.performClick()
     }
 
+    @OptIn(ExperimentalLayoutApi::class)
     @Composable
     fun Bind(
         session: TerminalSession, workspace: WorkspaceNavigation, showKeyboardOnOpen: Boolean,
@@ -78,6 +83,20 @@ internal class TerminalViewport(private val keyboard: KeyboardGate) {
     ) {
         val ime = WindowInsets.ime
         val density = LocalDensity.current
+        val target = WindowInsets.imeAnimationTarget
+        LaunchedEffect(session, view, ime, target, density) {
+            val terminal = view ?: return@LaunchedEffect
+            val read = { ImeGridGate.Insets(ime.getBottom(density), target.getBottom(density)) }
+            val gate = ImeGridGate(read)
+            imeGrid = gate
+            gate.observe(snapshotFlow(read), awaitLayout = { moving ->
+                // A canceled animation can leave a stale target. Accept a quiet height in that case.
+                if (moving) delay(120)
+                // Allow the shortcut rail to recompose and the terminal to finish layout.
+                withFrameNanos { }
+                withFrameNanos { }
+            }, reportGrid = terminal::reportGrid)
+        }
         val fullscreen = workspace.fullscreen
         val interactive = !workspace.covered && !reading
         DisposableEffect(fullscreen, workspace.covered) {

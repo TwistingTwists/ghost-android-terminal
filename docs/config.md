@@ -114,7 +114,7 @@ Open **Terminal options → Terminal config** and choose a mode, or set
 | Follow input | `"follow"` | Jump to live output. |
 | Back to reading | `"back"` | Jump to live output and offer a button to return to your reading position. |
 
-Tap **Live output** to catch up. Input always goes to the running shell, even while
+Tap **Live output** to catch up. After three seconds its label collapses to a small down arrow. Tap the arrow for the same action. Input always goes to the running shell, even while
 you are looking at earlier output. Return to live output to check a prompt before submitting it.
 
 Ghost Terminal tracks the top row in normal scrollback. A full-screen program may

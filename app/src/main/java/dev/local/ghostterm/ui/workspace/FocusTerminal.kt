@@ -235,22 +235,20 @@ private fun rememberHistory(binding: InputBinding, pane: TerminalViewport, polic
 private fun BoxScope.ReadingAction(position: ReadingPosition, frame: State<Frame>, scope: CoroutineScope) {
     val current by remember(position, frame) { derivedStateOf { position.action(frame.value) } }
     val action = current ?: return
+    if (action != ReadingPosition.Action.Back) {
+        LiveOutputOverlay(position, action == ReadingPosition.Action.Snapshot, Modifier.align(Alignment.BottomEnd))
+        return
+    }
     val worker = LocalTerminalServices.current.dispatchers.io
-    val back = action == ReadingPosition.Action.Back
     LiveStatusChip(
         chip = LiveChip(
             key = "reading-position",
-            text = when (action) {
-                ReadingPosition.Action.Back -> "Live"
-                ReadingPosition.Action.Live -> "Input goes to live"
-                ReadingPosition.Action.Snapshot -> "Snapshot · input is live"
-            },
+            text = "Live",
             tone = NoticeTone.Info,
-            action = if (back) NoticeAction("↑ Back to reading") { position.restore(scope, worker) }
-                else NoticeAction("↓ Live output", position::live),
+            action = NoticeAction("↑ Back to reading") { position.restore(scope, worker) },
         ),
         compact = true,
-        modifier = Modifier.align(if (back) Alignment.TopEnd else Alignment.BottomEnd).padding(8.dp),
+        modifier = Modifier.align(Alignment.TopEnd).padding(8.dp),
     )
 }
 
