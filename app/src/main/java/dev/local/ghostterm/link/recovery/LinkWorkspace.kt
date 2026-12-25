@@ -403,6 +403,7 @@ internal class LinkWorkspace(app: Application) : AndroidViewModel(app) {
         transferOwners.clear()
         if (existingTransfers.isNotEmpty()) publishTransfers()
         existingTransfers.forEach { it.transfer.close() }
+        vault.clearMemoryCache()
         if (active == null) return
         endPairing()
         preview.close()

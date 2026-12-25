@@ -7,6 +7,7 @@ import dev.local.ghostterm.async.SingleFlight
 import dev.local.ghostterm.core.Feedback
 import dev.local.ghostterm.link.model.Host
 import dev.local.ghostterm.link.model.Remote
+import dev.local.ghostterm.reader.PageSummary
 import dev.local.ghostterm.reader.SavedPage
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
@@ -17,7 +18,7 @@ internal data class Attach(val host: Host, val remote: Remote, val create: Boole
 internal data class HubState(
     val hosts: List<Host> = emptyList(),
     val remotes: List<Remote> = emptyList(),
-    val pages: List<SavedPage> = emptyList(),
+    val pages: List<PageSummary> = emptyList(),
     val hostsLoaded: Boolean = false,
     val loading: Boolean = true,
 ) {
@@ -27,12 +28,12 @@ internal data class HubState(
 internal data class HubSnapshot(val state: HubState, val restored: Attach? = null)
 
 internal fun Vault.loadHub(restoreSession: Boolean): HubSnapshot {
-    val pages = pages()
+    val pages = pageSummaries()
     return try {
         val hosts = hosts()
         val remotes = remotes()
         val attachment = if (restoreSession && hasResume()) {
-            restore(hosts, remotes, pages).also { if (it == null) resume(null) }
+            restore(hosts, remotes).also { if (it == null) resume(null) }
         } else null
         HubSnapshot(HubState(hosts, remotes, pages, hostsLoaded = true, loading = false), attachment)
     } catch (cancelled: CancellationException) {

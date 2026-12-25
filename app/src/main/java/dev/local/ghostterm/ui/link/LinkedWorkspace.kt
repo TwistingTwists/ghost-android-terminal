@@ -53,7 +53,8 @@ internal fun LinkedWorkspace(
     }
     fun switch(target: Host, shell: Remote) {
         if (shell.id != remote.id) change {
-            Attach(target, shell, false, vault.pages().find { it.id == shell.id })
+            val cached = if (shell.privateHistory) null else vault.page(shell.id)
+            Attach(target, shell, false, cached)
         }
     }
     val add = { creating = host }
