@@ -6,11 +6,13 @@
 #include <array>
 #include <atomic>
 #include <cerrno>
+#include <chrono>
 #include <cstdint>
 #include <csignal>
 #include <cstdlib>
 #include <cstring>
 #include <fcntl.h>
+#include <memory>
 #include <poll.h>
 #include <string>
 #include <sys/eventfd.h>
@@ -21,6 +23,7 @@
 #include <vector>
 
 #define JNI(name) Java_dev_local_ghostterm_runtime_Native_##name
+#define PTY_JNI(name) Java_dev_local_ghostterm_runtime_PtyNative_##name
 // Paste lives in its own Kotlin object, so its symbols carry that class: same library, one load.
 #define PASTE_JNI(name) Java_dev_local_ghostterm_runtime_PasteNative_##name
 
@@ -232,6 +235,9 @@ struct Engine {
     vt_scan::Scanner scanner;
     bool automaticCommand = false;
     std::optional<terminal_selection::Pane> pane;
+    // Reusable read buffer for consume() so large bursts avoid 64 KiB stack frames
+    // and remote terminals (which use feed()) pay zero allocation cost.
+    std::vector<uint8_t> readBuffer;
     GhosttyTerminal terminal = nullptr;
     GhosttyRenderState render = nullptr;
     GhosttyRenderStateRowIterator rows = nullptr;
@@ -310,10 +316,11 @@ extern "C" JNIEXPORT void JNICALL JNI(closeWakeFd)(JNIEnv*, jobject, jint wakeFd
     if (wakeFd >= 0) close(wakeFd);
 }
 
-extern "C" JNIEXPORT jint JNICALL JNI(pump)(JNIEnv*, jobject, jint master, jint wakeFd, jboolean revealing) {
+extern "C" JNIEXPORT jint JNICALL JNI(pump)(JNIEnv*, jobject, jint master, jint wakeFd, jint timeoutMs) {
     struct pollfd inputs[] = {{master, POLLIN, 0}, {wakeFd, POLLIN, 0}};
-    // Only a pending repaint needs a timer. Bound shutdown latency if eventfd allocation failed.
-    const int timeout = revealing ? 33 : (wakeFd < 0 ? 250 : -1);
+    int timeout = timeoutMs;
+    // Bound shutdown latency if eventfd allocation failed.
+    if (wakeFd < 0 && (timeout < 0 || timeout > 250)) timeout = 250;
     const int ready = poll(inputs, 2, timeout);
     if (ready < 0) return errno == EINTR ? 0 : -1;
     if (inputs[1].revents & POLLIN) {
@@ -337,45 +344,96 @@ static bool set_selection(Engine& engine, const GhosttySelection* selection) {
     return ghostty_terminal_set(engine.terminal, GHOSTTY_TERMINAL_OPT_SELECTION, selection) == GHOSTTY_SUCCESS;
 }
 
+// Per-slice limits keep PTY bursts fast without starving resize/key/close on PtyShell.lock.
+constexpr size_t kConsumeBufferBytes = 65536;
+constexpr size_t kConsumeSliceBytes = 512 * 1024;
+constexpr auto kConsumeSliceDuration = std::chrono::milliseconds(4);
+
+// Returns -1 on EOF/error, 0 on EAGAIN with no bytes, 1 when drained to EAGAIN after reading,
+// or 2 when the slice budget was reached and more bytes may still be buffered.
 extern "C" JNIEXPORT jint JNICALL JNI(consume)(JNIEnv*, jobject, jlong handle) {
     auto& engine = *reinterpret_cast<Engine*>(handle);
-    uint8_t buffer[8192];
-    bool received = false;
-    for (int chunk = 0; chunk < 16; ++chunk) {
-        const auto count = read(engine.master, buffer, sizeof(buffer));
+    if (engine.readBuffer.size() < kConsumeBufferBytes) {
+        engine.readBuffer.resize(kConsumeBufferBytes);
+    }
+    const auto started = std::chrono::steady_clock::now();
+    size_t total = 0;
+    while (total < kConsumeSliceBytes) {
+        const auto count = read(engine.master, engine.readBuffer.data(), engine.readBuffer.size());
         if (count < 0 && errno == EINTR) continue;
-        if (count < 0 && errno == EAGAIN) return received ? 1 : 0;
+        if (count < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) return total > 0 ? 1 : 0;
         if (count <= 0) return -1;
         // The scanner reads the same bytes the terminal is about to parse, and only reports:
         // the buffer it is handed is what the terminal parses, unchanged.
-        engine.scanner.scan(buffer, count);
-        engine.scanned += count;
-        write_vt(engine, buffer, count);
-        engine.written += count;
-        received = true;
+        engine.scanner.scan(engine.readBuffer.data(), static_cast<size_t>(count));
+        engine.scanned += static_cast<unsigned long long>(count);
+        write_vt(engine, engine.readBuffer.data(), static_cast<size_t>(count));
+        engine.written += static_cast<unsigned long long>(count);
+        total += static_cast<size_t>(count);
+        if (std::chrono::steady_clock::now() - started >= kConsumeSliceDuration) return 2;
     }
-    return 1;
+    return 2;
 }
 
-extern "C" JNIEXPORT void JNICALL JNI(send)(JNIEnv* env, jobject, jlong handle, jbyteArray payload) {
-    auto& engine = *reinterpret_cast<Engine*>(handle);
-    std::vector<jbyte> input(env->GetArrayLength(payload));
-    env->GetByteArrayRegion(payload, 0, input.size(), input.data());
+static void write_all_fd(JNIEnv* env, int fd, jbyteArray payload) {
+    const jsize len = env->GetArrayLength(payload);
+    if (len <= 0) return;
+    constexpr jsize kStackBytes = 4096;
+    jbyte stackBuf[kStackBytes];
+    std::unique_ptr<jbyte[]> heapBuf;
+    jbyte* data = stackBuf;
+    if (len > kStackBytes) {
+        heapBuf.reset(new jbyte[static_cast<size_t>(len)]);
+        data = heapBuf.get();
+    }
+    env->GetByteArrayRegion(payload, 0, len, data);
+    if (env->ExceptionCheck()) return;
+    const size_t total = static_cast<size_t>(len);
     size_t offset = 0;
-    while (offset < input.size()) {
-        const auto count = write(engine.master, input.data() + offset, input.size() - offset);
+    while (offset < total) {
+        const auto count = write(fd, data + offset, total - offset);
         if (count < 0 && errno == EINTR) continue;
         if (count > 0) {
-            offset += count;
+            offset += static_cast<size_t>(count);
             continue;
         }
-        if (count < 0 && errno == EAGAIN) {
-            struct pollfd output{engine.master, POLLOUT, 0};
-            if (poll(&output, 1, 100) > 0 && (output.revents & POLLOUT)) continue;
+        if (count < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) {
+            const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(500);
+            bool ready = false;
+            while (true) {
+                const auto now = std::chrono::steady_clock::now();
+                if (now >= deadline) break;
+                const int remaining = static_cast<int>(
+                    std::chrono::duration_cast<std::chrono::milliseconds>(deadline - now).count());
+                struct pollfd output{fd, POLLOUT, 0};
+                const int polled = poll(&output, 1, std::max(remaining, 1));
+                if (polled < 0 && errno == EINTR) continue;
+                if (polled > 0 && (output.revents & (POLLERR | POLLHUP | POLLNVAL))) break;
+                if (polled > 0 && (output.revents & POLLOUT)) {
+                    ready = true;
+                    break;
+                }
+                break;
+            }
+            if (ready) continue;
         }
         fail(env, "The shell could not accept all of the input.");
         return;
     }
+}
+
+extern "C" JNIEXPORT void JNICALL JNI(send)(JNIEnv* env, jobject, jlong handle, jbyteArray payload) {
+    auto& engine = *reinterpret_cast<Engine*>(handle);
+    write_all_fd(env, engine.master, payload);
+}
+
+extern "C" JNIEXPORT void JNICALL PTY_JNI(writeFd)(JNIEnv* env, jobject, jint fd, jbyteArray payload) {
+    write_all_fd(env, fd, payload);
+}
+
+extern "C" JNIEXPORT void JNICALL PTY_JNI(stopProcess)(JNIEnv*, jobject, jint pid) {
+    if (pid <= 0) return;
+    if (kill(-pid, SIGKILL) < 0 && errno == ESRCH) kill(pid, SIGKILL);
 }
 
 extern "C" JNIEXPORT void JNICALL JNI(key)(JNIEnv*, jobject, jlong handle, jint index, jboolean shift, jboolean ctrl, jboolean alt) {
@@ -406,17 +464,16 @@ extern "C" JNIEXPORT jboolean JNICALL PASTE_JNI(bracketedPaste)(JNIEnv*, jobject
     return enabled;
 }
 
-static std::string bytes(JNIEnv* env, jbyteArray array) {
-    std::string output(env->GetArrayLength(array), '\0');
-    env->GetByteArrayRegion(array, 0, static_cast<jsize>(output.size()), reinterpret_cast<jbyte*>(output.data()));
-    return output;
-}
-
 // What Ghostty asks before it sends a paste: a newline or a bracketed paste terminator in the text
 // would let the paste end early and run whatever follows, so the caller can warn instead.
 extern "C" JNIEXPORT jboolean JNICALL PASTE_JNI(pasteSafe)(JNIEnv* env, jobject, jbyteArray text) {
-    const auto data = bytes(env, text);
-    return ghostty_paste_is_safe(data.data(), data.size()) ? JNI_TRUE : JNI_FALSE;
+    const jsize len = env->GetArrayLength(text);
+    if (len <= 0) return ghostty_paste_is_safe("", 0) ? JNI_TRUE : JNI_FALSE;
+    auto* raw = env->GetByteArrayElements(text, nullptr);
+    if (!raw) return JNI_FALSE;
+    const bool safe = ghostty_paste_is_safe(reinterpret_cast<const char*>(raw), static_cast<size_t>(len));
+    env->ReleaseByteArrayElements(text, raw, JNI_ABORT);
+    return safe ? JNI_TRUE : JNI_FALSE;
 }
 
 // Encode paste text the way the terminal does: unsafe control bytes (NUL, ESC, DEL) become spaces,
@@ -426,26 +483,57 @@ extern "C" JNIEXPORT jboolean JNICALL PASTE_JNI(pasteSafe)(JNIEnv* env, jobject,
 extern "C" JNIEXPORT jbyteArray JNICALL PASTE_JNI(pasteEncode)(
     JNIEnv* env, jobject, jbyteArray text, jboolean bracketed
 ) {
-    const auto payload = bytes(env, text);
-    std::string data = payload;
-    std::vector<char> encoded(payload.size() + 12);
+    const jsize len = env->GetArrayLength(text);
+    if (len < 0 || static_cast<size_t>(len) > static_cast<size_t>(INT32_MAX) - 12u) {
+        fail(env, "Could not encode the paste.");
+        return nullptr;
+    }
+    const size_t inputLen = static_cast<size_t>(len);
+    const size_t initialCap = inputLen + (bracketed ? 12u : 0u);
+    constexpr size_t kStackInputBytes = 4096;
+    char stackScratch[kStackInputBytes + kStackInputBytes + 12];
+    std::unique_ptr<char[]> heapScratch;
+    char* inBuf = stackScratch;
+    char* outBuf = stackScratch + kStackInputBytes;
+    if (inputLen > kStackInputBytes) {
+        heapScratch.reset(new char[inputLen + initialCap]);
+        inBuf = heapScratch.get();
+        outBuf = heapScratch.get() + inputLen;
+    }
+    if (len > 0) {
+        env->GetByteArrayRegion(text, 0, len, reinterpret_cast<jbyte*>(inBuf));
+        if (env->ExceptionCheck()) return nullptr;
+    }
+
     size_t written = 0;
     GhosttyResult result = ghostty_paste_encode(
-        data.data(), data.size(), bracketed, encoded.data(), encoded.size(), &written);
+        inBuf, inputLen, bracketed, outBuf, initialCap, &written);
+
+    std::unique_ptr<char[]> grownOut;
     if (result == GHOSTTY_OUT_OF_SPACE) {
-        data = payload;
-        encoded.assign(written, '\0');
-        result = ghostty_paste_encode(
-            data.data(), data.size(), bracketed, encoded.data(), encoded.size(), &written);
+        if (written > static_cast<size_t>(INT32_MAX)) {
+            fail(env, "Could not encode the paste.");
+            return nullptr;
+        }
+        if (len > 0) {
+            env->GetByteArrayRegion(text, 0, len, reinterpret_cast<jbyte*>(inBuf));
+            if (env->ExceptionCheck()) return nullptr;
+        }
+        grownOut.reset(new char[written]);
+        outBuf = grownOut.get();
+        result = ghostty_paste_encode(inBuf, inputLen, bracketed, outBuf, written, &written);
     }
+
     if (result != GHOSTTY_SUCCESS) {
         fail(env, "Could not encode the paste.");
         return nullptr;
     }
     auto output = env->NewByteArray(static_cast<jsize>(written));
     if (output == nullptr) return nullptr;
-    env->SetByteArrayRegion(
-        output, 0, static_cast<jsize>(written), reinterpret_cast<const jbyte*>(encoded.data()));
+    if (written > 0) {
+        env->SetByteArrayRegion(
+            output, 0, static_cast<jsize>(written), reinterpret_cast<const jbyte*>(outBuf));
+    }
     return output;
 }
 
