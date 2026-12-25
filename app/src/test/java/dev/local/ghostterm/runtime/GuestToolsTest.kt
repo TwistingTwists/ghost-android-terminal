@@ -151,4 +151,83 @@ class GuestToolsTest {
             source.deleteRecursively()
         }
     }
+
+    @Test
+    fun prepareForLaunchCachesPerRootAndInvalidatesOnReinstallOrSkillUpdate() {
+        GuestTools.clearCache()
+        val parent = Files.createTempDirectory("distro-parent").toFile()
+        val root = File(parent, "alpine").apply { mkdirs() }
+        val ubuntu = File(parent, "ubuntu").apply { mkdirs() }
+        val configDir = Files.createTempDirectory("config-dir").toFile()
+        val assets = Files.createTempDirectory("skill-assets").toFile()
+        try {
+            val skill = File(assets, "terminal-config-skill.md").apply { writeText("# v1\n") }
+            val tools = File(assets, "ghost-tools-skill.md").apply { writeText("# tools v1\n") }
+            val skills = listOf("terminal-config" to skill, "ghost-tools" to tools)
+
+            assertTrue(
+                "first launch prepares the root",
+                GuestTools.prepareForLaunch(root, alpine = true, configDirectory = configDir, skills = skills),
+            )
+            assertFalse(
+                "second launch hits cache",
+                GuestTools.prepareForLaunch(root, alpine = true, configDirectory = configDir, skills = skills),
+            )
+
+            // Another distro root is tracked independently.
+            assertTrue(
+                "ubuntu root prepares independently",
+                GuestTools.prepareForLaunch(ubuntu, alpine = false, configDirectory = configDir, skills = skills),
+            )
+            assertFalse(
+                "ubuntu second launch hits cache",
+                GuestTools.prepareForLaunch(ubuntu, alpine = false, configDirectory = configDir, skills = skills),
+            )
+
+            // Updating a staged skill invalidates and refreshes the guest copy.
+            skill.writeText("# v2 updated skill\n")
+            skill.setLastModified(skill.lastModified() + 2_000L)
+            assertTrue(
+                "skill update re-prepares root",
+                GuestTools.prepareForLaunch(root, alpine = true, configDirectory = configDir, skills = skills),
+            )
+            assertEquals(
+                "# v2 updated skill\n",
+                File(root, "root/.agents/skills/terminal-config/SKILL.md").readText(),
+            )
+            assertFalse(
+                "cached again after refresh",
+                GuestTools.prepareForLaunch(root, alpine = true, configDirectory = configDir, skills = skills),
+            )
+
+            // Deleting .zshrc inside the root forces re-preparation.
+            assertTrue(File(root, "root/.zshrc").delete())
+            assertTrue(
+                "missing startup file triggers re-preparation",
+                GuestTools.prepareForLaunch(root, alpine = true, configDirectory = configDir, skills = skills),
+            )
+            assertTrue(File(root, "root/.zshrc").isFile)
+
+            // Reinstalling the distro (delete + recreate root directory at same path) invalidates via inode.
+            assertTrue(root.deleteRecursively())
+            assertTrue(root.mkdirs())
+            assertTrue(
+                "reinstalled root directory invalidates cache",
+                GuestTools.prepareForLaunch(root, alpine = true, configDirectory = configDir, skills = skills),
+            )
+            assertTrue(File(root, "root/.zshrc").isFile)
+
+            // Explicit invalidation forces re-preparation.
+            GuestTools.invalidate(root)
+            assertTrue(
+                "explicit invalidate forces re-preparation",
+                GuestTools.prepareForLaunch(root, alpine = true, configDirectory = configDir, skills = skills),
+            )
+        } finally {
+            GuestTools.clearCache()
+            parent.deleteRecursively()
+            configDir.deleteRecursively()
+            assets.deleteRecursively()
+        }
+    }
 }

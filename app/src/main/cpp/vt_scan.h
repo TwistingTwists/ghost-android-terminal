@@ -25,6 +25,10 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <cstring>
+#if defined(__aarch64__) && defined(__ARM_NEON)
+#include <arm_neon.h>
+#endif
 
 namespace vt_scan {
 
@@ -48,7 +52,14 @@ enum class State : uint8_t {
 class Scanner {
   public:
     void scan(const uint8_t* data, size_t length) {
-        for (size_t index = 0; index < length; ++index) step(data[index]);
+        size_t index = 0;
+        while (index < length) {
+            if (grammar == Grammar::Ground) {
+                index = skipGround(data, index, length);
+                if (index >= length) break;
+            }
+            step(data[index++]);
+        }
     }
 
     /** The milestones seen since the last call; forgets them. */
@@ -117,6 +128,64 @@ class Scanner {
         } else if (last == 'p' && parameterLength == 1 && parameters[0] == '!') {
             events |= kSoftReset;
         }
+    }
+
+    /**
+     * Fast-skip bytes in Grammar::Ground that cannot change parser state.
+     * Only ESC (0x1b) and C1 introducers (0x90, 0x98, 0x9b, 0x9d, 0x9e, 0x9f) can leave Ground.
+     */
+    static bool isGroundTrigger(uint8_t b) {
+        return b == 0x1b || b == 0x90 || b == 0x98 || b == 0x9b || b == 0x9d || b == 0x9e || b == 0x9f;
+    }
+
+    static size_t skipGround(const uint8_t* data, size_t index, size_t length) {
+#if defined(__aarch64__) && defined(__ARM_NEON)
+        static constexpr uint8_t kC1Table[16] = {
+            1, 0, 0, 0, 0, 0, 0, 0,  // 0x90
+            1, 0, 0, 1, 0, 1, 1, 1,  // 0x98, 0x9b, 0x9d, 0x9e, 0x9f
+        };
+        const uint8x16_t esc = vdupq_n_u8(0x1b);
+        const uint8x16_t c1Base = vdupq_n_u8(0x90);
+        const uint8x16_t c1Lut = vld1q_u8(kC1Table);
+        while (index + 64 <= length) {
+            const uint8x16_t v0 = vld1q_u8(data + index);
+            const uint8x16_t v1 = vld1q_u8(data + index + 16);
+            const uint8x16_t v2 = vld1q_u8(data + index + 32);
+            const uint8x16_t v3 = vld1q_u8(data + index + 48);
+            const uint8x16_t h0 = vorrq_u8(vceqq_u8(v0, esc), vqtbl1q_u8(c1Lut, vsubq_u8(v0, c1Base)));
+            const uint8x16_t h1 = vorrq_u8(vceqq_u8(v1, esc), vqtbl1q_u8(c1Lut, vsubq_u8(v1, c1Base)));
+            const uint8x16_t h2 = vorrq_u8(vceqq_u8(v2, esc), vqtbl1q_u8(c1Lut, vsubq_u8(v2, c1Base)));
+            const uint8x16_t h3 = vorrq_u8(vceqq_u8(v3, esc), vqtbl1q_u8(c1Lut, vsubq_u8(v3, c1Base)));
+            if (vmaxvq_u8(vorrq_u8(vorrq_u8(h0, h1), vorrq_u8(h2, h3))) != 0) break;
+            index += 64;
+        }
+        while (index + 16 <= length) {
+            const uint8x16_t v = vld1q_u8(data + index);
+            const uint8x16_t h = vorrq_u8(vceqq_u8(v, esc), vqtbl1q_u8(c1Lut, vsubq_u8(v, c1Base)));
+            if (vmaxvq_u8(h) != 0) break;
+            index += 16;
+        }
+#else
+        constexpr uint64_t kOnes = 0x0101010101010101ULL;
+        constexpr uint64_t kHigh = 0x8080808080808080ULL;
+        constexpr uint64_t kEsc = 0x1b1b1b1b1b1b1b1bULL;
+        constexpr uint64_t kMask = 0xf0f0f0f0f0f0f0f0ULL;
+        constexpr uint64_t kC1 = 0x9090909090909090ULL;
+        while (index + 8 <= length) {
+            uint64_t word = 0;
+            std::memcpy(&word, data + index, sizeof(word));
+            const uint64_t xEsc = word ^ kEsc;
+            const uint64_t xC1 = (word & kMask) ^ kC1;
+            const uint64_t hit = (((xEsc - kOnes) & ~xEsc) | ((xC1 - kOnes) & ~xC1)) & kHigh;
+            if (hit != 0) break;
+            index += 8;
+        }
+#endif
+        while (index < length) {
+            if (isGroundTrigger(data[index])) break;
+            ++index;
+        }
+        return index;
     }
 
     void step(uint8_t byte) {
