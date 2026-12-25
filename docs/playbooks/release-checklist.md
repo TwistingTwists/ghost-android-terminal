@@ -18,19 +18,27 @@ Keep the evidence: screenshots, the test count, the APK hash and the Slack perma
 - [ ] No note claims a feature that is not in this build. Planned work (for example GT-14 remote
       hosts) stays out.
 
-## 2. Automated gates
+## 2. Automated gates and `apksim` smoke
 
 ```sh
 ./tools/check-release --write-index
 ./tools/check-release
-./gradlew :app:testDebugUnitTest --console=plain
-./gradlew :app:compileDebugKotlin --console=plain
+just check
+bash ../playbooks/android-terminal-apksim/apksim-test.sh smoke --no-build
+bash ../playbooks/android-terminal-apksim/apksim-test.sh test --no-build
 ```
 
 - [ ] `check-release` prints `changelog OK: … current <version>` with no `error:` lines.
-- [ ] Every test suite passes. Record the total; a drop from the previous release needs an
-      explanation.
-- [ ] No new compiler warnings that name a file you touched.
+- [ ] Every test suite passes (unit tests + 15-class `apksim` instrumentation suite). Record the
+      total; a drop from the previous release needs an explanation.
+- [ ] No new compiler warnings that name a file you touched, `just slop` is `ok`, and `just guard`
+      prints `No new violations`.
+- [ ] After building the signed release APK in step 3, run
+      `bash ../playbooks/android-terminal-apksim/apksim-test.sh smoke --no-build --release` to
+      verify first-frame, `MainActivity`, UI tree, and screenshot on the R8-minified artifact.
+- [ ] When local PTY (`PtyShell`), PRoot Alpine/Ubuntu, `SocketPair`/`TransferChannel`, or
+      `FileObserver` paths changed, also run `just check-device` on a booted emulator or physical
+      phone.
 
 ## 3. The artifact
 

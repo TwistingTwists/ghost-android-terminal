@@ -10,7 +10,14 @@ Follow [the feature development playbook](docs/playbooks/feature-development.md)
 2. Write a short architecture overview and verify it via a subagent against [deep modules](docs/refactor-deep-modules.md) and [state machines](docs/state-machines.md) before coding.
 3. Implement via a subagent with controller-level failure/race tests.
 4. Review with `just slop` (`deslop-please`), `just guard` (`semguard`), and [code quality checks](docs/playbooks/code-quality.md).
-5. Run `just check` (plus `just check-device` when `androidTest` changes), complete [the release checklist](docs/playbooks/release-checklist.md), and build a release with `just preview` (or `just release`).
+5. Run `just check` (plus `apksim` smoke/tests and `just check-device` when native/PTY/PRoot `androidTest` changes), complete [the release checklist](docs/playbooks/release-checklist.md), and build/publish via the workspace release playbook ([`../playbooks/android-terminal-release/AGENTS.md`](../playbooks/android-terminal-release/AGENTS.md) / `release.sh`) or `just preview` / `just release`.
+
+## Release workflow
+
+Follow [the release checklist](docs/playbooks/release-checklist.md) and, inside the workspace, [the deterministic release playbook](../playbooks/android-terminal-release/AGENTS.md) (`bash ../playbooks/android-terminal-release/release.sh --publish`):
+
+- Default smoke & fast instrumentation run on `apksim` (`bash ../playbooks/android-terminal-apksim/apksim-test.sh smoke --no-build`, `test --no-build`, and `smoke --no-build --release`) with no booted emulator required; pass `--emulator` to `release.sh` or run `just check-device` when verifying local PTY (`PtyShell`), PRoot Alpine/Ubuntu shells, socket-pair, or `FileObserver` paths.
+- Before bumping, check both `git tag --list 'v*'` and GitHub Releases (`gh release list`), author `changelog/<next>.md`, regenerate `CHANGELOG.md` via `./tools/check-release --write-index`, and verify `./tools/check-release --target <next>`.
 
 ## Commands
 
