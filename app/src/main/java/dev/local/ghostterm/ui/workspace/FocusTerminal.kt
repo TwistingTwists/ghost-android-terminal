@@ -53,7 +53,8 @@ import dev.local.ghostterm.ui.shortcuts.TerminalShortcutBar
 import dev.local.ghostterm.ui.shortcuts.UploadImageKey
 import dev.local.ghostterm.ui.shortcuts.barModel
 import dev.local.ghostterm.ui.terminal.DictationButton
-import dev.local.ghostterm.ui.terminal.DictationSubtitle
+import dev.local.ghostterm.ui.terminal.DictationDock
+import dev.local.ghostterm.ui.terminal.isDictationDockVisible
 import dev.local.ghostterm.ui.terminal.LocalTerminalServices
 import dev.local.ghostterm.ui.terminal.SessionNavigation
 import dev.local.ghostterm.ui.terminal.selection.SelectionAttempt
@@ -186,11 +187,11 @@ internal fun FocusTerminal(
                         }
                     },
                 )
-                if (interactive && !pane.selecting && notice == null && !navigation.inputPaused && !library &&
-                    !noticeCovered && dictationState !is DictationState.Recording && liveFrame != null
-                ) ReadingAction(binding.reading, liveFrame, scope)
-                if (!pane.reading) {
-                    DictationSubtitle(dictationState, Modifier.align(Alignment.BottomCenter).padding(12.dp))
+                val showReading = interactive && !pane.selecting && notice == null && !navigation.inputPaused &&
+                    !library && !noticeCovered && dictationState !is DictationState.Recording && !isDictationDockVisible(dictationState)
+                if (showReading && liveFrame != null) ReadingAction(binding.reading, liveFrame, scope)
+                if (!pane.reading && dictationAction != null) {
+                    DictationDock(dictation, dictationState, dictationAction, !workspace.covered, Modifier.align(Alignment.BottomCenter))
                 }
                 TerminalNotices(
                     dictationState = dictationState,
@@ -362,8 +363,7 @@ private fun TerminalNotices(
             shares?.noticeCandidate(sharedReceipt)?.let(::add)
         }
     }
-    val dictationTranscriptVisible =
-        (dictationState as? DictationState.Recording)?.subtitle?.isNotBlank() == true
+    val dictationOverlayVisible = isDictationDockVisible(dictationState)
     val reserveEdge = immersive && !barVisible
     TerminalNoticeOverlay(
         liveChips = combinedLiveChips,
@@ -371,7 +371,7 @@ private fun TerminalNotices(
         eligible = eligible,
         reserveTopStart = reserveEdge,
         reserveTopEnd = reserveTopEnd,
-        reserveBottomCenter = dictationTranscriptVisible,
+        reserveBottomCenter = dictationOverlayVisible,
         respectBottomCutout = reserveEdge,
         onOpenTransfers = onOpenTransfers,
     )

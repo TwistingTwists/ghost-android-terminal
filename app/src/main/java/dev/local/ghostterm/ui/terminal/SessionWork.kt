@@ -138,7 +138,11 @@ internal class SessionWork(
         {
             takeEngine = services.dictationEngines.active.value
             services.dictationEngines.transcriber()
-        }, services.recorder, services.dictationStore, scope,
+        },
+        services.recorder,
+        services.dictationStore,
+        scope,
+        holdInserted = { delay(450L) },
     ) { text -> check(focus.target?.ordered?.paste(text) == true) { "Terminal input unavailable." } }.also { draft = it }
 
     private fun blur(attached: BoundInput) {

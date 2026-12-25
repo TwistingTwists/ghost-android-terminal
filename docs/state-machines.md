@@ -16,7 +16,7 @@ Application / ViewModel owners (survive Activity & Compose recreation)
 |   |   +-- FrameGate         Live <-> Held -> Revealing -> Live | Held
 |   +-- Supervisor.Phase      (core) process supervision backoff
 |   +-- ParserState           (core) escape sequence boundary scanner
-|   +-- DictationState        (core) audio capture & transcription draft
+|   +-- DictationState        (core) Idle / Inserted -> Starting -> Recording -> Review(Decoding | ArmedInsert | Ready) -> Inserted -> Idle | Saving(failed) | Failure
 |   +-- DistroState           (core) Linux guest installation
 |   +-- NoticeQueue<T>        (async) Empty -> Pending <-> Showing -> Empty | Closed
 |   +-- PasteState            (core) PasteStatusMachine over private NoticeQueue
@@ -173,7 +173,11 @@ Offers    Stopped(mode) -> Streaming(StreamAll) -- Unsupported --> Streaming(Str
           Streaming(StreamSingle) -- Unsupported --> Polling(PollSingle) <-> Backoff (30s)
           Streaming or Polling -- Denied --> Revoked; Polling -- Unsupported --> Unsupported
           Streaming(mode) / Polling / Backoff(mode) -- background --> Stopped(mode)
-Recording Capturing -- background --> Finishing -> Review
+Recording Starting -- background --> Idle
+          Recording -- stop / EOF / background --> Review(Decoding) -- confirm --> Review(ArmedInsert)
+          Review(ArmedInsert) -- edit / background --> Review(Decoding)
+          Review(Ready | ArmedInsert finished) -- paste --> Inserted -- hold + save --> Idle | Saving(failed)
+          Inserted -- background --> Idle (save continues in NonCancellable)
 Download  Installing -- hide --> Installing -- verified --> Installed
           Installing -- interrupted --> Failed -- retry --> Installing
 ```
@@ -204,9 +208,11 @@ mode across background/backoff transitions, stopping on `Denied` (`Revoked`),
 and pausing immediately on `ON_STOP`.
 
 Backgrounding during recorder startup cancels the attempt. Active recording
-finishes its last chunk for review. Hiding setup leaves installation running.
-Only incomplete HTTPS downloads retain a prefix. Retries validate the range
-and verify the whole file before activation.
+enters docked `Review(Decoding)` immediately while the last chunk finishes;
+backgrounding also disarms a pending `ArmedInsert` back to `Decoding` and
+dismisses `Inserted` to `Idle` while the correction save finishes. Hiding setup
+leaves installation running. Only incomplete HTTPS downloads retain a prefix.
+Retries validate the range and verify the whole file before activation.
 
 ## Reading while sending input
 

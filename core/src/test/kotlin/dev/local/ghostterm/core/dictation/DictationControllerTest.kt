@@ -13,6 +13,9 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class DictationControllerTest {
+    private suspend fun DictationController.awaitReadyReview(): DictationState.Review =
+        state.filterIsInstance<DictationState.Review>().first { it.tail == ReviewTail.Ready }
+
     @Test(timeout = 5_000)
     fun includesTheFinalChunkAfterStop() = runBlocking {
         val finishRecording = CompletableDeferred<Unit>()
@@ -32,12 +35,428 @@ class DictationControllerTest {
         dictation.start(granted = true)
         dictation.state.filterIsInstance<DictationState.Recording>().first()
         dictation.stop()
-        assertEquals(DictationState.Transcribing, dictation.state.value)
+        val decoding = dictation.state.value as DictationState.Review
+        assertEquals(ReviewTail.Decoding, decoding.tail)
         finishRecording.complete(Unit)
 
-        val review = dictation.state.filterIsInstance<DictationState.Review>().first()
+        val review = dictation.awaitReadyReview()
         assertEquals("kubectl get pods", review.text)
         assertEquals("Cube control get pods", review.draft.heard)
+    }
+
+    @Test(timeout = 5_000)
+    fun stopOpensReviewImmediatelyWithAlreadyDecodedChunks() = runBlocking {
+        val finishRecording = CompletableDeferred<Unit>()
+        val releaseSecondChunk = CompletableDeferred<Unit>()
+        var chunkIndex = 0
+        val recorder = Recorder { shouldStop, emit, started ->
+            started()
+            emit(PcmChunk(shortArrayOf(1), 16_000))
+            finishRecording.await()
+            assertTrue(shouldStop())
+            emit(PcmChunk(shortArrayOf(2), 16_000))
+        }
+        val transcriber = Transcriber { _, _ ->
+            if (chunkIndex++ == 0) {
+                "cube control"
+            } else {
+                releaseSecondChunk.await()
+                "get pods"
+            }
+        }
+        val dictation = DictationController(
+            transcriber,
+            recorder,
+            TestCorrections(listOf(DictationAlias("cube control", "kubectl"))),
+            this,
+        ) {}
+
+        dictation.start(granted = true)
+        dictation.state.filterIsInstance<DictationState.Recording>().first { it.transcript == "kubectl" }
+        dictation.stop()
+
+        val immediate = dictation.state.value as DictationState.Review
+        assertEquals(ReviewTail.Decoding, immediate.tail)
+        assertEquals("kubectl", immediate.text)
+        assertEquals("cube control", immediate.draft.heard)
+
+        finishRecording.complete(Unit)
+        releaseSecondChunk.complete(Unit)
+
+        val ready = dictation.awaitReadyReview()
+        assertEquals("kubectl get pods", ready.text)
+        assertEquals("cube control get pods", ready.draft.heard)
+        dictation.cancel()
+    }
+
+    @Test(timeout = 5_000)
+    fun confirmWhileDecodingArmsInsertAndPastesWhenTailFinishes() = runBlocking {
+        val finishRecording = CompletableDeferred<Unit>()
+        val releaseHold = CompletableDeferred<Unit>()
+        val inserted = mutableListOf<String>()
+        val corrections = TestCorrections()
+        var chunkIndex = 0
+        val recorder = Recorder { _, emit, started ->
+            started()
+            emit(PcmChunk(shortArrayOf(1), 16_000))
+            finishRecording.await()
+            emit(PcmChunk(shortArrayOf(2), 16_000))
+        }
+        val transcriber = Transcriber { _, _ ->
+            if (chunkIndex++ == 0) "git" else "status"
+        }
+        val dictation = DictationController(
+            transcriber,
+            recorder,
+            corrections,
+            this,
+            holdInserted = { releaseHold.await() },
+        ) { inserted += it }
+
+        dictation.start(granted = true)
+        dictation.state.filterIsInstance<DictationState.Recording>().first { it.transcript == "git" }
+        dictation.stop()
+        dictation.confirm()
+
+        val armed = dictation.state.value as DictationState.Review
+        assertEquals(ReviewTail.ArmedInsert, armed.tail)
+        assertTrue(inserted.isEmpty())
+
+        finishRecording.complete(Unit)
+        val done = dictation.state.filterIsInstance<DictationState.Inserted>().first()
+        assertEquals("git status", done.text)
+        assertEquals(listOf("git status"), inserted)
+
+        releaseHold.complete(Unit)
+        dictation.state.first { it == DictationState.Idle }
+        assertEquals(DictationAction.Insert, corrections.next().action)
+    }
+
+    @Test(timeout = 5_000)
+    fun shortUtteranceAllowsArmingInsertWhileEmptyAndPastesWhenChunkArrives() = runBlocking {
+        val finishRecording = CompletableDeferred<Unit>()
+        val releaseHold = CompletableDeferred<Unit>()
+        val inserted = mutableListOf<String>()
+        val recorder = Recorder { _, emit, started ->
+            started()
+            finishRecording.await()
+            emit(PcmChunk(shortArrayOf(1), 16_000))
+        }
+        val dictation = DictationController(
+            Transcriber { _, _ -> "git status" },
+            recorder,
+            TestCorrections(),
+            this,
+            holdInserted = { releaseHold.await() },
+        ) { inserted += it }
+
+        dictation.start(granted = true)
+        dictation.state.filterIsInstance<DictationState.Recording>().first()
+        dictation.stop()
+        val decoding = dictation.state.value as DictationState.Review
+        assertEquals("", decoding.text)
+        assertEquals(ReviewTail.Decoding, decoding.tail)
+
+        dictation.confirm()
+        assertEquals(ReviewTail.ArmedInsert, (dictation.state.value as DictationState.Review).tail)
+
+        finishRecording.complete(Unit)
+        val done = dictation.state.filterIsInstance<DictationState.Inserted>().first()
+        assertEquals("git status", done.text)
+        assertEquals(listOf("git status"), inserted)
+
+        releaseHold.complete(Unit)
+        assertEquals(DictationState.Idle, dictation.state.first { it == DictationState.Idle })
+    }
+
+    @Test(timeout = 5_000)
+    fun editingWhileDecodingPreservesEditsAndDisarmsArmedInsert() = runBlocking {
+        val finishRecording = CompletableDeferred<Unit>()
+        val inserted = mutableListOf<String>()
+        var chunkIndex = 0
+        val recorder = Recorder { _, emit, started ->
+            started()
+            emit(PcmChunk(shortArrayOf(1), 16_000))
+            finishRecording.await()
+            emit(PcmChunk(shortArrayOf(2), 16_000))
+        }
+        val transcriber = Transcriber { _, _ ->
+            if (chunkIndex++ == 0) "git" else "cube control"
+        }
+        val dictation = DictationController(
+            transcriber,
+            recorder,
+            TestCorrections(listOf(DictationAlias("cube control", "kubectl"))),
+            this,
+        ) { inserted += it }
+
+        dictation.start(granted = true)
+        dictation.state.filterIsInstance<DictationState.Recording>().first { it.transcript == "git" }
+        dictation.stop()
+        dictation.confirm()
+        assertEquals(ReviewTail.ArmedInsert, (dictation.state.value as DictationState.Review).tail)
+
+        dictation.edit("sudo git")
+        val disarmed = dictation.state.value as DictationState.Review
+        assertEquals(ReviewTail.Decoding, disarmed.tail)
+        assertEquals("sudo git", disarmed.text)
+
+        finishRecording.complete(Unit)
+        val ready = dictation.awaitReadyReview()
+        assertEquals("sudo git kubectl", ready.text)
+        assertTrue(inserted.isEmpty())
+        dictation.cancel()
+    }
+
+    @Test(timeout = 5_000)
+    fun armedInsertFailureOnPasteRollsBackToReviewWithErrorAndAllowsRetry() = runBlocking {
+        val finishRecording = CompletableDeferred<Unit>()
+        var allowPaste = false
+        val inserted = mutableListOf<String>()
+        val recorder = Recorder { _, emit, started ->
+            started()
+            finishRecording.await()
+            emit(PcmChunk(shortArrayOf(1), 16_000))
+        }
+        val dictation = DictationController(
+            Transcriber { _, _ -> "ls -la" },
+            recorder,
+            TestCorrections(),
+            this,
+        ) {
+            check(allowPaste) { "Terminal unavailable." }
+            inserted += it
+        }
+
+        dictation.start(granted = true)
+        dictation.state.filterIsInstance<DictationState.Recording>().first()
+        dictation.stop()
+        dictation.confirm()
+        finishRecording.complete(Unit)
+
+        val failed = dictation.state.filterIsInstance<DictationState.Review>().first { it.error != null }
+        assertEquals(ReviewTail.Ready, failed.tail)
+        assertEquals("ls -la", failed.text)
+        assertEquals("Terminal unavailable.", failed.error?.message)
+
+        allowPaste = true
+        dictation.confirm()
+        dictation.state.first { it == DictationState.Idle }
+        assertEquals(listOf("ls -la"), inserted)
+    }
+
+    @Test(timeout = 5_000)
+    fun armedInsertNoSpeechTransitionsToFailure() = runBlocking {
+        val finishRecording = CompletableDeferred<Unit>()
+        val inserted = mutableListOf<String>()
+        val recorder = Recorder { _, emit, started ->
+            started()
+            finishRecording.await()
+            emit(PcmChunk(shortArrayOf(1), 16_000))
+        }
+        val dictation = DictationController(
+            Transcriber { _, _ -> "   " },
+            recorder,
+            TestCorrections(),
+            this,
+        ) { inserted += it }
+
+        dictation.start(granted = true)
+        dictation.state.filterIsInstance<DictationState.Recording>().first()
+        dictation.stop()
+        dictation.confirm()
+        finishRecording.complete(Unit)
+
+        val failure = dictation.state.filterIsInstance<DictationState.Failure>().first()
+        assertEquals(DictationState.Failure.NoSpeech, failure)
+        assertTrue(inserted.isEmpty())
+    }
+
+    @Test(timeout = 5_000)
+    fun userClearingTextDisarmsInsteadOfNoSpeechOrEmptyPaste() = runBlocking {
+        val finishRecording = CompletableDeferred<Unit>()
+        val inserted = mutableListOf<String>()
+        val recorder = Recorder { _, emit, started ->
+            started()
+            emit(PcmChunk(shortArrayOf(1), 16_000))
+            finishRecording.await()
+        }
+        val dictation = DictationController(
+            Transcriber { _, _ -> "ls" },
+            recorder,
+            TestCorrections(),
+            this,
+        ) { inserted += it }
+
+        dictation.start(granted = true)
+        dictation.state.filterIsInstance<DictationState.Recording>().first { it.transcript == "ls" }
+        dictation.stop()
+        dictation.edit("")
+        dictation.confirm()
+        assertEquals(ReviewTail.ArmedInsert, (dictation.state.value as DictationState.Review).tail)
+
+        finishRecording.complete(Unit)
+        val ready = dictation.awaitReadyReview()
+        assertEquals("", ready.text)
+        assertEquals("ls", ready.draft.heard)
+        assertTrue(inserted.isEmpty())
+        dictation.cancel()
+    }
+
+    @Test(timeout = 5_000)
+    fun saveFailureDuringInsertedTransitionsImmediatelyToSavingFailed() = runBlocking {
+        val neverCompleteHold = CompletableDeferred<Unit>()
+        val allowSaveToFail = CompletableDeferred<Unit>()
+        val inserted = mutableListOf<String>()
+        val corrections = object : Corrections {
+            var shouldFail = true
+            val saved = mutableListOf<DictationCorrection>()
+
+            override suspend fun aliases(): List<DictationAlias> = emptyList()
+
+            override suspend fun saveCorrection(correction: DictationCorrection) {
+                allowSaveToFail.await()
+                check(!shouldFail) { "Database unavailable." }
+                saved += correction
+            }
+        }
+        val dictation = DictationController(
+            Transcriber { _, _ -> "ls" },
+            oneChunk,
+            corrections,
+            this,
+            holdInserted = { neverCompleteHold.await() },
+        ) { inserted += it }
+
+        dictation.start(granted = true)
+        dictation.awaitReadyReview()
+        dictation.confirm()
+        dictation.state.filterIsInstance<DictationState.Inserted>().first()
+
+        allowSaveToFail.complete(Unit)
+        val failed = dictation.state.filterIsInstance<DictationState.Saving>().first { it.failed }
+        assertEquals("ls", failed.correction.inserted)
+
+        corrections.shouldFail = false
+        dictation.confirm()
+        dictation.state.first { it == DictationState.Idle }
+        assertEquals(listOf("ls"), inserted)
+        assertEquals(1, corrections.saved.size)
+    }
+
+    @Test(timeout = 5_000)
+    fun cancelOrStartDuringInsertedDoesNotWriteDuplicateDiscard() = runBlocking {
+        val holdGate1 = CompletableDeferred<Unit>()
+        val holdGate2 = CompletableDeferred<Unit>()
+        val saveGate = CompletableDeferred<Unit>()
+        var holdIndex = 0
+        val corrections = object : Corrections {
+            val saved = mutableListOf<DictationCorrection>()
+            val allSaved = CompletableDeferred<Unit>()
+
+            override suspend fun aliases(): List<DictationAlias> = emptyList()
+
+            override suspend fun saveCorrection(correction: DictationCorrection) {
+                if (saved.isEmpty()) saveGate.await()
+                saved += correction
+                if (saved.size == 3) allSaved.complete(Unit)
+            }
+        }
+        val dictation = DictationController(
+            Transcriber { _, _ -> "ls" },
+            oneChunk,
+            corrections,
+            this,
+            holdInserted = {
+                if (holdIndex++ == 0) holdGate1.await() else holdGate2.await()
+            },
+        ) {}
+
+        // Interrupt first Inserted with cancel() before save finishes.
+        dictation.start(granted = true)
+        dictation.awaitReadyReview()
+        dictation.confirm()
+        dictation.state.filterIsInstance<DictationState.Inserted>().first()
+        dictation.cancel()
+        assertEquals(DictationState.Idle, dictation.state.value)
+        saveGate.complete(Unit)
+
+        // Start a second take, confirm, and interrupt its Inserted with a third start().
+        dictation.start(granted = true)
+        dictation.awaitReadyReview()
+        dictation.confirm()
+        dictation.state.filterIsInstance<DictationState.Inserted>().first()
+        dictation.start(granted = true)
+        dictation.awaitReadyReview()
+        dictation.cancel()
+
+        corrections.allSaved.await()
+        assertEquals(
+            listOf(DictationAction.Insert, DictationAction.Insert, DictationAction.Discard),
+            corrections.saved.map { it.action },
+        )
+        assertEquals(3, corrections.saved.map { it.draft.id }.distinct().size)
+    }
+
+    @Test(timeout = 5_000)
+    fun leaveForegroundDisarmsArmedInsertAndDismissesInserted() = runBlocking {
+        val finishRecording = CompletableDeferred<Unit>()
+        val holdGate = CompletableDeferred<Unit>()
+        val recorder = Recorder { _, emit, started ->
+            started()
+            emit(PcmChunk(shortArrayOf(1), 16_000))
+            finishRecording.await()
+        }
+        val dictation = DictationController(
+            Transcriber { _, _ -> "pwd" },
+            recorder,
+            TestCorrections(),
+            this,
+            holdInserted = { holdGate.await() },
+        ) {}
+
+        dictation.start(granted = true)
+        dictation.state.filterIsInstance<DictationState.Recording>().first { it.transcript == "pwd" }
+        dictation.stop()
+        dictation.confirm()
+        assertEquals(ReviewTail.ArmedInsert, (dictation.state.value as DictationState.Review).tail)
+
+        dictation.leaveForeground()
+        assertEquals(ReviewTail.Decoding, (dictation.state.value as DictationState.Review).tail)
+
+        finishRecording.complete(Unit)
+        dictation.awaitReadyReview()
+        dictation.confirm()
+        dictation.state.filterIsInstance<DictationState.Inserted>().first()
+
+        dictation.leaveForeground()
+        assertEquals(DictationState.Idle, dictation.state.value)
+    }
+
+    @Test(timeout = 5_000)
+    fun doubleConfirmNeverPastesTwice() = runBlocking {
+        val holdGate = CompletableDeferred<Unit>()
+        val inserted = mutableListOf<String>()
+        lateinit var dictation: DictationController
+        dictation = DictationController(
+            Transcriber { _, _ -> "echo hi" },
+            oneChunk,
+            TestCorrections(),
+            this,
+            holdInserted = { holdGate.await() },
+        ) { text ->
+            inserted += text
+            dictation.confirm()
+        }
+
+        dictation.start(granted = true)
+        dictation.awaitReadyReview()
+        dictation.confirm()
+        dictation.confirm()
+        dictation.state.filterIsInstance<DictationState.Inserted>().first()
+        holdGate.complete(Unit)
+        dictation.state.first { it == DictationState.Idle }
+        assertEquals(listOf("echo hi"), inserted)
     }
 
     @Test(timeout = 5_000)
@@ -62,7 +481,7 @@ class DictationControllerTest {
 
         current = Transcriber { _, _ -> "ls" }
         dictation.start(granted = true)
-        assertEquals("ls", dictation.state.filterIsInstance<DictationState.Review>().first().text)
+        assertEquals("ls", dictation.awaitReadyReview().text)
     }
 
     @Test(timeout = 5_000)
@@ -81,9 +500,10 @@ class DictationControllerTest {
         dictation.state.filterIsInstance<DictationState.Recording>().first()
         dictation.leaveForeground()
         dictation.leaveForeground()
-        assertEquals(DictationState.Transcribing, dictation.state.value)
+        val decoding = dictation.state.value as DictationState.Review
+        assertEquals(ReviewTail.Decoding, decoding.tail)
         finish.complete(Unit)
-        assertEquals("tail", dictation.state.filterIsInstance<DictationState.Review>().first().text)
+        assertEquals("tail", dictation.awaitReadyReview().text)
         dictation.cancel()
     }
 
@@ -94,7 +514,7 @@ class DictationControllerTest {
         dictation.leaveForeground()
         assertEquals(DictationState.Idle, dictation.state.value)
         dictation.start(true)
-        dictation.state.filterIsInstance<DictationState.Review>().first()
+        dictation.awaitReadyReview()
         dictation.edit("ls -la")
         dictation.leaveForeground()
         assertEquals("ls -la", (dictation.state.value as DictationState.Review).text)
@@ -111,7 +531,7 @@ class DictationControllerTest {
             inserted += it
         }
         dictation.start(granted = true)
-        dictation.state.filterIsInstance<DictationState.Review>().first()
+        dictation.awaitReadyReview()
         dictation.edit("ls -l")
         dictation.confirm()
 
@@ -135,7 +555,7 @@ class DictationControllerTest {
             inserted += it
         }
         dictation.start(granted = true)
-        dictation.state.filterIsInstance<DictationState.Review>().first()
+        dictation.awaitReadyReview()
         dictation.edit("ls -l")
         dictation.confirm()
         dictation.state.filterIsInstance<DictationState.Saving>().first { it.failed }
@@ -156,7 +576,7 @@ class DictationControllerTest {
         }
 
         dictation.start(granted = true)
-        dictation.state.filterIsInstance<DictationState.Review>().first()
+        dictation.awaitReadyReview()
         dictation.confirm()
         dictation.state.first { it == DictationState.Idle }
 
@@ -177,7 +597,7 @@ class DictationControllerTest {
         ) {}
 
         dictation.start(granted = true)
-        dictation.state.filterIsInstance<DictationState.Review>().first()
+        dictation.awaitReadyReview()
         dictation.cancel()
 
         val record = corrections.next()
@@ -206,7 +626,7 @@ class DictationControllerTest {
         ) { inserted += it }
 
         dictation.start(granted = true)
-        dictation.state.filterIsInstance<DictationState.Review>().first()
+        dictation.awaitReadyReview()
         dictation.confirm()
 
         val record = corrections.next()
@@ -230,7 +650,7 @@ class DictationControllerTest {
         ) {}
 
         dictation.start(granted = true)
-        dictation.state.filterIsInstance<DictationState.Review>().first()
+        dictation.awaitReadyReview()
         dictation.cancel()
 
         val record = corrections.next()
@@ -257,13 +677,13 @@ class DictationControllerTest {
         dictation.stop()
         finishRecording.complete(Unit)
 
-        val first = dictation.state.filterIsInstance<DictationState.Review>().first()
+        val first = dictation.awaitReadyReview()
         assertEquals("phonon text", first.draft.heard)
 
         // The next take picks up the engine that is selected now.
         dictation.cancel()
         dictation.start(granted = true)
-        val second = dictation.state.filterIsInstance<DictationState.Review>().first()
+        val second = dictation.awaitReadyReview()
         assertEquals("whistle text", second.draft.heard)
     }
 
@@ -279,7 +699,7 @@ class DictationControllerTest {
         val dictation = DictationController(transcriber, oneChunk, TestCorrections(), this) {}
 
         dictation.start(granted = true)
-        dictation.state.filterIsInstance<DictationState.Review>().first()
+        dictation.awaitReadyReview()
         assertEquals(1, releases)
 
         dictation.cancel()

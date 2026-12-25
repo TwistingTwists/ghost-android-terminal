@@ -4,7 +4,10 @@ import dev.local.ghostterm.async.NoticeScheduler
 import dev.local.ghostterm.async.PresentationToken
 import dev.local.ghostterm.core.Feedback
 import dev.local.ghostterm.core.FeedbackTone
+import dev.local.ghostterm.core.dictation.DictationCorrection
+import dev.local.ghostterm.core.dictation.DictationDraft
 import dev.local.ghostterm.core.dictation.DictationState
+import dev.local.ghostterm.core.dictation.ReviewTail
 import dev.local.ghostterm.core.input.OpenImage
 import dev.local.ghostterm.link.Attach
 import dev.local.ghostterm.link.HubFeedbackState
@@ -418,6 +421,7 @@ class OriginFeedbackTest {
 
     @Test
     fun dictationModalCoverageIncludesOfferSetupAndArchivePicker() {
+        val draft = DictationDraft("ls", "ls", "rec-1")
         assertFalse(isDictationModalOpen(DictationState.Idle, ModelInstallation.Installed, offerSetup = false, importing = false))
         assertFalse(isDictationModalOpen(DictationState.Idle, ModelInstallation.Absent, offerSetup = false, importing = false))
         assertTrue(isDictationModalOpen(DictationState.Idle, ModelInstallation.Absent, offerSetup = true, importing = false))
@@ -426,11 +430,16 @@ class OriginFeedbackTest {
         assertTrue(isDictationModalOpen(DictationState.Idle, ModelInstallation.Installing("dl", 0, 10), offerSetup = true, importing = false))
         assertFalse(isDictationModalOpen(DictationState.Idle, ModelInstallation.Failed("err"), offerSetup = false, importing = false))
         assertTrue(isDictationModalOpen(DictationState.Idle, ModelInstallation.Failed("err"), offerSetup = true, importing = false))
+        assertFalse(isDictationModalOpen(DictationState.Inserted("rec-1", "ls"), ModelInstallation.Installed, offerSetup = false, importing = false))
+        assertTrue(isDictationModalOpen(DictationState.Inserted("rec-1", "ls"), ModelInstallation.Absent, offerSetup = true, importing = false))
         assertFalse(isDictationModalOpen(DictationState.Recording(""), ModelInstallation.Installed, offerSetup = false, importing = false))
         assertTrue(isDictationModalOpen(DictationState.Recording(""), ModelInstallation.Installed, offerSetup = false, importing = true))
-        assertTrue(isDictationModalOpen(DictationState.Transcribing, ModelInstallation.Installed, offerSetup = false, importing = false))
+        assertFalse(isDictationModalOpen(DictationState.Review(draft, tail = ReviewTail.Decoding), ModelInstallation.Installed, offerSetup = false, importing = false))
+        assertFalse(isDictationModalOpen(DictationState.Review(draft, tail = ReviewTail.ArmedInsert), ModelInstallation.Installed, offerSetup = false, importing = false))
+        assertFalse(isDictationModalOpen(DictationState.Review(draft, tail = ReviewTail.Ready), ModelInstallation.Installed, offerSetup = false, importing = false))
         assertTrue(isDictationModalOpen(DictationState.PermissionDenied, ModelInstallation.Installed, offerSetup = false, importing = false))
-        assertTrue(isDictationModalOpen(DictationState.Failure.NoSpeech, ModelInstallation.Installed, offerSetup = false, importing = false))
+        assertFalse(isDictationModalOpen(DictationState.Failure.NoSpeech, ModelInstallation.Installed, offerSetup = false, importing = false))
+        assertFalse(isDictationModalOpen(DictationState.Saving(DictationCorrection(draft, "ls"), failed = true), ModelInstallation.Installed, offerSetup = false, importing = false))
         assertSame(DictationState.Idle, DictationState.Idle)
     }
 }
