@@ -31,8 +31,16 @@ import java.io.InputStream
 import java.net.InetAddress
 import java.net.ServerSocket
 import java.net.Socket
+import java.net.SocketTimeoutException
 import java.security.MessageDigest
 import java.security.SecureRandom
+import java.util.concurrent.ArrayBlockingQueue
+import java.util.concurrent.ExecutorService
+import java.util.concurrent.RejectedExecutionException
+import java.util.concurrent.ThreadFactory
+import java.util.concurrent.ThreadPoolExecutor
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicInteger
 import kotlin.concurrent.thread
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -44,16 +52,26 @@ internal class ControlServer(
     private val distros: Distros,
     private val config: ConfigStore,
     private val installArchive: (Environment) -> Unit,
+    private val port: Int = PORT,
+    private val maxWorkers: Int = MAX_CONCURRENT_CLIENTS,
+    private val maxQueued: Int = MAX_QUEUED_CLIENTS,
     private val aliases: () -> List<DictationAlias>,
 ) : Control {
-    private data class Listener(val socket: ServerSocket, val token: String) {
-        var client: Socket? = null
+    private class Listener(
+        val socket: ServerSocket,
+        val token: String,
+        val workers: ExecutorService,
+    ) {
+        val clients = mutableSetOf<Socket>()
         var normalization = false
     }
 
     private val state = MutableStateFlow<String?>(null)
     override val token = state.asStateFlow()
     private var active: Listener? = null
+
+    internal val listeningPort: Int?
+        get() = synchronized(this) { active?.socket?.localPort }
 
     override var allowNormalization: Boolean
         get() = synchronized(this) { active?.normalization == true }
@@ -63,18 +81,43 @@ internal class ControlServer(
     override fun enable() {
         if (active != null) return
         val secret = ByteArray(32).also(SecureRandom()::nextBytes).joinToString("") { "%02x".format(it) }
-        val listener = Listener(ServerSocket(PORT, 8, InetAddress.getByName("127.0.0.1")), secret)
+        val workers = createWorkerPool(maxWorkers, maxQueued)
+        val server = try {
+            ServerSocket(port, 32, InetAddress.getByName("127.0.0.1"))
+        } catch (failure: Exception) {
+            workers.shutdownNow()
+            throw failure
+        }
+        val listener = Listener(server, secret, workers)
         active = listener
         state.value = secret
         thread(name = "terminal-control", isDaemon = true) {
             try {
                 while (!listener.socket.isClosed) {
-                    listener.socket.accept().use { client ->
-                        synchronized(this) {
-                            if (active !== listener) return@thread
-                            listener.client = client
+                    val client = listener.socket.accept()
+                    val accepted = synchronized(this) {
+                        if (active !== listener) false else {
+                            listener.clients.add(client)
+                            true
                         }
-                        runCatching { handle(client, listener) }
+                    }
+                    if (!accepted) {
+                        runCatching { client.close() }
+                        return@thread
+                    }
+                    try {
+                        listener.workers.execute {
+                            try {
+                                client.use { handle(it, listener) }
+                            } catch (_: Exception) {
+                                // Best-effort cleanup; client.use already closes socket.
+                            } finally {
+                                synchronized(this@ControlServer) { listener.clients.remove(client) }
+                            }
+                        }
+                    } catch (_: RejectedExecutionException) {
+                        synchronized(this) { listener.clients.remove(client) }
+                        rejectBusy(client)
                     }
                 }
             } catch (_: java.io.IOException) {
@@ -90,35 +133,57 @@ internal class ControlServer(
         val listener = active ?: return
         active = null
         state.value = null
+        val sockets = listener.clients.toList()
+        listener.clients.clear()
         runCatching { listener.socket.close() }
-        runCatching { listener.client?.close() }
+        sockets.forEach { runCatching { it.close() } }
+        listener.workers.shutdown()
+    }
+
+    private fun rejectBusy(client: Socket) {
+        client.use { socket ->
+            runCatching {
+                socket.soTimeout = 200
+                val reply = JSONObject().put("ok", false).put("error", "Control server busy.")
+                socket.getOutputStream().write((reply.toString() + "\n").toByteArray(Charsets.UTF_8))
+                socket.getOutputStream().flush()
+            }
+        }
     }
 
     private fun handle(client: Socket, listener: Listener) {
-        client.soTimeout = 2000
         val reply = try {
-            val request = JSONObject(client.getInputStream().buffered().readLineBounded())
+            val line = readControlRequestLine(
+                input = client.getInputStream(),
+                setTimeoutMs = { client.soTimeout = it },
+            )
+            val request = JSONObject(line)
             val provided = request.optString("token").toByteArray()
             require(MessageDigest.isEqual(listener.token.toByteArray(), provided)) { "Unauthorized." }
-            val result = if (request.optString("method") == "dictation.normalize") {
-                normalize(request, listener)
-            } else if (request.optString("method") == "session.resync") {
-                val target = synchronized(this) {
-                    check(active === listener) { "Control has been disabled." }
-                    sessions.attach(SessionId(request.getString("id")))
+            val result = when (request.optString("method")) {
+                "dictation.normalize" -> normalize(request, listener)
+                "session.resync" -> {
+                    val target = synchronized(this) {
+                        check(active === listener) { "Control has been disabled." }
+                        sessions.attach(SessionId(request.getString("id")))
+                    }
+                    val snapshot = target.resync()
+                    synchronized(this) { check(active === listener) { "Control has been disabled." } }
+                    snapshot.json()
                 }
-                val snapshot = target.resync()
-                synchronized(this) { check(active === listener) { "Control has been disabled." } }
-                snapshot.json()
-            } else synchronized(this) {
-                check(active === listener) { "Control has been disabled." }
-                dispatch(request)
+                else -> {
+                    synchronized(this) { check(active === listener) { "Control has been disabled." } }
+                    val output = dispatch(request)
+                    synchronized(this) { check(active === listener) { "Control has been disabled." } }
+                    output
+                }
             }
             JSONObject().put("ok", true).put("result", result)
         } catch (failure: Exception) {
             JSONObject().put("ok", false).put("error", failure.message ?: "Request failed.")
         }
-        client.getOutputStream().write((reply.toString() + "\n").toByteArray())
+        if (!synchronized(this) { active === listener }) return
+        client.getOutputStream().write((reply.toString() + "\n").toByteArray(Charsets.UTF_8))
     }
 
     // SQLite and regex work run on the control thread without holding the UI's disable lock.
@@ -316,18 +381,79 @@ internal class ControlServer(
         .put("id", id)
         .put("savedAt", savedAt)
 
-    private fun InputStream.readLineBounded(): String {
-        val data = ByteArrayOutputStream()
-        val deadline = System.nanoTime() + 2_000_000_000L
-        while (data.size() < 131_072 && System.nanoTime() < deadline) {
-            when (val byte = read()) {
-                -1 -> throw IllegalArgumentException("Incomplete request.")
-                10 -> return data.toString(Charsets.UTF_8.name())
-                else -> data.write(byte)
+    companion object {
+        const val PORT = 4739
+        internal const val MAX_REQUEST_BYTES = 131_072
+        internal const val REQUEST_TIMEOUT_NS = 2_000_000_000L
+        internal const val READ_CHUNK_BYTES = 8192
+        private const val MAX_CONCURRENT_CLIENTS = 4
+        private const val MAX_QUEUED_CLIENTS = 16
+
+        private fun createWorkerPool(maxWorkers: Int, maxQueued: Int): ExecutorService {
+            val workerId = AtomicInteger(0)
+            val factory = ThreadFactory { runnable ->
+                Thread(runnable, "terminal-control-worker-${workerId.incrementAndGet()}").apply {
+                    isDaemon = true
+                }
+            }
+            return ThreadPoolExecutor(
+                maxWorkers,
+                maxWorkers,
+                30L,
+                TimeUnit.SECONDS,
+                ArrayBlockingQueue(maxQueued),
+                factory,
+            ).apply { allowCoreThreadTimeOut(true) }
+        }
+    }
+}
+
+internal fun readControlRequestLine(
+    input: InputStream,
+    setTimeoutMs: (Int) -> Unit = {},
+    maxBytes: Int = ControlServer.MAX_REQUEST_BYTES,
+    timeoutNs: Long = ControlServer.REQUEST_TIMEOUT_NS,
+    nanoTime: () -> Long = System::nanoTime,
+): String {
+    val chunk = ByteArray(minOf(ControlServer.READ_CHUNK_BYTES, maxBytes))
+    var data: ByteArrayOutputStream? = null
+    var total = 0
+    val deadline = nanoTime() + timeoutNs
+    var lastTimeoutMs = -1
+    while (total < maxBytes) {
+        val remainingNs = deadline - nanoTime()
+        if (remainingNs <= 0L) throw IllegalArgumentException("Request too large or slow.")
+        val timeoutMs = ((remainingNs + 999_999L) / 1_000_000L).toInt().coerceAtLeast(1)
+        if (timeoutMs != lastTimeoutMs) {
+            setTimeoutMs(timeoutMs)
+            lastTimeoutMs = timeoutMs
+        }
+        val toRead = minOf(chunk.size, maxBytes - total)
+        val n = try {
+            input.read(chunk, 0, toRead)
+        } catch (_: SocketTimeoutException) {
+            throw IllegalArgumentException("Request too large or slow.")
+        }
+        if (n < 0) throw IllegalArgumentException("Incomplete request.")
+        if (n == 0) continue
+        var nl = -1
+        for (i in 0 until n) {
+            if (chunk[i] == 10.toByte()) {
+                nl = i
+                break
             }
         }
-        throw IllegalArgumentException("Request too large or slow.")
+        if (nl >= 0) {
+            return if (data == null) {
+                String(chunk, 0, nl, Charsets.UTF_8)
+            } else {
+                data.write(chunk, 0, nl)
+                data.toString(Charsets.UTF_8.name())
+            }
+        }
+        val out = data ?: ByteArrayOutputStream(minOf(maxBytes, maxOf(n * 2, 256))).also { data = it }
+        out.write(chunk, 0, n)
+        total += n
     }
-
-    companion object { const val PORT = 4739 }
+    throw IllegalArgumentException("Request too large or slow.")
 }

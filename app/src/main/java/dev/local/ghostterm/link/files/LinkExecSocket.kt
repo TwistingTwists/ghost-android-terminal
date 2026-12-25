@@ -5,13 +5,18 @@ import android.net.LocalServerSocket
 import android.net.LocalSocket
 import android.os.ParcelFileDescriptor
 import android.os.Process
+import android.system.ErrnoException
+import android.system.Os
+import android.system.OsConstants
 import dev.local.ghostterm.core.GuestPorts
 import dev.local.ghostterm.link.model.Host
 import dev.local.ghostterm.link.transport.LinkAccess
 import dev.local.ghostterm.link.transport.LinkOp
 import java.io.ByteArrayOutputStream
 import java.io.File
+import java.io.FileDescriptor
 import java.io.InputStream
+import java.net.SocketTimeoutException
 import java.nio.ByteBuffer
 import java.nio.file.Files
 import java.nio.file.StandardCopyOption.ATOMIC_MOVE
@@ -24,6 +29,7 @@ import org.json.JSONArray
 import org.json.JSONObject
 
 private const val MAX_HANDSHAKE_BYTES = 24 * 1024
+private const val HANDSHAKE_PEEK_CHUNK = 8 * 1024
 private const val MAX_ERR_BYTES = 8 * 1024
 private const val HANDSHAKE_TIMEOUT_MS = 10_000
 private const val MAX_CONCURRENT_EXECS = 8
@@ -130,7 +136,7 @@ internal class LinkExecSocket(
             if (socket.peerCredentials.uid != Process.myUid()) return
             socket.soTimeout = HANDSHAKE_TIMEOUT_MS
             val request = try {
-                JSONObject(readLineBounded(socket.inputStream))
+                JSONObject(readLineBounded(socket))
             } catch (failure: Exception) {
                 writeReply(socket, JSONObject().put("ok", false).put("error", failure.message ?: "Bad request"))
                 return
@@ -213,7 +219,31 @@ internal class LinkExecSocket(
         }
     }
 
-    private fun readLineBounded(input: InputStream): String {
+    private fun readLineBounded(socket: LocalSocket): String {
+        val fd = socket.fileDescriptor
+        val input = socket.inputStream
+        if (fd == null || !fd.valid()) return readLineBoundedFallback(input)
+        return readHandshakeLine(
+            peek = { buffer, length -> peekSocket(fd, buffer, length) },
+            read = { buffer, offset, length -> input.read(buffer, offset, length) },
+        )
+    }
+
+    private fun peekSocket(fd: FileDescriptor, buffer: ByteArray, length: Int): Int {
+        while (true) {
+            try {
+                return Os.recvfrom(fd, buffer, 0, length, OsConstants.MSG_PEEK, null)
+            } catch (err: ErrnoException) {
+                if (err.errno == OsConstants.EINTR) continue
+                if (err.errno == OsConstants.EAGAIN) {
+                    throw SocketTimeoutException("Handshake timed out.")
+                }
+                throw err.rethrowAsIOException()
+            }
+        }
+    }
+
+    private fun readLineBoundedFallback(input: InputStream): String {
         val out = ByteArrayOutputStream()
         while (out.size() < MAX_HANDSHAKE_BYTES) {
             val byte = input.read()
@@ -223,6 +253,53 @@ internal class LinkExecSocket(
         }
         throw IllegalArgumentException("Handshake too large or incomplete.")
     }
+}
+
+/**
+ * Reads a newline-terminated handshake line using [peek] + exact [read] without ever consuming
+ * bytes past the first `'\n'`. Required because the raw socket FD is handed to Rust `exec_io::run`
+ * immediately after the handshake, and pipelining clients may have already sent stdin frames.
+ */
+internal fun readHandshakeLine(
+    peek: (ByteArray, Int) -> Int,
+    read: (ByteArray, Int, Int) -> Int,
+    maxBytes: Int = MAX_HANDSHAKE_BYTES,
+    chunkSize: Int = HANDSHAKE_PEEK_CHUNK,
+): String {
+    val chunk = ByteArray(minOf(chunkSize, maxBytes))
+    var out: ByteArrayOutputStream? = null
+    var total = 0
+    while (total < maxBytes) {
+        val limit = minOf(chunk.size, maxBytes - total)
+        val peeked = peek(chunk, limit)
+        if (peeked <= 0) break
+        var nl = -1
+        for (i in 0 until peeked) {
+            if (chunk[i] == '\n'.code.toByte()) {
+                nl = i
+                break
+            }
+        }
+        val toConsume = if (nl >= 0) nl + 1 else peeked
+        var consumed = 0
+        while (consumed < toConsume) {
+            val n = read(chunk, consumed, toConsume - consumed)
+            if (n <= 0) throw IllegalArgumentException("Handshake too large or incomplete.")
+            consumed += n
+        }
+        if (nl >= 0) {
+            return if (out == null) {
+                String(chunk, 0, nl, Charsets.UTF_8)
+            } else {
+                out.write(chunk, 0, nl)
+                out.toString(Charsets.UTF_8.name())
+            }
+        }
+        val buffer = out ?: ByteArrayOutputStream(minOf(maxBytes, maxOf(peeked * 2, 256))).also { out = it }
+        buffer.write(chunk, 0, peeked)
+        total += peeked
+    }
+    throw IllegalArgumentException("Handshake too large or incomplete.")
 }
 
 /** Resolves a paired host by exact label (case-insensitive) or unambiguous ID prefix. */

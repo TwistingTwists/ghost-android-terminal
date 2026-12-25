@@ -1,9 +1,19 @@
 package dev.local.ghostterm.core
 
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.CyclicBarrier
+import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicInteger
+import kotlin.coroutines.CoroutineContext
+import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.asCoroutineDispatcher
 import kotlinx.coroutines.flow.MutableStateFlow
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -379,5 +389,208 @@ class SupervisorTest {
         shell.exit(255)
         assertEquals(reported, reports.size)
         assertEquals(0, shell.restarts)
+    }
+
+    private class ManualDispatcher : CoroutineDispatcher() {
+        private val queue = ArrayDeque<Runnable>()
+        val pendingCount: Int get() = queue.size
+        override fun dispatch(context: CoroutineContext, block: Runnable) {
+            queue.addLast(block)
+        }
+        fun drain() {
+            while (queue.isNotEmpty()) queue.removeFirst().run()
+        }
+    }
+
+    @Test
+    fun respawnAndRevealRunOffTheTimerThreadOnInjectedIoDispatcher() {
+        val io = ManualDispatcher()
+        val supervised = Supervisor(
+            shell = shell,
+            gate = gate,
+            timers = timers,
+            scope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined),
+            report = { reports += it },
+            ioDispatcher = io,
+        )
+        supervised.start()
+        shell.exit(255)
+
+        // Firing the retry timer must not run blocking restart/resync synchronously.
+        assertTrue(timers.fire())
+        assertEquals(0, shell.restarts)
+        assertEquals(0, shell.resyncs)
+        assertEquals(1, io.pendingCount)
+        assertFalse(gate.isOpen)
+
+        io.drain()
+        assertEquals(1, shell.restarts)
+        assertEquals(1, shell.resyncs)
+        assertTrue(gate.isOpen)
+        assertEquals(Supervision(disconnected = false), reports.last())
+    }
+
+    @Test
+    fun stopWhileRespawnIsQueuedNeverRestartsTheShell() {
+        val io = ManualDispatcher()
+        val supervised = Supervisor(
+            shell = shell,
+            gate = gate,
+            timers = timers,
+            scope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined),
+            report = { reports += it },
+            ioDispatcher = io,
+        )
+        supervised.start()
+        shell.exit(255)
+        assertTrue(timers.fire())
+        val reportedBeforeStop = reports.size
+
+        supervised.stop()
+        io.drain()
+
+        assertEquals(0, shell.restarts)
+        assertEquals(0, shell.resyncs)
+        assertFalse(gate.isOpen)
+        assertEquals(reportedBeforeStop, reports.size)
+        assertFalse(timers.fire())
+    }
+
+    @Test
+    fun stopDuringBlockingRestartDoesNotRevealOrScheduleRetry() {
+        val workers = Executors.newFixedThreadPool(2)
+        val io = workers.asCoroutineDispatcher()
+        try {
+            for (throwOnRestart in listOf(false, true)) {
+                val restartEntered = CountDownLatch(1)
+                val releaseRestart = CountDownLatch(1)
+                val restartFinished = CountDownLatch(1)
+                val resyncs = AtomicInteger(0)
+                val localReports = mutableListOf<Supervision>()
+                val localGate = InputGate()
+                val localTimers = FakeTimers()
+                val blockingShell = object : Shell {
+                    private var exitCb: ((Int) -> Unit)? = null
+                    override val frame = MutableStateFlow(Frame(emptyList(), 0, null))
+                    override val frames = 0L
+                    override val selection: SessionSelection get() = error("unused")
+                    override fun start(onExit: (Int) -> Unit) { exitCb = onExit }
+                    override fun restart(onExit: (Int) -> Unit) {
+                        restartEntered.countDown()
+                        try {
+                            check(releaseRestart.await(5, TimeUnit.SECONDS))
+                            if (throwOnRestart) throw IllegalStateException("closed")
+                            exitCb = onExit
+                        } finally {
+                            restartFinished.countDown()
+                        }
+                    }
+                    override fun resync(): Resync {
+                        resyncs.incrementAndGet()
+                        return Resync(ready = Readiness.Idle)
+                    }
+                    override fun hold() = Unit
+                    override fun close() = Unit
+                    override fun send(bytes: ByteArray) = Unit
+                    override fun key(key: TerminalKey, modifiers: KeyModifiers) = Unit
+                    override fun paste(text: String) = true
+                    override fun resize(grid: Grid) = Unit
+                    override fun scroll(lines: Int) = Unit
+                    override fun scrollAt(lines: Int, x: Float, y: Float) = Unit
+                    override fun tap(x: Float, y: Float, modifiers: KeyModifiers) = false
+                    fun exit(code: Int) = requireNotNull(exitCb).invoke(code)
+                }
+
+                val supervised = Supervisor(
+                    shell = blockingShell,
+                    gate = localGate,
+                    timers = localTimers,
+                    scope = CoroutineScope(SupervisorJob() + io),
+                    report = { synchronized(localReports) { localReports += it } },
+                )
+                supervised.start()
+                blockingShell.exit(255)
+                assertTrue(localTimers.fire())
+                assertTrue(restartEntered.await(5, TimeUnit.SECONDS))
+
+                supervised.stop()
+                val countAtStop = synchronized(localReports) { localReports.size }
+                releaseRestart.countDown()
+                assertTrue(restartFinished.await(5, TimeUnit.SECONDS))
+                // Submit a fence on the same 2-thread pool / small settle via direct executor submit
+                val drained = CountDownLatch(1)
+                workers.execute { drained.countDown() }
+                assertTrue(drained.await(5, TimeUnit.SECONDS))
+
+                assertEquals(0, resyncs.get())
+                assertFalse(localGate.isOpen)
+                assertFalse(localTimers.fire())
+                assertEquals(countAtStop, synchronized(localReports) { localReports.size })
+            }
+        } finally {
+            io.close()
+            workers.shutdownNow()
+        }
+    }
+
+    @Test
+    fun concurrentDropsRunRestartAndResyncInParallelWithoutBlockingTimerThread() {
+        val count = 8
+        val workers = Executors.newFixedThreadPool(count)
+        val io = workers.asCoroutineDispatcher()
+        val restartBarrier = CyclicBarrier(count)
+        val resyncBarrier = CyclicBarrier(count)
+        val reconnected = CountDownLatch(count)
+        val realTimers = ThreadTimers()
+        val immediateTimers = object : Scheduler {
+            override fun after(delayMs: Long, action: () -> Unit): Timer = realTimers.after(0L, action)
+        }
+        val scope = CoroutineScope(SupervisorJob() + io)
+        val supervisors = mutableListOf<Supervisor>()
+        val exits = mutableListOf<(Int) -> Unit>()
+        try {
+            repeat(count) {
+                val localShell = object : Shell {
+                    override val frame = MutableStateFlow(Frame(emptyList(), 0, null))
+                    override val frames = 0L
+                    override val selection: SessionSelection get() = error("unused")
+                    override fun start(onExit: (Int) -> Unit) { exits += onExit }
+                    override fun restart(onExit: (Int) -> Unit) {
+                        restartBarrier.await(5, TimeUnit.SECONDS)
+                    }
+                    override fun resync(): Resync {
+                        resyncBarrier.await(5, TimeUnit.SECONDS)
+                        return Resync(ready = Readiness.Idle)
+                    }
+                    override fun hold() = Unit
+                    override fun close() = Unit
+                    override fun send(bytes: ByteArray) = Unit
+                    override fun key(key: TerminalKey, modifiers: KeyModifiers) = Unit
+                    override fun paste(text: String) = true
+                    override fun resize(grid: Grid) = Unit
+                    override fun scroll(lines: Int) = Unit
+                    override fun scrollAt(lines: Int, x: Float, y: Float) = Unit
+                    override fun tap(x: Float, y: Float, modifiers: KeyModifiers) = false
+                }
+                val s = Supervisor(
+                    shell = localShell,
+                    gate = InputGate(),
+                    timers = immediateTimers,
+                    scope = scope,
+                    report = { state -> if (!state.disconnected && state.exitCode == null) reconnected.countDown() },
+                )
+                s.start()
+                supervisors += s
+            }
+
+            // All 8 drop simultaneously: if either restart or resync serialized on the single timer
+            // thread, the 8-party CyclicBarrier would deadlock and time out.
+            exits.forEach { it(255) }
+            assertTrue("All 8 sessions must restart and resync concurrently", reconnected.await(5, TimeUnit.SECONDS))
+        } finally {
+            supervisors.forEach(Supervisor::stop)
+            io.close()
+            workers.shutdownNow()
+        }
     }
 }

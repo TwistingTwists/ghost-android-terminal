@@ -80,9 +80,13 @@ internal class TerminalGraph(context: Context, override val dispatchers: AppDisp
     private val localDistros = DistroStore(distroDirectory, scope, guestBootstrap(shells), Os::chmod)
     val distros: Distros = localDistros
     val library = LinkLibrary(context, dispatchers.io)
-    val sessions: Sessions = SessionStore(shells, onExplicitClose = { id ->
-        library.vault.deletePage(id.value)
-    })
+    val sessions: Sessions = SessionStore(
+        shells,
+        scope = CoroutineScope(SupervisorJob() + dispatchers.io),
+        onExplicitClose = { id ->
+            library.vault.deletePage(id.value)
+        },
+    )
     val control = ControlServer(sessions, distros, config, localDistros::installArchive) { dictationStore.readAliases() }
     val backgroundServices = shells.backgroundServices().values
     val presence = ForegroundPresence(
