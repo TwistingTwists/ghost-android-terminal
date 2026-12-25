@@ -1,5 +1,33 @@
 package dev.local.ghostterm.runtime
 
+/**
+ * Explicit speech/silence segmentation phase for [DictationChunks].
+ *
+ * ```text
+ * BeforeCut(lastVoiceEnd = null)
+ *   |--[voice detected]--> BeforeCut(lastVoiceEnd = captured)
+ *   |--[pause cut]-------> CutAtPause
+ *   |--[6s quietCut]-----> BeforeCut(lastVoiceEnd = remainingVoiceEnd?)
+ *   |--[finish]----------> BeforeCut(null) (emits buffered audio if size > 0)
+ *
+ * CutAtPause
+ *   |--[silence]---------> CutAtPause (finish() returns null; hasPendingAudio == false)
+ *   |--[voice detected]--> ResumedAfterCut(lastVoiceEnd = captured)
+ *   |--[6s quietCut]-----> BeforeCut(null) (emits quiet-cut chunk)
+ *
+ * ResumedAfterCut(lastVoiceEnd)
+ *   |--[voice detected]--> ResumedAfterCut(lastVoiceEnd = captured)
+ *   |--[pause cut]-------> CutAtPause
+ *   |--[6s quietCut]-----> BeforeCut(lastVoiceEnd = remainingVoiceEnd?)
+ *   |--[finish]----------> BeforeCut(null) (emits buffered audio if size > 0)
+ * ```
+ */
+internal sealed interface ChunkPhase {
+    data class BeforeCut(val lastVoiceEnd: Int? = null) : ChunkPhase
+    data object CutAtPause : ChunkPhase
+    data class ResumedAfterCut(val lastVoiceEnd: Int) : ChunkPhase
+}
+
 internal class DictationChunks(private val sampleRate: Int) {
     private val pause = sampleRate * 350 / 1000
     private val pausePadding = sampleRate * 240 / 1000
@@ -8,9 +36,16 @@ internal class DictationChunks(private val sampleRate: Int) {
     private val pending = ShortArray(sampleRate * 6)
     private var size = 0
     private var consumed = 0
-    private var lastVoiceEnd = 0
     private var loudSamples = 0
-    private var splitAtPause = false
+
+    internal var phase: ChunkPhase = ChunkPhase.BeforeCut()
+        private set
+
+    internal val hasPendingAudio: Boolean
+        get() = when (phase) {
+            ChunkPhase.CutAtPause -> false
+            is ChunkPhase.BeforeCut, is ChunkPhase.ResumedAfterCut -> size > 0
+        }
 
     val remaining: Int get() = pending.size - size
 
@@ -35,30 +70,55 @@ internal class DictationChunks(private val sampleRate: Int) {
         updateQuietPower(meanPower)
         loudSamples = if (meanPower > quietPower) loudSamples + count else 0
         if (loudSamples >= sustainedSpeech || meanPower > quietPower * 9) {
-            lastVoiceEnd = captured
+            phase = when (phase) {
+                is ChunkPhase.BeforeCut -> ChunkPhase.BeforeCut(lastVoiceEnd = captured)
+                ChunkPhase.CutAtPause,
+                is ChunkPhase.ResumedAfterCut -> ChunkPhase.ResumedAfterCut(lastVoiceEnd = captured)
+            }
         }
 
-        val paused = lastVoiceEnd > consumed &&
-            lastVoiceEnd + pausePadding - consumed >= minimumChunk &&
-            captured - lastVoiceEnd >= pause
+        val voiceEnd: Int? = when (val current = phase) {
+            is ChunkPhase.BeforeCut -> current.lastVoiceEnd
+            is ChunkPhase.ResumedAfterCut -> current.lastVoiceEnd
+            ChunkPhase.CutAtPause -> null
+        }
+        val pauseCutCount = if (
+            voiceEnd != null &&
+            voiceEnd > consumed &&
+            voiceEnd + pausePadding - consumed >= minimumChunk &&
+            captured - voiceEnd >= pause
+        ) {
+            voiceEnd + pausePadding - consumed
+        } else {
+            null
+        }
         return when {
-            paused -> take(lastVoiceEnd + pausePadding - consumed, paused = true)
-            remaining == 0 -> take(quietCut(), paused = false)
+            pauseCutCount != null -> {
+                val result = take(pauseCutCount)
+                phase = ChunkPhase.CutAtPause
+                result
+            }
+            remaining == 0 -> {
+                val result = take(quietCut())
+                phase = ChunkPhase.BeforeCut(lastVoiceEnd = voiceEnd?.takeIf { it > consumed })
+                result
+            }
             else -> null
         }
     }
 
     fun finish(): ShortArray? {
-        if (size == 0 || (splitAtPause && lastVoiceEnd <= consumed)) return null
-        return take(size, paused = false)
+        if (!hasPendingAudio) return null
+        val tail = take(size)
+        phase = ChunkPhase.BeforeCut()
+        return tail
     }
 
-    private fun take(count: Int, paused: Boolean): ShortArray {
+    private fun take(count: Int): ShortArray {
         val result = pending.copyOf(count)
         pending.copyInto(pending, startIndex = count, endIndex = size)
         size -= count
         consumed += count
-        splitAtPause = paused
         return result
     }
 

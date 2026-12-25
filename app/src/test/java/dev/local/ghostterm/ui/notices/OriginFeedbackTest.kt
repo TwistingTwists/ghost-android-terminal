@@ -21,6 +21,7 @@ import dev.local.ghostterm.ui.input.IMAGE_READY_DURATION_MS
 import dev.local.ghostterm.ui.input.IMAGE_READY_TEXT
 import dev.local.ghostterm.ui.input.SharedImageState
 import dev.local.ghostterm.ui.terminal.SessionWork
+import dev.local.ghostterm.ui.terminal.SetupPromptState
 import dev.local.ghostterm.ui.terminal.feedbackNoticeCandidate
 import dev.local.ghostterm.ui.terminal.isDictationModalOpen
 import java.io.ByteArrayInputStream
@@ -422,24 +423,34 @@ class OriginFeedbackTest {
     @Test
     fun dictationModalCoverageIncludesOfferSetupAndArchivePicker() {
         val draft = DictationDraft("ls", "ls", "rec-1")
-        assertFalse(isDictationModalOpen(DictationState.Idle, ModelInstallation.Installed, offerSetup = false, importing = false))
-        assertFalse(isDictationModalOpen(DictationState.Idle, ModelInstallation.Absent, offerSetup = false, importing = false))
-        assertTrue(isDictationModalOpen(DictationState.Idle, ModelInstallation.Absent, offerSetup = true, importing = false))
-        assertTrue(isDictationModalOpen(DictationState.Idle, ModelInstallation.Installed, offerSetup = false, importing = true))
-        assertFalse(isDictationModalOpen(DictationState.Idle, ModelInstallation.Installing("dl", 0, 10), offerSetup = false, importing = false))
-        assertTrue(isDictationModalOpen(DictationState.Idle, ModelInstallation.Installing("dl", 0, 10), offerSetup = true, importing = false))
-        assertFalse(isDictationModalOpen(DictationState.Idle, ModelInstallation.Failed("err"), offerSetup = false, importing = false))
-        assertTrue(isDictationModalOpen(DictationState.Idle, ModelInstallation.Failed("err"), offerSetup = true, importing = false))
-        assertFalse(isDictationModalOpen(DictationState.Inserted("rec-1", "ls"), ModelInstallation.Installed, offerSetup = false, importing = false))
-        assertTrue(isDictationModalOpen(DictationState.Inserted("rec-1", "ls"), ModelInstallation.Absent, offerSetup = true, importing = false))
-        assertFalse(isDictationModalOpen(DictationState.Recording(""), ModelInstallation.Installed, offerSetup = false, importing = false))
-        assertTrue(isDictationModalOpen(DictationState.Recording(""), ModelInstallation.Installed, offerSetup = false, importing = true))
-        assertFalse(isDictationModalOpen(DictationState.Review(draft, tail = ReviewTail.Decoding), ModelInstallation.Installed, offerSetup = false, importing = false))
-        assertFalse(isDictationModalOpen(DictationState.Review(draft, tail = ReviewTail.ArmedInsert), ModelInstallation.Installed, offerSetup = false, importing = false))
-        assertFalse(isDictationModalOpen(DictationState.Review(draft, tail = ReviewTail.Ready), ModelInstallation.Installed, offerSetup = false, importing = false))
-        assertTrue(isDictationModalOpen(DictationState.PermissionDenied, ModelInstallation.Installed, offerSetup = false, importing = false))
-        assertFalse(isDictationModalOpen(DictationState.Failure.NoSpeech, ModelInstallation.Installed, offerSetup = false, importing = false))
-        assertFalse(isDictationModalOpen(DictationState.Saving(DictationCorrection(draft, "ls"), failed = true), ModelInstallation.Installed, offerSetup = false, importing = false))
+        val closed = SetupPromptState.Closed
+        val offeredPhonon = SetupPromptState.Offered("phonon")
+        val offeredOther = SetupPromptState.Offered("other")
+        val pickingPhonon = SetupPromptState.PickingArchive("phonon")
+        val pickingOther = SetupPromptState.PickingArchive("other")
+
+        assertFalse(isDictationModalOpen(DictationState.Idle, ModelInstallation.Installed, closed, "phonon"))
+        assertFalse(isDictationModalOpen(DictationState.Idle, ModelInstallation.Absent, closed, "phonon"))
+        assertTrue(isDictationModalOpen(DictationState.Idle, ModelInstallation.Absent, offeredPhonon, "phonon"))
+        assertFalse(isDictationModalOpen(DictationState.Idle, ModelInstallation.Absent, offeredOther, "phonon"))
+        assertFalse(isDictationModalOpen(DictationState.Idle, ModelInstallation.Installed, offeredPhonon, "phonon"))
+        assertTrue(isDictationModalOpen(DictationState.Idle, ModelInstallation.Installed, pickingPhonon, "phonon"))
+        assertTrue(isDictationModalOpen(DictationState.Idle, ModelInstallation.Installed, pickingOther, "phonon"))
+        assertFalse(isDictationModalOpen(DictationState.Idle, ModelInstallation.Installing("dl", 0, 10), closed, "phonon"))
+        assertTrue(isDictationModalOpen(DictationState.Idle, ModelInstallation.Installing("dl", 0, 10), offeredPhonon, "phonon"))
+        assertFalse(isDictationModalOpen(DictationState.Idle, ModelInstallation.Failed("err"), closed, "phonon"))
+        assertTrue(isDictationModalOpen(DictationState.Idle, ModelInstallation.Failed("err"), offeredPhonon, "phonon"))
+        assertFalse(isDictationModalOpen(DictationState.Inserted("rec-1", "ls"), ModelInstallation.Installed, closed, "phonon"))
+        assertTrue(isDictationModalOpen(DictationState.Inserted("rec-1", "ls"), ModelInstallation.Absent, offeredPhonon, "phonon"))
+        assertFalse(isDictationModalOpen(DictationState.Inserted("rec-1", "ls"), ModelInstallation.Absent, offeredOther, "phonon"))
+        assertFalse(isDictationModalOpen(DictationState.Recording(""), ModelInstallation.Installed, closed, "phonon"))
+        assertTrue(isDictationModalOpen(DictationState.Recording(""), ModelInstallation.Installed, pickingOther, "phonon"))
+        assertFalse(isDictationModalOpen(DictationState.Review(draft, tail = ReviewTail.Decoding), ModelInstallation.Installed, closed, "phonon"))
+        assertFalse(isDictationModalOpen(DictationState.Review(draft, tail = ReviewTail.ArmedInsert), ModelInstallation.Installed, closed, "phonon"))
+        assertFalse(isDictationModalOpen(DictationState.Review(draft, tail = ReviewTail.Ready), ModelInstallation.Installed, closed, "phonon"))
+        assertTrue(isDictationModalOpen(DictationState.PermissionDenied, ModelInstallation.Installed, closed, "phonon"))
+        assertFalse(isDictationModalOpen(DictationState.Failure.NoSpeech(), ModelInstallation.Installed, closed, "phonon"))
+        assertFalse(isDictationModalOpen(DictationState.Saving(DictationCorrection(draft, "ls"), failed = true), ModelInstallation.Installed, closed, "phonon"))
         assertSame(DictationState.Idle, DictationState.Idle)
     }
 }

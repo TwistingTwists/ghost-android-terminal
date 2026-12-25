@@ -1,6 +1,7 @@
 package dev.local.ghostterm.runtime.dictation
 
 import android.net.Uri
+import dev.local.ghostterm.core.dictation.DictationEngineTag
 import dev.local.ghostterm.core.dictation.DictationLanguage
 import dev.local.ghostterm.runtime.DictationModel
 import dev.local.ghostterm.runtime.ModelInstallation
@@ -196,6 +197,59 @@ class DictationEnginesTest {
             restarted.setPhononLanguage(DictationLanguage.English)
             assertEquals(DictationLanguage.English, restarted.phononLanguage.value)
             assertEquals("en", savedLanguage)
+        } finally {
+            job.cancel()
+        }
+    }
+
+    @Test
+    fun heldTranscriberReportsEffectiveEngineTagAtomically() {
+        val phononModel = FakeModel(phonon, installed = true)
+        val whistleModel = FakeModel(whistle, installed = false)
+        val job = Job()
+        val scope = CoroutineScope(job + Dispatchers.Unconfined)
+        try {
+            val engines = DictationEngines(
+                engines = listOf(
+                    DictationEngine(DictationEngineCatalog.phonon, phononModel),
+                    DictationEngine(DictationEngineCatalog.whistle, whistleModel),
+                ),
+                scope = scope,
+                readPreference = { whistle },
+                writePreference = {},
+            )
+
+            // Saved optional engine is not installed, so transcriber falls back to Phonon.
+            val fallbackTake = engines.transcriber()
+            assertEquals(
+                DictationEngineTag(phonon, DictationEngineCatalog.phonon.shortLabel, optional = false),
+                fallbackTake.engine,
+            )
+
+            whistleModel.install()
+            assertTrue(engines.select(whistle))
+            val whistleTake = engines.transcriber()
+            assertEquals(
+                DictationEngineTag(whistle, DictationEngineCatalog.whistle.shortLabel, optional = true),
+                whistleTake.engine,
+            )
+
+            // Removing the optional engine while a take is held does not change the latched tag,
+            // while the next take falls back to Phonon.
+            whistleModel.remove()
+            assertEquals(
+                DictationEngineTag(whistle, DictationEngineCatalog.whistle.shortLabel, optional = true),
+                whistleTake.engine,
+            )
+            val afterRemovalTake = engines.transcriber()
+            assertEquals(
+                DictationEngineTag(phonon, DictationEngineCatalog.phonon.shortLabel, optional = false),
+                afterRemovalTake.engine,
+            )
+
+            fallbackTake.release()
+            whistleTake.release()
+            afterRemovalTake.release()
         } finally {
             job.cancel()
         }

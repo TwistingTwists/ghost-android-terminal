@@ -6,6 +6,7 @@ IDs, and notes. This file is only the index; write the entry before you release 
 <!-- changelog:index:start -->
 | Version | Released | Code | Notes |
 | --- | --- | --- | --- |
+| [0.26.5](changelog/0.26.5.md) | 2026-12-26 | 94 | Harden docked dictation transitions, engine identity, and setup prompts. |
 | [0.26.4](changelog/0.26.4.md) | 2026-12-25 | 93 | Docked dictation bar opens instantly on Stop with dotted armed insert. |
 | [0.26.3](changelog/0.26.3.md) | 2026-12-25 | 92 | Multi-file `ghostctl offer` queues, full-page Files inbox, and top-row image up… |
 | [0.26.2](changelog/0.26.2.md) | 2026-12-25 | 91 | Speed up Cohere Nano Redux offline dictation encoding by 5.1x on 35 s clips. |

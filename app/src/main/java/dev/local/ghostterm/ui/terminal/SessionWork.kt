@@ -6,7 +6,6 @@ import dev.local.ghostterm.async.monotonicMillis
 import dev.local.ghostterm.core.Environment
 import dev.local.ghostterm.core.Feedback
 import dev.local.ghostterm.core.SessionInfo
-import dev.local.ghostterm.runtime.dictation.DictationEngine
 import dev.local.ghostterm.core.SessionId
 import dev.local.ghostterm.core.Sessions
 import dev.local.ghostterm.core.TerminalSession
@@ -75,7 +74,7 @@ internal class InputFocus<T : Any> {
 internal class InputBinding(
     val reading: ReadingPosition,
     val terminal: TerminalSession, val paste: PasteController, val dictation: Dictation,
-    val feedback: Feedback, val engine: () -> DictationEngine?, val focus: () -> Unit, val blur: () -> Unit,
+    val feedback: Feedback, val focus: () -> Unit, val blur: () -> Unit,
 )
 
 private class BoundInput(
@@ -105,7 +104,6 @@ internal class SessionWork(
     val feedback = Feedback(clock = clock, parentScope = scope, scheduler = scheduler)
     private var draft: Dictation? = null
     private val focus = InputFocus<BoundInput>()
-    private var takeEngine: DictationEngine? = null
 
     fun bind(
         session: TerminalSession,
@@ -126,7 +124,7 @@ internal class SessionWork(
         val ordered = OrderedTerminal(session, controller, reading::input)
         lateinit var attached: BoundInput
         val binding = InputBinding(
-            reading, ordered, controller, dictation(services), feedback, { takeEngine },
+            reading, ordered, controller, dictation(services), feedback,
             { focus.focus(attached) }, { blur(attached) },
         )
         attached = BoundInput(session, ordered, controller, images, feedback, binding)
@@ -135,10 +133,7 @@ internal class SessionWork(
     }
 
     private fun dictation(services: TerminalServices): Dictation = draft ?: DictationController(
-        {
-            takeEngine = services.dictationEngines.active.value
-            services.dictationEngines.transcriber()
-        },
+        { services.dictationEngines.transcriber() },
         services.recorder,
         services.dictationStore,
         scope,

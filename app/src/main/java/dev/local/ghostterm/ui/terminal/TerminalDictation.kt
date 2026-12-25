@@ -1,5 +1,6 @@
 package dev.local.ghostterm.ui.terminal
 
+import android.content.ActivityNotFoundException
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -41,11 +42,14 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.listSaver
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -91,28 +95,186 @@ private const val DOT_TICK_MS = 160L
 internal fun dictationDescription(description: String?, recording: Boolean): String =
     description ?: if (recording) "Stop dictation" else "Dictate"
 
+/**
+ * Explicit lifecycle for the model setup modal and archive picker.
+ *
+ * ```text
+ * Closed --[Open(id)]--> Offered(id) --[StartImport]--> PickingArchive(id)
+ *   ^                        |                                |
+ *   |                        +--[Dismiss / Installed(id) /    +--[ArchiveResult(activeId)]:
+ *   |                            ActiveEngineChanged(!=id)]---+    if id == activeId -> Offered(id)
+ *   +---------------------------------------------------------+    else -> Closed
+ * ```
+ */
+internal sealed interface SetupPromptState {
+    data object Closed : SetupPromptState
+    data class Offered(val engineId: String) : SetupPromptState
+    data class PickingArchive(val engineId: String) : SetupPromptState
+}
+
+internal sealed interface SetupPromptEvent {
+    data class Open(val engineId: String) : SetupPromptEvent
+    data object StartImport : SetupPromptEvent
+    data class ArchiveResult(val activeEngineId: String) : SetupPromptEvent
+    data object Dismiss : SetupPromptEvent
+    data class Installed(val engineId: String) : SetupPromptEvent
+    data class ActiveEngineChanged(val activeEngineId: String) : SetupPromptEvent
+}
+
+internal fun reduceSetupPrompt(
+    state: SetupPromptState,
+    event: SetupPromptEvent,
+): SetupPromptState = when (event) {
+    is SetupPromptEvent.Open -> when (state) {
+        SetupPromptState.Closed, is SetupPromptState.Offered -> SetupPromptState.Offered(event.engineId)
+        is SetupPromptState.PickingArchive -> state
+    }
+    SetupPromptEvent.StartImport -> when (state) {
+        is SetupPromptState.Offered -> SetupPromptState.PickingArchive(state.engineId)
+        SetupPromptState.Closed, is SetupPromptState.PickingArchive -> state
+    }
+    is SetupPromptEvent.ArchiveResult -> when (state) {
+        is SetupPromptState.PickingArchive ->
+            if (state.engineId == event.activeEngineId) SetupPromptState.Offered(state.engineId)
+            else SetupPromptState.Closed
+        SetupPromptState.Closed, is SetupPromptState.Offered -> state
+    }
+    SetupPromptEvent.Dismiss -> when (state) {
+        is SetupPromptState.Offered -> SetupPromptState.Closed
+        SetupPromptState.Closed, is SetupPromptState.PickingArchive -> state
+    }
+    is SetupPromptEvent.Installed -> when (state) {
+        is SetupPromptState.Offered ->
+            if (state.engineId == event.engineId) SetupPromptState.Closed else state
+        SetupPromptState.Closed, is SetupPromptState.PickingArchive -> state
+    }
+    is SetupPromptEvent.ActiveEngineChanged -> when (state) {
+        is SetupPromptState.Offered ->
+            if (state.engineId != event.activeEngineId) SetupPromptState.Closed else state
+        SetupPromptState.Closed, is SetupPromptState.PickingArchive -> state
+    }
+}
+
+internal fun encodeSetupPrompt(state: SetupPromptState): List<String> = when (state) {
+    SetupPromptState.Closed -> emptyList()
+    is SetupPromptState.Offered -> listOf("o", state.engineId)
+    is SetupPromptState.PickingArchive -> listOf("p", state.engineId)
+}
+
+internal fun decodeSetupPrompt(saved: List<String>): SetupPromptState = when {
+    saved.size == 2 && saved[0] == "o" && saved[1].isNotEmpty() -> SetupPromptState.Offered(saved[1])
+    saved.size == 2 && saved[0] == "p" && saved[1].isNotEmpty() -> SetupPromptState.PickingArchive(saved[1])
+    else -> SetupPromptState.Closed
+}
+
+private val SetupPromptSaver = listSaver<SetupPromptState, String>(
+    save = { encodeSetupPrompt(it) },
+    restore = ::decodeSetupPrompt,
+)
+
+/**
+ * Explicit visibility and frozen-exit lifecycle for the dictation dock card.
+ *
+ * ```text
+ * Hidden --[visible state]--> Active(state) --[invisible state]--> Exiting(frozen) --[exit complete]--> Hidden
+ *                                 ^   |                                |
+ *                                 +---+ [visible update]               +--[visible state]--> Active(state)
+ * ```
+ */
+internal sealed interface DockSlot {
+    data object Hidden : DockSlot
+    data class Active(val state: DictationState) : DockSlot
+    data class Exiting(val frozen: DictationState) : DockSlot
+}
+
+internal fun advanceDockSlot(current: DockSlot, next: DictationState): DockSlot = when {
+    isDictationDockVisible(next) -> DockSlot.Active(next)
+    current is DockSlot.Active -> DockSlot.Exiting(current.state)
+    current is DockSlot.Exiting -> current
+    else -> DockSlot.Hidden
+}
+
+internal fun finishDockExit(current: DockSlot): DockSlot = when (current) {
+    is DockSlot.Exiting -> DockSlot.Hidden
+    DockSlot.Hidden, is DockSlot.Active -> current
+}
+
+/**
+ * Grace timer phase for the subtle decoding dots in the review dock header.
+ *
+ * ```text
+ * Hidden <--[tail != Decoding]-- GraceWaiting --[180ms elapsed]--> Visible
+ *    |                                                                |
+ *    +------------------[tail == Decoding]---> GraceWaiting           +--[tail != Decoding]--> Hidden
+ * ```
+ */
+internal enum class DecodingCuePhase { Hidden, GraceWaiting, Visible }
+
+internal fun decodingCueOnTail(tail: ReviewTail): DecodingCuePhase =
+    if (tail == ReviewTail.Decoding) DecodingCuePhase.GraceWaiting else DecodingCuePhase.Hidden
+
+internal fun decodingCueOnGraceElapsed(phase: DecodingCuePhase): DecodingCuePhase =
+    if (phase == DecodingCuePhase.GraceWaiting) DecodingCuePhase.Visible else phase
+
+internal sealed interface InsertButtonUi {
+    val enabled: Boolean
+
+    data object ArmedDots : InsertButtonUi {
+        override val enabled = false
+    }
+
+    data class Retry(override val enabled: Boolean) : InsertButtonUi
+    data class Insert(override val enabled: Boolean) : InsertButtonUi
+}
+
+internal fun insertButtonUi(
+    state: DictationState.Review,
+    interactive: Boolean = true,
+): InsertButtonUi = when {
+    state.tail == ReviewTail.ArmedInsert -> InsertButtonUi.ArmedDots
+    state.error != null -> InsertButtonUi.Retry(interactive && state.text.isNotBlank())
+    else -> InsertButtonUi.Insert(interactive && (state.text.isNotBlank() || state.tail == ReviewTail.Decoding))
+}
+
 internal data class DictationAction(
     val trigger: () -> Unit,
     val covered: Boolean,
-    val engineLabel: String,
-    val onUsePhonon: (() -> Unit)?,
+    val fallbackEngineLabel: String,
+    val fallbackEngineOptional: Boolean,
+    val phononInstalled: Boolean,
+    val onUsePhonon: () -> Unit,
 )
+
+internal data class DockEngineDisplay(
+    val label: String,
+    val canFallBackToPhonon: Boolean,
+)
+
+internal fun resolveDockEngine(
+    state: DictationState,
+    fallbackLabel: String,
+    fallbackOptional: Boolean,
+    phononInstalled: Boolean,
+): DockEngineDisplay {
+    val tag = state.engine
+    val label = tag.label.ifBlank { fallbackLabel }
+    val optional = if (tag.label.isNotBlank()) tag.optional else fallbackOptional
+    return DockEngineDisplay(label, optional && phononInstalled)
+}
 
 internal fun isDictationModalOpen(
     state: DictationState,
     installation: ModelInstallation,
-    offerSetup: Boolean,
-    importing: Boolean,
-): Boolean = importing || when (state) {
-    DictationState.Idle, is DictationState.Inserted ->
-        offerSetup && installation != ModelInstallation.Installed
-    DictationState.PermissionDenied -> true
-    DictationState.Starting,
-    is DictationState.Recording,
-    is DictationState.Review,
-    is DictationState.Failure,
-    is DictationState.Saving,
-    -> false
+    setupPrompt: SetupPromptState,
+    activeEngineId: String,
+): Boolean = when {
+    setupPrompt is SetupPromptState.PickingArchive -> true
+    state == DictationState.PermissionDenied -> true
+    state == DictationState.Idle || state is DictationState.Inserted ->
+        setupPrompt is SetupPromptState.Offered &&
+            setupPrompt.engineId == activeEngineId &&
+            installation != ModelInstallation.Installed
+    else -> false
 }
 
 internal fun isDictationDockVisible(state: DictationState): Boolean = when (state) {
@@ -136,25 +298,25 @@ internal fun terminalDictationAction(
     dictation: Dictation,
     engines: DictationEngines,
     state: DictationState,
-    takeEngine: DictationEngine?,
 ): DictationAction {
     val context = LocalContext.current
     val permission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission(), dictation::start)
     val active by engines.active.collectAsStateWithLifecycle()
     val installation by active.model.installation.collectAsStateWithLifecycle()
     val phononInstallation by engines.phonon.model.installation.collectAsStateWithLifecycle()
-    var offerSetup by rememberSaveable(active.info.id) { mutableStateOf(false) }
-    LaunchedEffect(installation == ModelInstallation.Installed) {
-        if (installation == ModelInstallation.Installed) offerSetup = false
+    var setupPrompt by rememberSaveable(stateSaver = SetupPromptSaver) {
+        mutableStateOf<SetupPromptState>(SetupPromptState.Closed)
     }
-    var importing by rememberSaveable { mutableStateOf<String?>(null) }
-    val shown = if (state == DictationState.Idle) active else takeEngine ?: active
-    val canFallBack = shown.info.optional && phononInstallation is ModelInstallation.Installed
+    LaunchedEffect(active.info.id, installation) {
+        setupPrompt = reduceSetupPrompt(setupPrompt, SetupPromptEvent.ActiveEngineChanged(active.info.id))
+        if (installation == ModelInstallation.Installed) {
+            setupPrompt = reduceSetupPrompt(setupPrompt, SetupPromptEvent.Installed(active.info.id))
+        }
+    }
     val pickArchive = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { archive ->
-        val target = importing
-        importing = null
+        val target = (setupPrompt as? SetupPromptState.PickingArchive)?.engineId
+        setupPrompt = reduceSetupPrompt(setupPrompt, SetupPromptEvent.ArchiveResult(active.info.id))
         if (archive != null && target != null) {
-            offerSetup = target == active.info.id
             engines.install(target, archive)
         }
     }
@@ -163,22 +325,26 @@ internal fun terminalDictationAction(
         DictationState.Idle, is DictationState.Inserted -> ModelSetupDialog(
             engine = active,
             installation = installation,
-            offerSetup = offerSetup,
+            offerSetup = (setupPrompt as? SetupPromptState.Offered)?.engineId == active.info.id,
             onDownload = { engines.install(active.info.id) },
             onImport = {
-                importing = active.info.id
-                pickArchive.launch(arrayOf("*/*"))
+                setupPrompt = reduceSetupPrompt(setupPrompt, SetupPromptEvent.StartImport)
+                try {
+                    pickArchive.launch(arrayOf("*/*"))
+                } catch (_: ActivityNotFoundException) {
+                    setupPrompt = reduceSetupPrompt(setupPrompt, SetupPromptEvent.ArchiveResult(active.info.id))
+                }
             },
             onDismiss = {
-                offerSetup = false
+                setupPrompt = reduceSetupPrompt(setupPrompt, SetupPromptEvent.Dismiss)
                 engines.dismissFailure(active.info.id)
             },
             onCancel = {
-                offerSetup = false
+                setupPrompt = reduceSetupPrompt(setupPrompt, SetupPromptEvent.Dismiss)
                 engines.cancelInstall(active.info.id)
             },
             onUseDefault = {
-                offerSetup = false
+                setupPrompt = reduceSetupPrompt(setupPrompt, SetupPromptEvent.Dismiss)
                 engines.useDefault()
             },
         )
@@ -199,26 +365,23 @@ internal fun terminalDictationAction(
 
     return DictationAction(
         trigger = {
-            if (state is DictationState.Recording) {
-                dictation.stop()
-            } else if (state == DictationState.Idle || state is DictationState.Inserted) {
-                if (installation == ModelInstallation.Installed) {
-                    val grant = PermissionGrant.Microphone
-                    if (grant.granted(context)) dictation.start(granted = true)
-                    else grant.launch({ permission.launch(it.single()) }, context::startActivity)
-                } else {
-                    offerSetup = true
-                }
+            when {
+                state is DictationState.Recording -> dictation.stop()
+                state != DictationState.Idle && state !is DictationState.Inserted -> Unit
+                installation != ModelInstallation.Installed ->
+                    setupPrompt = reduceSetupPrompt(setupPrompt, SetupPromptEvent.Open(active.info.id))
+                PermissionGrant.Microphone.granted(context) -> dictation.start(granted = true)
+                else -> PermissionGrant.Microphone.launch({ permission.launch(it.single()) }, context::startActivity)
             }
         },
-        covered = isDictationModalOpen(state, installation, offerSetup, importing != null),
-        engineLabel = shown.info.shortLabel,
-        onUsePhonon = if (canFallBack) {
-            {
-                dictation.cancel()
-                engines.useDefault()
-            }
-        } else null,
+        covered = isDictationModalOpen(state, installation, setupPrompt, active.info.id),
+        fallbackEngineLabel = active.info.shortLabel,
+        fallbackEngineOptional = active.info.optional,
+        phononInstalled = phononInstallation is ModelInstallation.Installed,
+        onUsePhonon = {
+            dictation.cancel()
+            engines.useDefault()
+        },
     )
 }
 
@@ -268,14 +431,14 @@ internal fun DictationDock(
     backEnabled: Boolean,
     modifier: Modifier = Modifier,
 ) {
-    val visible = isDictationDockVisible(state)
+    var slot by remember { mutableStateOf<DockSlot>(DockSlot.Hidden) }
+    val resolved = advanceDockSlot(slot, state)
+    SideEffect { if (slot != resolved) slot = resolved }
+    val visible = resolved is DockSlot.Active
     val dismissible = state is DictationState.Review ||
         state is DictationState.Failure ||
         (state is DictationState.Saving && state.failed)
     BackHandler(enabled = backEnabled && dismissible) { dictation.cancel() }
-
-    var lastVisible by remember { mutableStateOf<DictationState?>(null) }
-    if (visible) lastVisible = state
 
     AnimatedVisibility(
         visible = visible,
@@ -283,8 +446,15 @@ internal fun DictationDock(
         enter = fadeIn(tween(90)) + slideInVertically(tween(110)) { it / 4 },
         exit = fadeOut(tween(90)) + slideOutVertically(tween(90)) { it / 4 },
     ) {
-        val shown = lastVisible ?: return@AnimatedVisibility
-        DictationDockCard(dictation, shown, action)
+        DisposableEffect(Unit) {
+            onDispose { slot = finishDockExit(slot) }
+        }
+        val shown = when (resolved) {
+            is DockSlot.Active -> resolved.state
+            is DockSlot.Exiting -> resolved.frozen
+            DockSlot.Hidden -> return@AnimatedVisibility
+        }
+        DictationDockCard(dictation, shown, action, interactive = visible)
     }
 }
 
@@ -293,7 +463,14 @@ private fun DictationDockCard(
     dictation: Dictation,
     state: DictationState,
     action: DictationAction,
+    interactive: Boolean,
 ) {
+    val engine = resolveDockEngine(
+        state = state,
+        fallbackLabel = action.fallbackEngineLabel,
+        fallbackOptional = action.fallbackEngineOptional,
+        phononInstalled = action.phononInstalled,
+    )
     val borderColor by animateColorAsState(
         targetValue = dockBorderColor(state),
         animationSpec = tween(140),
@@ -319,10 +496,16 @@ private fun DictationDockCard(
     ) {
         when (state) {
             is DictationState.Recording -> RecordingPill(state.transcript)
-            is DictationState.Review -> ReviewDockContent(dictation, state, action.engineLabel)
+            is DictationState.Review -> ReviewDockContent(dictation, state, engine.label, interactive)
             is DictationState.Inserted -> InsertedDockContent(state.text)
-            is DictationState.Failure -> FailureDockContent(dictation, state, action.engineLabel, action.onUsePhonon)
-            is DictationState.Saving -> if (state.failed) SaveRetryDockContent(dictation)
+            is DictationState.Failure -> FailureDockContent(
+                dictation = dictation,
+                state = state,
+                engineLabel = engine.label,
+                onUsePhonon = action.onUsePhonon.takeIf { engine.canFallBackToPhonon },
+                interactive = interactive,
+            )
+            is DictationState.Saving -> if (state.failed) SaveRetryDockContent(dictation, interactive)
             else -> Unit
         }
     }
@@ -382,14 +565,15 @@ private fun ReviewDockContent(
     dictation: Dictation,
     state: DictationState.Review,
     engineLabel: String,
+    interactive: Boolean,
 ) {
-    var showDecodingCue by remember { mutableStateOf(false) }
-    LaunchedEffect(state.tail) {
-        if (state.tail == ReviewTail.Decoding) {
+    var cuePhase by remember(state.draft.id, state.tail) {
+        mutableStateOf(decodingCueOnTail(state.tail))
+    }
+    LaunchedEffect(state.draft.id, state.tail) {
+        if (cuePhase == DecodingCuePhase.GraceWaiting) {
             delay(DECODING_CUE_GRACE_MS)
-            showDecodingCue = true
-        } else {
-            showDecodingCue = false
+            cuePhase = decodingCueOnGraceElapsed(cuePhase)
         }
     }
     Column(
@@ -408,13 +592,14 @@ private fun ReviewDockContent(
                 style = MaterialTheme.typography.labelSmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
-            if (showDecodingCue && state.tail == ReviewTail.Decoding) {
+            if (cuePhase == DecodingCuePhase.Visible) {
                 DottedWave(color = MaterialTheme.colorScheme.onSurfaceVariant, contentDescription = null)
             }
         }
         OutlinedTextField(
             value = state.text,
-            onValueChange = dictation::edit,
+            onValueChange = { if (interactive) dictation.edit(it) },
+            readOnly = !interactive,
             modifier = Modifier.fillMaxWidth(),
             minLines = 1,
             maxLines = 3,
@@ -438,36 +623,34 @@ private fun ReviewDockContent(
             horizontalArrangement = Arrangement.End,
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            TextButton(onClick = dictation::cancel, modifier = Modifier.sizeIn(minHeight = 44.dp)) {
+            TextButton(
+                onClick = dictation::cancel,
+                enabled = interactive,
+                modifier = Modifier.sizeIn(minHeight = 44.dp),
+            ) {
                 Text("Discard", color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
             Spacer(Modifier.width(4.dp))
-            InsertActionButton(state = state, onConfirm = dictation::confirm)
+            InsertActionButton(state = state, interactive = interactive, onConfirm = dictation::confirm)
         }
     }
 }
 
-private enum class InsertButtonMode { Armed, Retry, Insert }
-
 @Composable
-private fun InsertActionButton(state: DictationState.Review, onConfirm: () -> Unit) {
-    val mode = when {
-        state.tail == ReviewTail.ArmedInsert -> InsertButtonMode.Armed
-        state.error != null -> InsertButtonMode.Retry
-        else -> InsertButtonMode.Insert
-    }
-    val enabled = when (mode) {
-        InsertButtonMode.Armed -> false
-        InsertButtonMode.Retry -> state.text.isNotBlank()
-        InsertButtonMode.Insert -> state.text.isNotBlank() || state.tail == ReviewTail.Decoding
-    }
+private fun InsertActionButton(
+    state: DictationState.Review,
+    interactive: Boolean,
+    onConfirm: () -> Unit,
+) {
+    val ui = insertButtonUi(state, interactive)
     TextButton(
         onClick = onConfirm,
-        enabled = enabled,
+        enabled = ui.enabled,
         modifier = Modifier.sizeIn(minWidth = 68.dp, minHeight = 44.dp),
     ) {
         AnimatedContent(
-            targetState = mode,
+            targetState = ui,
+            contentKey = { it::class },
             transitionSpec = {
                 (fadeIn(tween(100)) + scaleIn(tween(100), initialScale = 0.92f)) togetherWith
                     (fadeOut(tween(90)) + scaleOut(tween(90), targetScale = 0.92f))
@@ -475,14 +658,14 @@ private fun InsertActionButton(state: DictationState.Review, onConfirm: () -> Un
             label = "dictation-insert-action",
         ) { current ->
             when (current) {
-                InsertButtonMode.Armed -> DottedWave(
+                InsertButtonUi.ArmedDots -> DottedWave(
                     color = MaterialTheme.colorScheme.primary,
                     contentDescription = "Inserting transcript",
                 )
-                InsertButtonMode.Retry -> Text("Retry", color = MaterialTheme.colorScheme.error)
-                InsertButtonMode.Insert -> Text(
+                is InsertButtonUi.Retry -> Text("Retry", color = MaterialTheme.colorScheme.error)
+                is InsertButtonUi.Insert -> Text(
                     "Insert",
-                    color = if (enabled) MaterialTheme.colorScheme.primary
+                    color = if (current.enabled) MaterialTheme.colorScheme.primary
                     else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.4f),
                 )
             }
@@ -556,9 +739,10 @@ private fun FailureDockContent(
     state: DictationState.Failure,
     engineLabel: String,
     onUsePhonon: (() -> Unit)?,
+    interactive: Boolean,
 ) {
     val message = when (state) {
-        DictationState.Failure.NoSpeech -> "No speech detected."
+        is DictationState.Failure.NoSpeech -> "No speech detected."
         is DictationState.Failure.Transcription -> state.message ?: "Could not transcribe the recording."
     }
     Column(
@@ -586,11 +770,19 @@ private fun FailureDockContent(
         }
         Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
             if (onUsePhonon != null) {
-                TextButton(onClick = onUsePhonon, modifier = Modifier.sizeIn(minHeight = 44.dp)) {
+                TextButton(
+                    onClick = onUsePhonon,
+                    enabled = interactive,
+                    modifier = Modifier.sizeIn(minHeight = 44.dp),
+                ) {
                     Text("Use Phonon 2.5", color = MaterialTheme.colorScheme.primary)
                 }
             }
-            TextButton(onClick = dictation::cancel, modifier = Modifier.sizeIn(minHeight = 44.dp)) {
+            TextButton(
+                onClick = dictation::cancel,
+                enabled = interactive,
+                modifier = Modifier.sizeIn(minHeight = 44.dp),
+            ) {
                 Text("OK", color = MaterialTheme.colorScheme.onSurface)
             }
         }
@@ -598,7 +790,7 @@ private fun FailureDockContent(
 }
 
 @Composable
-private fun SaveRetryDockContent(dictation: Dictation) {
+private fun SaveRetryDockContent(dictation: Dictation, interactive: Boolean) {
     Column(
         modifier = Modifier
             .fillMaxWidth()
@@ -617,10 +809,18 @@ private fun SaveRetryDockContent(dictation: Dictation) {
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
         Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
-            TextButton(onClick = dictation::cancel, modifier = Modifier.sizeIn(minHeight = 44.dp)) {
+            TextButton(
+                onClick = dictation::cancel,
+                enabled = interactive,
+                modifier = Modifier.sizeIn(minHeight = 44.dp),
+            ) {
                 Text("Close", color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
-            TextButton(onClick = dictation::confirm, modifier = Modifier.sizeIn(minHeight = 44.dp)) {
+            TextButton(
+                onClick = dictation::confirm,
+                enabled = interactive,
+                modifier = Modifier.sizeIn(minHeight = 44.dp),
+            ) {
                 Text("Retry", color = MaterialTheme.colorScheme.primary)
             }
         }

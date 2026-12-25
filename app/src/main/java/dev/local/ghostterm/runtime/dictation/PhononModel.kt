@@ -71,7 +71,7 @@ internal class PhononModel(
     override fun dismissFailure() = installer.dismissFailure()
 
     @Volatile private var visible = false
-    private var engine = 0L
+    private var nativeHandle = 0L
 
     private fun isInstalled(): Boolean = modelFiles.all { (name, size) ->
         val file = File(modelDirectory, name)
@@ -115,9 +115,9 @@ internal class PhononModel(
         if (visible) return
         scope.launch {
             inferenceLock.withLock {
-                if (!this@PhononModel.visible && engine != 0L) {
-                    PhononNative.closePhonon(engine)
-                    engine = 0L
+                if (!this@PhononModel.visible && nativeHandle != 0L) {
+                    PhononNative.closePhonon(nativeHandle)
+                    nativeHandle = 0L
                 }
             }
         }
@@ -132,7 +132,7 @@ internal class PhononModel(
     }
 
     private fun openEngineIfNeeded() {
-        if (engine == 0L && isInstalled()) engine = PhononNative.openPhonon(modelDirectory.absolutePath)
+        if (nativeHandle == 0L && isInstalled()) nativeHandle = PhononNative.openPhonon(modelDirectory.absolutePath)
     }
 
     override suspend fun transcribe(pcm: ShortArray, sampleRate: Int): String = withContext(Dispatchers.Default) {
@@ -140,8 +140,8 @@ internal class PhononModel(
             if (!visible) throw CancellationException("Dictation is no longer visible.")
             openEngineIfNeeded()
             currentCoroutineContext().ensureActive()
-            check(engine != 0L) { "Could not load Phonon 2.5." }
-            val text = PhononNative.transcribePcm(engine, pcm, sampleRate, englishOnly())
+            check(nativeHandle != 0L) { "Could not load Phonon 2.5." }
+            val text = PhononNative.transcribePcm(nativeHandle, pcm, sampleRate, englishOnly())
             checkNotNull(text) { "Phonon 2.5 could not transcribe the recording." }.decodeToString()
         }
     }

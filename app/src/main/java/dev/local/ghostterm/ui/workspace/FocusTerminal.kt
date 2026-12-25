@@ -133,7 +133,7 @@ internal fun FocusTerminal(
     fun enter(text: String) = feedback.perform { input.type(text) }
     fun pasteClipboard() { if (interactive && !pane.reading) paste.clipboard(onPaste) }
     val dictationAction = if (!pane.reading) {
-        terminalDictationAction(dictation, services.dictationEngines, dictationState, binding.engine())
+        terminalDictationAction(dictation, services.dictationEngines, dictationState)
     } else null
     val keepScreen = if (dictationState is DictationState.Recording) Modifier.keepScreenOn() else Modifier
     Box(Modifier.fillMaxSize().then(keepScreen)) {

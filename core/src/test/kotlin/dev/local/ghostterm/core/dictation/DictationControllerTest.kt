@@ -1,5 +1,6 @@
 package dev.local.ghostterm.core.dictation
 
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.filterIsInstance
@@ -7,9 +8,14 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import java.io.IOException
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicInteger
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
+import org.junit.Assert.fail
 import org.junit.Test
 
 class DictationControllerTest {
@@ -268,7 +274,7 @@ class DictationControllerTest {
         finishRecording.complete(Unit)
 
         val failure = dictation.state.filterIsInstance<DictationState.Failure>().first()
-        assertEquals(DictationState.Failure.NoSpeech, failure)
+        assertEquals(DictationState.Failure.NoSpeech(), failure)
         assertTrue(inserted.isEmpty())
     }
 
@@ -465,7 +471,7 @@ class DictationControllerTest {
         dictation.start(granted = true)
 
         val failed = dictation.state.filterIsInstance<DictationState.Failure>().first()
-        assertEquals(DictationState.Failure.NoSpeech, failed)
+        assertEquals(DictationState.Failure.NoSpeech(), failed)
     }
 
     @Test(timeout = 5_000)
@@ -704,6 +710,212 @@ class DictationControllerTest {
 
         dictation.cancel()
         assertEquals(1, releases)
+    }
+
+    @Test(timeout = 5_000)
+    fun cancelDuringLatchingReleasesLateEngineAndDoesNotClobberRestart() = runBlocking {
+        val latchEntered = CountDownLatch(1)
+        val releaseFirstLatch = CountDownLatch(1)
+        val finishSecondRecording = CompletableDeferred<Unit>()
+        val firstReleases = AtomicInteger(0)
+        val secondReleases = AtomicInteger(0)
+        val firstTag = DictationEngineTag("phonon", "Phonon")
+        val secondTag = DictationEngineTag("whistle", "Whistle", optional = true)
+        val firstTranscriber = object : Transcriber {
+            override val engine = firstTag
+            override suspend fun transcribe(pcm: ShortArray, sampleRate: Int): String = "first"
+            override fun release() {
+                firstReleases.incrementAndGet()
+            }
+        }
+        val secondTranscriber = object : Transcriber {
+            override val engine = secondTag
+            override suspend fun transcribe(pcm: ShortArray, sampleRate: Int): String = "second"
+            override fun release() {
+                secondReleases.incrementAndGet()
+            }
+        }
+        val callCount = AtomicInteger(0)
+        val recorder = Recorder { _, emit, started ->
+            started()
+            finishSecondRecording.await()
+            emit(PcmChunk(shortArrayOf(1), 16_000))
+        }
+        val dictation = DictationController(
+            {
+                if (callCount.incrementAndGet() == 1) {
+                    latchEntered.countDown()
+                    assertTrue(releaseFirstLatch.await(2, TimeUnit.SECONDS))
+                    firstTranscriber
+                } else {
+                    secondTranscriber
+                }
+            },
+            recorder,
+            TestCorrections(),
+            this,
+        ) {}
+
+        val firstStart = Thread { dictation.start(granted = true) }
+        firstStart.start()
+        assertTrue(latchEntered.await(2, TimeUnit.SECONDS))
+        assertEquals(DictationState.Starting, dictation.state.value)
+
+        dictation.cancel()
+        assertEquals(DictationState.Idle, dictation.state.value)
+
+        dictation.start(granted = true)
+        val recording = dictation.state.filterIsInstance<DictationState.Recording>().first()
+        assertEquals(secondTag, recording.engine)
+
+        releaseFirstLatch.countDown()
+        firstStart.join(2_000)
+        assertEquals(1, firstReleases.get())
+        assertEquals(0, secondReleases.get())
+        assertEquals(DictationState.Recording(engine = secondTag), dictation.state.value)
+
+        finishSecondRecording.complete(Unit)
+        val review = dictation.awaitReadyReview()
+        assertEquals("second", review.text)
+        assertEquals(secondTag, review.engine)
+        assertEquals(1, secondReleases.get())
+        dictation.cancel()
+    }
+
+    @Test(timeout = 5_000)
+    fun reentrantCancelDuringPastePersistsInsertOnSuccessAndDiscardOnThrow() = runBlocking {
+        val corrections = TestCorrections()
+        val archive = TestArchive()
+        var shouldThrow = false
+        lateinit var dictation: DictationController
+        dictation = DictationController(
+            Transcriber { _, _ -> if (shouldThrow) "echo fail" else "echo ok" },
+            TestRecorder(archive, PcmChunk(shortArrayOf(1, 2), 16_000)),
+            corrections,
+            this,
+        ) {
+            dictation.cancel()
+            if (shouldThrow) error("Terminal closed.")
+        }
+
+        dictation.start(granted = true)
+        dictation.awaitReadyReview()
+        dictation.confirm()
+        assertEquals(DictationState.Idle, dictation.state.value)
+        val insertedRecord = corrections.next()
+        assertEquals(DictationAction.Insert, insertedRecord.action)
+        assertEquals("echo ok", insertedRecord.inserted)
+        assertNotNull(insertedRecord.audio)
+
+        shouldThrow = true
+        dictation.start(granted = true)
+        dictation.awaitReadyReview()
+        dictation.confirm()
+        assertEquals(DictationState.Idle, dictation.state.value)
+        val discardedRecord = corrections.next()
+        assertEquals(DictationAction.Discard, discardedRecord.action)
+        assertNull(discardedRecord.inserted)
+        assertEquals("echo fail", discardedRecord.draft.heard)
+        assertNotNull(discardedRecord.audio)
+        assertEquals(2, corrections.saved.size)
+    }
+
+    @Test(timeout = 5_000)
+    fun cancellationExceptionDuringPasteRollsBackToReviewReady() = runBlocking {
+        val corrections = TestCorrections()
+        val tag = DictationEngineTag("phonon", "Phonon")
+        val transcriber = object : Transcriber {
+            override val engine = tag
+            override suspend fun transcribe(pcm: ShortArray, sampleRate: Int): String = "git diff"
+        }
+        var cancelPaste = true
+        val pasted = mutableListOf<String>()
+        val dictation = DictationController(transcriber, oneChunk, corrections, this) { text ->
+            if (cancelPaste) throw CancellationException("Paste cancelled.")
+            pasted += text
+        }
+
+        dictation.start(granted = true)
+        dictation.awaitReadyReview()
+        try {
+            dictation.confirm()
+            fail("Expected CancellationException")
+        } catch (_: CancellationException) {
+            // Expected.
+        }
+
+        val review = dictation.state.value as DictationState.Review
+        assertEquals(ReviewTail.Ready, review.tail)
+        assertEquals("git diff", review.text)
+        assertNull(review.error)
+        assertEquals(tag, review.engine)
+        assertTrue(corrections.saved.isEmpty())
+
+        cancelPaste = false
+        dictation.confirm()
+        dictation.state.first { it == DictationState.Idle }
+        assertEquals(listOf("git diff"), pasted)
+        assertEquals(DictationAction.Insert, corrections.next().action)
+    }
+
+    @Test(timeout = 5_000)
+    fun transcriberForTakeFailureProducesDefaultEngineAndNoDiscard() = runBlocking {
+        val corrections = TestCorrections()
+        val dictation = DictationController(
+            { error("No engine available.") },
+            oneChunk,
+            corrections,
+            this,
+        ) {}
+
+        dictation.start(granted = true)
+        val failure = dictation.state.value as DictationState.Failure.Transcription
+        assertEquals("No engine available.", failure.message)
+        assertEquals(DictationEngineTag.Default, failure.engine)
+
+        dictation.cancel()
+        assertEquals(DictationState.Idle, dictation.state.value)
+        assertTrue(corrections.saved.isEmpty())
+    }
+
+    @Test(timeout = 5_000)
+    fun failureStatesPreserveLatchedEngineTagAndArchiveDiscardAudioOnCancel() = runBlocking {
+        val whistleTag = DictationEngineTag("whistle", "Whistle", optional = true)
+        val corrections = TestCorrections()
+        val archive = TestArchive()
+        var failDecode = false
+        val transcriber = object : Transcriber {
+            override val engine = whistleTag
+            override suspend fun transcribe(pcm: ShortArray, sampleRate: Int): String {
+                if (failDecode) error("Decode failed.")
+                return "   "
+            }
+        }
+        val dictation = DictationController(
+            transcriber,
+            TestRecorder(archive, PcmChunk(shortArrayOf(1, 2, 3), 16_000)),
+            corrections,
+            this,
+        ) {}
+
+        dictation.start(granted = true)
+        val noSpeech = dictation.state.filterIsInstance<DictationState.Failure.NoSpeech>().first()
+        assertEquals(whistleTag, noSpeech.engine)
+        dictation.cancel()
+        val noSpeechDiscard = corrections.next()
+        assertEquals(DictationAction.Discard, noSpeechDiscard.action)
+        assertEquals("", noSpeechDiscard.draft.heard)
+        assertEquals(16_000, noSpeechDiscard.audio?.sampleRate)
+
+        failDecode = true
+        dictation.start(granted = true)
+        val transcriptionFailure = dictation.state.filterIsInstance<DictationState.Failure.Transcription>().first()
+        assertEquals("Decode failed.", transcriptionFailure.message)
+        assertEquals(whistleTag, transcriptionFailure.engine)
+        dictation.cancel()
+        val errorDiscard = corrections.next()
+        assertEquals(DictationAction.Discard, errorDiscard.action)
+        assertEquals(16_000, errorDiscard.audio?.sampleRate)
     }
 
     private class FailingWriteArchive : AudioArchive {

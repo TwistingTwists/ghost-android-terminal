@@ -2,6 +2,7 @@ package dev.local.ghostterm.runtime.dictation
 
 import android.content.Context
 import android.net.Uri
+import dev.local.ghostterm.core.dictation.DictationEngineTag
 import dev.local.ghostterm.core.dictation.DictationLanguage
 import dev.local.ghostterm.core.dictation.Transcriber
 import dev.local.ghostterm.core.dictation.resolveDictationLanguage
@@ -177,7 +178,8 @@ internal class DictationEngines(
             holdLocked(chosen.info.id)
             chosen
         }
-        return HeldTranscriber(engine.model) {
+        val tag = DictationEngineTag(engine.info.id, engine.info.shortLabel, engine.info.optional)
+        return HeldTranscriber(tag, engine.model) {
             synchronized(lock) { releaseLocked(engine.info.id) }
         }
     }
@@ -280,6 +282,7 @@ internal class DictationEngines(
 
 /** One take's hold on an engine. Release is idempotent because cancel and completion can race. */
 private class HeldTranscriber(
+    override val engine: DictationEngineTag,
     private val model: DictationModel,
     private val onRelease: () -> Unit,
 ) : Transcriber {

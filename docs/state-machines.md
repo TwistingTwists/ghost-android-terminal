@@ -16,7 +16,11 @@ Application / ViewModel owners (survive Activity & Compose recreation)
 |   |   +-- FrameGate         Live <-> Held -> Revealing -> Live | Held
 |   +-- Supervisor.Phase      (core) process supervision backoff
 |   +-- ParserState           (core) escape sequence boundary scanner
-|   +-- DictationState        (core) Idle / Inserted -> Starting -> Recording -> Review(Decoding | ArmedInsert | Ready) -> Inserted -> Idle | Saving(failed) | Failure
+|   +-- DictationController   (core)
+|   |   +-- DictationState    Idle / Inserted -> Starting -> Recording -> Review(Decoding | ArmedInsert | Ready) -> Inserted -> Idle | Saving(failed) | Failure
+|   |   +-- ControllerPhase   Idle / Inserted -> Latching -> Starting -> Recording -> ReviewDecoding -> ReviewReady <-> Pasting -> Inserted -> SaveFailed <-> RetryingSave -> Idle | Failed
+|   |   +-- TakeArchive       Unopened -> Open(sink) -> Closed(capture?) | Failed -> Closed(null)
+|   +-- ChunkPhase            BeforeCut -> CutAtPause -> ResumedAfterCut -> CutAtPause | BeforeCut
 |   +-- DistroState           (core) Linux guest installation
 |   +-- NoticeQueue<T>        (async) Empty -> Pending <-> Showing -> Empty | Closed
 |   +-- PasteState            (core) PasteStatusMachine over private NoticeQueue
@@ -65,6 +69,9 @@ Application / ViewModel owners (survive Activity & Compose recreation)
     |                                  Crossing -> Interrupted -> Ready
     +-- OperationState        Idle -> Running -> Idle | Failed
     +-- DictationDialog       Overview <-> EditAlias | ConfirmClear
+    +-- SetupPromptState      Closed -> Offered(id) -> PickingArchive(id) -> Offered(id) | Closed
+    +-- DockSlot              Hidden -> Active(state) -> Exiting(frozen) -> Hidden | Active(state)
+    +-- DecodingCuePhase      Hidden <-> GraceWaiting -> Visible -> Hidden
     +-- LibraryState          Browsing(deleteFailed) <-> ConfirmDelete(file)
     +-- StorageAccess         Off -> Requesting -> Active | Off
     |                         Active <-> MissingPermission -> Off | Requesting
@@ -99,6 +106,10 @@ Application / ViewModel owners (survive Activity & Compose recreation)
 | `HostWatchState` | `OfferWatcher` / `TransferHub` | `app/src/main/java/dev/local/ghostterm/link/files/OfferWatcher.kt` |
 | `HistoryPrivacy.Mode`, `HistoryCheckpoints` | `Vault` | `app/src/main/java/dev/local/ghostterm/reader/{HistoryPrivacy,HistoryCheckpoints}.kt` |
 | `ModelInstallation` | `ModelInstaller` | `app/src/main/java/dev/local/ghostterm/runtime/dictation/ModelInstaller.kt` |
+| `TakeArchive` | `DictationController` | `core/src/main/kotlin/dev/local/ghostterm/core/dictation/TakeArchive.kt` |
+| `DictationState`, `ControllerPhase` | `DictationController` | `core/src/main/kotlin/dev/local/ghostterm/core/dictation/DictationController.kt` |
+| `ChunkPhase` | `DictationChunks` | `app/src/main/java/dev/local/ghostterm/runtime/dictation/DictationChunks.kt` |
+| `SetupPromptState`, `DockSlot`, `DecodingCuePhase` | `TerminalDictation` | `app/src/main/java/dev/local/ghostterm/ui/terminal/TerminalDictation.kt` |
 | `KeyboardGate.Phase`, `ImeGridGate`, `TerminalFocus.Phase` | `TerminalViewport` | `app/src/main/java/dev/local/ghostterm/ui/workspace/{KeyboardGate,TerminalViewport}.kt` |
 | `ReadingPosition` | One per `InputBinding` | `app/src/main/java/dev/local/ghostterm/ui/terminal/scroll/ReadingPosition.kt` |
 | `HistoryMotion` | `TouchScroll` in `TerminalView` | `app/src/main/java/dev/local/ghostterm/ui/terminal/scroll/HistoryMotion.kt` |
