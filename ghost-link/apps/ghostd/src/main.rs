@@ -21,6 +21,9 @@ use tokio::{
     time::timeout,
 };
 
+const MAX_CONCURRENT_HANDSHAKES: usize = 32;
+const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(8);
+
 struct Access {
     previews: HashMap<u16, preview::Grant>,
     next_grant_id: u64,
@@ -32,6 +35,7 @@ struct Access {
     rendezvous: Option<pair_code::RendezvousHandle>,
     pending: Option<(String, Instant, watch::Sender<bool>)>,
     sessions: HashMap<String, Arc<Session>>,
+    inbox_hashes: HashMap<String, files::HashCache>,
 }
 type State = Arc<Mutex<Access>>;
 
@@ -75,6 +79,7 @@ fn local(state: &mut Access, req: &Request, ticket: &str) -> Result<String> {
             fs::remove_file(state.dir.join(peer))?;
             state.trusted.remove(peer);
             state.previews.retain(|_, grant| &grant.peer != peer);
+            state.inbox_hashes.remove(peer);
             // Re-pairing must not silently re-offer a previously shared file.
             for name in ["offer.json", "outgoing"] {
                 if let Err(e) = fs::remove_file(root.join(name))
@@ -296,7 +301,8 @@ async fn handle(
         write(out, OK, b"terminated").await
     }
 }
-async fn run(state: State, peer: String, ticket: String, mut input: Reader, mut out: Writer) {
+async fn run(state: State, peer: String, ticket: String, input: Reader, mut out: Writer) {
+    let mut input: Reader = Box::new(tokio::io::BufReader::with_capacity(16 * 1024, input));
     if let Err(error) = handle(&state, &peer, &ticket, &mut input, &mut out).await {
         eprintln!("Session stopped: {error:#}");
         let _ = timeout(
@@ -307,6 +313,56 @@ async fn run(state: State, peer: String, ticket: String, mut input: Reader, mut 
     }
     use tokio::io::AsyncWriteExt;
     let _ = out.shutdown().await;
+}
+
+fn spawn_incoming(
+    incoming: ghost_link::transport::Incoming,
+    state: State,
+    handshakes: Arc<Semaphore>,
+    cap: Arc<Semaphore>,
+    previews: Arc<Semaphore>,
+    handshake_timeout: Duration,
+) -> bool {
+    let Ok(handshake_permit) = handshakes.try_acquire_owned() else {
+        drop(incoming);
+        return false;
+    };
+    tokio::spawn(async move {
+        let link = match timeout(handshake_timeout, Node::finish_incoming(incoming)).await {
+            Ok(Ok(link)) => link,
+            Ok(Err(e)) => {
+                eprintln!("Handshake failed: {e:#}");
+                return;
+            }
+            Err(_) => {
+                eprintln!("Handshake failed: deadline has elapsed");
+                return;
+            }
+        };
+        drop(handshake_permit);
+        let pool = if link.is_preview() { &previews } else { &cap };
+        let Ok(permit) = pool.clone().try_acquire_owned() else {
+            link.close();
+            return;
+        };
+        let _permit = permit;
+        if link.is_preview() {
+            let _ = preview::serve(&state, &link).await;
+            link.close();
+            return;
+        }
+        if link.is_exec() {
+            let _ = exec::serve(&state, &link).await;
+            link.close();
+            return;
+        }
+        if let Ok(Ok((r, w))) = timeout(Duration::from_secs(8), link.incoming()).await {
+            run(state, link.peer(), String::new(), r, w).await;
+            let _ = timeout(Duration::from_secs(2), link.closed()).await;
+        }
+        link.close();
+    });
+    true
 }
 #[tokio::main]
 async fn main() -> Result<()> {
@@ -381,7 +437,9 @@ async fn main() -> Result<()> {
         pending: None,
         previews: Default::default(),
         sessions: HashMap::new(),
+        inbox_hashes: HashMap::new(),
     }));
+    let handshakes = Arc::new(Semaphore::new(MAX_CONCURRENT_HANDSHAKES));
     let cap = Arc::new(Semaphore::new(48));
     let previews = Arc::new(Semaphore::new(4));
     eprintln!(
@@ -389,7 +447,7 @@ async fn main() -> Result<()> {
         transport::identity(&key)
     );
     let mut cleanup = tokio::time::interval(Duration::from_secs(15));
-    let mut accepting = Box::pin(ep.accept());
+    let mut accepting = Box::pin(ep.accept_incoming());
     loop {
         tokio::select! {
             _=tokio::signal::ctrl_c()=>break,
@@ -400,30 +458,17 @@ async fn main() -> Result<()> {
                 let ticket = ep.ticket(emulator)?;
                 tokio::spawn(run(state.clone(),"local".into(),ticket,Box::new(r),Box::new(w)));
             }
-            result=&mut accepting=>{
-                accepting = Box::pin(ep.accept());
-                let link=match result {Ok(link)=>link, Err(e)=>{eprintln!("Handshake failed: {e:#}");continue;}};
-                let pool = if link.is_preview() { &previews } else { &cap };
-                let Ok(permit)=pool.clone().try_acquire_owned() else{link.close();continue};
-                let s=state.clone();
-                tokio::spawn(async move{
-                    let _permit=permit;
-                    if link.is_preview() {
-                        let _ = preview::serve(&s,&link).await;
-                        link.close();
-                        return;
-                    }
-                    if link.is_exec() {
-                        let _ = exec::serve(&s,&link).await;
-                        link.close();
-                        return;
-                    }
-                    if let Ok(Ok((r,w)))=timeout(Duration::from_secs(8),link.incoming()).await {
-                        run(s,link.peer(),String::new(),r,w).await;
-                        let _=timeout(Duration::from_secs(2),link.closed()).await;
-                    }
-                    link.close();
-                });
+            incoming=&mut accepting=>{
+                let Some(incoming) = incoming else { break; };
+                accepting = Box::pin(ep.accept_incoming());
+                spawn_incoming(
+                    incoming,
+                    state.clone(),
+                    handshakes.clone(),
+                    cap.clone(),
+                    previews.clone(),
+                    HANDSHAKE_TIMEOUT,
+                );
             }
         }
     }
@@ -454,6 +499,7 @@ mod tests {
             trusted: HashMap::new(),
             previews: Default::default(),
             sessions: HashMap::new(),
+            inbox_hashes: HashMap::new(),
         }))
     }
     async fn attempt(state: &State, who: &str, req: Request) -> Result<()> {
@@ -671,6 +717,201 @@ mod tests {
 
         host_ep.close().await;
         fs::remove_dir_all(&dir)?;
+        Ok(())
+    }
+
+    fn b64url_decode(s: &str) -> Vec<u8> {
+        const TABLE: &[u8; 64] =
+            b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
+        let mut out = Vec::new();
+        let mut buf = 0u32;
+        let mut bits = 0u8;
+        for b in s.bytes() {
+            let val = TABLE.iter().position(|&c| c == b).unwrap() as u32;
+            buf = (buf << 6) | val;
+            bits += 6;
+            if bits >= 8 {
+                bits -= 8;
+                out.push((buf >> bits) as u8);
+            }
+        }
+        out
+    }
+
+    fn b64url_encode(data: &[u8]) -> String {
+        const TABLE: &[u8; 64] =
+            b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
+        let mut out = String::new();
+        let mut i = 0;
+        while i < data.len() {
+            let b0 = data[i] as u32;
+            let b1 = if i + 1 < data.len() {
+                data[i + 1] as u32
+            } else {
+                0
+            };
+            let b2 = if i + 2 < data.len() {
+                data[i + 2] as u32
+            } else {
+                0
+            };
+            let triple = (b0 << 16) | (b1 << 8) | b2;
+            out.push(TABLE[((triple >> 18) & 0x3f) as usize] as char);
+            out.push(TABLE[((triple >> 12) & 0x3f) as usize] as char);
+            if i + 1 < data.len() {
+                out.push(TABLE[((triple >> 6) & 0x3f) as usize] as char);
+            }
+            if i + 2 < data.len() {
+                out.push(TABLE[(triple & 0x3f) as usize] as char);
+            }
+            i += 3;
+        }
+        out
+    }
+
+    fn ticket_with_port(ticket: &str, new_port: u16) -> (String, u16) {
+        let mut json: serde_json::Value =
+            serde_json::from_slice(&b64url_decode(ticket)).expect("valid ticket json");
+        let addrs = json["addrs"].as_array_mut().expect("addrs array");
+        let ip_str = addrs[0]["Ip"].as_str().expect("ip addr").to_owned();
+        let orig_port: u16 = ip_str.rsplit_once(':').unwrap().1.parse().unwrap();
+        addrs[0]["Ip"] = serde_json::Value::String(format!("127.0.0.1:{new_port}"));
+        (
+            b64url_encode(&serde_json::to_vec(&json).unwrap()),
+            orig_port,
+        )
+    }
+
+    /// Forward only the first QUIC Initial datagram from a client to `host_port`,
+    /// then blackhole all subsequent packets so the host's `Incoming` stalls in TLS/QUIC handshake.
+    async fn spawn_blackhole_dial(host_ticket: &str) -> Result<tokio::task::JoinHandle<()>> {
+        let proxy = tokio::net::UdpSocket::bind("127.0.0.1:0").await?;
+        let proxy_port = proxy.local_addr()?.port();
+        let (proxy_ticket, host_port) = ticket_with_port(host_ticket, proxy_port);
+        let client_key = random_key()?;
+        let client = Node::bind(&client_key, true).await?;
+
+        let proxy_task = tokio::spawn(async move {
+            let mut buf = [0u8; 4096];
+            if let Ok((n, _from)) = proxy.recv_from(&mut buf).await {
+                let _ = proxy.send_to(&buf[..n], ("127.0.0.1", host_port)).await;
+            }
+            // Drop all further packets to keep the server handshake stalled until timeout.
+            tokio::time::sleep(Duration::from_secs(10)).await;
+        });
+        let dial_task = tokio::spawn(async move {
+            let _ = timeout(Duration::from_secs(10), client.dial(&proxy_ticket)).await;
+            client.close().await;
+            proxy_task.abort();
+        });
+        Ok(dial_task)
+    }
+
+    #[tokio::test]
+    async fn concurrent_accept_not_blocked_by_stalled_handshake_and_bounds_saturation() -> Result<()>
+    {
+        let host_key = random_key()?;
+        let host = Node::bind(&host_key, true).await?;
+        let ticket = host.loopback_ticket()?;
+
+        let healthy_key = random_key()?;
+        let healthy_id = transport::identity(&healthy_key);
+        let healthy_client = Node::bind(&healthy_key, true).await?;
+
+        let state = test_state();
+        state
+            .lock()
+            .unwrap()
+            .trusted
+            .insert(healthy_id, watch::channel(true).0);
+
+        let handshakes = Arc::new(Semaphore::new(2));
+        let cap = Arc::new(Semaphore::new(8));
+        let previews = Arc::new(Semaphore::new(2));
+        let rejected = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let handshake_timeout = Duration::from_millis(1200);
+
+        let host_loop = host.clone();
+        let state_loop = state.clone();
+        let hs_loop = handshakes.clone();
+        let cap_loop = cap.clone();
+        let prev_loop = previews.clone();
+        let rej_loop = rejected.clone();
+        let server = tokio::spawn(async move {
+            while let Some(incoming) = host_loop.accept_incoming().await {
+                if !spawn_incoming(
+                    incoming,
+                    state_loop.clone(),
+                    hs_loop.clone(),
+                    cap_loop.clone(),
+                    prev_loop.clone(),
+                    handshake_timeout,
+                ) {
+                    rej_loop.fetch_add(1, Ordering::AcqRel);
+                }
+            }
+        });
+
+        // 1. Stall one handshake (1 of 2 permits). Wait until the host accepts the Incoming.
+        let stall1 = spawn_blackhole_dial(&ticket).await?;
+        timeout(Duration::from_secs(2), async {
+            while handshakes.available_permits() == 2 {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        })
+        .await
+        .expect("stalled handshake never reached server");
+
+        // 2. A healthy client must complete end-to-end far faster than the 1.2s handshake timeout.
+        let start = Instant::now();
+        let sessions = timeout(Duration::from_millis(600), healthy_client.discover(&ticket))
+            .await
+            .expect("healthy client was head-of-line blocked by stalled handshake")?;
+        assert!(sessions.is_empty());
+        assert!(
+            start.elapsed() < Duration::from_millis(600),
+            "unexpectedly slow healthy connect: {:?}",
+            start.elapsed()
+        );
+
+        // 3. Saturate remaining handshake permit (2 of 2 permits held by stalled handshakes).
+        let stall2 = spawn_blackhole_dial(&ticket).await?;
+        timeout(Duration::from_secs(2), async {
+            while handshakes.available_permits() > 0 {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        })
+        .await
+        .expect("second stalled handshake never saturated semaphore");
+
+        // 4. A 3rd incoming connection while saturated must be dropped cleanly (bounded).
+        let stall3 = spawn_blackhole_dial(&ticket).await?;
+        timeout(Duration::from_secs(2), async {
+            while rejected.load(Ordering::Acquire) == 0 {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        })
+        .await
+        .expect("saturated handshake semaphore did not reject excess incoming");
+
+        // 5. After stalled handshakes time out, permits recover and healthy clients connect again.
+        timeout(Duration::from_secs(3), async {
+            while handshakes.available_permits() < 2 {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("handshake permits did not recover after timeout");
+
+        let sessions = timeout(Duration::from_secs(2), healthy_client.discover(&ticket)).await??;
+        assert!(sessions.is_empty());
+
+        stall1.abort();
+        stall2.abort();
+        stall3.abort();
+        healthy_client.close().await;
+        host.close().await;
+        let _ = timeout(Duration::from_secs(2), server).await;
         Ok(())
     }
 }

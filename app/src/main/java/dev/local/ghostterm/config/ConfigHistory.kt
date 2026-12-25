@@ -7,6 +7,7 @@ import java.nio.file.AtomicMoveNotSupportedException
 import java.nio.file.Files
 import java.nio.file.StandardCopyOption
 import java.nio.file.StandardOpenOption
+import java.nio.file.attribute.FileTime
 import java.security.MessageDigest
 
 /** One good version of the file, kept so Reset and a rollback have somewhere to go back to. */
@@ -25,27 +26,61 @@ internal data class ConfigVersion(
  * keeping a duplicate. The current live file is not part of the directory.
  */
 internal class ConfigHistory(private val directory: File) {
-    fun versions(): List<ConfigVersion> = files()
-        .mapNotNull { file ->
-            val savedAt = file.savedAt()
-            runCatching { ConfigVersion(file.name, savedAt, file.readText()) }.getOrNull()
-        }
-        .sortedWith(compareByDescending<ConfigVersion> { it.savedAt }.thenByDescending { it.id })
+    private var cacheValid = false
+    private var cachedStamp: FileTime? = null
+    private var cachedVersions: List<ConfigVersion> = emptyList()
+
+    @Synchronized
+    fun versions(): List<ConfigVersion> {
+        val stamp = directoryStamp()
+        if (cacheValid && stamp == cachedStamp) return cachedVersions
+        val loaded = files()
+            .mapNotNull { file ->
+                val savedAt = file.savedAt()
+                runCatching { ConfigVersion(file.name, savedAt, file.readText()) }.getOrNull()
+            }
+            .sortedWith(compareByDescending<ConfigVersion> { it.savedAt }.thenByDescending { it.id })
+        cachedVersions = loaded
+        cachedStamp = stamp
+        cacheValid = true
+        return loaded
+    }
 
     /** Saves [text] unless it is already the newest version. Returns whether a file was written. */
+    @Synchronized
     fun record(text: String, at: Long = System.currentTimeMillis()): Boolean {
+        val current = versions()
+        val newest = current.firstOrNull()
+        if (newest != null && newest.text == text) return false
         directory.mkdirs()
         val hash = hash(text)
-        val versions = files()
-        val newest = versions.maxWithOrNull(compareBy<File> { it.savedAt() }.thenBy { it.name })
-        if (newest != null && runCatching { newest.readText() }.getOrNull() == text) return false
-        versions.firstOrNull { it.hashName() == hash }?.delete()
+        val existing = current.firstOrNull { it.hashName() == hash }
         // A clock that stands still must not let a new snapshot tie with the newest one; the
         // recovery order is what makes "the defaults accepted last" win over an older file.
-        val newestAt = newest?.savedAt()
+        val newestAt = newest?.savedAt
         val stamp = if (newestAt != null && at <= newestAt) newestAt + 1 else at
-        write(File(directory, "$stamp-$hash.toml"), text)
-        prune()
+        val name = "$stamp-$hash.toml"
+        try {
+            write(File(directory, name), text)
+        } catch (failure: Exception) {
+            cacheValid = false
+            throw failure
+        }
+        if (existing != null && existing.id != name) File(directory, existing.id).delete()
+        val updated = buildList(current.size + 1) {
+            add(ConfigVersion(name, stamp, text))
+            for (item in current) {
+                if (existing == null || item.id != existing.id) add(item)
+            }
+        }
+        cachedVersions = if (updated.size > LIMIT) {
+            for (index in LIMIT until updated.size) File(directory, updated[index].id).delete()
+            updated.subList(0, LIMIT)
+        } else {
+            updated
+        }
+        cachedStamp = directoryStamp()
+        cacheValid = true
         return true
     }
 
@@ -85,12 +120,9 @@ internal class ConfigHistory(private val directory: File) {
         }
     }
 
-    private fun prune() {
-        files()
-            .sortedByDescending { it.savedAt() }
-            .drop(LIMIT)
-            .forEach { it.delete() }
-    }
+    private fun directoryStamp(): FileTime? =
+        if (!directory.isDirectory) null
+        else runCatching { Files.getLastModifiedTime(directory.toPath()) }.getOrNull()
 
     private fun files(): List<File> =
         directory.listFiles { file -> file.isFile && file.name.endsWith(".toml") }?.toList().orEmpty()
@@ -98,14 +130,24 @@ internal class ConfigHistory(private val directory: File) {
     private fun File.savedAt(): Long =
         name.substringBefore('-').toLongOrNull() ?: lastModified()
 
-    private fun File.hashName(): String = name.substringAfter('-').removeSuffix(".toml")
+    private fun ConfigVersion.hashName(): String = id.substringAfter('-').removeSuffix(".toml")
 
-    private fun hash(text: String): String =
-        MessageDigest.getInstance("SHA-256").digest(text.toByteArray())
-            .joinToString("") { "%02x".format(it) }
-            .take(16)
+    private fun hash(text: String): String {
+        val digest = MessageDigest.getInstance("SHA-256").digest(text.toByteArray())
+        val chars = CharArray(16)
+        for (i in 0 until 8) {
+            val value = digest[i].toInt() and 0xff
+            chars[i * 2] = HEX_DIGITS[value ushr 4]
+            chars[i * 2 + 1] = HEX_DIGITS[value and 0x0f]
+        }
+        return String(chars)
+    }
 
     companion object {
         const val LIMIT = 10
+        private val HEX_DIGITS = charArrayOf(
+            '0', '1', '2', '3', '4', '5', '6', '7',
+            '8', '9', 'a', 'b', 'c', 'd', 'e', 'f',
+        )
     }
 }

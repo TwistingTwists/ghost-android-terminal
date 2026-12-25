@@ -12,25 +12,38 @@ import dev.local.ghostterm.async.SingleFlight
 import dev.local.ghostterm.link.Vault
 import dev.local.ghostterm.link.model.Host
 import dev.local.ghostterm.link.model.Remote
-import dev.local.ghostterm.link.pruneShortcuts
+import dev.local.ghostterm.link.pruneShortcutsBatch
 import dev.local.ghostterm.link.runningIds
 import dev.local.ghostterm.link.transport.LinkAccess
 import dev.local.ghostterm.link.transport.LinkError
 import dev.local.ghostterm.link.transport.LinkOp
 import dev.local.ghostterm.link.transport.LinkStatus
 import dev.local.ghostterm.link.transport.linkError
+import kotlinx.coroutines.launch
 
 /** Check only while the user is looking at a shell list. Recovery remains opt-in. */
 @Composable
 internal fun CheckShortcuts(hosts: List<Host>, remotes: List<Remote>, vault: Vault, onPruned: () -> Unit) {
     val access = CurrentAccess.current
     val owner = LocalLifecycleOwner.current
-    for (host in hosts) key(host.id) {
-        val saved by rememberUpdatedState(remotes)
-        if (saved.any { it.host == host.id }) LaunchedEffect(owner, host, access) {
-            owner.lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
-                if (pruneShortcuts(vault, access, host, saved)) onPruned()
-                kotlinx.coroutines.awaitCancellation()
+    val latestHosts by rememberUpdatedState(hosts)
+    val latestRemotes by rememberUpdatedState(remotes)
+    val latestOnPruned by rememberUpdatedState(onPruned)
+    LaunchedEffect(owner, access) {
+        owner.lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
+            val checked = mutableSetOf<Host>()
+            snapshotFlow {
+                val currentRemotes = latestRemotes
+                val currentHosts = latestHosts
+                val withRemotes = currentRemotes.mapTo(mutableSetOf()) { it.host }
+                val pending = currentHosts.filter { it.id in withRemotes && it !in checked }
+                pending to currentRemotes
+            }.collect { (pending, snapshotRemotes) ->
+                if (pending.isEmpty()) return@collect
+                checked.addAll(pending)
+                launch {
+                    pruneShortcutsBatch(vault, access, pending, snapshotRemotes) { latestOnPruned() }
+                }
             }
         }
     }

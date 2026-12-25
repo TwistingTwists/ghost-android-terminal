@@ -100,12 +100,70 @@ pub fn valid_id(s: &str) -> bool {
         && s.bytes()
             .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
 }
+const STACK_COALESCE_LIMIT: usize = 512;
+const HEAP_COALESCE_LIMIT: usize = 16 * 1024;
+
+pub(crate) async fn write_framed<W: AsyncWrite + Unpin>(
+    out: &mut W,
+    header: [u8; 5],
+    bytes: &[u8],
+) -> std::io::Result<()> {
+    if bytes.is_empty() {
+        out.write_all(&header).await?;
+        return out.flush().await;
+    }
+    if out.is_write_vectored() {
+        let mut h_off = 0usize;
+        let mut b_off = 0usize;
+        while h_off < header.len() || b_off < bytes.len() {
+            let n = if h_off < header.len() {
+                let slices = [
+                    std::io::IoSlice::new(&header[h_off..]),
+                    std::io::IoSlice::new(&bytes[b_off..]),
+                ];
+                out.write_vectored(&slices).await?
+            } else {
+                out.write(&bytes[b_off..]).await?
+            };
+            if n == 0 {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::WriteZero,
+                    "write zero byte into writer",
+                ));
+            }
+            let h_rem = header.len() - h_off;
+            if n < h_rem {
+                h_off += n;
+            } else {
+                h_off = header.len();
+                b_off += (n - h_rem).min(bytes.len() - b_off);
+            }
+        }
+        return out.flush().await;
+    }
+    if bytes.len() <= STACK_COALESCE_LIMIT {
+        let mut buf = [0u8; 5 + STACK_COALESCE_LIMIT];
+        buf[..5].copy_from_slice(&header);
+        buf[5..5 + bytes.len()].copy_from_slice(bytes);
+        out.write_all(&buf[..5 + bytes.len()]).await?;
+    } else if bytes.len() <= HEAP_COALESCE_LIMIT {
+        let mut buf = Vec::with_capacity(5 + bytes.len());
+        buf.extend_from_slice(&header);
+        buf.extend_from_slice(bytes);
+        out.write_all(&buf).await?;
+    } else {
+        out.write_all(&header).await?;
+        out.write_all(bytes).await?;
+    }
+    out.flush().await
+}
+
 pub async fn write<W: AsyncWrite + Unpin>(out: &mut W, kind: u8, bytes: &[u8]) -> Result<()> {
     ensure!(bytes.len() <= MAX_FRAME, "frame too large");
-    out.write_u8(kind).await?;
-    out.write_u32(bytes.len() as u32).await?;
-    out.write_all(bytes).await?;
-    out.flush().await?;
+    let mut header = [0u8; 5];
+    header[0] = kind;
+    header[1..5].copy_from_slice(&(bytes.len() as u32).to_be_bytes());
+    write_framed(out, header, bytes).await?;
     Ok(())
 }
 /// Read one length-prefixed wire frame.
@@ -114,8 +172,10 @@ pub async fn write<W: AsyncWrite + Unpin>(out: &mut W, kind: u8, bytes: &[u8]) -
 /// callers to distinguish retryable drops from protocol errors), whereas frame
 /// validation errors such as invalid frame lengths do not wrap `std::io::Error`.
 pub async fn read<R: AsyncRead + Unpin>(input: &mut R) -> Result<(u8, Vec<u8>)> {
-    let kind = input.read_u8().await?;
-    let n = input.read_u32().await? as usize;
+    let mut header = [0u8; 5];
+    input.read_exact(&mut header).await?;
+    let kind = header[0];
+    let n = u32::from_be_bytes([header[1], header[2], header[3], header[4]]) as usize;
     let limit = match kind {
         SNAPSHOT | FULL | DELTA => MAX_FRAME,
         DATA | upload::CHUNK => 65536,
@@ -126,7 +186,9 @@ pub async fn read<R: AsyncRead + Unpin>(input: &mut R) -> Result<(u8, Vec<u8>)> 
     };
     ensure!(n <= limit, "invalid frame length");
     let mut bytes = vec![0; n];
-    input.read_exact(&mut bytes).await?;
+    if n > 0 {
+        input.read_exact(&mut bytes).await?;
+    }
     Ok((kind, bytes))
 }
 pub async fn request(out: &mut Writer, req: &Request) -> Result<()> {
@@ -146,6 +208,91 @@ pub async fn response(input: &mut Reader) -> Result<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::io::IoSlice;
+    use std::pin::Pin;
+    use std::task::{Context, Poll};
+
+    struct CountingWriter {
+        buf: Vec<u8>,
+        write_calls: usize,
+        vectored: bool,
+        max_chunk: usize,
+    }
+
+    impl CountingWriter {
+        fn new(vectored: bool, max_chunk: usize) -> Self {
+            Self {
+                buf: Vec::new(),
+                write_calls: 0,
+                vectored,
+                max_chunk,
+            }
+        }
+    }
+
+    impl AsyncWrite for CountingWriter {
+        fn poll_write(
+            mut self: Pin<&mut Self>,
+            _cx: &mut Context<'_>,
+            buf: &[u8],
+        ) -> Poll<std::io::Result<usize>> {
+            self.write_calls += 1;
+            let n = buf.len().min(self.max_chunk);
+            self.buf.extend_from_slice(&buf[..n]);
+            Poll::Ready(Ok(n))
+        }
+
+        fn poll_write_vectored(
+            mut self: Pin<&mut Self>,
+            _cx: &mut Context<'_>,
+            bufs: &[IoSlice<'_>],
+        ) -> Poll<std::io::Result<usize>> {
+            self.write_calls += 1;
+            let mut remaining = self.max_chunk;
+            let mut written = 0;
+            for slice in bufs {
+                if remaining == 0 {
+                    break;
+                }
+                let take = slice.len().min(remaining);
+                self.buf.extend_from_slice(&slice[..take]);
+                written += take;
+                remaining -= take;
+            }
+            Poll::Ready(Ok(written))
+        }
+
+        fn is_write_vectored(&self) -> bool {
+            self.vectored
+        }
+
+        fn poll_flush(self: Pin<&mut Self>, _cx: &mut Context<'_>) -> Poll<std::io::Result<()>> {
+            Poll::Ready(Ok(()))
+        }
+
+        fn poll_shutdown(self: Pin<&mut Self>, _cx: &mut Context<'_>) -> Poll<std::io::Result<()>> {
+            Poll::Ready(Ok(()))
+        }
+    }
+
+    struct ChunkedReader<'a> {
+        data: &'a [u8],
+        step: usize,
+    }
+
+    impl AsyncRead for ChunkedReader<'_> {
+        fn poll_read(
+            mut self: Pin<&mut Self>,
+            _cx: &mut Context<'_>,
+            buf: &mut tokio::io::ReadBuf<'_>,
+        ) -> Poll<std::io::Result<()>> {
+            let n = self.data.len().min(buf.remaining()).min(self.step);
+            buf.put_slice(&self.data[..n]);
+            self.data = &self.data[n..];
+            Poll::Ready(Ok(()))
+        }
+    }
+
     #[tokio::test]
     async fn wire_compatibility() {
         let mut out = Vec::new();
@@ -157,6 +304,98 @@ mod tests {
         assert!(invalid_len.downcast_ref::<std::io::Error>().is_none());
         let truncated = read(&mut &[DATA, 0, 0, 0, 2, 1][..]).await.unwrap_err();
         assert!(truncated.downcast_ref::<std::io::Error>().is_some());
+        let truncated_hdr = read(&mut &[DATA, 0, 0][..]).await.unwrap_err();
+        assert!(truncated_hdr.downcast_ref::<std::io::Error>().is_some());
+        let eof = read(&mut &[][..]).await.unwrap_err();
+        assert_eq!(
+            eof.downcast_ref::<std::io::Error>().map(|e| e.kind()),
+            Some(std::io::ErrorKind::UnexpectedEof)
+        );
         assert!(!valid_id("../bad"));
+    }
+
+    #[tokio::test]
+    async fn write_coalesces_and_round_trips_across_frame_sizes_and_partial_io() {
+        let cases: &[(u8, usize, usize)] = &[
+            (PING, 0, 1),
+            (DATA, 1, 1),
+            (DATA, 32, 1),
+            (DATA, STACK_COALESCE_LIMIT, 1),
+            (DATA, STACK_COALESCE_LIMIT + 1, 1),
+            (DATA, HEAP_COALESCE_LIMIT, 1),
+            (DATA, HEAP_COALESCE_LIMIT + 1, 2),
+            (DATA, 65536, 2),
+            (FULL, MAX_FRAME, 2),
+        ];
+
+        for &(kind, len, expected_non_vec_writes) in cases {
+            let payload: Vec<u8> = (0..len).map(|i| (i % 251) as u8).collect();
+
+            // Non-vectored writer coalesces <= 16 KiB into 1 write, > 16 KiB into 2 writes.
+            let mut non_vec = CountingWriter::new(false, usize::MAX);
+            write(&mut non_vec, kind, &payload).await.unwrap();
+            assert_eq!(
+                non_vec.write_calls, expected_non_vec_writes,
+                "non-vectored write calls for len={len}"
+            );
+            let mut cursor: &[u8] = &non_vec.buf;
+            assert_eq!(read(&mut cursor).await.unwrap(), (kind, payload.clone()));
+            assert!(cursor.is_empty());
+
+            // Vectored writer coalesces ALL sizes (including 2 MiB) into 1 writev call.
+            let mut vec_w = CountingWriter::new(true, usize::MAX);
+            write(&mut vec_w, kind, &payload).await.unwrap();
+            assert_eq!(vec_w.write_calls, 1, "vectored write calls for len={len}");
+            assert_eq!(vec_w.buf, non_vec.buf);
+        }
+
+        // Stress partial vectored writes (2 bytes at a time across header/payload boundary)
+        // and 1-byte partial reads.
+        for len in [0usize, 1, 3, 5, 32, 513] {
+            let kind = if len == 0 { PING } else { DATA };
+            let payload: Vec<u8> = (0..len).map(|i| (i * 7 % 251) as u8).collect();
+            let mut partial_w = CountingWriter::new(true, 2);
+            write(&mut partial_w, kind, &payload).await.unwrap();
+            let mut one_byte_r = ChunkedReader {
+                data: &partial_w.buf,
+                step: 1,
+            };
+            assert_eq!(read(&mut one_byte_r).await.unwrap(), (kind, payload));
+        }
+
+        // Oversized payload rejected before writing any bytes.
+        let mut sink = CountingWriter::new(false, usize::MAX);
+        assert!(
+            write(&mut sink, FULL, &vec![0u8; MAX_FRAME + 1])
+                .await
+                .is_err()
+        );
+        assert_eq!(sink.write_calls, 0);
+
+        // Real UnixStream + BufReader framed round-trip and clean EOF classification.
+        let (a, b) = tokio::net::UnixStream::pair().unwrap();
+        let (ar, mut aw) = a.into_split();
+        let (br, bw) = b.into_split();
+        let mut br = tokio::io::BufReader::with_capacity(16 * 1024, br);
+        let mut ar = tokio::io::BufReader::with_capacity(16 * 1024, ar);
+        for i in 0u8..64 {
+            write(&mut aw, DATA, &[i; 32]).await.unwrap();
+        }
+        write(&mut aw, PING, &[]).await.unwrap();
+        drop(aw);
+        for i in 0u8..64 {
+            assert_eq!(read(&mut br).await.unwrap(), (DATA, vec![i; 32]));
+        }
+        assert_eq!(read(&mut br).await.unwrap(), (PING, Vec::new()));
+        let eof = read(&mut br).await.unwrap_err();
+        assert!(eof.downcast_ref::<std::io::Error>().is_some());
+        drop(bw);
+        assert!(
+            read(&mut ar)
+                .await
+                .unwrap_err()
+                .downcast_ref::<std::io::Error>()
+                .is_some()
+        );
     }
 }

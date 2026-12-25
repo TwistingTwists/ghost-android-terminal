@@ -28,6 +28,7 @@ internal interface VtBackend {
     fun selectRange(handle: Long, range: CellRange): Boolean
     fun selectionText(handle: Long): String?
     fun frame(handle: Long): Frame?
+    fun frame(handle: Long, previous: Frame?): Frame? = frame(handle)
     fun events(handle: Long): Int
     fun resync(handle: Long): Int
     fun counters(handle: Long): LongArray
@@ -58,6 +59,7 @@ internal class DetachedVt internal constructor(
     private val backend: VtBackend,
 ) : AutoCloseable {
     @Volatile private var handle: Long = initialHandle
+    private var lastFrame: Frame? = null
 
     init {
         require(initialHandle != 0L) { "VT handle must be non-zero" }
@@ -74,7 +76,7 @@ internal class DetachedVt internal constructor(
     @Synchronized fun feed(bytes: ByteArray) = backend.feed(requireHandle(), bytes)
     @Synchronized fun scroll(lines: Int) = backend.scroll(requireHandle(), lines)
     @Synchronized fun resize(grid: Grid) = backend.resize(requireHandle(), grid)
-    @Synchronized fun frame(): Frame? = backend.frame(requireHandle())
+    @Synchronized fun frame(): Frame? = backend.frame(requireHandle(), lastFrame)?.also { lastFrame = it }
 
     /**
      * Attach this parser to [fd] and transfer ownership into a [LiveVt].
@@ -86,6 +88,7 @@ internal class DetachedVt internal constructor(
             val current = handle
             check(current != 0L) { "DetachedVt has already been attached or closed" }
             handle = 0L
+            lastFrame = null
             current
         }
         var result: LiveVt? = null
@@ -103,6 +106,7 @@ internal class DetachedVt internal constructor(
             val current = handle
             if (current == 0L) return
             handle = 0L
+            lastFrame = null
             current
         }
         backend.destroy(owned)
@@ -126,6 +130,7 @@ internal class LiveVt internal constructor(
     private val backend: VtBackend,
 ) : AutoCloseable {
     @Volatile private var handle: Long = initialHandle
+    private var lastFrame: Frame? = null
 
     init {
         require(initialHandle != 0L) { "VT handle must be non-zero" }
@@ -155,6 +160,7 @@ internal class LiveVt internal constructor(
         val delta = lines.coerceIn(-bounds.offset, bounds.maxOffset - bounds.offset)
         val handle = requireHandle()
         if (delta == 0) return expected
+        lastFrame = null
         return backend.moveHistory(handle, expected, delta, commit)
     }
     @Synchronized fun scrollInput(lines: Int, x: Float, y: Float): Boolean = backend.scrollInput(requireHandle(), lines, x, y)
@@ -165,7 +171,7 @@ internal class LiveVt internal constructor(
     @Synchronized fun adjustBounds(left: Int, right: Int) = backend.adjustBounds(requireHandle(), left, right)
     @Synchronized fun selectRange(range: CellRange): Boolean = backend.selectRange(requireHandle(), range)
     @Synchronized fun selectionText(): String? = backend.selectionText(requireHandle())
-    @Synchronized fun frame(): Frame? = backend.frame(requireHandle())
+    @Synchronized fun frame(): Frame? = backend.frame(requireHandle(), lastFrame)?.also { lastFrame = it }
     @Synchronized fun events(): Int = backend.events(requireHandle())
     @Synchronized fun resync(): Int = backend.resync(requireHandle())
     @Synchronized fun counters(): LongArray = backend.counters(requireHandle())
@@ -191,6 +197,7 @@ internal class LiveVt internal constructor(
             val current = handle
             check(current != 0L) { "LiveVt has already been parked or closed" }
             handle = 0L
+            lastFrame = null
             current
         }
         var result: DetachedVt? = null
@@ -208,6 +215,7 @@ internal class LiveVt internal constructor(
             val current = handle
             if (current == 0L) return
             handle = 0L
+            lastFrame = null
             current
         }
         backend.destroy(owned)

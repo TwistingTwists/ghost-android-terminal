@@ -9,7 +9,6 @@ import android.graphics.RenderNode
 import android.graphics.Typeface
 import android.os.Build
 import android.os.Trace
-import android.util.LruCache
 import android.util.TypedValue
 import androidx.annotation.RequiresApi
 import androidx.compose.ui.graphics.toArgb
@@ -19,24 +18,47 @@ import dev.local.ghostterm.core.CursorStyle
 import dev.local.ghostterm.core.Frame
 import dev.local.ghostterm.core.Grid
 import dev.local.ghostterm.ui.theme.Champagne
+import kotlin.math.abs
 import kotlin.math.ceil
 import kotlin.math.floor
 import kotlin.math.roundToInt
 
 internal class TerminalRenderer(context: Context, fontSizeSp: Float) {
     private val size = TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_SP, fontSizeSp, context.resources.displayMetrics)
-    private val primary = textPaint(context.resources.getFont(R.font.jetbrains_mono_regular))
+    private val primaryFont = context.resources.getFont(R.font.jetbrains_mono_regular)
+    private val primary = textPaint(primaryFont)
     private val system = textPaint(Typeface.DEFAULT)
     private val symbols = textPaint(context.resources.getFont(R.font.noto_sans_symbols2_regular))
     private val backgroundPaint = Paint()
+    private var bgColorInitialized = false
+    private var lastBgColor = 0
     private val cursorPaint = Paint().apply { color = Champagne.toArgb() }
-    private val glyphPaints = LruCache<String, Paint>(512)
-    private val run = StringBuilder()
     private val advance = primary.measureText("M")
     private val metrics = primary.fontMetrics
     private val cellWidth = ceil(advance).toInt().coerceAtLeast(1)
     private val cellHeight = ceil(metrics.descent - metrics.ascent).toInt().coerceAtLeast(1)
     private val baselineOffset = (cellHeight - (metrics.descent - metrics.ascent)) / 2 - metrics.ascent
+    private val primaryAscii = textPaint(primaryFont).apply {
+        if (advance > 0f) textScaleX = cellWidth / advance
+    }
+    private val paints = arrayOf(primaryAscii, primary, system, symbols)
+    private var activeCanvas: Canvas? = null
+    private val textRuns = TextRunDrawer(cellWidth, advance, object : TextRunDrawer.PaintBackend {
+        override fun hasGlyph(slot: Int, glyph: String): Boolean = paints[slot].hasGlyph(glyph)
+        override fun measureText(slot: Int, text: String): Float = paints[slot].measureText(text)
+        override fun setColor(slot: Int, color: Int) { paints[slot].color = color }
+        override fun setFakeBold(slot: Int, bold: Boolean) { paints[slot].isFakeBoldText = bold }
+        override fun setTextSkewX(slot: Int, skewX: Float) { paints[slot].textSkewX = skewX }
+        override fun setUnderline(slot: Int, underline: Boolean) { paints[slot].isUnderlineText = underline }
+        override fun setStrikeThru(slot: Int, strikeThru: Boolean) { paints[slot].isStrikeThruText = strikeThru }
+        override fun setTextScaleX(slot: Int, scaleX: Float) { paints[slot].textScaleX = scaleX }
+        override fun drawText(slot: Int, text: CharSequence, start: Int, end: Int, x: Float, baseline: Float) {
+            activeCanvas?.drawText(text, start, end, x, baseline, paints[slot])
+        }
+        override fun drawText(slot: Int, text: String, x: Float, baseline: Float) {
+            activeCanvas?.drawText(text, x, baseline, paints[slot])
+        }
+    })
 
     private val recordings = if (Build.VERSION.SDK_INT >= 29) RowRecordings() else null
     private val timings = ScrollTimings.create(context)
@@ -169,7 +191,11 @@ internal class TerminalRenderer(context: Context, fontSizeSp: Float) {
             var end = start + 1
             while (end < row.size && row[end].background == background) end++
             if (background != defaultBackground) {
-                backgroundPaint.color = background
+                if (!bgColorInitialized || lastBgColor != background) {
+                    backgroundPaint.color = background
+                    lastBgColor = background
+                    bgColorInitialized = true
+                }
                 canvas.drawRect(start * cellWidth.toFloat(), top, end * cellWidth.toFloat(), top + cellHeight, backgroundPaint)
             }
             start = end
@@ -177,63 +203,13 @@ internal class TerminalRenderer(context: Context, fontSizeSp: Float) {
     }
 
     private fun drawTextRuns(canvas: Canvas, row: List<Cell>, baseline: Float) {
-        var start = 0
-        while (start < row.size) {
-            val cell = row[start]
-            if (cell.columns == 0 || cell.text.isEmpty() || cell.style and INVISIBLE != 0) {
-                start++
-                continue
-            }
-            val paint = paintFor(cell.text)
-            applyStyle(paint, cell)
-            var end = start + 1
-            val left = start * cellWidth.toFloat()
-            if (isAsciiCell(cell)) {
-                run.setLength(0)
-                run.append(cell.text)
-                while (end < row.size) {
-                    val next = row[end]
-                    if (!isAsciiCell(next) || next.style != cell.style || next.foreground != cell.foreground) break
-                    run.append(next.text)
-                    end++
-                }
-                if (advance > 0) paint.textScaleX = cellWidth / advance
-                canvas.drawText(run, 0, run.length, left, baseline, paint)
-                paint.textScaleX = 1f
-            } else {
-                val available = cellWidth * cell.columns.toFloat()
-                val measured = paint.measureText(cell.text)
-                if (measured > available) paint.textScaleX = available / measured
-                canvas.drawText(cell.text, left, baseline, paint)
-                paint.textScaleX = 1f
-            }
-            start = end
+        val previous = activeCanvas
+        activeCanvas = canvas
+        try {
+            textRuns.drawRow(row, baseline)
+        } finally {
+            activeCanvas = previous
         }
-    }
-
-    private fun isAsciiCell(cell: Cell) =
-        cell.columns == 1 && cell.text.length == 1 && cell.text[0] in ' '..'~'
-
-    private fun paintFor(glyph: String): Paint {
-        if (glyph.length == 1 && glyph[0] in ' '..'~') return primary
-        glyphPaints.get(glyph)?.let { return it }
-        val paint = when {
-            primary.hasGlyph(glyph) -> primary
-            system.hasGlyph(glyph) -> system
-            symbols.hasGlyph(glyph) -> symbols
-            else -> system
-        }
-        glyphPaints.put(glyph, paint)
-        return paint
-    }
-
-    private fun applyStyle(paint: Paint, cell: Cell) {
-        paint.color = cell.foreground
-        paint.isFakeBoldText = cell.style and BOLD != 0
-        paint.textSkewX = if (cell.style and ITALIC != 0) -0.25f else 0f
-        paint.isUnderlineText = cell.style and UNDERLINE != 0
-        paint.isStrikeThruText = cell.style and STRIKETHROUGH != 0
-        if (cell.style and FAINT != 0) paint.alpha = 96
     }
 
     private fun drawCursor(canvas: Canvas, x: Int, y: Int, columns: Int, style: CursorStyle) {
@@ -269,13 +245,281 @@ internal class TerminalRenderer(context: Context, fontSizeSp: Float) {
         typeface = font
         textSize = size
     }
+}
+
+private const val SLOT_COUNT = 4
+private const val DRAW_STYLE_MASK =
+    TextRunDrawer.BOLD or TextRunDrawer.ITALIC or TextRunDrawer.UNDERLINE or TextRunDrawer.STRIKETHROUGH
+private const val KNOWN_COLOR = 1
+private const val KNOWN_BOLD = 2
+private const val KNOWN_ITALIC = 4
+private const val KNOWN_UNDERLINE = 8
+private const val KNOWN_STRIKE = 16
+private const val KNOWN_ALL = KNOWN_COLOR or KNOWN_BOLD or KNOWN_ITALIC or KNOWN_UNDERLINE or KNOWN_STRIKE
+private const val PAINT_CACHE_CAPACITY = 1024
+private const val PAINT_CACHE_MAX_LOAD = 700
+private const val WIDTH_CACHE_CAPACITY = 2048
+private const val WIDTH_CACHE_MAX_LOAD = 1400
+private const val PITCH_EPSILON = 0.002f
+
+private fun isBatchableSingleChar(ch: Char): Boolean {
+    if (ch in ' '..'~') return true
+    if (ch.isSurrogate()) return false
+    if (ch in '\u2500'..'\u25FF' || ch in '\u2800'..'\u28FF') return true
+    val type = Character.getType(ch)
+    if (type == Character.NON_SPACING_MARK.toInt() ||
+        type == Character.COMBINING_SPACING_MARK.toInt() ||
+        type == Character.ENCLOSING_MARK.toInt() ||
+        type == Character.FORMAT.toInt() ||
+        type == Character.CONTROL.toInt() ||
+        type == Character.SURROGATE.toInt() ||
+        type == Character.UNASSIGNED.toInt() ||
+        type == Character.PRIVATE_USE.toInt()
+    ) return false
+    val dir = Character.getDirectionality(ch)
+    if (dir == Character.DIRECTIONALITY_RIGHT_TO_LEFT ||
+        dir == Character.DIRECTIONALITY_RIGHT_TO_LEFT_ARABIC ||
+        dir == Character.DIRECTIONALITY_RIGHT_TO_LEFT_EMBEDDING ||
+        dir == Character.DIRECTIONALITY_RIGHT_TO_LEFT_OVERRIDE ||
+        dir == Character.DIRECTIONALITY_ARABIC_NUMBER
+    ) return false
+    val code = ch.code
+    if (code in 0x0900..0x109F || code in 0x1780..0x17FF || code in 0x1900..0x1AFF) return false
+    return true
+}
+
+/**
+ * Single-threaded text-run batcher with unsynchronized glyph paint/width caches and per-paint
+ * style dirty tracking. Keeps ASCII runs on [SLOT_PRIMARY_ASCII] with a pre-applied textScaleX,
+ * caches measured widths per `(paintSlot, bold, italic, glyph)`, and batches contiguous single-cell
+ * monospace non-ASCII glyphs (e.g. box-drawing borders) without merging wide, combining, RTL, or
+ * off-pitch glyphs.
+ */
+internal class TextRunDrawer(
+    cellWidth: Int,
+    advance: Float,
+    private val backend: PaintBackend,
+) {
+    interface PaintBackend {
+        fun hasGlyph(slot: Int, glyph: String): Boolean
+        fun measureText(slot: Int, text: String): Float
+        fun setColor(slot: Int, color: Int)
+        fun setFakeBold(slot: Int, bold: Boolean)
+        fun setTextSkewX(slot: Int, skewX: Float)
+        fun setUnderline(slot: Int, underline: Boolean)
+        fun setStrikeThru(slot: Int, strikeThru: Boolean)
+        fun setTextScaleX(slot: Int, scaleX: Float)
+        fun drawText(slot: Int, text: CharSequence, start: Int, end: Int, x: Float, baseline: Float)
+        fun drawText(slot: Int, text: String, x: Float, baseline: Float)
+    }
+
+    private var cellWidth = cellWidth.coerceAtLeast(1)
+    private var advance = advance
+    private val run = StringBuilder()
+
+    // Flat open-addressed cache: glyph -> paint slot (SLOT_PRIMARY / SLOT_SYSTEM / SLOT_SYMBOLS).
+    private val paintKeys = arrayOfNulls<String>(PAINT_CACHE_CAPACITY)
+    private val paintSlots = ByteArray(PAINT_CACHE_CAPACITY)
+    private var paintCacheSize = 0
+
+    // Flat open-addressed cache: (paintSlot, bold, italic, glyph) -> unscaled measured width.
+    private val widthKeys = arrayOfNulls<String>(WIDTH_CACHE_CAPACITY)
+    private val widthBuckets = ByteArray(WIDTH_CACHE_CAPACITY)
+    private val widthValues = FloatArray(WIDTH_CACHE_CAPACITY)
+    private var widthCacheSize = 0
+
+    // Per-slot applied style tracking to skip redundant native Paint setters.
+    private val slotKnownMask = IntArray(SLOT_COUNT)
+    private val slotColor = IntArray(SLOT_COUNT)
+    private val slotStyle = IntArray(SLOT_COUNT)
+
+    /** Call when font size or typeface changes to clear cached glyph slots, widths, and paint states. */
+    fun invalidateFontCaches(newCellWidth: Int = cellWidth, newAdvance: Float = advance) {
+        cellWidth = newCellWidth.coerceAtLeast(1)
+        advance = newAdvance
+        paintKeys.fill(null)
+        paintCacheSize = 0
+        widthKeys.fill(null)
+        widthCacheSize = 0
+        slotKnownMask.fill(0)
+        if (advance > 0f) backend.setTextScaleX(SLOT_PRIMARY_ASCII, cellWidth / advance)
+        else backend.setTextScaleX(SLOT_PRIMARY_ASCII, 1f)
+    }
+
+    fun drawRow(row: List<Cell>, baseline: Float) {
+        var start = 0
+        val count = row.size
+        while (start < count) {
+            val cell = row[start]
+            if (cell.columns == 0 || cell.text.isEmpty() || cell.style and INVISIBLE != 0) {
+                start++
+                continue
+            }
+            val left = start * cellWidth.toFloat()
+            val batchSlot = batchableSlotFor(cell)
+            if (batchSlot >= 0) {
+                val firstChar = cell.text[0]
+                run.setLength(0)
+                run.append(firstChar)
+                var lastNonAscii = if (firstChar in ' '..'~') '\u0000' else firstChar
+                var end = start + 1
+                while (end < count) {
+                    val next = row[end]
+                    if (next.style != cell.style || next.foreground != cell.foreground ||
+                        next.columns != 1 || next.text.length != 1) break
+                    val nextChar = next.text[0]
+                    if (batchSlot == SLOT_PRIMARY_ASCII && nextChar in ' '..'~') {
+                        run.append(nextChar)
+                        end++
+                        continue
+                    }
+                    if (nextChar == lastNonAscii && lastNonAscii != '\u0000') {
+                        run.append(nextChar)
+                        end++
+                        continue
+                    }
+                    if (batchableSlotFor(next) != batchSlot) break
+                    lastNonAscii = nextChar
+                    run.append(nextChar)
+                    end++
+                }
+                ensureDrawStyle(batchSlot, cell.foreground, cell.style)
+                backend.drawText(batchSlot, run, 0, run.length, left, baseline)
+                start = end
+                continue
+            }
+            val slot = paintSlotFor(cell.text)
+            val measured = measuredWidth(slot, cell.style, cell.text)
+            ensureDrawStyle(slot, cell.foreground, cell.style)
+            val available = cellWidth * cell.columns.toFloat()
+            val scaled = measured > available && measured > 0f
+            if (scaled) backend.setTextScaleX(slot, available / measured)
+            backend.drawText(slot, cell.text, left, baseline)
+            if (scaled) backend.setTextScaleX(slot, 1f)
+            start++
+        }
+    }
+
+    private fun batchableSlotFor(cell: Cell): Int {
+        if (cell.columns != 1 || cell.text.length != 1) return -1
+        val ch = cell.text[0]
+        if (ch in ' '..'~') return SLOT_PRIMARY_ASCII
+        if (!isBatchableSingleChar(ch)) return -1
+        val slot = paintSlotFor(cell.text)
+        val measured = measuredWidth(slot, cell.style, cell.text)
+        return when (slot) {
+            SLOT_PRIMARY -> when {
+                advance > 0f && abs(measured - advance) <= PITCH_EPSILON -> SLOT_PRIMARY_ASCII
+                advance <= 0f && abs(measured - cellWidth) <= PITCH_EPSILON -> SLOT_PRIMARY
+                else -> -1
+            }
+            else -> if (abs(measured - cellWidth) <= PITCH_EPSILON) slot else -1
+        }
+    }
+
+    private fun paintSlotFor(glyph: String): Int {
+        if (glyph.length == 1 && glyph[0] in ' '..'~') return SLOT_PRIMARY
+        val mask = PAINT_CACHE_CAPACITY - 1
+        var index = glyph.hashCode() and mask
+        while (true) {
+            val existing = paintKeys[index] ?: break
+            if (existing == glyph) return paintSlots[index].toInt()
+            index = (index + 1) and mask
+        }
+        val resolved = when {
+            backend.hasGlyph(SLOT_PRIMARY, glyph) -> SLOT_PRIMARY
+            backend.hasGlyph(SLOT_SYSTEM, glyph) -> SLOT_SYSTEM
+            backend.hasGlyph(SLOT_SYMBOLS, glyph) -> SLOT_SYMBOLS
+            else -> SLOT_SYSTEM
+        }
+        if (paintCacheSize >= PAINT_CACHE_MAX_LOAD) {
+            paintKeys.fill(null)
+            paintCacheSize = 0
+            index = glyph.hashCode() and mask
+        }
+        paintKeys[index] = glyph
+        paintSlots[index] = resolved.toByte()
+        paintCacheSize++
+        return resolved
+    }
+
+    private fun measuredWidth(slot: Int, style: Int, glyph: String): Float {
+        val bucket = ((slot shl 2) or (if (style and BOLD != 0) 2 else 0) or (if (style and ITALIC != 0) 1 else 0)).toByte()
+        val mask = WIDTH_CACHE_CAPACITY - 1
+        var index = (glyph.hashCode() * 31 + bucket) and mask
+        while (true) {
+            val existing = widthKeys[index] ?: break
+            if (widthBuckets[index] == bucket && existing == glyph) return widthValues[index]
+            index = (index + 1) and mask
+        }
+        ensureMeasureStyle(slot, style)
+        val measured = backend.measureText(slot, glyph)
+        if (widthCacheSize >= WIDTH_CACHE_MAX_LOAD) {
+            widthKeys.fill(null)
+            widthCacheSize = 0
+            index = (glyph.hashCode() * 31 + bucket) and mask
+        }
+        widthKeys[index] = glyph
+        widthBuckets[index] = bucket
+        widthValues[index] = measured
+        widthCacheSize++
+        return measured
+    }
+
+    private fun ensureMeasureStyle(slot: Int, style: Int) {
+        val known = slotKnownMask[slot]
+        val cur = slotStyle[slot]
+        val wantBold = style and BOLD
+        val wantItalic = style and ITALIC
+        if (known and KNOWN_BOLD == 0 || (cur and BOLD) != wantBold) {
+            backend.setFakeBold(slot, wantBold != 0)
+            slotStyle[slot] = (slotStyle[slot] and BOLD.inv()) or wantBold
+            slotKnownMask[slot] = slotKnownMask[slot] or KNOWN_BOLD
+        }
+        if (known and KNOWN_ITALIC == 0 || (cur and ITALIC) != wantItalic) {
+            backend.setTextSkewX(slot, if (wantItalic != 0) -0.25f else 0f)
+            slotStyle[slot] = (slotStyle[slot] and ITALIC.inv()) or wantItalic
+            slotKnownMask[slot] = slotKnownMask[slot] or KNOWN_ITALIC
+        }
+    }
+
+    private fun ensureDrawStyle(slot: Int, foreground: Int, style: Int) {
+        val effectiveColor = if (style and FAINT != 0) (foreground and 0x00ffffff) or (96 shl 24) else foreground
+        val wantStyle = style and DRAW_STYLE_MASK
+        val known = slotKnownMask[slot]
+        if (known == KNOWN_ALL && slotColor[slot] == effectiveColor && slotStyle[slot] == wantStyle) return
+        val cur = slotStyle[slot]
+        if (known and KNOWN_COLOR == 0 || slotColor[slot] != effectiveColor) {
+            backend.setColor(slot, effectiveColor)
+            slotColor[slot] = effectiveColor
+        }
+        if (known and KNOWN_BOLD == 0 || (cur and BOLD) != (wantStyle and BOLD)) {
+            backend.setFakeBold(slot, wantStyle and BOLD != 0)
+        }
+        if (known and KNOWN_ITALIC == 0 || (cur and ITALIC) != (wantStyle and ITALIC)) {
+            backend.setTextSkewX(slot, if (wantStyle and ITALIC != 0) -0.25f else 0f)
+        }
+        if (known and KNOWN_UNDERLINE == 0 || (cur and UNDERLINE) != (wantStyle and UNDERLINE)) {
+            backend.setUnderline(slot, wantStyle and UNDERLINE != 0)
+        }
+        if (known and KNOWN_STRIKE == 0 || (cur and STRIKETHROUGH) != (wantStyle and STRIKETHROUGH)) {
+            backend.setStrikeThru(slot, wantStyle and STRIKETHROUGH != 0)
+        }
+        slotStyle[slot] = wantStyle
+        slotKnownMask[slot] = KNOWN_ALL
+    }
 
     companion object {
-        private const val BOLD = 1
-        private const val ITALIC = 2
-        private const val UNDERLINE = 4
-        private const val STRIKETHROUGH = 8
-        private const val INVISIBLE = 16
-        private const val FAINT = 32
+        const val SLOT_PRIMARY_ASCII = 0
+        const val SLOT_PRIMARY = 1
+        const val SLOT_SYSTEM = 2
+        const val SLOT_SYMBOLS = 3
+
+        const val BOLD = 1
+        const val ITALIC = 2
+        const val UNDERLINE = 4
+        const val STRIKETHROUGH = 8
+        const val INVISIBLE = 16
+        const val FAINT = 32
     }
 }

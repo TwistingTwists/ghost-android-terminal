@@ -9,7 +9,6 @@ import android.net.Uri
 import dev.local.ghostterm.config.DictationConfigState
 import dev.local.ghostterm.config.DictationConfigStore
 import dev.local.ghostterm.core.dictation.Corrections
-import kotlinx.coroutines.flow.StateFlow
 import dev.local.ghostterm.core.dictation.DictationAction
 import dev.local.ghostterm.core.dictation.DictationAlias
 import dev.local.ghostterm.core.dictation.DictationCorrection
@@ -17,13 +16,25 @@ import dev.local.ghostterm.core.dictation.dictationSingleLine
 import dev.local.ghostterm.core.dictation.spokenPhrase
 import java.io.BufferedOutputStream
 import java.io.File
+import java.io.IOException
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
+import java.util.zip.CRC32
 import java.util.zip.ZipEntry
 import java.util.zip.ZipOutputStream
 import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
+
+internal const val DICTATION_DB_VERSION = 4
+internal const val DICTATION_FEEDBACK_LIMIT = 50_000
+internal const val FEEDBACK_AUDIO_INDEX_SQL =
+    "CREATE INDEX IF NOT EXISTS idx_feedback_audio_recorded ON feedback(recorded_at_ms) WHERE audio_file IS NOT NULL"
+
+private const val EXPORT_BUFFER_BYTES = 64 * 1024
+private const val WAV_HEADER_BYTES = 44
+private const val UNKNOWN_FEEDBACK_COUNT = -1L
 
 /**
  * The audio behind a recording: the file and the rate it was captured at, both or neither.
@@ -35,19 +46,151 @@ import org.json.JSONObject
 internal fun recordedAudio(pcm: File?, rate: Int?): Pair<File, Int>? =
     pcm?.let { file -> rate?.let { file to it } }
 
+internal fun dictationFeedbackTableSql(): String =
+    """
+    CREATE TABLE feedback (
+        id INTEGER PRIMARY KEY,
+        recording_id TEXT NOT NULL,
+        recorded_at_ms INTEGER NOT NULL,
+        action TEXT NOT NULL,
+        heard TEXT NOT NULL,
+        draft TEXT NOT NULL,
+        inserted TEXT,
+        edit_base TEXT,
+        rejected_from TEXT,
+        rejected_to TEXT,
+        audio_file TEXT,
+        audio_sample_rate INTEGER,
+        audio_ms INTEGER,
+        UNIQUE(recording_id, action)
+    )
+    """.trimIndent()
+
+internal fun dictationUpgradeStatements(oldVersion: Int, newVersion: Int): List<String> {
+    require(newVersion == DICTATION_DB_VERSION) { "Unsupported dictation database upgrade." }
+    require(oldVersion in 1 until DICTATION_DB_VERSION) {
+        "Unsupported dictation database upgrade from $oldVersion."
+    }
+    return buildList {
+        when (oldVersion) {
+            1 -> {
+                add("ALTER TABLE feedback RENAME TO previous_feedback")
+                add(dictationFeedbackTableSql())
+                add(
+                    """
+                    INSERT INTO feedback (id, recording_id, recorded_at_ms, action, heard, draft, inserted, edit_base)
+                    SELECT id, recording_id, recorded_at_ms, 'insert', heard, draft, inserted, draft
+                    FROM previous_feedback
+                    """.trimIndent(),
+                )
+                add("DROP TABLE previous_feedback")
+            }
+            2 -> {
+                add("ALTER TABLE feedback ADD COLUMN audio_file TEXT")
+                add("ALTER TABLE feedback ADD COLUMN audio_sample_rate INTEGER")
+                add("ALTER TABLE feedback ADD COLUMN audio_ms INTEGER")
+            }
+            3 -> Unit
+        }
+        if (oldVersion < 4) add(FEEDBACK_AUDIO_INDEX_SQL)
+    }
+}
+
+internal fun wavHeader(pcmBytes: Long, sampleRate: Int): ByteArray =
+    ByteBuffer.allocate(WAV_HEADER_BYTES).order(ByteOrder.LITTLE_ENDIAN)
+        .put("RIFF".toByteArray(Charsets.US_ASCII))
+        .putInt((36L + pcmBytes).toInt())
+        .put("WAVE".toByteArray(Charsets.US_ASCII))
+        .put("fmt ".toByteArray(Charsets.US_ASCII))
+        .putInt(16)
+        .putShort(1)
+        .putShort(1)
+        .putInt(sampleRate)
+        .putInt(sampleRate * 2)
+        .putShort(2)
+        .putShort(16)
+        .put("data".toByteArray(Charsets.US_ASCII))
+        .putInt(pcmBytes.toInt())
+        .array()
+
+private class WavCrc(val crc: Long, val readBytes: Long)
+
+private fun computeWavCrc(pcm: File, header: ByteArray, limit: Long, buffer: ByteArray): WavCrc {
+    val crc = CRC32()
+    crc.update(header)
+    var totalRead = 0L
+    pcm.inputStream().use { input ->
+        while (totalRead < limit) {
+            val toRead = minOf(buffer.size.toLong(), limit - totalRead).toInt()
+            val read = input.read(buffer, 0, toRead)
+            if (read < 0) break
+            crc.update(buffer, 0, read)
+            totalRead += read
+        }
+    }
+    return WavCrc(crc.value, totalRead)
+}
+
+/**
+ * Writes a 16-bit mono PCM recording as an uncompressed (`STORED`) WAV zip entry.
+ *
+ * Raw microphone PCM is nearly incompressible under DEFLATE, so storing it directly with a
+ * precomputed CRC32 avoids burning CPU for negligible size savings while preserving zip integrity
+ * checks. Reads exactly the snapshotted byte count so concurrent appends cannot mismatch the
+ * entry size or CRC.
+ */
+internal fun ZipOutputStream.writeStoredWav(
+    name: String,
+    pcm: File,
+    sampleRate: Int,
+    buffer: ByteArray = ByteArray(EXPORT_BUFFER_BYTES),
+) {
+    var pcmBytes = pcm.length()
+    var header = wavHeader(pcmBytes, sampleRate)
+    var digest = computeWavCrc(pcm, header, pcmBytes, buffer)
+    if (digest.readBytes < pcmBytes) {
+        pcmBytes = digest.readBytes
+        header = wavHeader(pcmBytes, sampleRate)
+        digest = computeWavCrc(pcm, header, pcmBytes, buffer)
+        if (digest.readBytes < pcmBytes) {
+            throw IOException("Audio file changed during export: ${pcm.name}")
+        }
+    }
+    val totalBytes = WAV_HEADER_BYTES + pcmBytes
+    val entry = ZipEntry(name).apply {
+        method = ZipEntry.STORED
+        size = totalBytes
+        compressedSize = totalBytes
+        crc = digest.crc
+    }
+    putNextEntry(entry)
+    write(header)
+    pcm.inputStream().use { input ->
+        var remaining = pcmBytes
+        while (remaining > 0L) {
+            val toRead = minOf(buffer.size.toLong(), remaining).toInt()
+            val read = input.read(buffer, 0, toRead)
+            if (read < 0) throw IOException("Audio file truncated during export: ${pcm.name}")
+            write(buffer, 0, read)
+            remaining -= read
+        }
+    }
+    closeEntry()
+}
+
 /**
  * The personal dictation corpus: every take, what it heard, what it inserted, and its audio.
- * Rows are capped at [FEEDBACK_LIMIT] and audio ages out after [AUDIO_RETENTION_DAYS]; text is
- * never rewritten, so an export can always be reproduced from the database.
+ * Rows are capped at [DICTATION_FEEDBACK_LIMIT] and audio ages out after [AUDIO_RETENTION_DAYS];
+ * text is never rewritten, so an export can always be reproduced from the database.
  */
 internal class DictationStore(
     private val context: Context,
     private val audioDirectory: File,
     private val configStore: DictationConfigStore?,
     private val io: CoroutineDispatcher,
+    private val nowMillis: () -> Long = System::currentTimeMillis,
 ) : Corrections {
     private companion object {
-        const val FEEDBACK_LIMIT = 50_000
         const val AUDIO_RETENTION_DAYS = 180L
         const val MILLIS_PER_DAY = 86_400_000L
         const val MILLIS_PER_HOUR = 3_600_000L
@@ -55,68 +198,34 @@ internal class DictationStore(
     }
 
     @Volatile private var sweptAt = 0L
+    @Volatile private var feedbackCount = UNKNOWN_FEEDBACK_COUNT
 
-    private val database = object : SQLiteOpenHelper(context, "dictation.db", null, 3) {
+    private val database = object : SQLiteOpenHelper(context, "dictation.db", null, DICTATION_DB_VERSION) {
         override fun onCreate(db: SQLiteDatabase) {
-            createFeedbackTable(db)
+            db.execSQL(dictationFeedbackTableSql())
+            db.execSQL(FEEDBACK_AUDIO_INDEX_SQL)
             db.execSQL("CREATE TABLE aliases (phrase TEXT PRIMARY KEY NOT NULL, replacement TEXT NOT NULL)")
         }
 
         override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
-            require(newVersion == 3) { "Unsupported dictation database upgrade." }
-            when (oldVersion) {
-                1 -> {
-                    db.execSQL("ALTER TABLE feedback RENAME TO previous_feedback")
-                    createFeedbackTable(db)
-                    db.execSQL(
-                        """
-                        INSERT INTO feedback (id, recording_id, recorded_at_ms, action, heard, draft, inserted, edit_base)
-                        SELECT id, recording_id, recorded_at_ms, 'insert', heard, draft, inserted, draft
-                        FROM previous_feedback
-                        """.trimIndent(),
-                    )
-                    db.execSQL("DROP TABLE previous_feedback")
-                }
-                2 -> {
-                    db.execSQL("ALTER TABLE feedback ADD COLUMN audio_file TEXT")
-                    db.execSQL("ALTER TABLE feedback ADD COLUMN audio_sample_rate INTEGER")
-                    db.execSQL("ALTER TABLE feedback ADD COLUMN audio_ms INTEGER")
-                }
-                else -> throw IllegalArgumentException("Unsupported dictation database upgrade from $oldVersion.")
+            for (statement in dictationUpgradeStatements(oldVersion, newVersion)) {
+                db.execSQL(statement)
             }
         }
     }
 
-    private fun createFeedbackTable(db: SQLiteDatabase) {
-        db.execSQL(
-            """
-            CREATE TABLE feedback (
-                id INTEGER PRIMARY KEY,
-                recording_id TEXT NOT NULL,
-                recorded_at_ms INTEGER NOT NULL,
-                action TEXT NOT NULL,
-                heard TEXT NOT NULL,
-                draft TEXT NOT NULL,
-                inserted TEXT,
-                edit_base TEXT,
-                rejected_from TEXT,
-                rejected_to TEXT,
-                audio_file TEXT,
-                audio_sample_rate INTEGER,
-                audio_ms INTEGER,
-                UNIQUE(recording_id, action)
-            )
-            """.trimIndent(),
-        )
-    }
-
     override suspend fun saveCorrection(correction: DictationCorrection): Unit = withContext(io) {
         val db = database.writableDatabase
+        val now = nowMillis()
+        val cutoff = now - AUDIO_RETENTION_DAYS * MILLIS_PER_DAY
+        val staleAudio = mutableListOf<String>()
+        var committed = false
         db.beginTransaction()
         try {
-            db.insertWithOnConflict("feedback", null, ContentValues().apply {
+            var count = ensureFeedbackCount(db)
+            val rowId = db.insertWithOnConflict("feedback", null, ContentValues().apply {
                 put("recording_id", correction.draft.id)
-                put("recorded_at_ms", System.currentTimeMillis())
+                put("recorded_at_ms", now)
                 put("action", if (correction.action == DictationAction.Discard) "discard" else "insert")
                 put("heard", correction.draft.heard)
                 put("draft", correction.draft.shown)
@@ -126,43 +235,83 @@ internal class DictationStore(
                 put("audio_sample_rate", correction.audio?.sampleRate)
                 put("audio_ms", correction.audio?.durationMillis)
             }, SQLiteDatabase.CONFLICT_IGNORE)
-            trim(db)
-            pruneAudio(db)
+            if (rowId != -1L) count++
+            count = trim(db, count, staleAudio)
+            pruneAudio(db, cutoff, staleAudio)
             db.setTransactionSuccessful()
+            feedbackCount = count
+            committed = true
         } finally {
-            db.endTransaction()
+            if (!committed) feedbackCount = UNKNOWN_FEEDBACK_COUNT
+            var ended = false
+            try {
+                db.endTransaction()
+                ended = true
+            } finally {
+                if (!ended) feedbackCount = UNKNOWN_FEEDBACK_COUNT
+            }
+        }
+        if (committed) {
+            deleteAudio(staleAudio)
+            sweepOldAudioFiles(now, cutoff)
         }
     }
 
-    /** Drops rows past the corpus limit, and the audio that belongs to them. */
-    private fun trim(db: SQLiteDatabase) {
-        val stale = audioFiles(db, "id <= (SELECT id FROM feedback ORDER BY id DESC LIMIT 1 OFFSET $FEEDBACK_LIMIT)")
-        db.execSQL("DELETE FROM feedback WHERE id <= (SELECT id FROM feedback ORDER BY id DESC LIMIT 1 OFFSET $FEEDBACK_LIMIT)")
-        deleteAudio(stale)
+    private fun ensureFeedbackCount(db: SQLiteDatabase): Long {
+        val cached = feedbackCount
+        if (cached >= 0L) return cached
+        return db.rawQuery("SELECT COUNT(*) FROM feedback", null).use { rows ->
+            if (rows.moveToFirst()) rows.getLong(0) else 0L
+        }
+    }
+
+    /** Drops rows past the corpus limit, recording their audio files for post-commit deletion. */
+    private fun trim(db: SQLiteDatabase, currentCount: Long, staleAudio: MutableList<String>): Long {
+        val excess = currentCount - DICTATION_FEEDBACK_LIMIT
+        if (excess <= 0L) return currentCount
+        var lastId = -1L
+        var rowsSeen = 0L
+        db.rawQuery(
+            "SELECT id, audio_file FROM feedback ORDER BY id ASC LIMIT ?",
+            arrayOf(excess.toString()),
+        ).use { rows ->
+            while (rows.moveToNext()) {
+                lastId = rows.getLong(0)
+                if (!rows.isNull(1)) staleAudio += rows.getString(1)
+                rowsSeen++
+            }
+        }
+        if (rowsSeen == 0L) return 0L
+        val deleted = db.delete("feedback", "id <= ?", arrayOf(lastId.toString())).toLong()
+        return if (rowsSeen < excess) UNKNOWN_FEEDBACK_COUNT else (currentCount - deleted).coerceAtLeast(0L)
     }
 
     /** Keeps the audio bounded to a retention window; the transcripts stay. */
-    private fun pruneAudio(db: SQLiteDatabase) {
-        val cutoff = System.currentTimeMillis() - AUDIO_RETENTION_DAYS * MILLIS_PER_DAY
-        val stale = audioFiles(db, "audio_file IS NOT NULL AND recorded_at_ms < $cutoff")
-        if (stale.isNotEmpty()) {
-            db.execSQL("UPDATE feedback SET audio_file = NULL WHERE audio_file IS NOT NULL AND recorded_at_ms < $cutoff")
-            deleteAudio(stale)
+    private fun pruneAudio(db: SQLiteDatabase, cutoff: Long, staleAudio: MutableList<String>) {
+        var found = false
+        db.rawQuery(
+            "SELECT audio_file FROM feedback WHERE audio_file IS NOT NULL AND recorded_at_ms < ?",
+            arrayOf(cutoff.toString()),
+        ).use { rows ->
+            while (rows.moveToNext()) {
+                staleAudio += rows.getString(0)
+                found = true
+            }
         }
-        val now = System.currentTimeMillis()
+        if (found) {
+            db.execSQL(
+                "UPDATE feedback SET audio_file = NULL WHERE audio_file IS NOT NULL AND recorded_at_ms < ?",
+                arrayOf<Any>(cutoff),
+            )
+        }
+    }
+
+    private fun sweepOldAudioFiles(now: Long, cutoff: Long) {
         if (now - sweptAt < MILLIS_PER_HOUR) return
         sweptAt = now
         audioDirectory.listFiles()?.forEach { file ->
             if (file.lastModified() < cutoff) file.delete()
         }
-    }
-
-    private fun audioFiles(db: SQLiteDatabase, where: String): List<String> {
-        val files = mutableListOf<String>()
-        db.rawQuery("SELECT audio_file FROM feedback WHERE audio_file IS NOT NULL AND $where", null).use { rows ->
-            while (rows.moveToNext()) files += rows.getString(0)
-        }
-        return files
     }
 
     private fun deleteAudio(files: List<String>) {
@@ -214,7 +363,24 @@ internal class DictationStore(
     }
 
     suspend fun clearCorrections(): Unit = withContext(io) {
-        database.writableDatabase.delete("feedback", null, null)
+        val db = database.writableDatabase
+        var committed = false
+        db.beginTransaction()
+        try {
+            db.delete("feedback", null, null)
+            db.setTransactionSuccessful()
+            feedbackCount = 0L
+            committed = true
+        } finally {
+            if (!committed) feedbackCount = UNKNOWN_FEEDBACK_COUNT
+            var ended = false
+            try {
+                db.endTransaction()
+                ended = true
+            } finally {
+                if (!ended) feedbackCount = UNKNOWN_FEEDBACK_COUNT
+            }
+        }
         audioDirectory.deleteRecursively()
     }
 
@@ -229,8 +395,9 @@ internal class DictationStore(
         val manifest = File.createTempFile("dictation", ".jsonl", context.cacheDir)
         try {
             var exported = 0
+            val copyBuffer = ByteArray(EXPORT_BUFFER_BYTES)
             manifest.bufferedWriter(Charsets.UTF_8).use { writer ->
-                ZipOutputStream(BufferedOutputStream(destination)).use { zip ->
+                ZipOutputStream(BufferedOutputStream(destination, EXPORT_BUFFER_BYTES)).use { zip ->
                     database.readableDatabase.rawQuery(
                         """
                         SELECT recording_id, recorded_at_ms, action, heard, draft, inserted,
@@ -260,14 +427,20 @@ internal class DictationStore(
                                     .toString(),
                             )
                             writer.newLine()
-                            if (audio != null) zip.putWav("$recording.wav", audio.first, audio.second)
+                            if (audio != null) zip.writeStoredWav("$recording.wav", audio.first, audio.second, copyBuffer)
                             exported++
                         }
                     }
                     // The writer stays open while the zip is finished, so flush before reading it back.
                     writer.flush()
                     zip.putNextEntry(ZipEntry("manifest.jsonl"))
-                    manifest.inputStream().use { it.copyTo(zip) }
+                    manifest.inputStream().use { input ->
+                        while (true) {
+                            val read = input.read(copyBuffer)
+                            if (read < 0) break
+                            zip.write(copyBuffer, 0, read)
+                        }
+                    }
                     zip.closeEntry()
                 }
             }
@@ -275,19 +448,5 @@ internal class DictationStore(
         } finally {
             manifest.delete()
         }
-    }
-
-    /** 16-bit mono PCM with a RIFF header, at the rate the microphone opened. */
-    private fun ZipOutputStream.putWav(name: String, pcm: File, sampleRate: Int) {
-        val bytes = pcm.length()
-        val header = ByteBuffer.allocate(44).order(ByteOrder.LITTLE_ENDIAN)
-        header.put("RIFF".toByteArray()).putInt((36 + bytes).toInt()).put("WAVE".toByteArray())
-            .put("fmt ".toByteArray()).putInt(16).putShort(1).putShort(1)
-            .putInt(sampleRate).putInt(sampleRate * 2).putShort(2).putShort(16)
-            .put("data".toByteArray()).putInt(bytes.toInt())
-        putNextEntry(ZipEntry(name))
-        write(header.array())
-        pcm.inputStream().use { it.copyTo(this) }
-        closeEntry()
     }
 }

@@ -13,11 +13,11 @@ internal class LinkAccess(
     private val seed: ByteArray,
     val biometric: Boolean = false,
     val io: CoroutineDispatcher = AppDispatchers().io,
+    val recorder: LinkRecorder = LinkRecorder(),
     private val invokeNative: (ByteArray, String, LinkOp, String, Int, Int, Long) -> String = { s, t, o, a, d, c, sc ->
         LinkNative.invoke(s, t, o, a, d, c, sc)
     },
 ) : AutoCloseable {
-    val recorder = LinkRecorder()
     private var closed = false
     private val networkScope = CoroutineScope(SupervisorJob() + io.limitedParallelism(1))
     private val networkPending = AtomicBoolean(false)
