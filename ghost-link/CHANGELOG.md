@@ -1,5 +1,11 @@
 # Ghost Link host releases
 
+## 0.24.10 · 2026-12-25
+
+- Support multi-file outgoing offer queues (`ghostctl offer DEVICE FILE [FILE ...]` and repeated `ghostctl offer` runs) up to 24 files and 1 GiB unique bytes per peer, backed by content-addressed `offers/<hash>` snapshots and atomic `offers.json`.
+- Add `files::Action::ListAll` and `Request::WatchAllOffers` while keeping legacy `Action::List`, `Request::WatchOffers`, `offer.json`, and `outgoing` synced to the newest offer so older Android clients continue working unchanged.
+- Split short-lived `offers.lock` from long-lived `transfer.lock` so offering, listing, and declining work concurrently with active downloads, and clear `offers.json` + `offers/` on `ghostctl revoke`. Finish open shells before restarting `ghostd`.
+
 ## 0.24.9 · 2026-12-25
 
 - Push incoming `ghostctl offer DEVICE FILE` updates live to connected Android clients over `Request::WatchOffers` and local `Request::OfferNotify`, without blocking `transfer.lock` or active file transfers.

@@ -6,6 +6,7 @@ IDs, and notes. This file is only the index; write the entry before you release 
 <!-- changelog:index:start -->
 | Version | Released | Code | Notes |
 | --- | --- | --- | --- |
+| [0.26.3](changelog/0.26.3.md) | 2026-12-25 | 92 | Multi-file `ghostctl offer` queues, full-page Files inbox, and top-row image up… |
 | [0.26.2](changelog/0.26.2.md) | 2026-12-25 | 91 | Speed up Cohere Nano Redux offline dictation encoding by 5.1x on 35 s clips. |
 | [0.26.1](changelog/0.26.1.md) | 2026-12-25 | 90 | Verify releases with headless `apksim` smoke and 15-class UI instrumentation. |
 | [0.26.0](changelog/0.26.0.md) | 2026-12-25 | 89 | Live incoming Ghost Link upload notifications with one-tap Accept. |

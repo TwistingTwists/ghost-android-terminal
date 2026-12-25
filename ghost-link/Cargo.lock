@@ -884,7 +884,7 @@ dependencies = [
 
 [[package]]
 name = "ghost"
-version = "0.24.9"
+version = "0.24.10"
 dependencies = [
  "anyhow",
  "crossterm",
@@ -941,7 +941,7 @@ dependencies = [
 
 [[package]]
 name = "ghostctl"
-version = "0.24.9"
+version = "0.24.10"
 dependencies = [
  "anyhow",
  "crossterm",
@@ -953,7 +953,7 @@ dependencies = [
 
 [[package]]
 name = "ghostd"
-version = "0.24.9"
+version = "0.24.10"
 dependencies = [
  "anyhow",
  "blake3",
