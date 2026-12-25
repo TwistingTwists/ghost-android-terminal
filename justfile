@@ -98,6 +98,13 @@ build: _require
 install: build
     adb install -r app/build/outputs/apk/debug/app-debug.apk
 
+# Open the debug APK in an apksim Mac window (no emulator).
+[positional-arguments]
+sim *args: build
+    APKSIM_HOME="${APKSIM_HOME:-$HOME/.local/state/apksim}" APKSIM_OWNER="ghost-terminal" \
+        apksim --window front --device phone --appearance dark --permissions grant "$@" \
+        app/build/outputs/apk/debug/app-debug.apk
+
 # Run the architectural linter over both modules. Needs the Kotlin-capable
 # build of deslop-please; see `just doctor` for the resolved binary.
 slop:
