@@ -23,6 +23,7 @@ internal enum class LinkOp(val wire: String, val transfers: Boolean = false) {
     FileImage("file-image", true),
     FileCancel("file-cancel"),
     FileDecline("file-decline"),
+    FileWatch("file-watch"),
 }
 
 internal object LinkNative {

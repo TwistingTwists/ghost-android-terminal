@@ -245,6 +245,9 @@ mod tests {
             previews: Default::default(),
             sessions: HashMap::new(),
             inbox_hashes: HashMap::new(),
+            offer_signals: HashMap::new(),
+            offer_watchers: HashMap::new(),
+            next_watcher_id: 0,
         }));
         (host, ticket, phone, phone_id, state, tx)
     }

@@ -509,4 +509,45 @@ class NoticeSelectionTest {
         assertTrue(canRenderNotice(spacious))
         assertFalse(isCompactNoticeRoom(spacious))
     }
+
+    @Test
+    fun groupLiveChipsPreservesDismissOnSingleTransferAndClearsOnMultiSummary() {
+        var accepted = 0
+        var declined = 0
+        val incomingOne = LiveChip(
+            key = "transfer-a",
+            text = "Incoming report.pdf",
+            detail = "1.5 MiB · Mac",
+            tone = NoticeTone.Info,
+            action = NoticeAction("Accept") { accepted += 1 },
+            dismiss = { declined += 1 },
+            dismissDescription = "Decline file",
+            hostId = "host-a",
+            source = NoticeSourceOrder.TRANSFER,
+            isTransfer = true,
+        )
+
+        val singleNormal = groupLiveChips(listOf(incomingOne), compact = false, onOpenTransfers = {})
+        assertEquals(1, singleNormal.size)
+        assertEquals("Accept", singleNormal[0].action?.label)
+        assertEquals("Decline file", singleNormal[0].dismissDescription)
+        assertNotNull(singleNormal[0].dismiss)
+        singleNormal[0].action?.onClick?.invoke()
+        singleNormal[0].dismiss?.invoke()
+        assertEquals(1, accepted)
+        assertEquals(1, declined)
+
+        val singleCompact = groupLiveChips(listOf(incomingOne), compact = true, onOpenTransfers = {})
+        assertEquals(1, singleCompact.size)
+        assertNull(singleCompact[0].detail)
+        assertEquals("Accept", singleCompact[0].action?.label)
+        assertNotNull(singleCompact[0].dismiss)
+
+        val incomingTwo = incomingOne.copy(key = "transfer-b", hostId = "host-b")
+        val summary = groupLiveChips(listOf(incomingOne, incomingTwo), compact = false, onOpenTransfers = {})
+        assertEquals(1, summary.size)
+        assertEquals("transfers-summary", summary[0].key)
+        assertEquals("Files", summary[0].action?.label)
+        assertNull(summary[0].dismiss)
+    }
 }

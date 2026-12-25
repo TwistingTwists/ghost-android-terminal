@@ -11,9 +11,6 @@ import dev.local.ghostterm.link.model.Remote
 import dev.local.ghostterm.link.transport.LinkAccess
 import dev.local.ghostterm.link.transport.LinkOp
 import dev.local.ghostterm.ui.terminal.SessionWork
-import kotlinx.coroutines.flow.MutableStateFlow
-import kotlinx.coroutines.flow.StateFlow
-import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 
 /** Operation requested from the system document picker. */
@@ -253,10 +250,7 @@ internal class LinkWorkspace(app: Application) : AndroidViewModel(app) {
     internal val filePicker = FilePickerController<Uri>()
     private val hubFeedbackState = HubFeedbackState { Feedback(parentScope = viewModelScope) }
     val hubFeedback: Feedback get() = hubFeedbackState.current
-    private val transferOwners = mutableMapOf<String, HostTransferEntry>()
-    private val transferEntries = MutableStateFlow<List<HostTransferEntry>>(emptyList())
-    /** Read-only snapshot of existing host transfer owners, including idle owners holding receipts. */
-    val transfersSnapshot: StateFlow<List<HostTransferEntry>> = transferEntries.asStateFlow()
+    val transfers = TransferHub(viewModelScope, app)
     private val drafts = mutableMapOf<Pair<String, String>, SessionWork>()
     private var pairing: Pairing? = null
     var hub: HubController? = null
@@ -290,10 +284,6 @@ internal class LinkWorkspace(app: Application) : AndroidViewModel(app) {
         if (next == null) viewModelScope.launch(vault.io) { hubFeedback.perform { vault.resume(null) } }
         select(next)
         hub?.refresh()
-    }
-
-    private fun publishTransfers() {
-        transferEntries.value = transferOwners.values.sortedBy { it.host.id }
     }
 
     fun pairing() = pairing ?: Pairing(viewModelScope, checkNotNull(access), vault).also { pairing = it }
@@ -343,7 +333,8 @@ internal class LinkWorkspace(app: Application) : AndroidViewModel(app) {
         identity = AccessState.Unlocked(next)
         filePicker.onUnlock()
         hubFeedbackState.onUnlock()
-        hub = HubController(viewModelScope, vault.io, hubFeedback, vault::loadHub) {
+        transfers.onUnlock(next)
+        hub = HubController(viewModelScope, vault.io, hubFeedback, vault::loadHub, transfers::setHosts) {
             if (connection == null) select(it)
         }
         hub?.refresh()
@@ -366,18 +357,6 @@ internal class LinkWorkspace(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    /** Returns an existing transfer owner for [hostId] without allocating a new one. */
-    fun existingTransfer(hostId: String): HostTransfer? = transferOwners[hostId]?.transfer
-
-    fun transfer(host: Host): HostTransfer {
-        val existing = transferOwners[host.id]
-        if (existing != null && !existing.transfer.isClosed) return existing.transfer
-        val created = HostTransfer(viewModelScope, getApplication<Application>(), checkNotNull(access), host)
-        transferOwners[host.id] = HostTransferEntry(host, created)
-        publishTransfers()
-        return created
-    }
-
     fun forget(host: Host) {
         hub?.change(before = { releaseHost(host) }) { vault.forget(host.id) }
     }
@@ -385,11 +364,7 @@ internal class LinkWorkspace(app: Application) : AndroidViewModel(app) {
     private suspend fun releaseHost(host: Host) {
         filePicker.onHostForgotten(host.id)
         preview.forget(host.id)
-        val removed = transferOwners.remove(host.id)
-        if (removed != null) {
-            publishTransfers()
-            removed.transfer.closeAndJoin()
-        }
+        transfers.releaseHost(host)
     }
 
     fun lock() {
@@ -399,10 +374,7 @@ internal class LinkWorkspace(app: Application) : AndroidViewModel(app) {
         hub?.close()
         hub = null
         hubFeedbackState.onLock()
-        val existingTransfers = transferOwners.values.toList()
-        transferOwners.clear()
-        if (existingTransfers.isNotEmpty()) publishTransfers()
-        existingTransfers.forEach { it.transfer.close() }
+        transfers.onLock()
         vault.clearMemoryCache()
         if (active == null) return
         endPairing()

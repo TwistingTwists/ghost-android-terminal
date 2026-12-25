@@ -53,6 +53,13 @@ pub async fn offer(peer: String, path: &Path) -> Result<()> {
         fs::rename(&tmp, dir.join("outgoing")).await?;
         fs::write(&tmp, json).await?;
         fs::rename(&tmp, manifest).await?;
+        drop(_slot);
+        if let Err(err) = control(&Request::OfferNotify(peer.clone())).await {
+            let msg = format!("{err:#}");
+            if !msg.contains("unknown variant") {
+                eprintln!("Warning: could not notify ghostd: {msg}");
+            }
+        }
         println!("Offered {} ({} bytes) to {peer}", offer.name, offer.size);
         Ok(())
     }

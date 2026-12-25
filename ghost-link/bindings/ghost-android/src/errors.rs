@@ -25,6 +25,7 @@ pub enum Code {
     PartialMismatch = 13,
     DestinationExists = 14,
     Full = 15,
+    OfferChanged = 16,
 }
 
 pub fn classify(error: &anyhow::Error) -> Code {
@@ -58,6 +59,7 @@ pub fn classify(error: &anyhow::Error) -> Code {
             "Partial file changed" => return Code::PartialMismatch,
             "Destination exists" => return Code::DestinationExists,
             "Image folder full" | "Inbox full" => return Code::Full,
+            s if s.contains("Offer changed") => return Code::OfferChanged,
             s if s.starts_with("unknown variant ") => return Code::Unsupported,
             _ => {}
         }
@@ -109,6 +111,8 @@ mod tests {
             ("Image folder full", Code::Full),
             ("Inbox full", Code::Full),
             ("File exceeds 256 MiB", Code::TooLarge),
+            ("Offer changed", Code::OfferChanged),
+            ("Host response: Offer changed", Code::OfferChanged),
             ("unexpected text: Session ended", Code::Other),
         ] {
             assert_eq!(
@@ -125,8 +129,10 @@ mod tests {
         for message in [
             "Timed out opening forwarded stream",
             "Timed out claiming pairing code",
+            "Host watch timed out",
         ] {
             assert_eq!(classify(&anyhow::anyhow!(message)), Code::Timeout);
         }
+        assert_eq!(Code::OfferChanged as i32, 16);
     }
 }

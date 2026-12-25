@@ -15,6 +15,7 @@ import dev.local.ghostterm.core.Environment
 import dev.local.ghostterm.core.SessionInfo
 import dev.local.ghostterm.ui.input.LocalSharedImages
 import dev.local.ghostterm.ui.input.noticeCandidate
+import dev.local.ghostterm.ui.notices.LocalAmbientNotices
 import dev.local.ghostterm.ui.notices.NoticeHostBar
 import dev.local.ghostterm.ui.terminal.feedbackNoticeCandidate
 
@@ -34,6 +35,7 @@ internal fun WorkspaceScreen(
     terminal: @Composable (WorkspaceState, SessionInfo, WorkspaceNavigation) -> Unit,
 ) {
     val state by actions.observe().collectAsStateWithLifecycle()
+    val ambient = LocalAmbientNotices.current
     val shares = LocalSharedImages.current
     val shareDialogOpen = shares?.dialogOpen == true
     val workspaceDialogOpen = state.pendingClose != null ||
@@ -44,7 +46,7 @@ internal fun WorkspaceScreen(
         fullscreen = state.fullscreen, setFullscreen = actions::setFullscreen,
         tab = state.tab, show = actions::show,
         managementFeedback = actions.managementFeedback,
-        managementCovered = workspaceDialogOpen || shareDialogOpen,
+        managementCovered = workspaceDialogOpen || shareDialogOpen || ambient.covered,
         developerMode = state.developerMode.enabled,
         management = { tab ->
             when (tab) {
@@ -63,17 +65,19 @@ internal fun WorkspaceScreen(
         else {
             val feedbackReceipt by actions.workspaceFeedback.observe().collectAsStateWithLifecycle()
             val sharedReceipt = shares?.observeNotice()?.collectAsStateWithLifecycle()?.value
-            val receipts = remember(actions.workspaceFeedback, feedbackReceipt, shares, sharedReceipt) {
-                buildList(2) {
+            val receipts = remember(ambient.receipts, actions.workspaceFeedback, feedbackReceipt, shares, sharedReceipt) {
+                buildList(ambient.receipts.size + 2) {
+                    addAll(ambient.receipts)
                     feedbackReceipt?.let { add(feedbackNoticeCandidate(actions.workspaceFeedback, it)) }
                     shares?.noticeCandidate(sharedReceipt)?.let(::add)
                 }
             }
             Column(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Top + WindowInsetsSides.Horizontal)).imePadding()) {
                 NoticeHostBar(
-                    liveChips = emptyList(),
+                    liveChipsProvider = ambient.liveChipsProvider,
                     receipts = receipts,
-                    eligible = !navigation.covered && !workspaceDialogOpen && !shareDialogOpen,
+                    eligible = !navigation.covered && !workspaceDialogOpen && !shareDialogOpen && !ambient.covered,
+                    onOpenTransfers = ambient.onOpenTransfers,
                     modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp),
                 )
                 SessionsScreen(state, actions, navigation.drawerButton)

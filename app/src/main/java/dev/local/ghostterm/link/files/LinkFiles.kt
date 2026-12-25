@@ -106,6 +106,13 @@ internal class LinkFiles(private val access: LinkAccess, private val host: Host,
         clear()
     }
 
+    fun exportToDownloads(resolver: ContentResolver, offer: FileOffer): AutoSaveResult {
+        check(pending() == offer && ready(offer))
+        val result = exportReceivedToDownloads(resolver, offer, ::copyReceivedTo)
+        if (result is AutoSaveResult.Saved) clear()
+        return result
+    }
+
     internal fun copyReceivedTo(out: OutputStream) {
         received.inputStream().use { it.copyTo(out, EXPORT_BUFFER_BYTES) }
     }

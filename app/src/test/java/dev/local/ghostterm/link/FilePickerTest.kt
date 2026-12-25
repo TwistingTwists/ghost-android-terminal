@@ -3,6 +3,7 @@ package dev.local.ghostterm.link
 import dev.local.ghostterm.async.NoticeScheduler
 import dev.local.ghostterm.link.model.Host
 import dev.local.ghostterm.ui.link.activeTransferHostIds
+import dev.local.ghostterm.ui.link.toTransferNoticeCandidate
 import dev.local.ghostterm.ui.link.transferLiveChip
 import dev.local.ghostterm.ui.notices.NoticeTone
 import kotlin.coroutines.CoroutineContext
@@ -50,12 +51,14 @@ class FilePickerTest {
         var readyOffer: FileOffer? = null
         var offeredRemote: FileOffer? = null
         var transferImpl: suspend (FileOffer, (Long) -> Unit) -> Unit = { _, _ -> }
+        var exportToDownloadsImpl: (FileOffer) -> AutoSaveResult = { AutoSaveResult.ManualSaveRequired }
         override fun pending(): FileOffer? = pendingOffer
         override fun ready(offer: FileOffer): Boolean = readyOffer == offer
         override fun offered(): FileOffer? = offeredRemote
         override suspend fun prepare(source: TransferTarget): FileOffer = error("unused")
         override suspend fun transfer(offer: FileOffer, onProgress: (Long) -> Unit) = transferImpl(offer, onProgress)
         override fun export(destination: TransferTarget) = Unit
+        override fun exportToDownloads(offer: FileOffer): AutoSaveResult = exportToDownloadsImpl(offer)
         override fun notifyDiscard(offer: FileOffer) = Unit
         override fun discard(offer: FileOffer) = Unit
     }
@@ -253,6 +256,49 @@ class FilePickerTest {
             assertNull(transferLiveChip(entry, onOpenHost = {}, isHostActive = { false }))
         } finally {
             gate.complete(Unit)
+            transfer.close()
+            scope.cancel()
+        }
+    }
+
+    @Test
+    fun incomingOfferLiveChipExposesAcceptDeclineAndDownloadsReceiptDetail() {
+        val main = ManualDispatcher()
+        val ioDispatcher = ManualDispatcher()
+        val scope = CoroutineScope(SupervisorJob() + main)
+        val io = FakeIo()
+        val transfer = HostTransfer(scope, io, ioDispatcher, FakeClock(), FakeScheduler())
+        val host = Host("h1", "Mac", "ticket")
+        val entry = HostTransferEntry(host, transfer)
+        try {
+            val incoming = FileOffer("""{"name":"report.pdf","size":1536,"hash":"${"a".repeat(64)}"}""", sending = false)
+            io.exportToDownloadsImpl = { AutoSaveResult.Saved("report (1).pdf") }
+            transfer.onRemoteOffer(incoming)
+
+            val chip = requireNotNull(transferLiveChip(entry, onOpenHost = {}))
+            assertEquals("Incoming report.pdf", chip.text)
+            assertEquals("1.5 KiB · Mac", chip.detail)
+            assertEquals("Accept", chip.action?.label)
+            assertEquals("Decline file", chip.dismissDescription)
+            assertNotNull(chip.dismiss)
+
+            // Tapping Accept downloads and exports to Downloads with formatted receipt detail.
+            chip.action?.onClick?.invoke()
+            pump(main, ioDispatcher)
+            assertTrue(transfer.state is TransferState.Idle)
+            val receipt = requireNotNull(transfer.observeNotice().value)
+            val candidate = toTransferNoticeCandidate(host, transfer, receipt, onOpenHost = null)
+            assertEquals("Saved report (1).pdf", candidate.text)
+            assertEquals("Downloads/Ghost Terminal · Mac", candidate.detail)
+
+            // Tapping Decline on a second offer discards back to Idle.
+            val second = FileOffer("""{"name":"skip.txt","size":64,"hash":"${"b".repeat(64)}"}""", sending = false)
+            transfer.onRemoteOffer(second)
+            val secondChip = requireNotNull(transferLiveChip(entry, onOpenHost = {}))
+            secondChip.dismiss?.invoke()
+            pump(main, ioDispatcher)
+            assertTrue(transfer.state is TransferState.Idle)
+        } finally {
             transfer.close()
             scope.cancel()
         }

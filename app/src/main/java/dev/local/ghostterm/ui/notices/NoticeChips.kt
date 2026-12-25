@@ -214,7 +214,7 @@ internal fun LiveStatusChip(
         shadowElevation = 2.dp,
         border = BorderStroke(1.dp, palette.border),
     ) {
-        Column(modifier = Modifier.padding(start = 10.dp, end = if (chip.action != null) 4.dp else 10.dp)) {
+        Column(modifier = Modifier.padding(start = 10.dp, end = if (chip.action != null || chip.dismiss != null) 4.dp else 10.dp)) {
             Row(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -258,6 +258,22 @@ internal fun LiveStatusChip(
                 }
                 chip.action?.let { action ->
                     ChipActionButton(action = action, color = palette.accent)
+                }
+                chip.dismiss?.let { onDismiss ->
+                    TextButton(
+                        onClick = onDismiss,
+                        modifier = Modifier
+                            .sizeIn(minWidth = MinTouchTarget, minHeight = MinTouchTarget)
+                            .focusProperties { canFocus = false }
+                            .semantics { contentDescription = chip.dismissDescription },
+                        contentPadding = PaddingValues(0.dp),
+                    ) {
+                        Text(
+                            text = "×",
+                            style = MaterialTheme.typography.titleMedium,
+                            color = palette.secondary,
+                        )
+                    }
                 }
             }
             chip.progress?.let { progress ->
@@ -405,12 +421,13 @@ internal fun TerminalNoticeOverlay(
  */
 @Composable
 internal fun NoticeHostBar(
-    liveChips: List<LiveChip>,
+    liveChips: List<LiveChip> = emptyList(),
     receipts: List<NoticeCandidate>,
     eligible: Boolean,
     compact: Boolean = false,
     onOpenTransfers: (() -> Unit)? = null,
     modifier: Modifier = Modifier,
+    liveChipsProvider: (() -> List<LiveChip>)? = null,
 ) {
     val lifecycleState by LocalLifecycleOwner.current.lifecycle.currentStateAsState()
     val started = lifecycleState.isAtLeast(Lifecycle.State.STARTED)
@@ -419,8 +436,9 @@ internal fun NoticeHostBar(
         eligible = eligible,
         started = started,
     )
-    val visibleLive = remember(liveChips, compact, onOpenTransfers) {
-        groupLiveChips(liveChips, compact = compact, onOpenTransfers = onOpenTransfers)
+    val resolvedLiveChips = liveChipsProvider?.invoke() ?: liveChips
+    val visibleLive = remember(resolvedLiveChips, compact, onOpenTransfers) {
+        groupLiveChips(resolvedLiveChips, compact = compact, onOpenTransfers = onOpenTransfers)
     }
     if ((!eligible || !started || visibleLive.isEmpty()) && presented == null) return
     Column(

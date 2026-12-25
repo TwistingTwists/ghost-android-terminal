@@ -30,8 +30,9 @@ Application / ViewModel owners (survive Activity & Compose recreation)
 |   +-- DiscoveryState        Idle -> Loading -> Found(ids) | Failed
 |   +-- DraftState            Empty -> Editing(text) -> Ready(text) -> Empty
 |   +-- PreviewState          Closed -> Configuring -> Connecting -> Serving -> Stopped
-|   +-- TransferState         Idle -> Preparing/Checking -> Offered -> Copying <-> Paused
-|   |                                                                  -> Verified -> Exporting
+|   +-- TransferState         Idle -> Preparing/Checking/onRemoteOffer -> Offered -> Copying <-> Paused
+|   |                                                                  -> Verified | Exporting -> Idle
+|   +-- HostWatchState        Stopped -> Streaming <-> Backoff -> Polling <-> Backoff | Unsupported | Revoked | Closed
 |   +-- FilePickerController  Idle -> Picking(access, host, op) -> Ready | Invalidated -> Idle
 |   +-- HubFeedbackState      Locked (closed) <-> Unlocked(Feedback)
 |   +-- LinkConnection
@@ -93,6 +94,7 @@ Application / ViewModel owners (survive Activity & Compose recreation)
 | `ScreenSync`, `ResumeScreen.Slot` | `LinkProgress` / `ResumeScreen` | `app/src/main/java/dev/local/ghostterm/link/transport/LinkSync.kt` |
 | `InputOwner` | `InputFocus` / `SessionWork` | `app/src/main/java/dev/local/ghostterm/ui/terminal/SessionWork.kt` |
 | `TransferState` | `HostTransfer` | `app/src/main/java/dev/local/ghostterm/link/files/HostTransfer.kt` |
+| `HostWatchState` | `OfferWatcher` / `TransferHub` | `app/src/main/java/dev/local/ghostterm/link/files/OfferWatcher.kt` |
 | `HistoryPrivacy.Mode`, `HistoryCheckpoints` | `Vault` | `app/src/main/java/dev/local/ghostterm/reader/{HistoryPrivacy,HistoryCheckpoints}.kt` |
 | `ModelInstallation` | `ModelInstaller` | `app/src/main/java/dev/local/ghostterm/runtime/dictation/ModelInstaller.kt` |
 | `KeyboardGate.Phase`, `ImeGridGate`, `TerminalFocus.Phase` | `TerminalViewport` | `app/src/main/java/dev/local/ghostterm/ui/workspace/{KeyboardGate,TerminalViewport}.kt` |
@@ -159,6 +161,11 @@ Hub       Reading -> Ready -> Changing -> Reading
           Reading -- refresh --> discard old result -> Reading
           Any -- lock --> Closed
 Files     Offered or Paused -> Discarding -> Idle
+          Offered(incoming) -- acceptIncoming --> Copying -> Exporting -> Idle (or Verified on API < 29 / export error)
+          onRemoteOffer(offer) -> Offered (deferred while Working; promoted on Idle)
+Offers    Stopped -> Streaming -- Unsupported --> Polling <-> Backoff (30s)
+          Streaming or Polling -- Denied --> Revoked; Polling -- Unsupported --> Unsupported
+          Streaming / Polling / Backoff -- background --> Stopped
 Recording Capturing -- background --> Finishing -> Review
 Download  Installing -- hide --> Installing -- verified --> Installed
           Installing -- interrupted --> Failed -- retry --> Installing
@@ -173,7 +180,14 @@ host draft, and biometric lock still closes all tunnels.
 Discard commits locally before the host request. Cancel removes an upload
 partial. Decline removes only the matching outgoing offer under the host's
 transfer lock. When notification fails the controller hides that offer until
-it changes or the unlocked transfer owner closes.
+it changes or the unlocked transfer owner closes. One-tap `Accept` downloads
+and streams the verified file into `Downloads/Ghost Terminal` (API 29+) via
+`IS_PENDING`, deleting the pending row on error and rolling back to `Verified`
+so the user can retry or choose a location manually. After export succeeds,
+best-effort decline clears the host offer (or suppresses re-notification while
+offline). `OfferWatcher` keeps foreground-only streaming watches per paired
+host, falling back to 30s polling on older hosts (`Unsupported`), stopping on
+`Denied` (`Revoked`), and pausing immediately on `ON_STOP`.
 
 Backgrounding during recorder startup cancels the attempt. Active recording
 finishes its last chunk for review. Hiding setup leaves installation running.

@@ -58,8 +58,16 @@ internal class HubController(
     io: CoroutineDispatcher,
     private val feedback: Feedback,
     private val load: (restore: Boolean) -> HubSnapshot,
+    private val onHostsLoaded: ((List<Host>) -> Unit)?,
     private val select: (Attach) -> Unit,
 ) : AutoCloseable {
+    constructor(
+        scope: CoroutineScope,
+        io: CoroutineDispatcher,
+        feedback: Feedback,
+        load: (restore: Boolean) -> HubSnapshot,
+        select: (Attach) -> Unit,
+    ) : this(scope, io, feedback, load, null, select)
     private val reads = SingleFlight(scope, io)
     private val writes = SingleFlight(scope, io)
     private var pending = false
@@ -80,6 +88,7 @@ internal class HubController(
                     val (loaded, attachment) = result
                     if (loaded.hostsLoaded) {
                         state = loaded
+                        onHostsLoaded?.invoke(loaded.hosts)
                         if (restore && attachment != null) select(attachment)
                     } else {
                         state = state.copy(pages = loaded.pages, loading = false)

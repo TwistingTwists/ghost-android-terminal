@@ -17,7 +17,7 @@ use std::{
 };
 use tokio::{
     net::UnixListener,
-    sync::{Semaphore, watch},
+    sync::{Semaphore, oneshot, watch},
     time::timeout,
 };
 
@@ -36,6 +36,9 @@ struct Access {
     pending: Option<(String, Instant, watch::Sender<bool>)>,
     sessions: HashMap<String, Arc<Session>>,
     inbox_hashes: HashMap<String, files::HashCache>,
+    offer_signals: HashMap<String, watch::Sender<u64>>,
+    offer_watchers: HashMap<String, (u64, oneshot::Sender<()>)>,
+    next_watcher_id: u64,
 }
 type State = Arc<Mutex<Access>>;
 
@@ -43,6 +46,16 @@ impl Access {
     fn prune_ended(&mut self) {
         self.sessions
             .retain(|_, shell| !shell.ended.load(Ordering::Acquire));
+    }
+
+    pub(crate) fn notify_offer(&mut self, peer: &str) {
+        if !self.trusted.contains_key(peer) {
+            return;
+        }
+        self.offer_signals
+            .entry(peer.to_owned())
+            .or_insert_with(|| watch::channel(0).0)
+            .send_modify(|v| *v = v.wrapping_add(1));
     }
 }
 
@@ -80,6 +93,8 @@ fn local(state: &mut Access, req: &Request, ticket: &str) -> Result<String> {
             state.trusted.remove(peer);
             state.previews.retain(|_, grant| &grant.peer != peer);
             state.inbox_hashes.remove(peer);
+            state.offer_signals.remove(peer);
+            state.offer_watchers.remove(peer);
             // Re-pairing must not silently re-offer a previously shared file.
             for name in ["offer.json", "outgoing"] {
                 if let Err(e) = fs::remove_file(root.join(name))
@@ -89,6 +104,11 @@ fn local(state: &mut Access, req: &Request, ticket: &str) -> Result<String> {
                 }
             }
             Ok("Revoked".into())
+        }
+        Request::OfferNotify(peer) => {
+            ensure!(state.trusted.contains_key(peer), "Unknown peer");
+            state.notify_offer(peer);
+            Ok("Notified".into())
         }
         Request::Preview { port, peer } => preview::grant(state, *port, peer.as_deref()),
         Request::StopPreview(port) => {
@@ -190,6 +210,7 @@ async fn handle(
             | Request::List
             | Request::Approve(_)
             | Request::Revoke(_)
+            | Request::OfferNotify(_)
     ) {
         ensure!(peer == "local", "Local control only");
         let msg = local(&mut state.lock().unwrap(), &req, ticket)?;
@@ -247,6 +268,9 @@ async fn handle(
     }
     if let Request::Files(action) = req {
         return files::handle(state, peer, action, input, out).await;
+    }
+    if matches!(req, Request::WatchOffers) {
+        return files::watch(state, peer, input, out).await;
     }
     if let Request::ImageFile(shell, file) = req {
         return images::resume(state, peer, shell, file, input, out).await;
@@ -438,6 +462,9 @@ async fn main() -> Result<()> {
         previews: Default::default(),
         sessions: HashMap::new(),
         inbox_hashes: HashMap::new(),
+        offer_signals: HashMap::new(),
+        offer_watchers: HashMap::new(),
+        next_watcher_id: 0,
     }));
     let handshakes = Arc::new(Semaphore::new(MAX_CONCURRENT_HANDSHAKES));
     let cap = Arc::new(Semaphore::new(48));
@@ -500,6 +527,9 @@ mod tests {
             previews: Default::default(),
             sessions: HashMap::new(),
             inbox_hashes: HashMap::new(),
+            offer_signals: HashMap::new(),
+            offer_watchers: HashMap::new(),
+            next_watcher_id: 0,
         }))
     }
     async fn attempt(state: &State, who: &str, req: Request) -> Result<()> {
@@ -912,6 +942,84 @@ mod tests {
         healthy_client.close().await;
         host.close().await;
         let _ = timeout(Duration::from_secs(2), server).await;
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn offer_notify_and_watch_offers_enforce_local_and_trust_boundaries() -> Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let root = tmp.path().canonicalize()?;
+        let devices = root.join("devices");
+        fs::create_dir_all(&devices)?;
+        let device = "c".repeat(64);
+        fs::write(devices.join(&device), b"approved")?;
+        let state = Arc::new(Mutex::new(Access {
+            home: root.clone(),
+            dir: devices,
+            next_grant_id: 0,
+            invite: None,
+            invite_seq: 0,
+            rendezvous: None,
+            pending: None,
+            trusted: HashMap::from([(device.clone(), watch::channel(true).0)]),
+            previews: Default::default(),
+            sessions: HashMap::new(),
+            inbox_hashes: HashMap::new(),
+            offer_signals: HashMap::new(),
+            offer_watchers: HashMap::new(),
+            next_watcher_id: 0,
+        }));
+
+        // Remote peer cannot send OfferNotify.
+        let err = attempt(&state, &device, Request::OfferNotify(device.clone()))
+            .await
+            .unwrap_err();
+        assert_eq!(err.to_string(), "Local control only");
+
+        // Local OfferNotify rejects unknown/untrusted peer.
+        let err = attempt(&state, "local", Request::OfferNotify("d".repeat(64)))
+            .await
+            .unwrap_err();
+        assert_eq!(err.to_string(), "Unknown peer");
+
+        // Start WatchOffers via handle().
+        let (client, server) = tokio::io::duplex(8192);
+        let (mut cr, mut cw) = tokio::io::split(client);
+        let (sr, sw) = tokio::io::split(server);
+        let state_task = state.clone();
+        let peer_task = device.clone();
+        let watch_task = tokio::spawn(async move {
+            let mut input: Reader = Box::new(sr);
+            let mut out: Writer = Box::new(sw);
+            handle(&state_task, &peer_task, "", &mut input, &mut out).await
+        });
+
+        write(&mut cw, HELLO, &serde_json::to_vec(&Request::WatchOffers)?).await?;
+        assert_eq!(
+            timeout(Duration::from_secs(2), read(&mut cr)).await??,
+            (OK, Vec::new())
+        );
+
+        // Stage offer.json and trigger OfferNotify over local handle().
+        let peer_dir = root.join("files").join(&device);
+        fs::create_dir_all(&peer_dir)?;
+        let outgoing = peer_dir.join("outgoing");
+        fs::write(&outgoing, b"payload")?;
+        let offer = ghost_link::files::Offer::inspect(&outgoing, "demo.bin".into()).await?;
+        fs::write(peer_dir.join("offer.json"), offer.json()?)?;
+
+        attempt(&state, "local", Request::OfferNotify(device.clone())).await?;
+        assert_eq!(
+            timeout(Duration::from_secs(2), read(&mut cr)).await??,
+            (OK, offer.json()?.into_bytes())
+        );
+
+        // Revoke over local handle() terminates watcher with "Device access revoked".
+        attempt(&state, "local", Request::Revoke(device.clone())).await?;
+        let err = timeout(Duration::from_secs(2), watch_task)
+            .await??
+            .unwrap_err();
+        assert_eq!(err.to_string(), "Device access revoked");
         Ok(())
     }
 }

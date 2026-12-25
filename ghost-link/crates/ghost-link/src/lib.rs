@@ -87,6 +87,8 @@ pub enum Request {
     Upload(upload::Offer),
     ImageFile(upload::Offer, files::Offer),
     Files(files::Action),
+    OfferNotify(String),
+    WatchOffers,
     Sync {
         id: String,
         create: bool,

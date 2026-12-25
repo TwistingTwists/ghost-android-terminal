@@ -19,8 +19,10 @@ import dev.local.ghostterm.link.transport.LinkAccess
 import dev.local.ghostterm.link.transport.LinkError
 import dev.local.ghostterm.link.transport.linkError
 import java.io.File
+import java.io.IOException
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.flow.StateFlow
@@ -38,6 +40,7 @@ internal interface HostTransferIo {
     suspend fun prepare(source: TransferTarget): FileOffer
     suspend fun transfer(offer: FileOffer, onProgress: (Long) -> Unit)
     fun export(destination: TransferTarget)
+    fun exportToDownloads(offer: FileOffer): AutoSaveResult = AutoSaveResult.ManualSaveRequired
     fun discard(offer: FileOffer)
     fun notifyDiscard(offer: FileOffer)
 }
@@ -62,6 +65,9 @@ private class LinkHostTransferIo(
         files.export(resolver, destination.uri)
     }
 
+    override fun exportToDownloads(offer: FileOffer): AutoSaveResult =
+        files.exportToDownloads(resolver, offer)
+
     override fun notifyDiscard(offer: FileOffer) = files.notifyDiscard(offer)
     override fun discard(offer: FileOffer) = files.discard(offer)
 }
@@ -77,7 +83,7 @@ internal sealed interface TransferNotice {
     val fileName: String?
 
     data class Sent(override val fileName: String) : TransferNotice
-    data class Exported(override val fileName: String) : TransferNotice
+    data class Exported(override val fileName: String, val inDownloads: Boolean = false) : TransferNotice
     data class Offered(val offer: FileOffer) : TransferNotice {
         override val fileName: String get() = offer.name
     }
@@ -90,23 +96,22 @@ internal sealed interface TransferNotice {
  * File transfer lifecycle for one paired host.
  *
  * ```
- *   Idle <--[discard / send done / export done]---------+
- *    |                                                  |
- *    +--[refresh(src)]--> Preparing --> Offered ----+   |  (emits Offered notice)
- *    +--[checkOnOpen()]--> Checking --> Offered     |   |  (no notice)
- *                             |            |        |   |
- *                             |       [transfer()]  |   |
- *                             v            v        |   |
- *                          Paused <----> Copying    |   |  (send ok emits Sent once)
- *                             ^   [pause / fail]    |   |
- *                             |            |        |   |
- *                             |     [receive ok]    |   |
- *                             |            v        |   |
- *                             |        Verified     |   |  (no transient success notice)
- *                             |            |        |   |
- *                             |     [refresh(dest)] |   |
- *                             |            v        |   |
- *                             |        Exporting ---+---+  (export ok emits Exported)
+ *   Idle <--[discard / send done / export done]----------------------+
+ *    |                                                               |
+ *    +--[refresh(src)]-------> Preparing --> Offered ------------+   |  (emits Offered notice)
+ *    +--[checkOnOpen()]------> Checking  --> Offered             |   |  (no notice)
+ *    +--[onRemoteOffer(f)]---> Offered (incoming; deferred while Working)
+ *                                 |             |                |   |
+ *                           [transfer()]   [acceptIncoming()]    |   |
+ *                                 v             v                |   |
+ *                              Paused <----> Copying             |   |  (send ok emits Sent once)
+ *                                 ^  [pause /   |   \            |   |
+ *                                 |   fail]     |    [API 29+]   |   |
+ *                                 |     [recv]  v       |        |   |
+ *                                 |         Verified    |        |   |  (manual SAF / API < 29)
+ *                                 |            |        v        |   |
+ *                                 |     [refresh(dst)] Exporting +---+  (export ok emits Exported)
+ *                                 |                    (fail/cancel -> Verified rollback)
  *
  *   [Checking error]        --> Failed(message, prior, fromCheck = true)   (no notice)
  *   [other Working error]   --> Failed(message, interrupted(prior), false) (emits Failed)
@@ -176,8 +181,13 @@ private sealed interface TransferOutcome {
     data class Received(val offer: FileOffer) : TransferOutcome {
         override val nextState: TransferState.Resting = TransferState.Verified(offer)
     }
-    data class Exported(val offer: FileOffer) : TransferOutcome {
-        override val nextState: TransferState.Resting = TransferState.Idle("Saved on phone.")
+    data class Exported(
+        val fileName: String,
+        val inDownloads: Boolean = false,
+    ) : TransferOutcome {
+        override val nextState: TransferState.Resting = TransferState.Idle(
+            if (inDownloads) "Saved to Downloads/$DOWNLOADS_SUBDIR." else "Saved on phone.",
+        )
     }
     data class Discarded(val notified: Boolean) : TransferOutcome {
         override val nextState: TransferState.Resting = TransferState.Idle(
@@ -208,9 +218,11 @@ internal class HostTransfer(
         ioDispatcher = access.io,
     )
 
-    // Only the serialized worker touches this. A legacy host may keep listing the same offer.
-    private var declined: FileOffer? = null
     private val stateLock = Any()
+    // Guarded by stateLock. Legacy or offline hosts may keep listing a declined or saved offer.
+    private var suppressedOffer: FileOffer? = null
+    private var latestRemoteOffer: FileOffer? = null
+    private var hasRemoteOfferUpdate = false
     private val nextAttemptId = AtomicLong(0L)
     private var activeAttemptId = 0L
     private var closed = false
@@ -270,7 +282,21 @@ internal class HostTransfer(
                         false
                     } else {
                         activeAttemptId = 0L
-                        state = outcome.nextState
+                        val nextState = outcome.nextState
+                        val pendingRemote = latestRemoteOffer
+                        val promoted = if (
+                            nextState is TransferState.Idle &&
+                            hasRemoteOfferUpdate &&
+                            pendingRemote != null &&
+                            pendingRemote != suppressedOffer
+                        ) {
+                            hasRemoteOfferUpdate = false
+                            TransferState.Offered(pendingRemote)
+                        } else {
+                            if (nextState is TransferState.Idle) hasRemoteOfferUpdate = false
+                            nextState
+                        }
+                        state = promoted
                         true
                     }
                 }
@@ -307,7 +333,7 @@ internal class HostTransfer(
                 }
             },
         ) {
-            io { task(attemptId) }
+            task(attemptId)
         }
     }
 
@@ -317,7 +343,7 @@ internal class HostTransfer(
             is TransferOutcome.Prepared -> replaceNotice(TransferNotice.Offered(outcome.offer))
             is TransferOutcome.Sent -> replaceNotice(TransferNotice.Sent(outcome.offer.name))
             is TransferOutcome.Received -> Unit
-            is TransferOutcome.Exported -> replaceNotice(TransferNotice.Exported(outcome.offer.name))
+            is TransferOutcome.Exported -> replaceNotice(TransferNotice.Exported(outcome.fileName, outcome.inDownloads))
             is TransferOutcome.Discarded -> notices.clear()
         }
     }
@@ -348,23 +374,213 @@ internal class HostTransfer(
             source != null -> TransferState.Preparing
             else -> TransferState.Checking
         }
-        return runTask(next) {
-            val pending = io.pending()
-            when {
-                destination != null && pending != null && io.ready(pending) -> {
-                    io.export(destination)
-                    TransferOutcome.Exported(pending)
-                }
-                pending != null && io.ready(pending) -> TransferOutcome.Checked(TransferState.Verified(pending))
-                pending != null -> TransferOutcome.Checked(TransferState.Paused(pending))
-                source != null -> TransferOutcome.Prepared(io.prepare(source))
-                else -> {
-                    val incoming = io.offered()
-                    if (incoming != declined) declined = null
-                    val visible = incoming?.takeUnless { it == declined }
-                    TransferOutcome.Checked(visible?.let { TransferState.Offered(it) } ?: TransferState.Idle())
+        val exported = AtomicBoolean(false)
+        return runTask(
+            next = next,
+            interrupted = { work, prev ->
+                if (exported.get()) TransferState.Idle("Saved on phone.") else work.interrupted(prev)
+            },
+        ) {
+            io {
+                val pending = io.pending()
+                when {
+                    destination != null && pending != null && io.ready(pending) -> {
+                        io.export(destination)
+                        exported.set(true)
+                        notifyReceivedExported(pending)
+                        TransferOutcome.Exported(pending.name)
+                    }
+                    pending != null && io.ready(pending) -> TransferOutcome.Checked(TransferState.Verified(pending))
+                    pending != null -> TransferOutcome.Checked(TransferState.Paused(pending))
+                    source != null -> TransferOutcome.Prepared(io.prepare(source))
+                    else -> {
+                        val incoming = io.offered()
+                        val visible = synchronized(stateLock) {
+                            if (incoming != suppressedOffer) suppressedOffer = null
+                            incoming?.takeUnless { it == suppressedOffer }
+                        }
+                        TransferOutcome.Checked(visible?.let { TransferState.Offered(it) } ?: TransferState.Idle())
+                    }
                 }
             }
+        }
+    }
+
+    /**
+     * Applies an asynchronous offer push/poll update from [OfferWatcher].
+     * Never clobbers active work, paused/verified local files, or outgoing offers; updates that
+     * arrive while working are promoted once the active task transitions back to [TransferState.Idle].
+     */
+    fun onRemoteOffer(offer: FileOffer?) {
+        synchronized(stateLock) {
+            if (closed) return
+            latestRemoteOffer = offer
+            if (offer == null) {
+                suppressedOffer = null
+                hasRemoteOfferUpdate = false
+                if (!runner.active) {
+                    val current = state
+                    val shouldClear = (current is TransferState.Offered && current.file?.sending == false) ||
+                        (current is TransferState.Failed && current.fromCheck)
+                    if (shouldClear) state = TransferState.Idle()
+                }
+                return
+            }
+            if (offer == suppressedOffer) {
+                hasRemoteOfferUpdate = false
+                return
+            }
+            if (suppressedOffer != null && suppressedOffer != offer) {
+                suppressedOffer = null
+            }
+            if (runner.active) {
+                hasRemoteOfferUpdate = true
+                return
+            }
+            val current = state
+            val canShow = current is TransferState.Idle ||
+                (current is TransferState.Offered && current.file?.sending == false) ||
+                (current is TransferState.Failed && current.fromCheck)
+            if (canShow) {
+                hasRemoteOfferUpdate = false
+                if (current !is TransferState.Offered || current.file != offer) {
+                    state = TransferState.Offered(offer)
+                }
+            } else {
+                hasRemoteOfferUpdate = true
+            }
+        }
+    }
+
+    /**
+     * One-tap receive and auto-save into `Downloads/Ghost Terminal` (API 29+), falling back to
+     * [TransferState.Verified] for manual SAF export on API 26–28 or if export fails.
+     */
+    fun acceptIncoming(): Boolean {
+        val initial = synchronized(stateLock) {
+            if (closed) return false
+            val current = state.available() ?: return false
+            val file = current.file ?: return false
+            if (file.sending) return false
+            when (current) {
+                is TransferState.Offered,
+                is TransferState.Paused,
+                is TransferState.Verified,
+                -> current to file
+                else -> return false
+            }
+        }
+        val (resting, file) = initial
+        val alreadyVerified = resting is TransferState.Verified
+        val verified = AtomicBoolean(alreadyVerified)
+        val exported = AtomicBoolean(false)
+        return runTask(
+            next = if (alreadyVerified) TransferState.Exporting else TransferState.Copying(file),
+            interrupted = { work, prev ->
+                when {
+                    exported.get() -> TransferState.Idle("Saved to Downloads/$DOWNLOADS_SUBDIR.")
+                    verified.get() -> TransferState.Verified(file)
+                    else -> work.interrupted(prev)
+                }
+            },
+        ) { attemptId ->
+            if (!alreadyVerified) {
+                val earlyOutcome = io {
+                    reconcileIncomingPending(file, verified)
+                        ?: if (!verified.get()) copyIncomingOrRefresh(attemptId, file) else null
+                }
+                if (earlyOutcome != null) return@runTask earlyOutcome
+                verified.set(true)
+            }
+            synchronized(stateLock) {
+                if (!closed && activeAttemptId == attemptId) {
+                    state = TransferState.Exporting
+                }
+            }
+            io {
+                when (val result = io.exportToDownloads(file)) {
+                    AutoSaveResult.ManualSaveRequired -> TransferOutcome.Received(file)
+                    is AutoSaveResult.Saved -> {
+                        exported.set(true)
+                        notifyReceivedExported(file)
+                        TransferOutcome.Exported(result.fileName, inDownloads = true)
+                    }
+                }
+            }
+        }
+    }
+
+    private fun reconcileIncomingPending(file: FileOffer, verified: AtomicBoolean): TransferOutcome? {
+        val pending = io.pending() ?: return null
+        return when {
+            pending == file && io.ready(file) -> {
+                verified.set(true)
+                null
+            }
+            pending != file && io.ready(pending) -> TransferOutcome.Checked(TransferState.Verified(pending))
+            pending != file -> {
+                io.discard(pending)
+                null
+            }
+            else -> null
+        }
+    }
+
+    private suspend fun SingleFlight.Attempt.copyIncomingOrRefresh(
+        attemptId: Long,
+        file: FileOffer,
+    ): TransferOutcome? {
+        return try {
+            copyWithProgress(attemptId, file)
+            null
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (error: Exception) {
+            if (error.linkError() != LinkError.OfferChanged) throw error
+            try {
+                io.discard(file)
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                // Best-effort cleanup of stale partial copy before refreshing offer.
+            }
+            val fresh = try {
+                io.offered()
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: IOException) {
+                null
+            }
+            synchronized(stateLock) {
+                if (latestRemoteOffer == file) {
+                    latestRemoteOffer = fresh
+                    hasRemoteOfferUpdate = false
+                }
+                if (suppressedOffer != null && suppressedOffer != fresh) {
+                    suppressedOffer = null
+                }
+            }
+            TransferOutcome.Checked(
+                fresh?.let { TransferState.Offered(it) } ?: TransferState.Idle("Offer changed."),
+            )
+        }
+    }
+
+    private fun notifyReceivedExported(offer: FileOffer) {
+        synchronized(stateLock) {
+            suppressedOffer = offer
+            if (latestRemoteOffer == offer) {
+                latestRemoteOffer = null
+                hasRemoteOfferUpdate = false
+            }
+        }
+        try {
+            io.notifyDiscard(offer)
+            synchronized(stateLock) {
+                if (suppressedOffer == offer) suppressedOffer = null
+            }
+        } catch (_: IOException) {
+            // Keep suppressedOffer set so reconnect/poll does not re-notify the saved file.
         }
     }
 
@@ -423,41 +639,47 @@ internal class HostTransfer(
         }
         runTask(next) { attemptId ->
             val file = next.item
-            val progressLock = Any()
-            val byteThreshold = maxOf(PROGRESS_MIN_BYTES, file.size / 100L)
-            var lastCommittedBytes = -1L
-            var lastCommittedAtMs = 0L
-            io.transfer(file) { reported ->
-                val safeBytes = reported.coerceAtLeast(0L)
-                val shouldCommit = synchronized(progressLock) {
-                    val now = clock()
-                    val emit = shouldCommitProgress(
-                        safeBytes = safeBytes,
-                        totalBytes = file.size,
-                        lastCommittedBytes = lastCommittedBytes,
-                        lastCommittedAtMs = lastCommittedAtMs,
-                        nowMs = now,
-                        byteThreshold = byteThreshold,
-                    )
-                    if (emit) {
-                        lastCommittedBytes = safeBytes
-                        lastCommittedAtMs = now
-                    }
-                    emit
+            io {
+                copyWithProgress(attemptId, file)
+                if (file.sending) TransferOutcome.Sent(file) else TransferOutcome.Received(file)
+            }
+        }
+    }
+
+    private suspend fun SingleFlight.Attempt.copyWithProgress(attemptId: Long, file: FileOffer) {
+        val progressLock = Any()
+        val byteThreshold = maxOf(PROGRESS_MIN_BYTES, file.size / 100L)
+        var lastCommittedBytes = -1L
+        var lastCommittedAtMs = 0L
+        io.transfer(file) { reported ->
+            val safeBytes = reported.coerceAtLeast(0L)
+            val shouldCommit = synchronized(progressLock) {
+                val now = clock()
+                val emit = shouldCommitProgress(
+                    safeBytes = safeBytes,
+                    totalBytes = file.size,
+                    lastCommittedBytes = lastCommittedBytes,
+                    lastCommittedAtMs = lastCommittedAtMs,
+                    nowMs = now,
+                    byteThreshold = byteThreshold,
+                )
+                if (emit) {
+                    lastCommittedBytes = safeBytes
+                    lastCommittedAtMs = now
                 }
-                if (!shouldCommit) return@transfer
-                commit {
-                    synchronized(stateLock) {
-                        if (!closed && activeAttemptId == attemptId) {
-                            val current = state
-                            if (current is TransferState.Copying && current.item == file) {
-                                state = current.copy(bytes = safeBytes)
-                            }
+                emit
+            }
+            if (!shouldCommit) return@transfer
+            commit {
+                synchronized(stateLock) {
+                    if (!closed && activeAttemptId == attemptId) {
+                        val current = state
+                        if (current is TransferState.Copying && current.item == file) {
+                            state = current.copy(bytes = safeBytes)
                         }
                     }
                 }
             }
-            if (file.sending) TransferOutcome.Sent(file) else TransferOutcome.Received(file)
         }
     }
 
@@ -473,17 +695,31 @@ internal class HostTransfer(
                 if (localDiscarded.get()) TransferState.Idle("Removed on phone.") else work.interrupted(prev)
             },
         ) {
-            io.discard(file)
-            localDiscarded.set(true)
-            if (!file.sending) declined = file
-            val notified = try {
-                io.notifyDiscard(file)
-                if (declined == file) declined = null
-                true
-            } catch (_: java.io.IOException) {
-                false
+            io {
+                io.discard(file)
+                localDiscarded.set(true)
+                if (!file.sending) {
+                    synchronized(stateLock) {
+                        suppressedOffer = file
+                        if (latestRemoteOffer == file) {
+                            latestRemoteOffer = null
+                            hasRemoteOfferUpdate = false
+                        }
+                    }
+                }
+                val notified = try {
+                    io.notifyDiscard(file)
+                    if (!file.sending) {
+                        synchronized(stateLock) {
+                            if (suppressedOffer == file) suppressedOffer = null
+                        }
+                    }
+                    true
+                } catch (_: IOException) {
+                    false
+                }
+                TransferOutcome.Discarded(notified)
             }
-            TransferOutcome.Discarded(notified)
         }
     }
 
@@ -494,6 +730,7 @@ internal class HostTransfer(
             LinkError.PartialMismatch -> "File differs. Discard the partial copy and try again."
             LinkError.DestinationExists -> "That name is taken. Rename the source."
             LinkError.Full -> "Free space on the receiving device."
+            LinkError.OfferChanged -> "Offer changed on the host."
             else -> "Interrupted. Check the host and retry."
         }
     }

@@ -4,6 +4,7 @@ import dev.local.ghostterm.async.NoticeScheduler
 import dev.local.ghostterm.async.PresentationToken
 import dev.local.ghostterm.link.model.Host
 import dev.local.ghostterm.link.transport.LinkAccess
+import dev.local.ghostterm.link.transport.LinkError
 import dev.local.ghostterm.link.transport.LinkFailure
 import java.io.ByteArrayOutputStream
 import java.io.File
@@ -89,10 +90,12 @@ class HostTransferTest {
         var prepareImpl: suspend (TransferTarget) -> FileOffer = { error("unexpected prepare") }
         var transferImpl: suspend (FileOffer, (Long) -> Unit) -> Unit = { _, _ -> }
         var exportImpl: (TransferTarget) -> Unit = {}
+        var exportToDownloadsImpl: (FileOffer) -> AutoSaveResult = { AutoSaveResult.ManualSaveRequired }
         var discardImpl: (FileOffer) -> Unit = {}
 
         var checkCalls = 0
         var exportCalls = 0
+        var exportToDownloadsCalls = 0
         var discardCalls = 0
         var transferCalls = 0
 
@@ -112,6 +115,11 @@ class HostTransferTest {
         override fun export(destination: TransferTarget) {
             exportCalls += 1
             exportImpl(destination)
+        }
+
+        override fun exportToDownloads(offer: FileOffer): AutoSaveResult {
+            exportToDownloadsCalls += 1
+            return exportToDownloadsImpl(offer)
         }
 
         val notifications = mutableListOf<FileOffer>()
@@ -1099,6 +1107,375 @@ class HostTransferTest {
             assertEquals(0, writeCalls)
         } finally {
             root.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun acceptIncomingHappyPathThrottlesProgressExportsToDownloadsAndNotifiesHost() {
+        val h = Harness()
+        try {
+            val total = 4L * 1024L * 1024L
+            val incoming = sampleOffer(name = "report.pdf", size = total, sending = false)
+            h.transfer.onRemoteOffer(incoming)
+            assertTrue(h.transfer.state is TransferState.Offered)
+            assertEquals(incoming, h.transfer.state.file)
+
+            val transferGate = CompletableDeferred<Unit>()
+            lateinit var emitProgress: (Long) -> Unit
+            h.io.transferImpl = { _, onProgress ->
+                emitProgress = onProgress
+                transferGate.await()
+            }
+            h.io.exportToDownloadsImpl = { AutoSaveResult.Saved("report (1).pdf") }
+
+            assertTrue(h.transfer.acceptIncoming())
+            h.main.drain()
+            h.ioDispatcher.drain()
+            assertTrue(h.transfer.state is TransferState.Copying)
+            h.main.resetDispatchCount()
+
+            emitProgress(0L)
+            h.main.drain()
+            assertEquals(0L, (h.transfer.state as TransferState.Copying).bytes)
+            // Small step below byte/time threshold is throttled.
+            emitProgress(65_536L)
+            assertEquals(1, h.main.dispatchCount)
+            // Time threshold allows commit.
+            h.clock.advance(HostTransfer.PROGRESS_INTERVAL_MS)
+            emitProgress(131_072L)
+            h.main.drain()
+            assertEquals(131_072L, (h.transfer.state as TransferState.Copying).bytes)
+
+            transferGate.complete(Unit)
+            // First io completion advances state to Exporting on main before exportToDownloads runs.
+            h.ioDispatcher.drain()
+            h.main.drain()
+            assertSame(TransferState.Exporting, h.transfer.state)
+
+            h.drainAll()
+            assertTrue(h.transfer.state is TransferState.Idle)
+            assertEquals(1, h.io.exportToDownloadsCalls)
+            assertEquals(listOf(incoming), h.io.notifications)
+            val notice = requireNotNull(h.transfer.observeNotice().value)
+            assertEquals(TransferNotice.Exported("report (1).pdf", inDownloads = true), notice.value)
+        } finally {
+            h.closeScope()
+        }
+    }
+
+    @Test
+    fun acceptIncomingOfflineNotifyDiscardStillSucceedsAndSuppressesSameOffer() {
+        val h = Harness()
+        try {
+            val incoming = sampleOffer(name = "photo.jpg", size = 512L, sending = false, hashChar = 'a')
+            val nextOffer = sampleOffer(name = "other.jpg", size = 256L, sending = false, hashChar = 'b')
+            h.io.offeredRemote = incoming
+            h.io.offline = true
+            h.io.exportToDownloadsImpl = { AutoSaveResult.Saved(incoming.name) }
+
+            h.transfer.onRemoteOffer(incoming)
+            assertTrue(h.transfer.acceptIncoming())
+            h.drainAll()
+
+            assertTrue(h.transfer.state is TransferState.Idle)
+            assertEquals(listOf(incoming), h.io.notifications)
+            assertEquals(
+                TransferNotice.Exported(incoming.name, inDownloads = true),
+                h.transfer.observeNotice().value?.value,
+            )
+
+            // Re-pushing or checking the same offer while offline stays suppressed.
+            h.transfer.onRemoteOffer(incoming)
+            assertTrue(h.transfer.state is TransferState.Idle)
+            assertTrue(h.transfer.checkOnOpen())
+            h.drainAll()
+            assertTrue(h.transfer.state is TransferState.Idle)
+
+            // A different offer (or null followed by a new offer) clears suppression.
+            h.transfer.onRemoteOffer(nextOffer)
+            assertTrue(h.transfer.state is TransferState.Offered)
+            assertEquals(nextOffer, h.transfer.state.file)
+        } finally {
+            h.closeScope()
+        }
+    }
+
+    @Test
+    fun acceptIncomingExportFailureRollsBackToVerifiedKeepingFileIntact() {
+        val h = Harness()
+        try {
+            val incoming = sampleOffer(name = "archive.zip", size = 1024L, sending = false)
+            h.transfer.onRemoteOffer(incoming)
+            h.io.exportToDownloadsImpl = { throw LinkFailure(LinkError.Full.code, "no space") }
+
+            assertTrue(h.transfer.acceptIncoming())
+            h.drainAll()
+
+            val failed = h.transfer.state as TransferState.Failed
+            assertFalse(failed.fromCheck)
+            assertTrue(failed.retry is TransferState.Verified)
+            assertEquals(incoming, failed.retry.file)
+            assertEquals("Free space on the receiving device.", failed.message)
+            assertTrue(h.transfer.observeNotice().value?.value is TransferNotice.Failed)
+            assertEquals(1, h.io.transferCalls)
+            assertEquals(1, h.io.exportToDownloadsCalls)
+
+            // Retrying acceptIncoming() from Failed(Verified) skips download and retries export only.
+            h.io.exportToDownloadsImpl = { AutoSaveResult.Saved(incoming.name) }
+            assertTrue(h.transfer.acceptIncoming())
+            h.main.drain()
+            assertSame(TransferState.Exporting, h.transfer.state)
+            h.drainAll()
+
+            assertTrue(h.transfer.state is TransferState.Idle)
+            assertEquals(1, h.io.transferCalls)
+            assertEquals(2, h.io.exportToDownloadsCalls)
+            assertEquals(
+                TransferNotice.Exported(incoming.name, inDownloads = true),
+                h.transfer.observeNotice().value?.value,
+            )
+        } finally {
+            h.closeScope()
+        }
+    }
+
+    @Test
+    fun acceptIncomingOnPreApi29LandsInVerifiedForManualSave() {
+        val h = Harness()
+        try {
+            val incoming = sampleOffer(name = "legacy.pdf", size = 2048L, sending = false)
+            h.io.exportToDownloadsImpl = { AutoSaveResult.ManualSaveRequired }
+            h.transfer.onRemoteOffer(incoming)
+
+            assertTrue(h.transfer.acceptIncoming())
+            h.drainAll()
+
+            assertTrue(h.transfer.state is TransferState.Verified)
+            assertEquals(incoming, h.transfer.state.file)
+            assertNull(h.transfer.observeNotice().value)
+            assertTrue(h.io.notifications.isEmpty())
+        } finally {
+            h.closeScope()
+        }
+    }
+
+    @Test
+    fun acceptIncomingOfferChangedDiscardsStalePartialAndRefreshesOffer() {
+        val h = Harness()
+        try {
+            val stale = sampleOffer(name = "v1.bin", size = 100L, sending = false, hashChar = 'a')
+            val fresh = sampleOffer(name = "v2.bin", size = 200L, sending = false, hashChar = 'b')
+            val discarded = mutableListOf<FileOffer>()
+            h.io.discardImpl = { discarded += it }
+            h.io.transferImpl = { _, _ -> throw LinkFailure(LinkError.OfferChanged.code, "changed") }
+            h.io.offeredRemote = fresh
+
+            h.transfer.onRemoteOffer(stale)
+            assertTrue(h.transfer.acceptIncoming())
+            h.drainAll()
+
+            assertEquals(listOf(stale), discarded)
+            assertTrue(h.transfer.state is TransferState.Offered)
+            assertEquals(fresh, h.transfer.state.file)
+
+            // If the offer disappeared altogether on OfferChanged, transition cleanly to Idle.
+            h.io.offeredRemote = null
+            assertTrue(h.transfer.acceptIncoming())
+            h.drainAll()
+            assertTrue(h.transfer.state is TransferState.Idle)
+            assertEquals("Offer changed.", h.transfer.state.message)
+        } finally {
+            h.closeScope()
+        }
+    }
+
+    @Test
+    fun acceptIncomingReconcilesPreExistingOnDiskPending() {
+        // 1. Pre-existing verified copy of the same offer skips download and exports directly.
+        val hSame = Harness()
+        try {
+            val offer = sampleOffer(name = "same.bin", size = 256L, sending = false, hashChar = 'a')
+            hSame.io.pendingOffer = offer
+            hSame.io.readyOffer = offer
+            hSame.io.exportToDownloadsImpl = { AutoSaveResult.Saved(offer.name) }
+
+            hSame.transfer.onRemoteOffer(offer)
+            assertTrue(hSame.transfer.acceptIncoming())
+            hSame.drainAll()
+
+            assertEquals(0, hSame.io.transferCalls)
+            assertEquals(1, hSame.io.exportToDownloadsCalls)
+            assertTrue(hSame.transfer.state is TransferState.Idle)
+            assertEquals(
+                TransferNotice.Exported(offer.name, inDownloads = true),
+                hSame.transfer.observeNotice().value?.value,
+            )
+        } finally {
+            hSame.closeScope()
+        }
+
+        // 2. Unrelated unexported verified file is preserved instead of clobbered.
+        val hVerified = Harness()
+        try {
+            val savedElsewhere = sampleOffer(name = "unexported.bin", size = 128L, sending = false, hashChar = 'b')
+            val incoming = sampleOffer(name = "new.bin", size = 512L, sending = false, hashChar = 'c')
+            hVerified.io.pendingOffer = savedElsewhere
+            hVerified.io.readyOffer = savedElsewhere
+            hVerified.io.exportToDownloadsImpl = { AutoSaveResult.Saved(incoming.name) }
+
+            hVerified.transfer.onRemoteOffer(incoming)
+            assertTrue(hVerified.transfer.acceptIncoming())
+            hVerified.drainAll()
+
+            assertEquals(0, hVerified.io.discardCalls)
+            assertEquals(0, hVerified.io.transferCalls)
+            assertEquals(0, hVerified.io.exportToDownloadsCalls)
+            assertTrue(hVerified.transfer.state is TransferState.Verified)
+            assertEquals(savedElsewhere, hVerified.transfer.state.file)
+        } finally {
+            hVerified.closeScope()
+        }
+
+        // 3. Stale incomplete partial for a different offer is discarded before downloading.
+        val hPartial = Harness()
+        try {
+            val stalePartial = sampleOffer(name = "old.part", size = 64L, sending = false, hashChar = 'd')
+            val incoming = sampleOffer(name = "fresh.bin", size = 512L, sending = false, hashChar = 'e')
+            val discarded = mutableListOf<FileOffer>()
+            hPartial.io.pendingOffer = stalePartial
+            hPartial.io.readyOffer = null
+            hPartial.io.discardImpl = {
+                discarded += it
+                hPartial.io.pendingOffer = null
+            }
+            hPartial.io.exportToDownloadsImpl = { AutoSaveResult.Saved(incoming.name) }
+
+            hPartial.transfer.onRemoteOffer(incoming)
+            assertTrue(hPartial.transfer.acceptIncoming())
+            hPartial.drainAll()
+
+            assertEquals(listOf(stalePartial), discarded)
+            assertEquals(1, hPartial.io.transferCalls)
+            assertEquals(1, hPartial.io.exportToDownloadsCalls)
+            assertTrue(hPartial.transfer.state is TransferState.Idle)
+        } finally {
+            hPartial.closeScope()
+        }
+    }
+
+    @Test
+    fun onRemoteOfferDeferredWhileWorkingPromotesOnIdleAndNeverClobbersProtectedStates() {
+        val h = Harness()
+        try {
+            val pushed = sampleOffer(name = "pushed.pdf", size = 300L, sending = false, hashChar = 'a')
+            val outgoing = sampleOffer(name = "upload.bin", size = 400L, sending = true, hashChar = 'b')
+
+            // While Checking runs and returns null, a concurrent push promotes on Idle.
+            h.io.offeredRemote = null
+            assertTrue(h.transfer.checkOnOpen())
+            h.main.drain()
+            assertSame(TransferState.Checking, h.transfer.state)
+            h.transfer.onRemoteOffer(pushed)
+            assertSame(TransferState.Checking, h.transfer.state)
+            h.drainAll()
+            assertTrue(h.transfer.state is TransferState.Offered)
+            assertEquals(pushed, h.transfer.state.file)
+
+            // onRemoteOffer(null) clears incoming Offered back to Idle.
+            h.transfer.onRemoteOffer(null)
+            assertTrue(h.transfer.state is TransferState.Idle)
+
+            // Outgoing Offered is never clobbered by incoming offer or null push.
+            h.io.prepareImpl = { outgoing }
+            assertTrue(h.transfer.refreshTarget(FakeTarget("src"), null))
+            h.drainAll()
+            assertTrue(h.transfer.state is TransferState.Offered)
+            assertEquals(outgoing, h.transfer.state.file)
+
+            h.transfer.onRemoteOffer(pushed)
+            assertEquals(outgoing, h.transfer.state.file)
+            h.transfer.onRemoteOffer(null)
+            assertEquals(outgoing, h.transfer.state.file)
+
+            // Pushed while outgoing is paused -> never clobbers Paused, promotes once discarded to Idle.
+            val gate = CompletableDeferred<Unit>()
+            h.io.transferImpl = { _, _ -> gate.await() }
+            h.transfer.transfer()
+            h.main.drain()
+            h.ioDispatcher.drain()
+            assertTrue(h.transfer.state is TransferState.Copying)
+            h.transfer.onRemoteOffer(pushed)
+            assertTrue(h.transfer.state is TransferState.Copying)
+
+            h.transfer.pause()
+            h.drainAll()
+            assertTrue(h.transfer.state is TransferState.Paused)
+            assertEquals(outgoing, h.transfer.state.file)
+
+            h.transfer.discard()
+            h.drainAll()
+            assertTrue(h.transfer.state is TransferState.Offered)
+            assertEquals(pushed, h.transfer.state.file)
+        } finally {
+            h.closeScope()
+        }
+    }
+
+    @Test
+    fun acceptIncomingDoubleTapIsSerializedBySingleFlight() {
+        val h = Harness()
+        try {
+            val incoming = sampleOffer(name = "doc.pdf", size = 512L, sending = false)
+            val gate = CompletableDeferred<Unit>()
+            h.io.transferImpl = { _, _ -> gate.await() }
+            h.io.exportToDownloadsImpl = { AutoSaveResult.Saved(incoming.name) }
+
+            h.transfer.onRemoteOffer(incoming)
+            assertTrue(h.transfer.acceptIncoming())
+            assertFalse(h.transfer.acceptIncoming())
+            h.main.drain()
+            h.ioDispatcher.drain()
+            assertFalse(h.transfer.acceptIncoming())
+            assertEquals(1, h.io.transferCalls)
+
+            gate.complete(Unit)
+            h.drainAll()
+            assertTrue(h.transfer.state is TransferState.Idle)
+            assertEquals(1, h.io.transferCalls)
+            assertEquals(1, h.io.exportToDownloadsCalls)
+        } finally {
+            h.closeScope()
+        }
+    }
+
+    @Test
+    fun manualSafExportCallsBestEffortNotifyDiscardAndSuppressesWhenOffline() {
+        val h = Harness()
+        try {
+            val incoming = sampleOffer(name = "manual.bin", size = 128L, sending = false)
+            h.io.pendingOffer = incoming
+            h.io.readyOffer = incoming
+            h.io.offeredRemote = incoming
+            h.io.offline = true
+
+            assertTrue(h.transfer.checkOnOpen())
+            h.drainAll()
+            assertTrue(h.transfer.state is TransferState.Verified)
+
+            assertTrue(h.transfer.refreshTarget(null, FakeTarget("saf-dest")))
+            h.drainAll()
+            assertTrue(h.transfer.state is TransferState.Idle)
+            assertEquals(listOf(incoming), h.io.notifications)
+            assertEquals(
+                TransferNotice.Exported(incoming.name, inDownloads = false),
+                h.transfer.observeNotice().value?.value,
+            )
+
+            // Same offer stays suppressed while offline.
+            h.transfer.onRemoteOffer(incoming)
+            assertTrue(h.transfer.state is TransferState.Idle)
+        } finally {
+            h.closeScope()
         }
     }
 }

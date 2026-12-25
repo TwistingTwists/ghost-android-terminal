@@ -9,7 +9,7 @@ import java.net.SocketTimeoutException
 internal enum class LinkError(val code: Int) {
     Other(0), Denied(1), Busy(2), Unavailable(3), Ended(4), Limit(5), Invalid(6),
     Unreachable(7), Timeout(8), Reset(9), Closed(10), Unsupported(11), TooLarge(12),
-    PartialMismatch(13), DestinationExists(14), Full(15),
+    PartialMismatch(13), DestinationExists(14), Full(15), OfferChanged(16),
 }
 
 /** JNI calls the integer constructor. The message is diagnostic only. */

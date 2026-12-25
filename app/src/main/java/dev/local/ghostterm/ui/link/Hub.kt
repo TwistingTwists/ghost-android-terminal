@@ -37,8 +37,19 @@ import java.util.Locale
 
 @Composable
 internal fun Hub(
-    window: WorkspaceWindow, workspace: Workspace, dismiss: () -> Unit,
-    invitation: String?, consumed: () -> Unit, scan: () -> Unit, lock: @Composable () -> Unit,
+    window: WorkspaceWindow,
+    workspace: Workspace,
+    dismiss: () -> Unit,
+    invitation: String?,
+    consumed: () -> Unit,
+    scan: () -> Unit,
+    transferEntries: List<HostTransferEntry>,
+    transferReceipts: List<Pair<HostTransferEntry, NoticeReceipt<TransferNotice>>>,
+    filesCovered: Boolean,
+    isHostActive: (String) -> Boolean,
+    openHostFiles: (String) -> Unit,
+    openTransfers: () -> Unit,
+    lock: @Composable () -> Unit,
 ) {
     var recordingDialog by remember { mutableStateOf(false) }
     if (recordingDialog) RecordingDialog(window, null) { recordingDialog = false }
@@ -51,25 +62,11 @@ internal fun Hub(
     val pageLoader = remember(hub, scope, vault) { SingleFlight(scope, vault.io) }
     DisposableEffect(pageLoader) { onDispose { pageLoader.close() } }
     val state = hub.state
-    val (hosts, remotes, pages, hostsLoaded) = state
+    val (hosts, remotes, pages) = state
     var confirm by remember { mutableStateOf<Pair<String, () -> Unit>?>(null) }
-    val transferEntries by links.transfersSnapshot.collectAsStateWithLifecycle()
-    val transferReceipts = collectTransferReceipts(transferEntries)
     LaunchedEffect(invitation) { if (invitation != null) pairing = true }
-    val knownHostIds = state.knownHostIds
-    val isHostActive: (String) -> Boolean = { hostId -> !hostsLoaded || hostId in knownHostIds }
-    LaunchedEffect(hostsLoaded, knownHostIds) {
-        if (hostsLoaded) links.filePicker.pruneMissingHosts(true, knownHostIds)
-    }
-    val openHostFiles: (String) -> Unit = { hostId -> links.filePicker.openFiles(hostId, hostsLoaded, knownHostIds) }
-    val openTransfers: () -> Unit = {
-        val activeTransferIds = activeTransferHostIds(transferEntries, transferReceipts, isHostActive)
-        if (activeTransferIds.size == 1) openHostFiles(activeTransferIds.single()) else links.filePicker.openFilesList()
-    }
-    val filesCovered = links.filePicker.selectedFilesHostId != null || links.filePicker.filesListOpen || links.filePicker.pickerActive
     BackHandler(onBack = dismiss)
     if (state.loading) return
-    HubFilesOverlay(links, hosts, hostsLoaded, knownHostIds, transferEntries, transferReceipts, openHostFiles)
     links.connection?.let { a ->
         LinkedScreen(
             connection = a,
@@ -237,7 +234,9 @@ private fun HubNoticeBar(
     val sharedReceipt = shares?.observeNotice()?.collectAsStateWithLifecycle()?.value
     val shareDialogOpen = shares?.dialogOpen == true
     val hubFeedbackReceipt by hubFeedback.observe().collectAsStateWithLifecycle()
-    val hubLiveChips = transferEntries.mapNotNull { transferLiveChip(it, openHostFiles, isHostActive) }
+    val liveChipsProvider = remember(transferEntries, openHostFiles, isHostActive) {
+        { transferEntries.mapNotNull { transferLiveChip(it, openHostFiles, isHostActive) } }
+    }
     val transferNoticeCandidates = transferReceipts
         .filterNot { it.first.host.id == selectedFilesHostId }
         .filter { isHostActive(it.first.host.id) }
@@ -250,7 +249,7 @@ private fun HubNoticeBar(
         }
     }
     NoticeHostBar(
-        liveChips = hubLiveChips,
+        liveChipsProvider = liveChipsProvider,
         receipts = hubReceipts,
         eligible = eligible && !shareDialogOpen,
         onOpenTransfers = openTransfers,
@@ -286,43 +285,6 @@ private fun HubHostList(
             remove = { remote ->
                 onConfirm("Remove this shortcut and its saved copy?") { links.removeShortcut(remote) }
             },
-        )
-    }
-}
-
-@Composable
-private fun HubFilesOverlay(
-    links: LinkWorkspace,
-    hosts: List<Host>,
-    hostsLoaded: Boolean,
-    knownHostIds: Set<String>,
-    transferEntries: List<HostTransferEntry>,
-    transferReceipts: List<Pair<HostTransferEntry, NoticeReceipt<TransferNotice>>>,
-    openHostFiles: (String) -> Unit,
-) {
-    val selectedHostId = links.filePicker.selectedFilesHostId
-    if (selectedHostId != null) {
-        if (hostsLoaded && selectedHostId !in knownHostIds) return
-        val selectedHost = hosts.find { it.id == selectedHostId }
-            ?: transferEntries.find { it.host.id == selectedHostId }?.host
-            ?: return
-        val task = remember(links, selectedHost.id) {
-            links.existingTransfer(selectedHost.id)?.takeUnless { it.isClosed } ?: links.transfer(selectedHost)
-        }
-        if (!task.isClosed) {
-            HostFilesDialog(
-                host = selectedHost,
-                task = task,
-                picker = CurrentPicker.current,
-                onClose = links.filePicker::closeFiles,
-            )
-        }
-    } else if (links.filePicker.filesListOpen) {
-        TransfersListDialog(
-            entries = transferEntries,
-            receipts = transferReceipts,
-            onOpenHost = openHostFiles,
-            onClose = links.filePicker::closeFilesList,
         )
     }
 }

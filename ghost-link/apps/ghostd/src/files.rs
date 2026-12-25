@@ -1,9 +1,9 @@
 use super::State;
 use anyhow::{Context, Result, ensure};
 use ghost_link::{
-    OK, Reader, Writer,
+    DETACH, OK, PING, PONG, Reader, Writer,
     files::{self, Action, Offer},
-    write,
+    read, write,
 };
 use std::{
     collections::HashMap,
@@ -13,6 +13,7 @@ use std::{
 use tokio::{
     fs,
     io::AsyncReadExt,
+    sync::{oneshot, watch},
     time::{Duration, timeout},
 };
 
@@ -398,6 +399,7 @@ pub async fn handle(
             }
             Action::Decline(offer) => {
                 // The offer publisher takes the same per-peer lock. Never remove a replacement.
+                let mut removed = false;
                 if fs::try_exists(&offered).await? {
                     ensure!(
                         Offer::parse(&fs::read_to_string(&offered).await?)? == offer,
@@ -405,6 +407,10 @@ pub async fn handle(
                     );
                     fs::remove_file(&offered).await?;
                     remove_part(&root.join("outgoing")).await?;
+                    removed = true;
+                }
+                if removed {
+                    state.lock().unwrap().notify_offer(peer);
                 }
                 write(w, OK, b"declined").await?;
             }
@@ -423,6 +429,117 @@ pub async fn handle(
         biased;
         _ = revoked.changed() => anyhow::bail!("Device access revoked"),
         result = timeout(Duration::from_secs(600), transfer) => result?,
+    }
+}
+
+struct WatcherGuard {
+    state: State,
+    peer: String,
+    id: u64,
+}
+
+impl Drop for WatcherGuard {
+    fn drop(&mut self) {
+        if let Ok(mut s) = self.state.lock()
+            && s.offer_watchers
+                .get(&self.peer)
+                .is_some_and(|(stored_id, _)| *stored_id == self.id)
+        {
+            s.offer_watchers.remove(&self.peer);
+        }
+    }
+}
+
+async fn read_offer_json(path: &Path) -> Result<String> {
+    match fs::read_to_string(path).await {
+        Ok(raw) => Ok(Offer::parse(&raw)?.json()?),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(String::new()),
+        Err(error) => Err(error.into()),
+    }
+}
+
+pub async fn watch(state: &State, peer: &str, r: &mut Reader, w: &mut Writer) -> Result<()> {
+    let (offered, mut revoked, mut signal, mut superseded, _guard) = {
+        let mut s = state.lock().unwrap();
+        let revoked = s
+            .trusted
+            .get(peer)
+            .context("Device not authorized")?
+            .subscribe();
+        let mut signal = s
+            .offer_signals
+            .entry(peer.to_owned())
+            .or_insert_with(|| watch::channel(0).0)
+            .subscribe();
+        signal.borrow_and_update();
+        s.next_watcher_id = s.next_watcher_id.wrapping_add(1);
+        let watcher_id = s.next_watcher_id;
+        let (cancel_tx, cancel_rx) = oneshot::channel();
+        if let Some((_, old_tx)) = s.offer_watchers.insert(peer.to_owned(), (watcher_id, cancel_tx))
+        {
+            let _ = old_tx.send(());
+        }
+        let offered = s.home.join("files").join(peer).join("offer.json");
+        let guard = WatcherGuard {
+            state: state.clone(),
+            peer: peer.to_owned(),
+            id: watcher_id,
+        };
+        (offered, revoked, signal, cancel_rx, guard)
+    };
+
+    let mut last_sent = read_offer_json(&offered).await?;
+    write(w, OK, last_sent.as_bytes()).await?;
+
+    loop {
+        // ghost_link::read is not cancel-safe: pin across signal wakeups so partial headers are preserved.
+        let incoming = read(r);
+        tokio::pin!(incoming);
+        loop {
+            tokio::select! {
+                biased;
+                _ = revoked.changed() => anyhow::bail!("Device access revoked"),
+                res = &mut superseded => {
+                    match res {
+                        Ok(()) => return Ok(()),
+                        Err(_) => {
+                            if revoked.has_changed().is_err() {
+                                anyhow::bail!("Device access revoked");
+                            }
+                            let _ = revoked.changed().await;
+                            anyhow::bail!("Device access revoked");
+                        }
+                    }
+                }
+                changed = signal.changed() => {
+                    if changed.is_err() {
+                        anyhow::bail!("Device access revoked");
+                    }
+                    let next = read_offer_json(&offered).await?;
+                    if next != last_sent {
+                        write(w, OK, next.as_bytes()).await?;
+                        last_sent = next;
+                    }
+                }
+                frame = &mut incoming => {
+                    match frame {
+                        Ok((PING, _)) => {
+                            write(w, PONG, &[]).await?;
+                        }
+                        Ok((DETACH, _)) => return Ok(()),
+                        Err(e)
+                            if e.downcast_ref::<std::io::Error>()
+                                .is_some_and(|io| io.kind() == std::io::ErrorKind::UnexpectedEof) =>
+                        {
+                            return Ok(());
+                        }
+                        Ok(_) => anyhow::bail!("Invalid watch frame"),
+                        Err(e) => return Err(e),
+                    }
+                    break;
+                }
+            }
+        }
     }
 }
 
@@ -454,6 +571,9 @@ mod tests {
             previews: Default::default(),
             sessions: HashMap::new(),
             inbox_hashes: HashMap::new(),
+            offer_signals: HashMap::new(),
+            offer_watchers: HashMap::new(),
+            next_watcher_id: 0,
             trusted: HashMap::from([("phone".into(), watch::channel(true).0)]),
         }))
     }
@@ -997,5 +1117,237 @@ mod tests {
             cache.get(newest),
             Some(blake3::hash(&(INBOX_FILES as u64 + 63).to_be_bytes()))
         );
+    }
+
+    async fn stage_offer(dir: &Path, name: &str, bytes: &[u8]) -> Result<Offer> {
+        fs::create_dir_all(dir).await?;
+        let outgoing = dir.join("outgoing");
+        fs::write(&outgoing, bytes).await?;
+        let offer = Offer::inspect(&outgoing, name.into()).await?;
+        fs::write(dir.join("offer.json"), offer.json()?).await?;
+        Ok(offer)
+    }
+
+    #[tokio::test]
+    async fn watch_pushes_initial_updates_dedups_declines_and_handles_ping_detach() -> Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let root = tmp.path().canonicalize()?;
+        let state = test_state(&root);
+        let peer_dir = root.join("files/phone");
+        fs::create_dir_all(&peer_dir).await?;
+
+        // Hold transfer.lock across the entire watch startup and updates to prove watch never acquires it.
+        let _held_lock = files::lock(&peer_dir)?;
+
+        let (client, server) = duplex(8192);
+        let (mut cr, mut cw) = split(client);
+        let (sr, sw) = split(server);
+        let state_task = state.clone();
+        let watcher = tokio::spawn(async move {
+            let mut r: Reader = Box::new(sr);
+            let mut w: Writer = Box::new(sw);
+            watch(&state_task, "phone", &mut r, &mut w).await
+        });
+
+        // Initial absent offer -> empty OK frame.
+        assert_eq!(
+            timeout(Duration::from_secs(2), read(&mut cr)).await??,
+            (OK, Vec::new())
+        );
+
+        // Stage offer 1 and notify -> receives offer 1 JSON.
+        let offer1 = stage_offer(&peer_dir, "first.txt", b"hello").await?;
+        crate::local(
+            &mut state.lock().unwrap(),
+            &ghost_link::Request::OfferNotify("phone".into()),
+            "",
+        )?;
+        assert_eq!(
+            timeout(Duration::from_secs(2), read(&mut cr)).await??,
+            (OK, offer1.json()?.into_bytes())
+        );
+
+        // Duplicate notify without changing offer.json must NOT emit another OK frame.
+        crate::local(
+            &mut state.lock().unwrap(),
+            &ghost_link::Request::OfferNotify("phone".into()),
+            "",
+        )?;
+        // Send a PING; if a duplicate OK had been sent, we would read OK before PONG.
+        write(&mut cw, PING, &[]).await?;
+        assert_eq!(
+            timeout(Duration::from_secs(2), read(&mut cr)).await??,
+            (PONG, Vec::new())
+        );
+
+        // Cancel-safety check: write first 2 bytes of a PING header, trigger an OfferNotify
+        // that pushes offer 2, then finish writing the remaining 3 header bytes and expect PONG.
+        use tokio::io::AsyncWriteExt;
+        cw.write_all(&[PING, 0]).await?;
+        cw.flush().await?;
+        let offer2 = stage_offer(&peer_dir, "second.txt", b"world!").await?;
+        crate::local(
+            &mut state.lock().unwrap(),
+            &ghost_link::Request::OfferNotify("phone".into()),
+            "",
+        )?;
+        assert_eq!(
+            timeout(Duration::from_secs(2), read(&mut cr)).await??,
+            (OK, offer2.json()?.into_bytes())
+        );
+        cw.write_all(&[0, 0, 0]).await?;
+        cw.flush().await?;
+        assert_eq!(
+            timeout(Duration::from_secs(2), read(&mut cr)).await??,
+            (PONG, Vec::new())
+        );
+
+        // Release transfer.lock so Action::Decline can run, then verify Decline pushes empty "".
+        drop(_held_lock);
+        let mut empty_r: Reader = Box::new(tokio::io::empty());
+        let mut sink_w: Writer = Box::new(tokio::io::sink());
+        handle(
+            &state,
+            "phone",
+            Action::Decline(offer2.clone()),
+            &mut empty_r,
+            &mut sink_w,
+        )
+        .await?;
+        assert_eq!(
+            timeout(Duration::from_secs(2), read(&mut cr)).await??,
+            (OK, Vec::new())
+        );
+
+        // DETACH exits cleanly and removes watcher entry.
+        write(&mut cw, DETACH, &[]).await?;
+        timeout(Duration::from_secs(2), watcher).await???;
+        assert!(!state.lock().unwrap().offer_watchers.contains_key("phone"));
+
+        // Also test initial offer PRESENT on connect + clean EOF exit.
+        let offer3 = stage_offer(&peer_dir, "third.txt", b"present").await?;
+        let (client2, server2) = duplex(8192);
+        let (mut cr2, mut cw2) = split(client2);
+        let (sr2, sw2) = split(server2);
+        let state_task2 = state.clone();
+        let watcher2 = tokio::spawn(async move {
+            let mut r: Reader = Box::new(sr2);
+            let mut w: Writer = Box::new(sw2);
+            watch(&state_task2, "phone", &mut r, &mut w).await
+        });
+        assert_eq!(
+            timeout(Duration::from_secs(2), read(&mut cr2)).await??,
+            (OK, offer3.json()?.into_bytes())
+        );
+        cw2.shutdown().await?;
+        timeout(Duration::from_secs(2), watcher2).await???;
+        assert!(!state.lock().unwrap().offer_watchers.contains_key("phone"));
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn watch_supersede_exits_old_cleanly_without_removing_new_watcher() -> Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let root = tmp.path().canonicalize()?;
+        let state = test_state(&root);
+        let peer_dir = root.join("files/phone");
+
+        let (c1, s1) = duplex(8192);
+        let (mut c1r, _c1w) = split(c1);
+        let (s1r, s1w) = split(s1);
+        let st1 = state.clone();
+        let w1 = tokio::spawn(async move {
+            let mut r: Reader = Box::new(s1r);
+            let mut w: Writer = Box::new(s1w);
+            watch(&st1, "phone", &mut r, &mut w).await
+        });
+        assert_eq!(
+            timeout(Duration::from_secs(2), read(&mut c1r)).await??,
+            (OK, Vec::new())
+        );
+        let first_id = state.lock().unwrap().offer_watchers["phone"].0;
+
+        let (c2, s2) = duplex(8192);
+        let (mut c2r, mut c2w) = split(c2);
+        let (s2r, s2w) = split(s2);
+        let st2 = state.clone();
+        let w2 = tokio::spawn(async move {
+            let mut r: Reader = Box::new(s2r);
+            let mut w: Writer = Box::new(s2w);
+            watch(&st2, "phone", &mut r, &mut w).await
+        });
+        assert_eq!(
+            timeout(Duration::from_secs(2), read(&mut c2r)).await??,
+            (OK, Vec::new())
+        );
+
+        // Old watcher exits Ok(()) cleanly on supersede.
+        timeout(Duration::from_secs(2), w1).await???;
+
+        // New watcher must still be registered under its own ID.
+        let second_id = state
+            .lock()
+            .unwrap()
+            .offer_watchers
+            .get("phone")
+            .map(|(id, _)| *id);
+        assert!(second_id.is_some() && second_id != Some(first_id));
+
+        // New watcher continues to receive updates.
+        let offer = stage_offer(&peer_dir, "after.txt", b"new").await?;
+        state.lock().unwrap().notify_offer("phone");
+        assert_eq!(
+            timeout(Duration::from_secs(2), read(&mut c2r)).await??,
+            (OK, offer.json()?.into_bytes())
+        );
+
+        write(&mut c2w, DETACH, &[]).await?;
+        timeout(Duration::from_secs(2), w2).await???;
+        assert!(!state.lock().unwrap().offer_watchers.contains_key("phone"));
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn watch_revocation_and_untrusted_peer_fail_with_access_errors() -> Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let root = tmp.path().canonicalize()?;
+        let state = test_state(&root);
+        fs::write(root.join("devices/phone"), b"approved").await?;
+
+        // Untrusted peer is rejected immediately.
+        let mut empty_r: Reader = Box::new(tokio::io::empty());
+        let mut sink_w: Writer = Box::new(tokio::io::sink());
+        let err = watch(&state, "unknown", &mut empty_r, &mut sink_w)
+            .await
+            .unwrap_err();
+        assert_eq!(err.to_string(), "Device not authorized");
+
+        // Active watcher fails with "Device access revoked" when Revoke runs.
+        let (client, server) = duplex(8192);
+        let (mut cr, _cw) = split(client);
+        let (sr, sw) = split(server);
+        let st = state.clone();
+        let watcher = tokio::spawn(async move {
+            let mut r: Reader = Box::new(sr);
+            let mut w: Writer = Box::new(sw);
+            watch(&st, "phone", &mut r, &mut w).await
+        });
+        assert_eq!(
+            timeout(Duration::from_secs(2), read(&mut cr)).await??,
+            (OK, Vec::new())
+        );
+
+        crate::local(
+            &mut state.lock().unwrap(),
+            &ghost_link::Request::Revoke("phone".into()),
+            "",
+        )?;
+        let err = timeout(Duration::from_secs(2), watcher)
+            .await??
+            .unwrap_err();
+        assert_eq!(err.to_string(), "Device access revoked");
+        assert!(!state.lock().unwrap().offer_signals.contains_key("phone"));
+        assert!(!state.lock().unwrap().offer_watchers.contains_key("phone"));
+        Ok(())
     }
 }

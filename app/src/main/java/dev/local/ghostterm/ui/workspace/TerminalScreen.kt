@@ -8,6 +8,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import dev.local.ghostterm.core.SessionInfo
 import dev.local.ghostterm.reader.LocalHistoryStore
+import dev.local.ghostterm.ui.notices.LocalAmbientNotices
 import dev.local.ghostterm.ui.terminal.LocalTerminalServices
 import dev.local.ghostterm.ui.terminal.SessionNavigation
 import dev.local.ghostterm.ui.terminal.TerminalPane
@@ -27,9 +28,13 @@ internal fun TerminalScreen(
         val scope = rememberCoroutineScope()
         val historyStore = LocalHistoryStore.current
         val services = LocalTerminalServices.current
+        val ambient = LocalAmbientNotices.current
         val workspaceReceipt by actions.workspaceFeedback.observe().collectAsStateWithLifecycle()
-        val workspaceNotices = remember(actions.workspaceFeedback, workspaceReceipt) {
-            workspaceReceipt?.let { listOf(feedbackNoticeCandidate(actions.workspaceFeedback, it)) }.orEmpty()
+        val combinedNotices = remember(ambient.receipts, actions.workspaceFeedback, workspaceReceipt) {
+            buildList(ambient.receipts.size + 1) {
+                addAll(ambient.receipts)
+                workspaceReceipt?.let { add(feedbackNoticeCandidate(actions.workspaceFeedback, it)) }
+            }
         }
         val workspaceDialogOpen = state.pendingClose != null ||
             state.choosing ||
@@ -64,8 +69,10 @@ internal fun TerminalScreen(
                 onPaste = window.clip,
                 onOpenLink = window.openInBrowser,
                 onSystemBars = window.systemBars,
-                notices = workspaceNotices,
-                noticeCovered = workspaceDialogOpen,
+                liveChipsProvider = ambient.liveChipsProvider,
+                notices = combinedNotices,
+                noticeCovered = workspaceDialogOpen || ambient.covered,
+                onOpenTransfers = ambient.onOpenTransfers,
             )
         }
     }

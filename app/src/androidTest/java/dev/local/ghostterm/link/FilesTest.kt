@@ -1,5 +1,8 @@
 package dev.local.ghostterm.link
 
+import android.app.Application
+import android.os.Environment
+import android.provider.MediaStore
 import androidx.activity.ComponentActivity
 import androidx.compose.material3.Text
 import androidx.compose.runtime.getValue
@@ -20,8 +23,10 @@ import dev.local.ghostterm.link.transport.LinkNative
 import dev.local.ghostterm.link.transport.LinkOp
 import dev.local.ghostterm.ui.link.HostFilesDialog
 import dev.local.ghostterm.ui.link.TransfersListDialog
+import dev.local.ghostterm.ui.link.collectTransferReceipts
 import dev.local.ghostterm.ui.link.conciseFileName
 import dev.local.ghostterm.ui.link.toTransferNoticeCandidate
+import dev.local.ghostterm.ui.link.transferLiveChip
 import dev.local.ghostterm.ui.notices.NoticeHostBar
 import java.io.File
 import java.io.IOException
@@ -476,6 +481,91 @@ class FilesTest {
             transferA.close()
             transferB.close()
             scope.cancel()
+        }
+    }
+
+    @Test fun pairedWatchAndOneTapAcceptToDownloads() {
+        val invite = InstrumentationRegistry.getArguments().getString("watchInvite")
+        assumeTrue(invite != null)
+        val expectedName = InstrumentationRegistry.getArguments().getString("watchFileName") ?: "pushed-note.txt"
+        val expectedContent = InstrumentationRegistry.getArguments().getString("watchContent") ?: "hello-from-ghost-push"
+        val parts = requireNotNull(invite).split(".")
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val app = context.applicationContext as Application
+        val key = Vault(context).secret()
+        val host = Host(LinkNative.invoke(key, parts[1], LinkOp.Host, "", -1, -1), "TestHost", parts[1])
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+        val hub = TransferHub(scope, app)
+        var savedUri: android.net.Uri? = null
+        LinkAccess(key).use { access ->
+            try {
+                android.util.Log.i("FilesTest", "WatchDevice " + access.call("", LinkOp.Device, ""))
+                assertEquals("paired", access.call(host.ticket, LinkOp.Pair, parts[2]))
+                ui.runOnUiThread {
+                    hub.onUnlock(access)
+                    hub.setHosts(listOf(host))
+                    hub.setVisible(true)
+                }
+                ui.setContent {
+                    val entries by hub.snapshot.collectAsStateWithLifecycle()
+                    val receipts = collectTransferReceipts(entries)
+                    val candidates = receipts.map { (entry, receipt) ->
+                        toTransferNoticeCandidate(entry.host, entry.transfer, receipt, onOpenHost = null)
+                    }
+                    NoticeHostBar(
+                        liveChips = emptyList(),
+                        liveChipsProvider = { entries.mapNotNull { transferLiveChip(it, onOpenHost = null) } },
+                        receipts = candidates,
+                        eligible = true,
+                    )
+                }
+                ui.waitForIdle()
+                android.util.Log.i("FilesTest", "WatchReady")
+
+                ui.waitUntil(timeoutMillis = 30_000L) {
+                    ui.onAllNodesWithText("Accept").fetchSemanticsNodes().isNotEmpty()
+                }
+                ui.onNodeWithText("Incoming $expectedName").assertIsDisplayed()
+                ui.onNodeWithText("Accept").assertIsDisplayed().performClick()
+
+                ui.waitUntil(timeoutMillis = 30_000L) {
+                    ui.onAllNodesWithText("Downloads/Ghost Terminal · TestHost").fetchSemanticsNodes().isNotEmpty()
+                }
+                ui.onNodeWithText("Downloads/Ghost Terminal · TestHost").assertIsDisplayed()
+
+                val projection = arrayOf(
+                    MediaStore.MediaColumns._ID,
+                    MediaStore.MediaColumns.DISPLAY_NAME,
+                    MediaStore.MediaColumns.RELATIVE_PATH,
+                )
+                val selection = "${MediaStore.MediaColumns.RELATIVE_PATH} LIKE ? AND ${MediaStore.MediaColumns.DISPLAY_NAME} LIKE ?"
+                val stem = expectedName.substringBeforeLast('.')
+                val args = arrayOf("%${Environment.DIRECTORY_DOWNLOADS}/Ghost Terminal%", "$stem%")
+                val sort = "${MediaStore.MediaColumns.DATE_ADDED} DESC"
+                val foundBytes = context.contentResolver.query(
+                    MediaStore.Downloads.EXTERNAL_CONTENT_URI,
+                    projection,
+                    selection,
+                    args,
+                    sort,
+                )?.use { cursor ->
+                    if (!cursor.moveToFirst()) null else {
+                        val id = cursor.getLong(0)
+                        val uri = android.content.ContentUris.withAppendedId(MediaStore.Downloads.EXTERNAL_CONTENT_URI, id)
+                        savedUri = uri
+                        context.contentResolver.openInputStream(uri)?.use { it.readBytes() }
+                    }
+                }
+                assertNotNull("Expected file in Downloads/Ghost Terminal", foundBytes)
+                assertEquals(expectedContent, String(requireNotNull(foundBytes)))
+
+                val remaining = runBlocking(Dispatchers.IO) { LinkFiles(access, host, File(app.noBackupFilesDir, "ghost-link")).offered() }
+                assertNull("Host offer should be cleared after one-tap accept", remaining)
+            } finally {
+                savedUri?.let { runCatching { context.contentResolver.delete(it, null, null) } }
+                ui.runOnUiThread { hub.onLock() }
+                scope.cancel()
+            }
         }
     }
 }

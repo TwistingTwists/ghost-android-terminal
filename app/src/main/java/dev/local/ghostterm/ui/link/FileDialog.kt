@@ -10,6 +10,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import dev.local.ghostterm.async.NoticeReceipt
+import dev.local.ghostterm.link.DOWNLOADS_SUBDIR
 import dev.local.ghostterm.link.FilePickOp
 import dev.local.ghostterm.link.FilePickerController
 import dev.local.ghostterm.link.HostTransfer
@@ -107,6 +108,32 @@ private fun buildTransferChip(
     val state = entry.transfer.state
     if (state is TransferState.Idle || state is TransferState.Checking) return null
     if (state is TransferState.Failed && state.fromCheck) return null
+    if (state is TransferState.Offered) {
+        val item = state.file
+        if (item != null && !item.sending) {
+            return LiveChip(
+                key = "transfer-${entry.host.id}",
+                text = "Incoming ${conciseFileName(item.name)}",
+                detail = "${transferSize(item.size)} · ${entry.host.label}",
+                progress = null,
+                tone = NoticeTone.Info,
+                action = NoticeAction("Accept") {
+                    if (isHostActive(entry.host.id) && !entry.transfer.isClosed) {
+                        entry.transfer.acceptIncoming()
+                    }
+                },
+                dismiss = {
+                    if (isHostActive(entry.host.id) && !entry.transfer.isClosed) {
+                        entry.transfer.discard()
+                    }
+                },
+                dismissDescription = "Decline file",
+                hostId = entry.host.id,
+                source = NoticeSourceOrder.TRANSFER,
+                isTransfer = true,
+            )
+        }
+    }
     val presentation = transferPresentation(state)
     val action = if (state is TransferState.Copying) {
         NoticeAction("Pause") {
@@ -167,7 +194,7 @@ private fun transferNoticeCopy(
     )
     is TransferNotice.Exported -> TransferNoticeCopy(
         text = "Saved ${conciseFileName(notice.fileName)}",
-        detail = hostLabel,
+        detail = if (notice.inDownloads) "Downloads/$DOWNLOADS_SUBDIR · $hostLabel" else hostLabel,
         tone = NoticeTone.Success,
         action = null,
     )
@@ -413,7 +440,9 @@ private fun TransferListRow(
                     Text(detail, style = MaterialTheme.typography.bodySmall, maxLines = 2, overflow = TextOverflow.Ellipsis)
                 }
             }
-            if (state is TransferState.Copying) {
+            if (state is TransferState.Offered && state.file?.sending == false) {
+                TextButton(onClick = { entry.transfer.acceptIncoming() }) { Text("Accept") }
+            } else if (state is TransferState.Copying) {
                 TextButton(onClick = { entry.transfer.pauseAttempt(state.attemptId) }) { Text("Pause") }
             }
             TextButton(onClick = onOpenHost) { Text("Open") }

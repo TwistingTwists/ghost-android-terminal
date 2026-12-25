@@ -36,7 +36,7 @@ class LinkRetentionTest {
                 links.select(request)
                 first = requireNotNull(links.connection)
                 terminal = first.session
-                transfer = links.transfer(host)
+                transfer = links.transfers.forHost(host)
                 approval = links.pairing()
                 first.visible(true)
                 first.visible(false)
@@ -52,7 +52,7 @@ class LinkRetentionTest {
                 assertEquals(1, Regex("Creating").findAll(events).count())
                 assertFalse("Attaching" in events)
                 assertEquals(0, first.attempt)
-                assertSame(transfer, links.transfer(host))
+                assertSame(transfer, links.transfers.forHost(host))
                 assertSame(approval, links.pairing())
                 links.select(null)
                 assertNull(links.connection)

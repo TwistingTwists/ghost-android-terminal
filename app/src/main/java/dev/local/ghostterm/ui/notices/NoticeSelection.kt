@@ -1,5 +1,6 @@
 package dev.local.ghostterm.ui.notices
 
+import androidx.compose.runtime.compositionLocalOf
 import dev.local.ghostterm.async.NoticeId
 import dev.local.ghostterm.async.PresentationToken
 
@@ -59,10 +60,22 @@ internal data class LiveChip(
     val progress: Float? = null,
     val tone: NoticeTone,
     val action: NoticeAction? = null,
+    val dismiss: (() -> Unit)? = null,
+    val dismissDescription: String = "Dismiss",
     val hostId: String = "",
     val source: NoticeSourceOrder = NoticeSourceOrder.CONNECTION,
     val isTransfer: Boolean = false,
 )
+
+/** Ambient live chips and receipts provided across surfaces without coupling UI packages to features. */
+internal data class AmbientNotices(
+    val liveChipsProvider: () -> List<LiveChip> = { emptyList() },
+    val receipts: List<NoticeCandidate> = emptyList(),
+    val covered: Boolean = false,
+    val onOpenTransfers: (() -> Unit)? = null,
+)
+
+internal val LocalAmbientNotices = compositionLocalOf { AmbientNotices() }
 
 internal data class NoticeClearance(
     val topStartDp: Int = 0,

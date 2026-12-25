@@ -285,6 +285,9 @@ mod tests {
             previews: Default::default(),
             sessions: HashMap::new(),
             inbox_hashes: HashMap::new(),
+            offer_signals: HashMap::new(),
+            offer_watchers: HashMap::new(),
+            next_watcher_id: 0,
             trusted: HashMap::from([("phone".into(), watch::channel(true).0)]),
         };
         let shell = reserve(&mut access, "phone", &Request::Create("image".into()))?.unwrap();
@@ -395,6 +398,9 @@ mod tests {
             previews: Default::default(),
             sessions: HashMap::new(),
             inbox_hashes: HashMap::new(),
+            offer_signals: HashMap::new(),
+            offer_watchers: HashMap::new(),
+            next_watcher_id: 0,
             trusted: HashMap::from([
                 ("phone".into(), watch::channel(true).0),
                 ("other".into(), watch::channel(true).0),
