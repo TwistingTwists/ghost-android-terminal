@@ -32,6 +32,24 @@ class HistoryMoveTest {
         }
     }
 
+    @Test fun keyboardHeightKeepsRowPositionsButANewWidthDoesNot() = withHistory { vt ->
+        fun top() = requireNotNull(vt.frame()).let { requireNotNull(it.scrollBounds) to it.rows.first().joinToString("") { cell -> cell.text } }
+        vt.scroll(-20)
+        val (reading, text) = top()
+        vt.scroll(0)
+        for (rows in listOf(3, 6, 4)) {
+            vt.resize(Grid(14, rows))
+            val live = requireNotNull(vt.frame())
+            val bounds = requireNotNull(live.scrollBounds)
+            assertEquals(reading.origin, bounds.origin)
+            requireNotNull(vt.moveHistory(live, (reading.position - bounds.position).toInt()))
+            assertEquals(reading.position to text, top().let { (at, row) -> at.position to row })
+            vt.scroll(0)
+        }
+        vt.resize(Grid(13, 4))
+        assertTrue(top().first.origin > reading.position)
+    }
+
     @Test fun oneLineMoveTransfersLessThanFivePercentOfADenseScreen() {
         val handle = Native.create(-1, 80, 40)
         try {

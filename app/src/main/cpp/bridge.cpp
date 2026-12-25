@@ -145,13 +145,14 @@ static void publish_position(uint64_t position) {
  *
  * ```
  * Anchored(A) --[local frame, new generation, ref valid, set ok]--> Anchored(A')
- * Anchored(A) --[ref lost | resize or jiggle | new Engine]--> new epoch: origin = highest published + 1
+ * Anchored(A) --[ref lost | new width | new Engine]--> new epoch: origin = highest published + 1
  * ```
  *
  * One tracked reference sits on the newest primary row, whose absolute index is A, and
  * origin = A - screen y of the reference. The viewport is never newer than that row, so a lost
  * reference means the whole old viewport is gone. A reflow keeps the reference but changes the rows
- * above it, so every resize starts an epoch. Only encode_frame moves it, from a local frame (primary
+ * above it, so a new width starts an epoch. A new height moves rows between the screen and history
+ * without rewrapping them, so positions survive the keyboard. Only encode_frame moves it, from a local frame (primary
  * screen, no mouse tracking). The handle may outlive the terminal: it then reports no value and can
  * still be freed.
  */
@@ -166,7 +167,7 @@ public:
 
     uint64_t origin() const { return origin_; }
 
-    /** The rows above the reference changed (resize, reflow): name every row again. */
+    /** The rows above the reference were rewrapped: name every row again. */
     void restart() {
         origin_ = next_epoch();
         fresh = true;
@@ -570,7 +571,8 @@ static void apply_size(Engine& engine, int columns, int rows, int width, int hei
         engine.pane.reset();
     }
     ghostty_terminal_resize(engine.terminal, columns, rows, width, height);
-    engine.anchor.restart();
+    // A keyboard changes only the height, which keeps every row. Only a new width rewraps them.
+    if (columns != engine.gridColumns) engine.anchor.restart();
     engine.last_frame.valid = false;
     engine.gridColumns = columns;
     engine.gridRows = rows;
