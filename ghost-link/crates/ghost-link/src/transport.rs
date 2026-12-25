@@ -17,6 +17,7 @@ pub struct Node {
     recent: MemoryLookup,
 }
 pub struct Link(Connection);
+pub struct Incoming(iroh::endpoint::Incoming);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -196,17 +197,15 @@ impl Node {
         };
         Ok(B64.encode(serde_json::to_vec(&addr)?))
     }
-    pub(crate) async fn accept_incoming(&self) -> Option<iroh::endpoint::Incoming> {
-        self.endpoint.accept().await
+    pub async fn accept_incoming(&self) -> Option<Incoming> {
+        self.endpoint.accept().await.map(Incoming)
     }
-    pub(crate) async fn finish_incoming(incoming: iroh::endpoint::Incoming) -> Result<Link> {
-        Ok(Link(incoming.into_future().await?))
+    pub async fn finish_incoming(incoming: Incoming) -> Result<Link> {
+        Ok(Link(incoming.0.into_future().await?))
     }
     pub async fn accept(&self) -> Result<Link> {
-        let incoming = self.endpoint.accept().await.context("listener closed")?;
-        Ok(Link(
-            tokio::time::timeout(Duration::from_secs(8), incoming.into_future()).await??,
-        ))
+        let incoming = self.accept_incoming().await.context("listener closed")?;
+        tokio::time::timeout(Duration::from_secs(8), Self::finish_incoming(incoming)).await?
     }
     /// The only early data allowed is a fixed, read-only discovery request.
     /// Never accept a caller-supplied request here. Attach transfers a writer.

@@ -109,7 +109,7 @@ pub async fn attach(input: Reader, out: Writer, resuming: bool) -> Result<Exit> 
 /// ```
 #[allow(clippy::too_many_arguments)]
 async fn run_session<O, S>(
-    mut input: Reader,
+    input: Reader,
     mut out: Writer,
     mut keyboard: Keyboard,
     mut output: O,
@@ -122,6 +122,7 @@ where
     O: AsyncWrite + Unpin,
     S: Fn() -> Option<(u16, u16)>,
 {
+    let mut input = tokio::io::BufReader::with_capacity(16 * 1024, input);
     let healthy = AtomicBool::new(false);
     let display = async {
         loop {

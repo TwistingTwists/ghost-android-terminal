@@ -6,7 +6,8 @@ use ghost_link::{
     write,
 };
 use std::{
-    os::unix::fs::OpenOptionsExt,
+    collections::HashMap,
+    os::unix::fs::{MetadataExt, OpenOptionsExt},
     path::{Path, PathBuf},
 };
 use tokio::{
@@ -18,6 +19,91 @@ use tokio::{
 const INBOX_FILES: usize = 128;
 const INBOX_BYTES: u64 = 4 * files::LIMIT;
 const NAME_LIMIT: usize = 120;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct FileStamp {
+    dev: u64,
+    ino: u64,
+    size: u64,
+    mtime_sec: i64,
+    mtime_nsec: i64,
+    ctime_sec: i64,
+    ctime_nsec: i64,
+}
+
+impl FileStamp {
+    fn from_metadata(meta: &std::fs::Metadata) -> Self {
+        Self {
+            dev: meta.dev(),
+            ino: meta.ino(),
+            size: meta.len(),
+            mtime_sec: meta.mtime(),
+            mtime_nsec: meta.mtime_nsec(),
+            ctime_sec: meta.ctime(),
+            ctime_nsec: meta.ctime_nsec(),
+        }
+    }
+
+    fn key(self) -> (u64, u64) {
+        (self.dev, self.ino)
+    }
+}
+
+#[derive(Debug, Clone, Copy)]
+struct CacheEntry {
+    stamp: FileStamp,
+    hash: blake3::Hash,
+    seq: u64,
+}
+
+/// Per-peer stat-validated BLAKE3 hash cache for inbox files, bounded to `INBOX_FILES`.
+#[derive(Default)]
+pub(crate) struct HashCache {
+    entries: HashMap<(u64, u64), CacheEntry>,
+    seq: u64,
+    #[cfg(test)]
+    hashes_computed: usize,
+    #[cfg(test)]
+    reuse_fast_path: usize,
+}
+
+impl HashCache {
+    fn get(&mut self, stamp: FileStamp) -> Option<blake3::Hash> {
+        let key = stamp.key();
+        if let Some(entry) = self.entries.get_mut(&key) {
+            if entry.stamp == stamp {
+                self.seq = self.seq.wrapping_add(1);
+                entry.seq = self.seq;
+                return Some(entry.hash);
+            }
+            self.entries.remove(&key);
+        }
+        None
+    }
+
+    fn insert(&mut self, stamp: FileStamp, hash: blake3::Hash) {
+        let key = stamp.key();
+        if !self.entries.contains_key(&key)
+            && self.entries.len() >= INBOX_FILES
+            && let Some((&oldest_key, _)) = self.entries.iter().min_by_key(|(_, e)| e.seq)
+        {
+            self.entries.remove(&oldest_key);
+        }
+        self.seq = self.seq.wrapping_add(1);
+        self.entries.insert(
+            key,
+            CacheEntry {
+                stamp,
+                hash,
+                seq: self.seq,
+            },
+        );
+    }
+
+    fn clear(&mut self) {
+        self.entries.clear();
+    }
+}
 
 // "report.pdf" -> "report (1).pdf"; long stems shrink to keep the extension
 // and stay inside the protocol's filename bound.
@@ -36,14 +122,28 @@ fn candidate_name(name: &str, index: usize) -> String {
     format!("{stem}{suffix}{extension}")
 }
 
-async fn same_file(path: &Path, offer: &Offer) -> Result<bool> {
+async fn same_file(
+    state: &State,
+    peer: &str,
+    path: &Path,
+    offer: &Offer,
+) -> Result<Option<FileStamp>> {
     let meta = match fs::symlink_metadata(path).await {
         Ok(meta) => meta,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(false),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
         Err(error) => return Err(error.into()),
     };
     if !meta.is_file() || meta.len() != offer.size {
-        return Ok(false);
+        return Ok(None);
+    }
+    let lstat_stamp = FileStamp::from_metadata(&meta);
+    if let Some(cached) = {
+        let mut s = state.lock().unwrap();
+        s.inbox_hashes
+            .get_mut(peer)
+            .and_then(|c| c.get(lstat_stamp))
+    } {
+        return Ok((cached.to_hex().as_str() == offer.hash).then_some(lstat_stamp));
     }
     let file = std::fs::OpenOptions::new()
         .read(true)
@@ -51,14 +151,15 @@ async fn same_file(path: &Path, offer: &Offer) -> Result<bool> {
         .open(path);
     let file = match file {
         Ok(file) => file,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(false),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
         Err(error) => return Err(error.into()),
     };
     let mut file = fs::File::from_std(file);
-    let meta = file.metadata().await?;
-    if !meta.is_file() || meta.len() != offer.size {
-        return Ok(false);
+    let pre_meta = file.metadata().await?;
+    if !pre_meta.is_file() || pre_meta.len() != offer.size {
+        return Ok(None);
     }
+    let pre_stamp = FileStamp::from_metadata(&pre_meta);
     let mut digest = blake3::Hasher::new();
     let mut buf = vec![0; 65536];
     loop {
@@ -68,7 +169,24 @@ async fn same_file(path: &Path, offer: &Offer) -> Result<bool> {
         }
         digest.update(&buf[..n]);
     }
-    Ok(digest.finalize().to_string() == offer.hash)
+    let hash = digest.finalize();
+    let post_meta = file.metadata().await?;
+    let post_stamp = FileStamp::from_metadata(&post_meta);
+    {
+        let mut s = state.lock().unwrap();
+        let cache = s.inbox_hashes.entry(peer.to_owned()).or_default();
+        #[cfg(test)]
+        {
+            cache.hashes_computed += 1;
+        }
+        if post_meta.is_file() && post_stamp == pre_stamp {
+            cache.insert(post_stamp, hash);
+        }
+    }
+    Ok(
+        (hash.to_hex().as_str() == offer.hash && post_meta.is_file() && post_stamp == pre_stamp)
+            .then_some(post_stamp),
+    )
 }
 
 async fn check_quota(inbox: &Path, size: u64, exclude: &[&Path]) -> Result<()> {
@@ -93,17 +211,22 @@ async fn check_quota(inbox: &Path, size: u64, exclude: &[&Path]) -> Result<()> {
 }
 
 enum Target {
-    Reuse(PathBuf),
+    Reuse(PathBuf, FileStamp),
     New(PathBuf),
 }
 
-async fn resolve(inbox: &Path, offer: &Offer) -> Result<Target> {
+async fn resolve(state: &State, peer: &str, inbox: &Path, offer: &Offer) -> Result<Target> {
     // Look past holes left by files moved out of the inbox before allocating another copy.
     let mut entries = fs::read_dir(inbox).await?;
     let mut names = std::collections::HashSet::new();
     while let Some(entry) = entries.next_entry().await? {
         names.insert(entry.file_name());
         ensure!(names.len() <= INBOX_FILES + 1, "Inbox full");
+    }
+    if names.is_empty()
+        && let Some(cache) = state.lock().unwrap().inbox_hashes.get_mut(peer)
+    {
+        cache.clear();
     }
     let mut free = None;
     for index in 0..=INBOX_FILES {
@@ -122,8 +245,8 @@ async fn resolve(inbox: &Path, offer: &Offer) -> Result<Target> {
                 Ok(_) => {}
             }
         }
-        if same_file(&path, offer).await? {
-            return Ok(Target::Reuse(path));
+        if let Some(verified) = same_file(state, peer, &path, offer).await? {
+            return Ok(Target::Reuse(path, verified));
         }
     }
     Ok(Target::New(free.context("Inbox full")?))
@@ -137,14 +260,44 @@ async fn remove_part(part: &Path) -> Result<()> {
     }
 }
 
-async fn publish(part: &Path, inbox: &Path, offer: &Offer, mut dest: PathBuf) -> Result<()> {
+async fn publish(
+    state: &State,
+    peer: &str,
+    part: &Path,
+    inbox: &Path,
+    offer: &Offer,
+    mut dest: PathBuf,
+) -> Result<()> {
+    let part_id = fs::symlink_metadata(part)
+        .await
+        .ok()
+        .filter(|m| m.is_file())
+        .map(|m| (m.dev(), m.ino()));
     loop {
         check_quota(inbox, offer.size, &[part]).await?;
         match fs::hard_link(part, &dest).await {
-            Ok(()) => return remove_part(part).await,
+            Ok(()) => {
+                remove_part(part).await?;
+                // Stat after unlinking `part` so cached `ctime` reflects the final link count.
+                if let (Some(expected_id), Ok(hash), Ok(meta)) = (
+                    part_id,
+                    blake3::Hash::from_hex(&offer.hash),
+                    fs::symlink_metadata(&dest).await,
+                ) && meta.is_file()
+                    && meta.len() == offer.size
+                    && (meta.dev(), meta.ino()) == expected_id
+                {
+                    let mut s = state.lock().unwrap();
+                    s.inbox_hashes
+                        .entry(peer.to_owned())
+                        .or_default()
+                        .insert(FileStamp::from_metadata(&meta), hash);
+                }
+                return Ok(());
+            }
             Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
-                match resolve(inbox, offer).await? {
-                    Target::Reuse(_) => return remove_part(part).await,
+                match resolve(state, peer, inbox, offer).await? {
+                    Target::Reuse(_, _) => return remove_part(part).await,
                     Target::New(next) => dest = next,
                 }
             }
@@ -211,16 +364,34 @@ pub async fn handle(
             Action::Put(offer) => {
                 offer.check()?;
                 let part = inbox.join(format!(".{}.part", offer.hash));
-                match resolve(&inbox, &offer).await? {
-                    Target::Reuse(dest) => {
+                match resolve(state, peer, &inbox, &offer).await? {
+                    Target::Reuse(dest, verified) => {
                         check_quota(&inbox, offer.size, &[part.as_path(), dest.as_path()]).await?;
                         remove_part(&part).await?;
-                        files::receive(&part, &dest, &offer, r, w, &mut silent).await?;
+                        let unchanged =
+                            fs::symlink_metadata(&dest).await.ok().is_some_and(|meta| {
+                                meta.is_file() && FileStamp::from_metadata(&meta) == verified
+                            });
+                        if unchanged {
+                            #[cfg(test)]
+                            {
+                                state
+                                    .lock()
+                                    .unwrap()
+                                    .inbox_hashes
+                                    .entry(peer.to_owned())
+                                    .or_default()
+                                    .reuse_fast_path += 1;
+                            }
+                            files::confirm_existing(&offer, r, w, &mut silent).await?;
+                        } else {
+                            files::receive(&part, &dest, &offer, r, w, &mut silent).await?;
+                        }
                     }
                     Target::New(dest) => {
                         check_quota(&inbox, offer.size, &[part.as_path(), dest.as_path()]).await?;
                         files::receive_partial(&part, &offer, r, w, &mut silent).await?;
-                        publish(&part, &inbox, &offer, dest).await?;
+                        publish(state, peer, &part, &inbox, &offer, dest).await?;
                         write(w, OK, offer.hash.as_bytes()).await?;
                     }
                 }
@@ -282,6 +453,7 @@ mod tests {
             pending: None,
             previews: Default::default(),
             sessions: HashMap::new(),
+            inbox_hashes: HashMap::new(),
             trusted: HashMap::from([("phone".into(), watch::channel(true).0)]),
         }))
     }
@@ -661,5 +833,169 @@ mod tests {
         assert_eq!(put(&state, &source, &readme2).await?, 0);
         assert_eq!(fs::read(inbox.join("README (1)")).await?, b"read2");
         Ok(())
+    }
+
+    fn cache_stats(state: &State, peer: &str) -> (usize, usize, usize) {
+        let s = state.lock().unwrap();
+        s.inbox_hashes.get(peer).map_or((0, 0, 0), |c| {
+            (c.entries.len(), c.hashes_computed, c.reuse_fast_path)
+        })
+    }
+
+    #[tokio::test]
+    async fn hash_cache_hits_on_publish_and_reuse_without_double_hash() -> Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let root = tmp.path().canonicalize()?;
+        let state = test_state(&root);
+        let inbox = inbox_path(&root);
+        let source = root.join("source");
+
+        // Upload 16 distinct colliding same-name, same-size files.
+        // Each publish() populates the cache, so resolve() never hashes any of them from disk.
+        let mut last_offer = None;
+        for i in 0u8..16 {
+            let payload = vec![i; 128 * 1024];
+            fs::write(&source, &payload).await?;
+            let offer = Offer::inspect(&source, "clip.bin".into()).await?;
+            assert_eq!(put(&state, &source, &offer).await?, 0);
+            last_offer = Some(offer);
+        }
+        let (entries, hashes, fast_reuses) = cache_stats(&state, "phone");
+        assert_eq!(entries, 16);
+        assert_eq!(
+            hashes, 0,
+            "publish() should populate cache without re-hashing"
+        );
+        assert_eq!(fast_reuses, 0);
+
+        // Retrying the last upload hits the cache in resolve() AND takes Target::Reuse fast path
+        // (zero bytes read from disk on the server side).
+        let offer = last_offer.unwrap();
+        assert_eq!(put(&state, &source, &offer).await?, offer.size);
+        let (entries, hashes, fast_reuses) = cache_stats(&state, "phone");
+        assert_eq!(entries, 16);
+        assert_eq!(hashes, 0, "retry should not hash from disk");
+        assert_eq!(
+            fast_reuses, 1,
+            "Target::Reuse should use confirm_existing fast path"
+        );
+        assert_eq!(names(&inbox).await?.len(), 16);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn hash_cache_invalidates_on_mutation_replacement_symlink_and_revoke() -> Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let root = tmp.path().canonicalize()?;
+        let state = test_state(&root);
+        let inbox = inbox_path(&root);
+        let source = root.join("source");
+        fs::create_dir_all(&inbox).await?;
+
+        // Pre-existing file not uploaded via publish(): cold miss hashes once and caches.
+        let initial = inbox.join("data.bin");
+        fs::write(&initial, b"aaaa").await?;
+        fs::write(&source, b"bbbb").await?;
+        let offer_b = Offer::inspect(&source, "data.bin".into()).await?;
+        assert_eq!(put(&state, &source, &offer_b).await?, 0);
+        assert_eq!(cache_stats(&state, "phone").1, 1);
+
+        // Next colliding upload hits cache for both data.bin and data (1).bin -> 0 new hashes.
+        fs::write(&source, b"cccc").await?;
+        let offer_c = Offer::inspect(&source, "data.bin".into()).await?;
+        assert_eq!(put(&state, &source, &offer_c).await?, 0);
+        assert_eq!(cache_stats(&state, "phone").1, 1);
+
+        // External in-place mutation of data.bin with same size (changes mtime/ctime).
+        // Bump mtime explicitly too so filesystems with coarse timestamp resolution always differ.
+        std::thread::sleep(Duration::from_millis(20));
+        fs::write(&initial, b"dddd").await?;
+        fs::write(&source, b"dddd").await?;
+        let offer_d = Offer::inspect(&source, "data.bin".into()).await?;
+        assert_eq!(put(&state, &source, &offer_d).await?, offer_d.size);
+        assert_eq!(
+            cache_stats(&state, "phone").1,
+            2,
+            "in-place mutation must invalidate cached stamp and re-hash"
+        );
+        assert_eq!(names(&inbox).await?.len(), 3);
+
+        // External atomic replacement (different inode, same size).
+        let replacement = root.join("replacement");
+        fs::write(&replacement, b"eeee").await?;
+        fs::rename(&replacement, &initial).await?;
+        fs::write(&source, b"eeee").await?;
+        let offer_e = Offer::inspect(&source, "data.bin".into()).await?;
+        assert_eq!(put(&state, &source, &offer_e).await?, offer_e.size);
+        assert_eq!(
+            cache_stats(&state, "phone").1,
+            3,
+            "atomic replacement (new inode) must miss and re-hash"
+        );
+
+        // Replace with a symlink to an outside file with matching content:
+        // symlink must be rejected before cache lookup and never reused.
+        let outside = root.join("outside.bin");
+        fs::write(&outside, b"ffff").await?;
+        fs::remove_file(&initial).await?;
+        std::os::unix::fs::symlink(&outside, &initial)?;
+        fs::write(&source, b"ffff").await?;
+        let offer_f = Offer::inspect(&source, "data.bin".into()).await?;
+        assert_eq!(put(&state, &source, &offer_f).await?, 0);
+        assert!(fs::symlink_metadata(&initial).await?.is_symlink());
+        assert_eq!(fs::read(inbox.join("data (3).bin")).await?, b"ffff");
+
+        // Revoking peer clears its inbox hash cache.
+        fs::write(root.join("devices/phone"), b"approved").await?;
+        crate::local(
+            &mut state.lock().unwrap(),
+            &ghost_link::Request::Revoke("phone".into()),
+            "",
+        )?;
+        assert!(!state.lock().unwrap().inbox_hashes.contains_key("phone"));
+        Ok(())
+    }
+
+    #[test]
+    fn hash_cache_is_strictly_bounded_to_inbox_files() {
+        let mut cache = HashCache::default();
+        for i in 0..(INBOX_FILES as u64 + 64) {
+            let stamp = FileStamp {
+                dev: 1,
+                ino: i,
+                size: 1024,
+                mtime_sec: 100,
+                mtime_nsec: 0,
+                ctime_sec: 100,
+                ctime_nsec: 0,
+            };
+            cache.insert(stamp, blake3::hash(&i.to_be_bytes()));
+            assert!(cache.entries.len() <= INBOX_FILES);
+        }
+        assert_eq!(cache.entries.len(), INBOX_FILES);
+        // Oldest entries were evicted; most recent entries remain cached.
+        let oldest = FileStamp {
+            dev: 1,
+            ino: 0,
+            size: 1024,
+            mtime_sec: 100,
+            mtime_nsec: 0,
+            ctime_sec: 100,
+            ctime_nsec: 0,
+        };
+        let newest = FileStamp {
+            dev: 1,
+            ino: INBOX_FILES as u64 + 63,
+            size: 1024,
+            mtime_sec: 100,
+            mtime_nsec: 0,
+            ctime_sec: 100,
+            ctime_nsec: 0,
+        };
+        assert!(cache.get(oldest).is_none());
+        assert_eq!(
+            cache.get(newest),
+            Some(blake3::hash(&(INBOX_FILES as u64 + 63).to_be_bytes()))
+        );
     }
 }

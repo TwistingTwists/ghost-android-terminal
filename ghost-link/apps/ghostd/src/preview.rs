@@ -422,6 +422,7 @@ mod tests {
             trusted: HashMap::new(),
             previews: HashMap::new(),
             sessions: HashMap::new(),
+            inbox_hashes: HashMap::new(),
             invite: None,
             invite_seq: 0,
             rendezvous: None,
