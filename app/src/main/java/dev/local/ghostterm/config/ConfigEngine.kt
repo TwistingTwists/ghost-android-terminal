@@ -88,7 +88,7 @@ internal class ConfigEngine(
             recordCurrent(current)
             files.replace(updated)
         }
-        return adopt(updated)
+        return adopt(updated, result)
     }
 
     /** Writes the defaults, keeping the current accepted file in the history first. */
@@ -107,7 +107,7 @@ internal class ConfigEngine(
         if (!result.valid) throw result.rejection("That saved version cannot be activated")
         recordCurrent(readCurrent())
         files.replace(version.text)
-        return adopt(version.text)
+        return adopt(version.text, result)
     }
 
     /**
@@ -120,7 +120,7 @@ internal class ConfigEngine(
         if (!result.valid) throw result.rejection("Import rejected")
         recordCurrent(readCurrent())
         files.replace(text)
-        return adopt(text)
+        return adopt(text, result)
     }
 
     /**
@@ -148,10 +148,21 @@ internal class ConfigEngine(
         )
     }
 
-    private fun adopt(text: String): ConfigState {
-        val result = codec.validate(text)
+    private fun adopt(text: String, validated: ConfigResult? = null): ConfigState {
+        if (validated == null) {
+            val current = mutableState.value
+            val active = current.activation
+            if (active is ConfigActivation.Active && active.text == text && active.acceptedAt != null) {
+                val versions = historyStore.versions()
+                if (versions.firstOrNull()?.text == text) {
+                    if (current.history == versions && current.text == text) return current
+                    return publish(text = text, activation = active, problems = current.problems, history = versions)
+                }
+            }
+        }
+        val result = validated ?: codec.validate(text)
         if (!result.valid) return retain(text, result.problems)
-        val acceptedAt = accept(text)
+        val (acceptedAt, history) = accept(text)
         // The settings work either way, so an unsaved snapshot is a warning rather than an error:
         // it costs the next restart's fallback, not this session's bar.
         val problems = if (acceptedAt != null) {
@@ -168,6 +179,7 @@ internal class ConfigEngine(
             text = text,
             activation = ConfigActivation.Active(text, result.config, acceptedAt),
             problems = problems,
+            history = history,
         )
     }
 
@@ -216,21 +228,25 @@ internal class ConfigEngine(
     }
 
     /**
-     * Records accepted text and returns when it was accepted. Re-recording the newest version is a
-     * no-op in [ConfigHistory], so a restart keeps the original timestamp instead of duplicating.
-     * Null means the snapshot could not be written, which [adopt] reports as a warning.
+     * Records accepted text and returns when it was accepted together with the updated history.
+     * Re-recording the newest version is a no-op in [ConfigHistory], so a restart keeps the
+     * original timestamp instead of duplicating. A null timestamp means the snapshot could not be
+     * written, which [adopt] reports as a warning.
      */
-    private fun accept(text: String): Long? = try {
+    private fun accept(text: String): Pair<Long?, List<ConfigVersion>> = try {
         val at = clock()
         historyStore.record(text, at)
-        historyStore.versions().firstOrNull { it.text == text }?.savedAt ?: at
+        val versions = historyStore.versions()
+        (versions.firstOrNull { it.text == text }?.savedAt ?: at) to versions
     } catch (_: Exception) {
-        null
+        null to historyStore.versions()
     }
 
     /** Records the outgoing text only when it was accepted; a rejected file never joins history. */
     private fun recordCurrent(text: String) {
-        if (codec.validate(text).valid) historyStore.record(text, clock())
+        val active = mutableState.value.activation
+        val alreadyAccepted = active is ConfigActivation.Active && active.text == text
+        if (alreadyAccepted || codec.validate(text).valid) historyStore.record(text, clock())
     }
 
     private fun readCurrent(): String = when (val outcome = files.read()) {
@@ -247,13 +263,14 @@ internal class ConfigEngine(
         text: String,
         activation: ConfigActivation,
         problems: List<ConfigProblem>,
+        history: List<ConfigVersion> = historyStore.versions(),
     ): ConfigState {
         val next = ConfigState(
             path = files.file.absolutePath,
             text = text,
             activation = activation,
             problems = problems,
-            history = historyStore.versions(),
+            history = history,
         )
         mutableState.value = next
         return next

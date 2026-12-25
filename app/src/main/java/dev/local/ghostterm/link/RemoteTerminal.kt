@@ -12,7 +12,10 @@ import dev.local.ghostterm.link.transport.LinkRecorder
 import dev.local.ghostterm.link.transport.LinkSockets
 import dev.local.ghostterm.link.transport.LinkStatus
 import dev.local.ghostterm.link.transport.ResumeScreen
+import dev.local.ghostterm.link.transport.ScreenTransport
+import dev.local.ghostterm.runtime.NativeVtBackend
 import dev.local.ghostterm.runtime.PtyShell
+import dev.local.ghostterm.vt.DetachedVt
 import dev.local.ghostterm.vt.LiveVt
 import java.nio.ByteBuffer
 import kotlinx.coroutines.flow.StateFlow
@@ -22,8 +25,12 @@ internal class RemoteTerminal(
     previous: Frame? = null,
     private val cache: java.io.File? = null,
     private val onCommittedSync: (RemoteTerminal, CommittedSync) -> Unit = { _, _ -> },
-) : RemoteDisplay(resume, previous), AutoCloseable {
-    private var sockets: LinkSockets? = null
+    clockNanos: () -> Long = System::nanoTime,
+    createEngine: (Int, Int) -> DetachedVt = { columns, rows ->
+        DetachedVt.create(columns, rows, NativeVtBackend)
+    },
+) : RemoteDisplay(resume, previous, clockNanos, createEngine), AutoCloseable {
+    private var sockets: ScreenTransport? = null
     private val images = kotlinx.coroutines.flow.MutableStateFlow<GhostLinkImageStore?>(null)
     fun observeImages(): StateFlow<GhostLinkImageStore?> = images
     private var recorder: LinkRecorder? = null
@@ -34,37 +41,64 @@ internal class RemoteTerminal(
     override val history = LocalHistory(::capture, ::refresh)
     override val selection = GuardedSelection(
         lock = this,
-        onScreen = { if (live()) latest.value else null },
+        onScreen = {
+            if (live()) {
+                flushPendingLocked()
+                latest.value
+            } else null
+        },
         apply = { column, row, edit -> vt?.isOpen == true && vt?.selectCell(column, row, edit) == true },
         applyRange = { range -> vt?.isOpen == true && vt?.selectRange(range) == true },
         readText = { vt?.takeIf { it.isOpen }?.selectionText() },
-        publish = { vt?.let(::publishFrame) },
+        publish = { vt?.let { publish(it, observeSelection = false) } },
         adjustBounds = { left, right -> vt?.isOpen == true && vt?.adjustBounds(left, right) == true },
     )
     fun freezeHistory() = history.freeze()
-    fun start(access: LinkAccess, host: Host, remote: Remote, create: Boolean) {
+    fun start(
+        access: LinkAccess,
+        host: Host,
+        remote: Remote,
+        create: Boolean,
+        transport: ScreenTransport? = null,
+    ) {
         val activeSockets = synchronized(this) {
             if (closed) return
-            LinkSockets().also { sockets = it }
+            (transport ?: LinkSockets()).also { sockets = it }
         }
         recorder = access.recorder
         recorder?.event(if (create) LinkEvent.Creating else LinkEvent.Attaching)
         val request = if (create) remote.id else resume?.request(remote.id) ?: remote.id
-        activeSockets.start(access, host, request, create, ::dropped) { tag, bytes ->
+        activeSockets.start(
+            access,
+            host,
+            request,
+            create,
+            ::dropped,
+            onStreamEnd = { synchronized(this) { if (!closed) flushPendingLocked() } },
+        ) { tag, bytes, moreBuffered ->
             when (tag) {
-                2 -> output(bytes)
+                2 -> output(bytes, moreBuffered)
                 4, 11, 12 -> snapshot(tag, bytes, access, host, remote)
                 13, 14 -> {
-                    progress.sample(tag, bytes)
+                    synchronized(this) {
+                        flushPendingLocked()
+                        progress.sample(tag, bytes)
+                    }
                     if (tag == 13) recorder?.path(progress.observeMetrics().value)
                 }
                 15 -> {
-                    val delayed = bytes.single().toInt() != 0
-                    if (slow.value != delayed) recorder?.event(if (delayed) LinkEvent.HeartbeatLate else LinkEvent.HeartbeatBack)
-                    slow.value = delayed
-                    if (slow.value) preview.clear()
+                    synchronized(this) {
+                        flushPendingLocked()
+                        val delayed = bytes.single().toInt() != 0
+                        if (slow.value != delayed) recorder?.event(if (delayed) LinkEvent.HeartbeatLate else LinkEvent.HeartbeatBack)
+                        slow.value = delayed
+                        if (slow.value) preview.clear()
+                    }
                 }
-                else -> error("Unknown screen frame")
+                else -> {
+                    synchronized(this) { if (!closed) flushPendingLocked() }
+                    error("Unknown screen frame")
+                }
             }
         }
     }
@@ -83,6 +117,7 @@ internal class RemoteTerminal(
                 latest.value.selectionStart != null || latest.value.selectionEnd != null
             // Freeze the reading page before invalidating live edits. Never park a highlighted VT.
             selection.invalidate()
+            coalescer.drainPending()?.let(progress::advance)
             if (live.isOpen) publish(live)
             if (reason.retry) {
                 try {
@@ -91,6 +126,8 @@ internal class RemoteTerminal(
                     if (!live.isOpen) vt = null
                 }
             }
+        } else {
+            coalescer.reset()
         }
         preview.clear()
         if (reason != LinkStatus.Offline) recorder?.failed(reason, cause)
@@ -102,6 +139,7 @@ internal class RemoteTerminal(
         val committedSync = synchronized(this) {
             if (closed || (status.value != LinkStatus.Live && status.value != LinkStatus.Connecting)) return
             val activeSockets = sockets ?: return
+            flushPendingLocked()
             val (next, initial, payload) = progress.prepare(tag, bytes)
             var attached: LiveVt? = null
             var committed = false
@@ -124,6 +162,7 @@ internal class RemoteTerminal(
                 selection.invalidate()
                 latest.value = first
                 frames++
+                coalescer.markPublished()
                 selection.observe(first)
                 if (status.value != LinkStatus.Live) recorder?.event(LinkEvent.Live)
                 if (status.value == LinkStatus.Connecting) {
@@ -145,28 +184,31 @@ internal class RemoteTerminal(
         committedSync?.let { onCommittedSync(this, it) }
     }
 
-    @Synchronized private fun output(bytes: ByteArray) {
+    @Synchronized private fun output(bytes: ByteArray, moreBuffered: Boolean) {
         val live = vt ?: return
         if (closed) return
         live.feed(bytes)
         if (recorder?.recording == true) recorder?.output()
-        progress.advance(bytes.size)
-        publish(live)
+        if (coalescer.record(bytes.size, moreBuffered)) {
+            flushPendingLocked(live)
+        }
     }
 
-    private fun publishFrame(live: LiveVt): Frame? {
+    private fun flushPendingLocked(live: LiveVt? = vt) {
+        val bytes = coalescer.drainPending() ?: return
+        progress.advance(bytes)
+        if (live != null && live.isOpen) publish(live)
+    }
+
+    private fun publish(live: LiveVt, observeSelection: Boolean = true) {
         frames++
-        val next = live.frame() ?: return null
+        coalescer.markPublished()
+        val next = live.frame() ?: return
         latest.value = next
-        if (preview.observeEnabled().value) {
+        if (preview.observeEnabled().value && preview.hasPending()) {
             if (live.primary()) preview.reconcile(next) else preview.clear()
         }
-        return next
-    }
-
-    private fun publish(live: LiveVt) {
-        val next = publishFrame(live) ?: return
-        selection.observe(next)
+        if (observeSelection) selection.observe(next)
     }
 
     @Synchronized fun detachCopy(): ReadingPage? =
@@ -174,6 +216,7 @@ internal class RemoteTerminal(
 
     private var scrolled = false
     @Synchronized private fun capture(): ReadingPage? {
+        flushPendingLocked()
         progress.markRead()
         val live = vt ?: return null
         val captured = live.captureHistory(latest.value)
@@ -213,6 +256,7 @@ internal class RemoteTerminal(
             val activeSockets = sockets ?: return
             if (!live() || grid == this.grid) return
             if (grid.columns !in 2..300 || grid.rows !in 2..150) return
+            coalescer.drainPending()?.let(progress::advance)
             this.grid = grid
             selection.invalidate()
             live.resize(grid)
@@ -226,8 +270,10 @@ internal class RemoteTerminal(
     @Synchronized override fun send(bytes: ByteArray) {
         val live = vt ?: return
         if (!live()) return
-        if (preview.observeEnabled().value && !slow.value && live.primary())
-            preview.input(latest.value, bytes)
+        if (preview.observeEnabled().value && !slow.value) {
+            flushPendingLocked()
+            if (live.primary()) preview.input(latest.value, bytes)
+        }
         if (recorder?.recording == true) recorder?.input()
         deliver { live.send(bytes) }
     }
@@ -272,12 +318,15 @@ internal class RemoteTerminal(
             if (lines != 0) offlineScroll.value = true
             return
         }
+        coalescer.drainPending()?.let(progress::advance)
         preview.clear()
         live.scroll(lines)
         publish(live)
     }
     @Synchronized override fun previewHistory(expected: Frame, lines: Int): Frame? {
-        if (!live() || latest.value !== expected) return null
+        if (!live()) return null
+        flushPendingLocked()
+        if (latest.value !== expected) return null
         return vt?.moveHistory(expected, lines, commit = false)
     }
 
@@ -287,6 +336,8 @@ internal class RemoteTerminal(
             if (lines != 0) offlineScroll.value = true
             return null
         }
+        flushPendingLocked()
+        if (latest.value !== expected) return null
         val moved = vt?.moveHistory(expected, lines) ?: return null
         if (moved !== expected) {
             preview.clear()
@@ -313,6 +364,7 @@ internal class RemoteTerminal(
     @Synchronized override fun close() {
         if (closed) return
         closed = true
+        coalescer.reset()
         selection.invalidate()
         vt?.close()
         vt = null

@@ -118,13 +118,180 @@ internal sealed interface FrameGate {
     }
 }
 
-internal class PtyShell private constructor(
+/**
+ * Coalesces sustained PTY bursts to ~60 Hz while keeping interactive output immediate.
+ *
+ * - Output arriving after an idle gap (>= [frameIntervalNs]) publishes immediately (0 ms).
+ * - Follow-up output within the frame window marks the frame dirty; if the PTY then goes quiet
+ *   for [quietFlushNs] (e.g. a 2-chunk TUI redraw), one trailing flush publishes without waiting
+ *   for the full 16 ms frame interval.
+ * - Sustained bursts never go quiet long enough to trigger the quiet flush, so they publish at
+ *   most once per [frameIntervalNs] (~60 Hz) and flush promptly when the burst ends or hits EOF.
+ */
+internal class FramePacer(
+    private val frameIntervalNs: Long = FRAME_INTERVAL_NS,
+    private val quietFlushNs: Long = QUIET_FLUSH_NS,
+) {
+    private var hasPublished = false
+    private var lastPublishNs = 0L
+    private var lastDataNs = 0L
+    private var quietFlushed = false
+    var dirty = false
+        private set
+
+    fun published(now: Long, quietFlush: Boolean = false) {
+        hasPublished = true
+        lastPublishNs = now
+        dirty = false
+        quietFlushed = quietFlush
+    }
+
+    fun clear() {
+        dirty = false
+        quietFlushed = false
+    }
+
+    /** Record newly parsed bytes; returns true when the caller should publish immediately. */
+    fun onData(now: Long): Boolean {
+        lastDataNs = now
+        if (!hasPublished || now - lastPublishNs >= frameIntervalNs) {
+            published(now, quietFlush = false)
+            return true
+        }
+        dirty = true
+        return false
+    }
+
+    /** Returns true when a suppressed dirty frame is due for publication now. */
+    fun shouldFlush(now: Long): Boolean {
+        if (!dirty) return false
+        if (!hasPublished || now - lastPublishNs >= frameIntervalNs) {
+            published(now, quietFlush = false)
+            return true
+        }
+        if (!quietFlushed && now - lastDataNs >= quietFlushNs) {
+            published(now, quietFlush = true)
+            return true
+        }
+        return false
+    }
+
+    /** Milliseconds until the next deferred flush, or -1 if no flush is pending. */
+    fun pollTimeoutMs(now: Long): Int {
+        if (!dirty) return -1
+        val frameLeft = if (!hasPublished) 0L else frameIntervalNs - (now - lastPublishNs)
+        val quietLeft = if (!quietFlushed) quietFlushNs - (now - lastDataNs) else Long.MAX_VALUE
+        val waitNs = minOf(frameLeft, quietLeft)
+        if (waitNs <= 0L) return 0
+        return ((waitNs + 999_999L) / 1_000_000L).toInt().coerceAtLeast(1)
+    }
+
+    companion object {
+        const val FRAME_INTERVAL_NS = 16_000_000L
+        const val QUIET_FLUSH_NS = 2_000_000L
+    }
+}
+
+private const val CONSUME_MORE = 2
+private const val REVEAL_POLL_MS = 33
+
+/** Low-level PTY descriptor operations; injected so pump pacing and lock races are JVM-testable. */
+internal interface PtyIo {
+    fun spawn(command: SessionCommand, grid: Grid): Pair<Int, Int>
+    fun openWakeFd(): Int
+    fun wakePump(wakeFd: Int)
+    fun closeWakeFd(wakeFd: Int)
+    fun pump(master: Int, wakeFd: Int, timeoutMs: Int): Int
+    fun writeFd(fd: Int, bytes: ByteArray)
+    fun stopProcess(pid: Int)
+    fun reap(fd: Int, pid: Int, stop: Boolean): Int
+    fun nanoTime(): Long = System.nanoTime()
+    fun encodePaste(bytes: ByteArray, bracketed: Boolean): ByteArray = PasteNative.pasteEncode(bytes, bracketed)
+}
+
+private object NativePtyIo : PtyIo {
+    override fun spawn(command: SessionCommand, grid: Grid): Pair<Int, Int> {
+        val environment = command.variables.map { "${it.key}=${it.value}" }.toTypedArray()
+        val (fd, pid) = Native.spawn(command.argv.toTypedArray(), environment, grid.columns, grid.rows)
+        return fd to pid
+    }
+
+    override fun openWakeFd(): Int = Native.openWakeFd()
+    override fun wakePump(wakeFd: Int) = Native.wakePump(wakeFd)
+    override fun closeWakeFd(wakeFd: Int) = Native.closeWakeFd(wakeFd)
+    override fun pump(master: Int, wakeFd: Int, timeoutMs: Int): Int = Native.pump(master, wakeFd, timeoutMs)
+    override fun writeFd(fd: Int, bytes: ByteArray) = PtyNative.writeFd(fd, bytes)
+    override fun stopProcess(pid: Int) = PtyNative.stopProcess(pid)
+    override fun reap(fd: Int, pid: Int, stop: Boolean): Int = Native.reap(fd, pid, stop)
+}
+
+/**
+ * Owns PTY descriptor I/O, outgoing write serialization, descriptor retirement, and burst frame
+ * pacing for [PtyShell]. Keeping writes on a dedicated monitor prevents paste self-deadlock with
+ * the pump thread while guaranteeing no descriptor is closed while a write is in flight.
+ */
+private class PtyChannel(private val io: PtyIo) {
+    private val writeLock = Any()
+    private val pacer = FramePacer()
+
+    fun now(): Long = io.nanoTime()
+    fun spawn(command: SessionCommand, grid: Grid): Pair<Int, Int> = io.spawn(command, grid)
+    fun openWake(): Int = io.openWakeFd()
+    fun wake(wakeFd: Int) = io.wakePump(wakeFd)
+    fun closeWake(wakeFd: Int) = io.closeWakeFd(wakeFd)
+    fun encodePaste(bytes: ByteArray, bracketed: Boolean): ByteArray = io.encodePaste(bytes, bracketed)
+    fun clearPace() = pacer.clear()
+    fun markPublished() = pacer.published(io.nanoTime())
+    fun onData(now: Long): Boolean = pacer.onData(now)
+    fun shouldFlush(now: Long): Boolean = pacer.shouldFlush(now)
+    fun pollTimeoutMs(now: Long): Int = pacer.pollTimeoutMs(now)
+
+    inline fun <T> serializedWrite(action: () -> T): T = synchronized(writeLock) { action() }
+    fun write(fd: Int, bytes: ByteArray) = io.writeFd(fd, bytes)
+
+    /** Reaps a freshly spawned child that was never published to [PtyShell.fd]. */
+    fun reapAbandoned(childFd: Int, childPid: Int): Int = io.reap(childFd, childPid, true)
+
+    /** Stop the child (if forced), wait for any in-flight write to finish, then reap and close fd. */
+    fun retire(childFd: Int, childPid: Int, forced: Boolean): Int {
+        if (forced) io.stopProcess(childPid)
+        synchronized(writeLock) {}
+        return io.reap(childFd, childPid, forced)
+    }
+
+    /** Polls until bytes are readable, flushing due frames on timeout; returns false to stop. */
+    fun pollUntilReadable(
+        fd: Int,
+        wakeFd: Int,
+        nextTimeout: () -> Int?,
+        isStopping: () -> Boolean,
+        onTimeout: () -> Unit,
+        onError: () -> Unit,
+    ): Boolean {
+        while (true) {
+            val timeout = nextTimeout() ?: return false
+            val ready = io.pump(fd, wakeFd, timeout)
+            if (isStopping()) return false
+            if (ready > 0) return true
+            if (ready < 0) {
+                onError()
+                return false
+            }
+            onTimeout()
+        }
+    }
+}
+
+internal class PtyShell internal constructor(
     private val command: SessionCommand,
     private var fd: Int,
     private var pid: Int,
     private val vt: LiveVt,
     @Volatile private var grid: Grid,
+    io: PtyIo = NativePtyIo,
 ) : Shell {
+    // Strict lock hierarchy: channel.writeLock -> lock -> vt -> revealSignal (notify only).
+    private val channel = PtyChannel(io)
     private val lock = Any()
     private var wakeFd = -1 // Published and retired under lock by the pump thread.
     @Volatile private var phase = PtyPhase.Created
@@ -168,19 +335,13 @@ internal class PtyShell private constructor(
 
     companion object {
         fun open(command: SessionCommand, grid: Grid): Shell {
-            val (fd, pid) = spawn(command, grid)
+            val (fd, pid) = NativePtyIo.spawn(command, grid)
             return try {
                 PtyShell(command, fd, pid, LiveVt.open(fd, grid, NativeVtBackend), grid)
             } catch (failure: Exception) {
-                Native.reap(fd, pid, true)
+                NativePtyIo.reap(fd, pid, true)
                 throw failure
             }
-        }
-
-        private fun spawn(command: SessionCommand, grid: Grid): Pair<Int, Int> {
-            val environment = command.variables.map { "${it.key}=${it.value}" }.toTypedArray()
-            val (fd, pid) = Native.spawn(command.argv.toTypedArray(), environment, grid.columns, grid.rows)
-            return fd to pid
         }
 
         // The paste rules belong to the terminal library: unsafe control bytes (NUL, ESC, DEL) become
@@ -206,44 +367,69 @@ internal class PtyShell private constructor(
     override fun start(onExit: (Int) -> Unit) {
         synchronized(lock) {
             val running = phase.start()
-            if (!holding) publish()
-            thread(name = "terminal-$pid", isDaemon = true) {
-                try {
-                    synchronized(lock) { wakeFd = Native.openWakeFd() }
-                    while (true) {
-                        val revealing = synchronized(lock) {
-                            if (stopping) null else gate is FrameGate.Revealing
-                        } ?: break
-                        val ready = Native.pump(fd, wakeFd, revealing)
-                        if (stopping) break
-                        if (ready == 0) {
-                            synchronized(lock) { settle(System.nanoTime()) }
-                            continue
-                        }
-                        val count = synchronized(lock) {
-                            val result = if (ready < 0) -1 else vt.consume()
-                            if (result != 0) drew(result > 0)
-                            result
-                        }
-                        if (count < 0) break
-                        Thread.sleep(16)
-                    }
-                } finally {
-                    val (childFd, childPid, forced) = synchronized(lock) {
-                        Native.closeWakeFd(wakeFd)
-                        wakeFd = -1
-                        val currentFd = fd
-                        val currentPid = pid
-                        phase = phase.finish()
-                        val destroyed = phase == PtyPhase.Destroyed
-                        if (destroyed) destroyEngine()
-                        Triple(currentFd, currentPid, destroyed)
-                    }
-                    synchronized(revealSignal) { revealSignal.notifyAll() }
-                    onExit(Native.reap(childFd, childPid, forced))
-                }
-            }
+            // Do not charge the frame pacer for the initial empty frame so the child's first
+            // output (e.g. shell prompt) publishes immediately without waiting for a quiet flush.
+            if (!holding) publish(recordPacer = false)
+            thread(name = "terminal-$pid", isDaemon = true) { pumpLoop(onExit) }
             phase = running
+        }
+    }
+
+    private fun pumpLoop(onExit: (Int) -> Unit) {
+        try {
+            synchronized(lock) { wakeFd = channel.openWake() }
+            var continueDrain = false
+            while (true) {
+                if (!continueDrain && !channel.pollUntilReadable(
+                        fd = fd,
+                        wakeFd = wakeFd,
+                        nextTimeout = {
+                            synchronized(lock) {
+                                if (stopping) return@synchronized null
+                                val now = channel.now()
+                                when {
+                                    gate is FrameGate.Revealing -> REVEAL_POLL_MS
+                                    !holding && channel.shouldFlush(now) -> { publish(recordPacer = false); -1 }
+                                    !holding -> channel.pollTimeoutMs(now)
+                                    else -> -1
+                                }
+                            }
+                        },
+                        isStopping = { stopping },
+                        onTimeout = {
+                            synchronized(lock) {
+                                val now = channel.now()
+                                if (gate is FrameGate.Revealing) settle(now)
+                                else if (!holding && channel.shouldFlush(now)) publish(recordPacer = false)
+                            }
+                        },
+                        onError = { synchronized(lock) { drew(arrived = false, eof = true) } },
+                    )
+                ) break
+                val count = synchronized(lock) {
+                    if (stopping) return@synchronized -2
+                    val result = vt.consume()
+                    if (result < 0) drew(arrived = false, eof = true)
+                    else if (result > 0) drew(arrived = true, eof = false)
+                    result
+                }
+                if (count < 0) break
+                continueDrain = count == CONSUME_MORE
+                if (continueDrain) Thread.yield()
+            }
+        } finally {
+            val (childFd, childPid, forced) = synchronized(lock) {
+                channel.closeWake(wakeFd)
+                wakeFd = -1
+                val currentFd = fd
+                val currentPid = pid
+                phase = phase.finish()
+                val destroyed = phase == PtyPhase.Destroyed
+                if (destroyed) destroyEngine()
+                Triple(currentFd, currentPid, destroyed)
+            }
+            synchronized(revealSignal) { revealSignal.notifyAll() }
+            onExit(channel.retire(childFd, childPid, forced))
         }
     }
 
@@ -262,17 +448,18 @@ internal class PtyShell private constructor(
     }
 
     override fun close() {
-        synchronized(lock) {
+        val reapNow = synchronized(lock) {
             val old = phase
             phase = old.stop()
-            if (old == PtyPhase.Running) Native.wakePump(wakeFd)
+            if (old == PtyPhase.Running) channel.wake(wakeFd)
             selection.invalidate()
             if (phase == PtyPhase.Destroyed && vt.isOpen) {
                 destroyEngine()
-                if (old == PtyPhase.Created) Native.reap(fd, pid, true)
-            }
+                if (old == PtyPhase.Created) fd to pid else null
+            } else null
         }
         synchronized(revealSignal) { revealSignal.notifyAll() }
+        if (reapNow != null) channel.retire(reapNow.first, reapNow.second, forced = true)
     }
 
     /**
@@ -293,14 +480,14 @@ internal class PtyShell private constructor(
             grid
         }
         val (newFd, newPid) = try {
-            spawn(command, size)
+            channel.spawn(command, size)
         } catch (failure: Exception) {
             synchronized(lock) { if (phase == PtyPhase.Spawning) phase = PtyPhase.Exited }
             throw failure
         }
         synchronized(lock) {
             if (stopping) {
-                Native.reap(newFd, newPid, true)
+                channel.reapAbandoned(newFd, newPid)
                 throw IllegalStateException("This session has ended.")
             }
             fd = newFd
@@ -322,16 +509,29 @@ internal class PtyShell private constructor(
 
     override fun send(bytes: ByteArray) {
         require(bytes.size <= 65_536) { "Send up to 64 KiB at a time." }
-        input { vt.send(bytes) }
+        channel.serializedWrite {
+            val targetFd = synchronized(lock) {
+                check(vt.isOpen && !stopping) { "This session has ended." }
+                if (exited) return
+                fd
+            }
+            channel.write(targetFd, bytes)
+        }
     }
 
-    override fun key(key: TerminalKey, modifiers: KeyModifiers) = input {
-        vt.key(key, modifiers)
+    override fun key(key: TerminalKey, modifiers: KeyModifiers) = channel.serializedWrite {
+        input { vt.key(key, modifiers) }
     }
 
-    override fun paste(text: String): Boolean = synchronized(lock) {
-        if (!vt.isOpen || stopping || exited) return false
-        send(pastePayload(text, vt.bracketedPaste()))
+    override fun paste(text: String): Boolean = channel.serializedWrite {
+        val (targetFd, bracketed) = synchronized(lock) {
+            if (!vt.isOpen || stopping || exited) return false
+            fd to vt.bracketedPaste()
+        }
+        val payload = pastePayload(text, bracketed, channel::encodePaste)
+        require(payload.size <= 65_536) { "Send up to 64 KiB at a time." }
+        if (stopping || exited) return false
+        channel.write(targetFd, payload)
         true
     }
 
@@ -354,6 +554,7 @@ internal class PtyShell private constructor(
      */
     override fun hold() = synchronized(lock) {
         if (!holding) history.freeze()
+        channel.clearPace()
         gate = gate.hold()
     }
 
@@ -380,7 +581,7 @@ internal class PtyShell private constructor(
             softReset = boundary and Native.ResetModes != 0,
             jiggled = boundary and Native.Repainted != 0,
             ready = verdict,
-            waited = (System.nanoTime() - armed) / 1_000_000,
+            waited = (channel.now() - armed) / 1_000_000,
             scanned = counters[0],
             written = counters[1],
         )
@@ -389,11 +590,12 @@ internal class PtyShell private constructor(
     /** Called with the lock held: the reconnect boundary, and the reveal that holds the frame for it. */
     private fun armBoundary(fromRestart: Boolean): FrameGate.Revealing {
         selection.invalidate()
-        val now = System.nanoTime()
+        channel.clearPace()
+        val now = channel.now()
         val boundary = RepaintBoundary(now, if (vt.isOpen) vt.resync() else 0)
         return gate.arm(Reveal(now), boundary, fromRestart).also {
             gate = it
-            if (phase == PtyPhase.Running) Native.wakePump(wakeFd)
+            if (phase == PtyPhase.Running) channel.wake(wakeFd)
         }
     }
 
@@ -402,7 +604,7 @@ internal class PtyShell private constructor(
         val deadline = armedAt + RESYNC_TIMEOUT_MS * 1_000_000L + 250_000_000L
         synchronized(revealSignal) {
             while (gate is FrameGate.Revealing && !stopping && !exited) {
-                val left = (deadline - System.nanoTime()) / 1_000_000
+                val left = (deadline - channel.now()) / 1_000_000
                 if (left <= 0) break
                 revealSignal.wait(left)
             }
@@ -460,18 +662,24 @@ internal class PtyShell private constructor(
         return next
     }
 
-    private fun publish() {
+    private fun publish(recordPacer: Boolean = true) {
         val next = publishFrame() ?: return
+        if (recordPacer) channel.markPublished()
         selection.observe(next)
     }
 
-    /** A consume() drew: draw it, unless the frame is held for a finished screen. */
-    private fun drew(arrived: Boolean) {
-        val now = System.nanoTime()
+    /** A consume() drew: draw it, unless the frame is held or rate-limited during a burst. */
+    private fun drew(arrived: Boolean, eof: Boolean) {
+        val now = channel.now()
         val events = vt.events()
         val active = gate as? FrameGate.Revealing
         if (active == null) {
-            if (!holding) publish()
+            if (holding) return
+            if (eof) {
+                publish()
+            } else if (arrived && channel.onData(now)) {
+                publish(recordPacer = false)
+            }
             return
         }
         active.reveal.observed(now, arrived, events and Native.Prompt != 0)

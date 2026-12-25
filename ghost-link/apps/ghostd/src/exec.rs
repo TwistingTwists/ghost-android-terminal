@@ -24,7 +24,9 @@ use tokio::{
 
 pub async fn serve(state: &State, link: &Link) -> Result<()> {
     let peer = link.peer();
-    let (mut input, mut out) = timeout(Duration::from_secs(8), link.incoming()).await??;
+    let (input, mut out) = timeout(Duration::from_secs(8), link.incoming()).await??;
+    let mut input: ghost_link::Reader =
+        Box::new(tokio::io::BufReader::with_capacity(16 * 1024, input));
     let in_write = Arc::new(AtomicBool::new(false));
     if let Err(error) = run(state, link, &peer, &mut input, &mut out, &in_write).await {
         // Only write a framed ERR if we did not cancel halfway through an outgoing frame.
@@ -242,6 +244,7 @@ mod tests {
             pending: None,
             previews: Default::default(),
             sessions: HashMap::new(),
+            inbox_hashes: HashMap::new(),
         }));
         (host, ticket, phone, phone_id, state, tx)
     }

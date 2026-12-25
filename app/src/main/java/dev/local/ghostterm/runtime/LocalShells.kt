@@ -2,6 +2,7 @@ package dev.local.ghostterm.runtime
 
 import android.content.Context
 import android.net.ConnectivityManager
+import android.os.Build
 import dev.local.ghostterm.config.TERMINAL_CONFIG_DIR
 import dev.local.ghostterm.core.Environment
 import dev.local.ghostterm.core.Grid
@@ -11,6 +12,7 @@ import dev.local.ghostterm.core.SessionCommand
 import dev.local.ghostterm.core.Shell
 import dev.local.ghostterm.core.Shells
 import java.io.File
+import java.io.InputStream
 import java.net.Inet4Address
 import java.nio.file.Files
 import java.nio.file.StandardCopyOption.ATOMIC_MOVE
@@ -33,6 +35,7 @@ internal class LocalShells(
     // live here, so editing the file in either shell changes the other.
     private val dotfiles = File(context.filesDir, "dotfiles").apply { mkdirs() }
     private val services = File(context.filesDir, "services").apply { mkdirs() }
+    private val serviceDirectories = mutableMapOf<Environment, File>()
     private val execDirectory = File(context.filesDir, GuestPorts.EXEC_DIR_NAME).apply { mkdirs() }
     private val proot = PRootCommand(
         File(context.applicationInfo.nativeLibraryDir),
@@ -89,9 +92,18 @@ internal class LocalShells(
      * One state directory per guest, because each guest runs its own Oxmgr daemon on its own
      * loopback port. The port file is what `oxmgr` reads inside the guest.
      */
-    fun serviceDirectory(environment: Environment) = File(services, environment.name.lowercase()).apply {
-        mkdirs()
-        File(this, "port").writeText("${GuestPorts.services(environment)}\n")
+    @Synchronized
+    fun serviceDirectory(environment: Environment): File {
+        serviceDirectories[environment]?.takeIf { File(it, "port").isFile }?.let { return it }
+        return File(services, environment.name.lowercase()).apply {
+            mkdirs()
+            val portFile = File(this, "port")
+            val expected = "${GuestPorts.services(environment)}\n"
+            if (!portFile.isFile || runCatching { portFile.readText() }.getOrNull() != expected) {
+                portFile.writeText(expected)
+            }
+            serviceDirectories[environment] = this
+        }
     }
 }
 
@@ -212,11 +224,12 @@ private class PRootCommand(
         check(root.isDirectory) { "Install ${environment.label} first." }
         // The config directory and the skill's home have to exist under the distro root before
         // PRoot translates the bind targets.
-        GuestTools.prepareRoot(root)
-        if (environment == Environment.Alpine) GuestTools.restoreAlpineStartup(root, configDirectory)
-        GuestTools.ensureShellStartup(root)
-        GuestTools.installSkill(root, skill)
-        GuestTools.installSkill(root, agentSkill, "ghost-tools")
+        GuestTools.prepareForLaunch(
+            root = root,
+            alpine = environment == Environment.Alpine,
+            configDirectory = configDirectory,
+            skills = listOf("terminal-config" to skill, "ghost-tools" to agentSkill),
+        )
         val proot = File(libraryDir, "libproot.so")
         val loader = File(libraryDir, "libproot-loader.so")
         check(proot.canExecute() && loader.canExecute()) { "The APK is missing the PRoot runtime." }
@@ -242,19 +255,35 @@ private class PRootCommand(
 }
 
 /**
- * Copies an asset into `filesDir` once per launch, atomically, so a running shell keeps the bytes it
- * started with and the next shell picks up an updated APK.
+ * Copies an asset into `filesDir` atomically when the APK version or update time changes (or the
+ * staged copy is missing/non-executable), so warm app launches skip re-extracting unchanged APK
+ * binaries while upgrades and recovery always refresh them.
  */
-private class AssetStaging(private val context: Context) {
+internal class AssetStaging(
+    private val targetDir: File,
+    private val openAsset: (String) -> InputStream,
+    private val apkStamp: () -> String?,
+) {
+    constructor(context: Context) : this(
+        targetDir = context.filesDir,
+        openAsset = { context.assets.open(it) },
+        apkStamp = { readApkStamp(context) },
+    )
+
+    private val currentStamp: String? by lazy(apkStamp)
+    private val manifestFile = File(targetDir, ".asset-stamps")
+    private val stagedStamps: MutableMap<String, String> by lazy { loadManifest() }
+
     /**
      * Writes [asset] to [target] only when it is absent, so a file the user edits in a guest keeps
      * the edit across app restarts and upgrades.
      */
+    @Synchronized
     fun fileOnce(asset: String, target: File): File {
         if (target.isFile) return target
         val staged = File.createTempFile("$asset-", ".tmp", target.parentFile)
         try {
-            context.assets.open(asset).use { source ->
+            openAsset(asset).use { source ->
                 staged.outputStream().use { source.copyTo(it) }
             }
             Files.move(staged.toPath(), target.toPath(), ATOMIC_MOVE, REPLACE_EXISTING)
@@ -264,11 +293,18 @@ private class AssetStaging(private val context: Context) {
         return target
     }
 
+    @Synchronized
     fun file(asset: String, executable: Boolean = false): File {
-        val target = File(context.filesDir, asset)
-        val staged = File.createTempFile("$asset-", ".tmp", context.filesDir)
+        val target = File(targetDir, asset)
+        val stamp = currentStamp
+        if (stamp != null && stagedStamps[asset] == stamp &&
+            target.isFile && (!executable || target.canExecute())
+        ) {
+            return target
+        }
+        val staged = File.createTempFile("$asset-", ".tmp", targetDir)
         try {
-            context.assets.open(asset).use { source ->
+            openAsset(asset).use { source ->
                 staged.outputStream().use { source.copyTo(it) }
             }
             if (executable) check(staged.setExecutable(true, true)) { "Could not make $asset executable." }
@@ -276,6 +312,52 @@ private class AssetStaging(private val context: Context) {
         } finally {
             staged.delete()
         }
+        if (stamp != null) {
+            stagedStamps[asset] = stamp
+            saveManifest()
+        }
         return target
     }
+
+    private fun loadManifest(): MutableMap<String, String> {
+        val result = mutableMapOf<String, String>()
+        if (!manifestFile.isFile) return result
+        runCatching {
+            val content = String(Files.readAllBytes(manifestFile.toPath()), Charsets.UTF_8)
+            for (line in content.lineSequence()) {
+                val sep = line.indexOf('=')
+                if (sep > 0) result[line.substring(0, sep)] = line.substring(sep + 1)
+            }
+        }
+        return result
+    }
+
+    private fun saveManifest() {
+        runCatching {
+            targetDir.mkdirs()
+            val staged = File.createTempFile(".asset-stamps-", ".tmp", targetDir)
+            try {
+                val body = buildString {
+                    for ((name, stamp) in stagedStamps) {
+                        append(name).append('=').append(stamp).append('\n')
+                    }
+                }
+                Files.write(staged.toPath(), body.toByteArray(Charsets.UTF_8))
+                Files.move(staged.toPath(), manifestFile.toPath(), ATOMIC_MOVE, REPLACE_EXISTING)
+            } finally {
+                staged.delete()
+            }
+        }
+    }
 }
+
+private fun readApkStamp(context: Context): String? = runCatching {
+    val info = context.packageManager.getPackageInfo(context.packageName, 0)
+    val versionCode = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+        info.longVersionCode
+    } else {
+        @Suppress("DEPRECATION")
+        info.versionCode.toLong()
+    }
+    "$versionCode:${info.lastUpdateTime}"
+}.getOrNull()

@@ -5,21 +5,72 @@ use std::{
     io::{Read, Write},
     path::Path,
     sync::{
-        Arc, Mutex,
-        atomic::{AtomicBool, Ordering},
+        Arc, Condvar, Mutex, MutexGuard,
+        atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering},
     },
     thread,
     time::Duration,
 };
-use tokio::sync::{broadcast, mpsc, watch};
+use tokio::sync::{Notify, mpsc, watch};
 
 struct Screen {
     parser: vt100::Parser,
     journal: sync::Journal,
-    changes: broadcast::Sender<Vec<u8>>,
     size: PtySize,
 }
 const HISTORY: usize = 2000;
+const DATA_CHUNK: usize = 65536;
+
+/// Mutex wrapper preventing the tight PTY reader loop from starving async
+/// control-plane and stream-drain callers (`RESIZE`, `REFRESH`, `attach`, and
+/// live chunk reads).
+///
+/// Lock ordering: priority callers may briefly acquire `gate` while holding
+/// `screen` (solely to wake the reader when `waiters` drops to 0); the reader
+/// only acquires `gate` BEFORE acquiring `screen`, never while holding `screen`.
+struct ScreenLock {
+    screen: Mutex<Screen>,
+    waiters: AtomicUsize,
+    gate: Mutex<()>,
+    gate_cv: Condvar,
+}
+
+struct WaiterToken<'a>(&'a ScreenLock);
+impl Drop for WaiterToken<'_> {
+    fn drop(&mut self) {
+        if self.0.waiters.fetch_sub(1, Ordering::AcqRel) == 1 {
+            let _g = self.0.gate.lock().unwrap_or_else(|e| e.into_inner());
+            self.0.gate_cv.notify_all();
+        }
+    }
+}
+
+impl ScreenLock {
+    fn new(screen: Screen) -> Self {
+        Self {
+            screen: Mutex::new(screen),
+            waiters: AtomicUsize::new(0),
+            gate: Mutex::new(()),
+            gate_cv: Condvar::new(),
+        }
+    }
+
+    fn lock_reader(&self) -> MutexGuard<'_, Screen> {
+        if self.waiters.load(Ordering::Acquire) > 0 {
+            let mut g = self.gate.lock().unwrap_or_else(|e| e.into_inner());
+            while self.waiters.load(Ordering::Acquire) > 0 {
+                g = self.gate_cv.wait(g).unwrap_or_else(|e| e.into_inner());
+            }
+        }
+        self.screen.lock().unwrap()
+    }
+
+    fn lock_priority(&self) -> MutexGuard<'_, Screen> {
+        self.waiters.fetch_add(1, Ordering::AcqRel);
+        let _token = WaiterToken(self);
+        self.screen.lock().unwrap()
+    }
+}
 
 #[derive(Clone, Copy)]
 pub enum AttachMode<'a> {
@@ -35,7 +86,6 @@ impl Screen {
         if was_alt || self.parser.screen().alternate_screen() {
             self.journal.invalidate();
         }
-        let _ = self.changes.send(bytes.to_vec());
     }
 
     fn history(&mut self) -> (Vec<u8>, bool) {
@@ -73,12 +123,8 @@ impl Screen {
         (text, truncated)
     }
 
-    // Capture history, cursor and subscriber under the same mutex as PTY output.
-    fn sync(
-        &mut self,
-        generation: &str,
-        cursor: Option<&sync::Cursor>,
-    ) -> (u8, Vec<u8>, broadcast::Receiver<Vec<u8>>) {
+    // Capture history and cursor under the same mutex as PTY output.
+    fn sync(&mut self, generation: &str, cursor: Option<&sync::Cursor>) -> (u8, Vec<u8>, u64) {
         let mut gap = false;
         let delta = cursor.and_then(|c| {
             gap = c.generation != generation || self.journal.expired(c.offset);
@@ -91,8 +137,9 @@ impl Screen {
             }
             self.journal.delta(c.offset)
         });
+        let head = self.journal.head();
         let mut buf = vec![u8::from(gap)];
-        buf.extend(self.journal.head().to_be_bytes());
+        buf.extend(head.to_be_bytes());
         buf.extend(generation.as_bytes());
         buf.extend(self.size.cols.to_be_bytes());
         buf.extend(self.size.rows.to_be_bytes());
@@ -114,27 +161,60 @@ impl Screen {
             buf.extend(&snapshot[6..]);
             FULL
         };
-        (kind, buf, self.changes.subscribe())
+        (kind, buf, head)
     }
 
-    fn initial(
-        &mut self,
-        generation: &str,
-        mode: AttachMode<'_>,
-    ) -> (u8, Vec<u8>, broadcast::Receiver<Vec<u8>>) {
+    fn initial(&mut self, generation: &str, mode: AttachMode<'_>) -> (u8, Vec<u8>, u64) {
         if let AttachMode::Sync(cursor, images) = mode {
-            let (kind, mut bytes, changes) = self.sync(generation, cursor);
+            let (kind, mut bytes, head) = self.sync(generation, cursor);
             if images {
                 bytes[0] |= upload::SUPPORTED | upload::RESUMABLE;
             }
-            return (kind, bytes, changes);
+            return (kind, bytes, head);
         }
-        let (frame, rx) = self.snapshot();
-        (SNAPSHOT, frame, rx)
+        let (frame, head) = self.snapshot();
+        (SNAPSHOT, frame, head)
     }
 
-    // Take the snapshot and subscribe under the same lock as process() + send().
-    fn snapshot(&self) -> (Vec<u8>, broadcast::Receiver<Vec<u8>>) {
+    fn resync(&mut self, generation: &str, mode: AttachMode<'_>) -> (u8, Vec<u8>, u64) {
+        match mode {
+            AttachMode::Legacy => {
+                let (frame, head) = self.snapshot();
+                (SNAPSHOT, frame, head)
+            }
+            AttachMode::Sync(_, images) => {
+                let (kind, mut frame, head) =
+                    self.initial(generation, AttachMode::Sync(None, images));
+                frame[0] |= 1;
+                (kind, frame, head)
+            }
+        }
+    }
+
+    /// Produce the next wire frame for an attached stream at `cursor`, advancing
+    /// `cursor` to match the frame payload. Falls back to a seamless resync
+    /// (`FULL` for Sync, `SNAPSHOT` for Legacy) if the client fell beyond the
+    /// retained `Journal::WINDOW` instead of killing the session.
+    fn next_frame(
+        &mut self,
+        generation: &str,
+        mode: AttachMode<'_>,
+        cursor: &mut u64,
+    ) -> Option<(u8, Vec<u8>)> {
+        if *cursor == self.journal.head() {
+            return None;
+        }
+        if let Some(chunk) = self.journal.read_capped(*cursor, DATA_CHUNK) {
+            *cursor += chunk.len() as u64;
+            return Some((DATA, chunk));
+        }
+        let (kind, frame, head) = self.resync(generation, mode);
+        *cursor = head;
+        Some((kind, frame))
+    }
+
+    // Take the snapshot and cursor offset under the same lock as process().
+    fn snapshot(&self) -> (Vec<u8>, u64) {
         let screen = self.parser.screen();
         let mut buf = Vec::new();
         buf.extend(self.size.cols.to_be_bytes());
@@ -144,7 +224,7 @@ impl Screen {
             buf.extend(b"\x1b[?1049h");
         }
         buf.extend(screen.state_formatted());
-        (buf, self.changes.subscribe())
+        (buf, self.journal.head())
     }
 }
 pub struct Session {
@@ -159,7 +239,9 @@ pub struct Session {
     master: Mutex<Box<dyn MasterPty + Send>>,
     writer: mpsc::Sender<Vec<u8>>,
     killer: Mutex<Box<dyn ChildKiller + Send + Sync>>,
-    screen: Arc<Mutex<Screen>>,
+    screen: Arc<ScreenLock>,
+    journal_head: Arc<AtomicU64>,
+    notify: Arc<Notify>,
 }
 impl Session {
     pub(super) fn recently_interactive(&self, peer: &str) -> bool {
@@ -167,16 +249,7 @@ impl Session {
     }
 
     pub fn open(session_id: &str, owner: String, home_dir: &Path) -> Result<Self> {
-        let size = PtySize {
-            rows: 24,
-            cols: 80,
-            pixel_width: 0,
-            pixel_height: 0,
-        };
         let generation = nonce()?;
-        let pair = native_pty_system().openpty(size)?;
-        let mut reader = pair.master.try_clone_reader()?;
-        let mut sink = pair.master.take_writer()?;
         let mut cmd = CommandBuilder::new_default_prog();
         cmd.env("TERM", "xterm-256color");
         if owner == "local" {
@@ -189,6 +262,19 @@ impl Session {
         if !home_dir.as_os_str().is_empty() {
             cmd.env("GHOST_LINK_HOME", home_dir);
         }
+        Self::open_command(cmd, owner, generation)
+    }
+
+    fn open_command(cmd: CommandBuilder, owner: String, generation: String) -> Result<Self> {
+        let size = PtySize {
+            rows: 24,
+            cols: 80,
+            pixel_width: 0,
+            pixel_height: 0,
+        };
+        let pair = native_pty_system().openpty(size)?;
+        let mut reader = pair.master.try_clone_reader()?;
+        let mut sink = pair.master.take_writer()?;
         let mut child = pair.slave.spawn_command(cmd)?;
         drop(pair.slave);
         let pid = child.process_id().context("no PID")?;
@@ -197,25 +283,32 @@ impl Session {
         let done = ended.clone();
         let (ended_tx, _ended_rx) = watch::channel(false);
         let ended_tx_reader = ended_tx.clone();
-        let screen = Arc::new(Mutex::new(Screen {
+        let screen = Arc::new(ScreenLock::new(Screen {
             parser: vt100::Parser::new(24, 80, HISTORY),
             journal: sync::Journal::default(),
-            changes: broadcast::channel(128).0,
             size,
         }));
+        let journal_head = Arc::new(AtomicU64::new(0));
+        let notify = Arc::new(Notify::new());
         let output = screen.clone();
+        let head_writer = journal_head.clone();
+        let notify_reader = notify.clone();
         thread::spawn(move || {
             let mut buf = [0; 8192];
             while let Ok(n) = reader.read(&mut buf) {
                 if n == 0 {
                     break;
                 }
-                let mut state = output.lock().unwrap();
-                state.process(&buf[..n]);
+                {
+                    let mut state = output.lock_reader();
+                    state.process(&buf[..n]);
+                    head_writer.store(state.journal.head(), Ordering::Release);
+                }
+                notify_reader.notify_waiters();
             }
             done.store(true, Ordering::Release);
             ended_tx_reader.send_replace(true);
-            let _ = output.lock().unwrap().changes.send(Vec::new());
+            notify_reader.notify_waiters();
         });
         thread::spawn(move || {
             let _ = child.wait();
@@ -241,6 +334,8 @@ impl Session {
             writer,
             killer,
             screen,
+            journal_head,
+            notify,
         })
     }
     pub fn subscribe_ended(&self) -> watch::Receiver<bool> {
@@ -252,7 +347,7 @@ impl Session {
         }
         self.ended.store(true, Ordering::Release);
         self.ended_tx.send_replace(true);
-        let _ = self.screen.lock().unwrap().changes.send(Vec::new());
+        self.notify.notify_waiters();
         Ok(())
     }
     fn resize(&self, b: &[u8]) -> Result<()> {
@@ -263,7 +358,7 @@ impl Session {
             (2..=300).contains(&cols) && (2..=150).contains(&rows),
             "invalid dimensions"
         );
-        let mut state = self.screen.lock().unwrap();
+        let mut state = self.screen.lock_priority();
         let size = PtySize {
             rows,
             cols,
@@ -308,6 +403,34 @@ impl Session {
         }
     }
 
+    async fn handle_control(
+        &self,
+        out: &mut Writer,
+        mode: AttachMode<'_>,
+        kind: u8,
+        cursor: &mut u64,
+    ) -> Result<()> {
+        if kind == PING {
+            if matches!(mode, AttachMode::Sync(..)) {
+                let head = self.journal_head.load(Ordering::Acquire);
+                write(out, HEAD, &head.to_be_bytes()).await?;
+            }
+            write(out, PONG, &[]).await?;
+        } else {
+            let refresh_mode = match mode {
+                AttachMode::Legacy => AttachMode::Legacy,
+                AttachMode::Sync(_, images) => AttachMode::Sync(None, images),
+            };
+            let (kind, snapshot, next) = self
+                .screen
+                .lock_priority()
+                .initial(&self.generation, refresh_mode);
+            *cursor = next;
+            write(out, kind, &snapshot).await?;
+        }
+        Ok(())
+    }
+
     async fn interact(
         &self,
         input: &mut Reader,
@@ -315,8 +438,8 @@ impl Session {
         mode: AttachMode<'_>,
     ) -> Result<()> {
         ensure!(!self.ended.load(Ordering::Acquire), "Session ended");
-        let (kind, snapshot, mut changes) =
-            self.screen.lock().unwrap().initial(&self.generation, mode);
+        let (kind, snapshot, mut cursor) =
+            self.screen.lock_priority().initial(&self.generation, mode);
         write(out, OK, self.generation.as_bytes()).await?;
         write(out, kind, &snapshot).await?;
         let (actions, mut events) = mpsc::channel(8);
@@ -339,24 +462,44 @@ impl Session {
         };
         let outgoing = async {
             loop {
+                // Prioritize pending control replies (PING/REFRESH) even under a continuous flood.
+                while let Ok(kind) = events.try_recv() {
+                    self.handle_control(out, mode, kind, &mut cursor).await?;
+                }
+
+                // Register before inspecting journal_head/ended so no concurrent
+                // write or PTY exit can lose a wakeup.
+                let notified = self.notify.notified();
+                tokio::pin!(notified);
+                notified.as_mut().enable();
+
+                if cursor != self.journal_head.load(Ordering::Acquire) {
+                    let frame =
+                        self.screen
+                            .lock_priority()
+                            .next_frame(&self.generation, mode, &mut cursor);
+                    if let Some((kind, payload)) = frame {
+                        write(out, kind, &payload).await?;
+                        continue;
+                    }
+                }
+
+                if self.ended.load(Ordering::Acquire) {
+                    // Re-check journal_head after observing ended=true to guarantee
+                    // any bytes written immediately prior to EOF are drained first.
+                    if cursor != self.journal_head.load(Ordering::Acquire) {
+                        continue;
+                    }
+                    write(out, DETACH, &[]).await?;
+                    return Ok::<(), anyhow::Error>(());
+                }
+
                 tokio::select! {
-                    Some(kind)=events.recv()=>if kind==PING {
-                        if matches!(mode,AttachMode::Sync(..)) {
-                            let head = self.screen.lock().unwrap().journal.head();
-                            write(out,HEAD,&head.to_be_bytes()).await?;
-                        }
-                        write(out,PONG,&[]).await?
+                    biased;
+                    Some(kind) = events.recv() => {
+                        self.handle_control(out, mode, kind, &mut cursor).await?;
                     }
-                    else {
-                        let (kind,snapshot,next)=self.screen.lock().unwrap().initial(&self.generation,match mode {AttachMode::Legacy=>AttachMode::Legacy, AttachMode::Sync(_,images)=>AttachMode::Sync(None,images)});
-                        changes=next;
-                        write(out,kind,&snapshot).await?;
-                    },
-                    bytes=changes.recv()=> {
-                        let bytes=bytes?;
-                        if bytes.is_empty(){write(out,DETACH,&[]).await?; return Ok::<(),anyhow::Error>(())}
-                        write(out,DATA,&bytes).await?;
-                    }
+                    _ = &mut notified => {}
                 }
             }
         };
@@ -369,7 +512,6 @@ fn idle_alternate_screen_restores_cursor_style_and_wide_cells() {
     let mut screen = Screen {
         parser: vt100::Parser::new(24, 80, HISTORY),
         journal: sync::Journal::default(),
-        changes: broadcast::channel(2).0,
         size: PtySize {
             rows: 24,
             cols: 80,
@@ -380,7 +522,7 @@ fn idle_alternate_screen_restores_cursor_style_and_wide_cells() {
     screen
         .parser
         .process("\x1b[?1049h\x1b[5;8H\x1b[32m界TUI\x1b[?25l".as_bytes());
-    let (bytes, mut changes) = screen.snapshot();
+    let (bytes, mut cursor) = screen.snapshot();
     let mut next = vt100::Parser::new(24, 80, 0);
     next.process(&bytes[4..]);
     assert!(next.screen().alternate_screen());
@@ -391,18 +533,22 @@ fn idle_alternate_screen_restores_cursor_style_and_wide_cells() {
     );
     assert_eq!(screen.parser.screen().contents(), next.screen().contents());
     assert_eq!(screen.parser.screen().fgcolor(), next.screen().fgcolor());
-    screen.changes.send(vec![1]).unwrap();
-    assert_eq!(changes.try_recv().unwrap(), vec![1]);
+    screen.process(&[1]);
+    let (kind, chunk) = screen
+        .next_frame("gen", AttachMode::Legacy, &mut cursor)
+        .unwrap();
+    assert_eq!(kind, DATA);
+    assert_eq!(chunk, vec![1]);
 }
 
 #[cfg(test)]
 mod sync_tests {
     use super::*;
+
     fn screen() -> Screen {
         Screen {
             parser: vt100::Parser::new(24, 80, HISTORY),
             journal: sync::Journal::default(),
-            changes: broadcast::channel(32).0,
             size: PtySize {
                 rows: 24,
                 cols: 80,
@@ -419,6 +565,17 @@ mod sync_tests {
             rows: 24,
         }
     }
+    fn sh_session(script: &str) -> Result<Arc<Session>> {
+        let mut cmd = CommandBuilder::new("/bin/sh");
+        cmd.arg("-c");
+        cmd.arg(script);
+        cmd.env("TERM", "xterm-256color");
+        Ok(Arc::new(Session::open_command(
+            cmd,
+            "phone".into(),
+            nonce()?,
+        )?))
+    }
 
     #[test]
     fn disconnect_mid_escape_and_unicode_without_duplication() {
@@ -431,12 +588,16 @@ mod sync_tests {
             local.process(&data[..cut]);
             let start = cursor(&generation, host.journal.head());
             host.process(&data[cut..]);
-            let (kind, delta, mut updates) = host.sync(&generation, Some(&start));
+            let (kind, delta, mut live_cursor) = host.sync(&generation, Some(&start));
             assert_eq!(kind, DELTA);
             assert_eq!(&delta[56..], &data[cut..]);
             local.process(&delta[56..]);
             host.process(b"live");
-            local.process(&updates.try_recv().unwrap());
+            let (live_kind, live_bytes) = host
+                .next_frame(&generation, AttachMode::Sync(None, true), &mut live_cursor)
+                .unwrap();
+            assert_eq!(live_kind, DATA);
+            local.process(&live_bytes);
             assert_eq!(local.screen().contents(), host.parser.screen().contents());
         }
     }
@@ -490,5 +651,532 @@ mod sync_tests {
             restored.screen().contents(),
             host.parser.screen().contents()
         );
+    }
+
+    #[test]
+    fn alt_screen_mid_burst_streams_live_and_resyncs_cleanly_on_overflow() {
+        let generation = nonce().unwrap();
+        let mut host = screen();
+        let mut sync_cursor = host.journal.head();
+        let mut legacy_cursor = host.journal.head();
+
+        // 1. Within-window alt-screen transition + interactive keystrokes stream
+        // cleanly as DATA without triggering FULL/SNAPSHOT resets on every frame.
+        host.process(b"shell$ vim\r\n\x1b[?1049h\x1b[2;4Hhello-alt");
+        let (k_sync, d_sync) = host
+            .next_frame(&generation, AttachMode::Sync(None, true), &mut sync_cursor)
+            .unwrap();
+        assert_eq!(k_sync, DATA);
+        assert!(
+            d_sync
+                .windows(b"\x1b[?1049h".len())
+                .any(|w| w == b"\x1b[?1049h")
+        );
+        let (k_leg, d_leg) = host
+            .next_frame(&generation, AttachMode::Legacy, &mut legacy_cursor)
+            .unwrap();
+        assert_eq!(k_leg, DATA);
+        assert_eq!(d_sync, d_leg);
+
+        host.process(b"\x1b[3;4Hedit");
+        let (k_sync2, _) = host
+            .next_frame(&generation, AttachMode::Sync(None, true), &mut sync_cursor)
+            .unwrap();
+        assert_eq!(k_sync2, DATA);
+        let (k_leg2, _) = host
+            .next_frame(&generation, AttachMode::Legacy, &mut legacy_cursor)
+            .unwrap();
+        assert_eq!(k_leg2, DATA);
+
+        // 2. When a slow consumer falls >1 MiB behind while in alt-screen,
+        // Sync gets a seamless FULL (with cursor-lost bit + alt-screen state)
+        // and Legacy gets SNAPSHOT (never FULL) restoring the alt-screen.
+        let flood = vec![b'a'; 65536];
+        for _ in 0..18 {
+            host.process(&flood);
+        }
+        host.process(b"\x1b[2J\x1b[4;2HFINAL-ALT-STATE");
+
+        let (kind, full) = host
+            .next_frame(&generation, AttachMode::Sync(None, true), &mut sync_cursor)
+            .unwrap();
+        assert_eq!(kind, FULL);
+        assert_eq!(full[0] & 1, 1, "expected cursor-lost gap flag");
+        assert_eq!(
+            full[0] & (upload::SUPPORTED | upload::RESUMABLE),
+            upload::SUPPORTED | upload::RESUMABLE
+        );
+        let reported_offset = u64::from_be_bytes(full[1..9].try_into().unwrap());
+        assert_eq!(reported_offset, host.journal.head());
+        assert_eq!(sync_cursor, host.journal.head());
+        let mut sync_vt = vt100::Parser::new(24, 80, 0);
+        sync_vt.process(&full[56..]);
+        assert!(sync_vt.screen().alternate_screen());
+        assert!(sync_vt.screen().contents().contains("FINAL-ALT-STATE"));
+
+        let (kind, snap) = host
+            .next_frame(&generation, AttachMode::Legacy, &mut legacy_cursor)
+            .unwrap();
+        assert_eq!(kind, SNAPSHOT);
+        assert_eq!(legacy_cursor, host.journal.head());
+        let mut legacy_vt = vt100::Parser::new(24, 80, 0);
+        legacy_vt.process(&snap[4..]);
+        assert!(legacy_vt.screen().alternate_screen());
+        assert!(legacy_vt.screen().contents().contains("FINAL-ALT-STATE"));
+    }
+
+    #[test]
+    fn screen_lock_priority_caller_not_starved_under_tight_reader_loop() {
+        let lock = Arc::new(ScreenLock::new(screen()));
+        let stop = Arc::new(AtomicBool::new(false));
+        let reader_iters = Arc::new(AtomicUsize::new(0));
+        let started = Arc::new(std::sync::Barrier::new(2));
+        let l_reader = lock.clone();
+        let s_reader = stop.clone();
+        let iters_reader = reader_iters.clone();
+        let started_reader = started.clone();
+        // Saturate ScreenLock in a tight loop simulating continuous PTY scrolling.
+        let chunk = vec![b'\n'; 4096];
+        let reader = thread::spawn(move || {
+            started_reader.wait();
+            while !s_reader.load(Ordering::Relaxed) {
+                let mut st = l_reader.lock_reader();
+                st.process(&chunk);
+                iters_reader.fetch_add(1, Ordering::Release);
+            }
+        });
+
+        started.wait();
+        // Ensure reader is actively spinning before contending.
+        while reader_iters.load(Ordering::Acquire) == 0 {
+            thread::yield_now();
+        }
+        for _ in 0..20 {
+            let before = reader_iters.load(Ordering::Acquire);
+            let guard = lock.lock_priority();
+            let after = reader_iters.load(Ordering::Acquire);
+            let _ = guard.journal.head();
+            drop(guard);
+            // Reader may finish at most its in-flight iteration (and at most one
+            // edge-raced acquire before observing waiters > 0) before yielding.
+            assert!(
+                after - before <= 2,
+                "priority caller starved across {} reader iterations",
+                after - before
+            );
+            // Let reader advance at least one iteration before the next contention check.
+            while reader_iters.load(Ordering::Acquire) == after {
+                thread::yield_now();
+            }
+        }
+        stop.store(true, Ordering::Relaxed);
+        reader.join().unwrap();
+    }
+
+    /// Deterministically pause a test consumer until the PTY has advanced past
+    /// `target_head` (or exited), forcing >Journal::WINDOW lag without wall-clock sleeps.
+    async fn wait_for_journal_advance(session: &Session, target_head: u64) {
+        loop {
+            let notified = session.notify.notified();
+            tokio::pin!(notified);
+            notified.as_mut().enable();
+            if session.journal_head.load(Ordering::Acquire) >= target_head
+                || session.ended.load(Ordering::Acquire)
+            {
+                return;
+            }
+            notified.await;
+        }
+    }
+
+    #[tokio::test]
+    async fn slow_consumer_survives_1mib_and_8mib_bursts_in_sync_and_legacy() -> Result<()> {
+        for (size_bytes, label) in [(1024 * 1024usize, "1M"), (8 * 1024 * 1024usize, "8M")] {
+            for is_sync in [true, false] {
+                let marker = format!("__END_{label}_{is_sync}__");
+                // Wait for one client input byte so attach completes before the burst starts.
+                let script = format!(
+                    "dd bs=1 count=1 >/dev/null 2>&1; head -c {size_bytes} /dev/zero | tr '\\0' 'A'; printf '\\n{marker}\\n'"
+                );
+                let session = sh_session(&script)?;
+                let (client_io, server_io) = tokio::io::duplex(16384);
+                let (mut cr, mut cw) = tokio::io::split(client_io);
+                let (sr, sw) = tokio::io::split(server_io);
+                let s2 = session.clone();
+                let server = tokio::spawn(async move {
+                    let mut r: Reader = Box::new(sr);
+                    let mut w: Writer = Box::new(sw);
+                    let mode = if is_sync {
+                        AttachMode::Sync(None, true)
+                    } else {
+                        AttachMode::Legacy
+                    };
+                    s2.attach("phone", &mut r, &mut w, mode).await
+                });
+
+                let (k1, _) = read(&mut cr).await?;
+                assert_eq!(k1, OK);
+                let (k2, initial) = read(&mut cr).await?;
+                assert_eq!(k2, if is_sync { FULL } else { SNAPSHOT });
+                write(&mut cw, DATA, b"\n").await?;
+
+                let mut vt = vt100::Parser::new(24, 80, HISTORY);
+                vt.process(if is_sync {
+                    &initial[56..]
+                } else {
+                    &initial[4..]
+                });
+
+                // On 8 MiB, deterministically stall the consumer until the PTY has pushed
+                // >Journal::WINDOW bytes ahead, guaranteeing real mid-stream lag resync.
+                if size_bytes > sync::WINDOW {
+                    wait_for_journal_advance(&session, (sync::WINDOW + 256 * 1024) as u64).await;
+                }
+
+                let mut data_frames = 0usize;
+                let mut resyncs = 0usize;
+                let mut max_data_frame = 0usize;
+                let mut total_bytes = 0usize;
+                let got_detach = tokio::time::timeout(Duration::from_secs(20), async {
+                    loop {
+                        let (kind, payload) = read(&mut cr).await?;
+                        match kind {
+                            DATA => {
+                                data_frames += 1;
+                                max_data_frame = max_data_frame.max(payload.len());
+                                total_bytes += payload.len();
+                                vt.process(&payload);
+                            }
+                            FULL => {
+                                assert!(is_sync, "Legacy client must never receive FULL");
+                                assert_eq!(payload[0] & 1, 1, "mid-stream FULL must set gap bit");
+                                resyncs += 1;
+                                vt = vt100::Parser::new(24, 80, HISTORY);
+                                vt.process(&payload[56..]);
+                            }
+                            SNAPSHOT => {
+                                assert!(!is_sync, "Sync client must not receive SNAPSHOT");
+                                resyncs += 1;
+                                vt = vt100::Parser::new(24, 80, HISTORY);
+                                vt.process(&payload[4..]);
+                            }
+                            DETACH => break Ok::<_, anyhow::Error>(true),
+                            ERROR => panic!(
+                                "unexpected ERROR during {label} (sync={is_sync}): {}",
+                                String::from_utf8_lossy(&payload)
+                            ),
+                            other => panic!("unexpected frame {other}"),
+                        }
+                    }
+                })
+                .await??;
+                assert!(got_detach, "expected clean DETACH after {label} burst");
+                if size_bytes > sync::WINDOW {
+                    assert!(
+                        resyncs >= 1,
+                        "expected at least one seamless resync on stalled 8 MiB burst (sync={is_sync})"
+                    );
+                }
+                assert!(
+                    vt.screen().contents().contains(&marker),
+                    "final screen missing {marker} for {label} sync={is_sync} (frames={data_frames} bytes={total_bytes} resyncs={resyncs})"
+                );
+                assert!(max_data_frame <= DATA_CHUNK);
+                tokio::time::timeout(Duration::from_secs(2), server).await???;
+                let _ = session.terminate();
+            }
+        }
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn burst_before_pty_exit_drains_all_bytes_before_detach() -> Result<()> {
+        let marker = "__EXACT_512K_TAIL__";
+        // Wait for one client input byte so the attach completes before the 512 KiB burst.
+        let script = format!(
+            "dd bs=1 count=1 >/dev/null 2>&1; head -c 524288 /dev/zero | tr '\\0' 'Z'; printf '{marker}'"
+        );
+        let session = sh_session(&script)?;
+        let (client_io, server_io) = tokio::io::duplex(65536);
+        let (mut cr, mut cw) = tokio::io::split(client_io);
+        let (sr, sw) = tokio::io::split(server_io);
+        let s2 = session.clone();
+        let server = tokio::spawn(async move {
+            let mut r: Reader = Box::new(sr);
+            let mut w: Writer = Box::new(sw);
+            s2.attach("phone", &mut r, &mut w, AttachMode::Sync(None, true))
+                .await
+        });
+
+        assert_eq!(read(&mut cr).await?.0, OK);
+        assert_eq!(read(&mut cr).await?.0, FULL);
+        write(&mut cw, DATA, b"\n").await?;
+
+        let mut received = Vec::new();
+        let mut frames = 0usize;
+        tokio::time::timeout(Duration::from_secs(10), async {
+            loop {
+                let (kind, payload) = read(&mut cr).await?;
+                match kind {
+                    DATA => {
+                        frames += 1;
+                        received.extend_from_slice(&payload);
+                    }
+                    DETACH => break Ok::<_, anyhow::Error>(()),
+                    other => panic!("unexpected frame {other}"),
+                }
+            }
+        })
+        .await??;
+        let z_count = received.iter().filter(|&&b| b == b'Z').count();
+        assert_eq!(z_count, 524288);
+        assert!(received.ends_with(marker.as_bytes()));
+        assert!(frames > 0);
+        tokio::time::timeout(Duration::from_secs(2), server).await???;
+        let _ = session.terminate();
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn ping_resize_refresh_and_attach_stay_responsive_under_continuous_flood() -> Result<()> {
+        let session = sh_session("yes '0123456789abcdef0123456789abcdef0123456789abcdef'")?;
+        let (client_io, server_io) = tokio::io::duplex(65536);
+        let (mut cr, mut cw) = tokio::io::split(client_io);
+        let (sr, sw) = tokio::io::split(server_io);
+        let s2 = session.clone();
+        let server = tokio::spawn(async move {
+            let mut r: Reader = Box::new(sr);
+            let mut w: Writer = Box::new(sw);
+            s2.attach("phone", &mut r, &mut w, AttachMode::Sync(None, true))
+                .await
+        });
+
+        assert_eq!(read(&mut cr).await?.0, OK);
+        assert_eq!(read(&mut cr).await?.0, FULL);
+
+        let (pong_tx, mut pong_rx) = mpsc::unbounded_channel::<u64>();
+        let (full_tx, mut full_rx) = mpsc::unbounded_channel::<u64>();
+        let (ready_tx, ready_rx) = tokio::sync::oneshot::channel::<()>();
+        let reader = tokio::spawn(async move {
+            let mut ready_tx = Some(ready_tx);
+            let mut seen_data = 0usize;
+            let mut last_head = 0u64;
+            while let Ok((kind, payload)) = read(&mut cr).await {
+                match kind {
+                    DATA => {
+                        seen_data += payload.len();
+                        if seen_data >= 32768
+                            && let Some(tx) = ready_tx.take()
+                        {
+                            let _ = tx.send(());
+                        }
+                    }
+                    HEAD => {
+                        last_head = u64::from_be_bytes(payload.try_into().unwrap());
+                    }
+                    PONG => {
+                        let _ = pong_tx.send(last_head);
+                    }
+                    FULL => {
+                        let offset = u64::from_be_bytes(payload[1..9].try_into().unwrap());
+                        let _ = full_tx.send(offset);
+                    }
+                    DETACH => break,
+                    ERROR => panic!("unexpected ERROR: {}", String::from_utf8_lossy(&payload)),
+                    _ => {}
+                }
+            }
+        });
+
+        // Wait until flood is confirmed flowing.
+        tokio::time::timeout(Duration::from_secs(3), ready_rx).await??;
+
+        // PING must answer with monotonic HEAD + PONG promptly during continuous flood.
+        let mut prev_head = 0u64;
+        for _ in 0..5 {
+            write(&mut cw, PING, &[]).await?;
+            let head = tokio::time::timeout(Duration::from_secs(2), pong_rx.recv())
+                .await?
+                .expect("pong");
+            assert!(head >= prev_head && head > 0);
+            prev_head = head;
+        }
+
+        // RESIZE + PING must complete promptly during continuous flood.
+        write(&mut cw, RESIZE, &[0, 100, 0, 30]).await?;
+        write(&mut cw, PING, &[]).await?;
+        let _ = tokio::time::timeout(Duration::from_secs(2), pong_rx.recv())
+            .await?
+            .expect("pong after resize");
+
+        // REFRESH must return a FULL frame promptly during continuous flood.
+        while full_rx.try_recv().is_ok() {}
+        write(&mut cw, REFRESH, &[]).await?;
+        let offset = tokio::time::timeout(Duration::from_secs(2), full_rx.recv())
+            .await?
+            .expect("full after refresh");
+        assert!(offset >= prev_head);
+
+        // Superseding attach from same owner must preempt the busy stream cleanly.
+        let (c2, s2_io) = tokio::io::duplex(65536);
+        let (mut cr2, mut cw2) = tokio::io::split(c2);
+        let (sr2, sw2) = tokio::io::split(s2_io);
+        let s3 = session.clone();
+        let server2 = tokio::spawn(async move {
+            let mut r: Reader = Box::new(sr2);
+            let mut w: Writer = Box::new(sw2);
+            s3.attach("phone", &mut r, &mut w, AttachMode::Sync(None, true))
+                .await
+        });
+        assert_eq!(
+            tokio::time::timeout(Duration::from_secs(2), read(&mut cr2))
+                .await??
+                .0,
+            OK
+        );
+        assert_eq!(
+            tokio::time::timeout(Duration::from_secs(2), read(&mut cr2))
+                .await??
+                .0,
+            FULL
+        );
+
+        // First attach must have exited cleanly on supersede.
+        tokio::time::timeout(Duration::from_secs(2), server).await???;
+        reader.abort();
+
+        // Clean client DETACH on the superseding connection.
+        write(&mut cw2, DETACH, &[]).await?;
+        tokio::time::timeout(Duration::from_secs(2), server2).await???;
+        session.terminate()?;
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn alt_screen_mid_burst_end_to_end_sync_and_legacy() -> Result<()> {
+        for is_sync in [true, false] {
+            // Wait for one input byte so attach finishes first, burst >1.5 MiB, then enter alt-screen.
+            let script = "dd bs=1 count=1 >/dev/null 2>&1; head -c 1600000 /dev/zero | tr '\\0' 'Q'; printf '\\033[?1049h\\033[3;5HALT_E2E_OK'";
+            let session = sh_session(script)?;
+            let (client_io, server_io) = tokio::io::duplex(8192);
+            let (mut cr, mut cw) = tokio::io::split(client_io);
+            let (sr, sw) = tokio::io::split(server_io);
+            let s2 = session.clone();
+            let server = tokio::spawn(async move {
+                let mut r: Reader = Box::new(sr);
+                let mut w: Writer = Box::new(sw);
+                let mode = if is_sync {
+                    AttachMode::Sync(None, true)
+                } else {
+                    AttachMode::Legacy
+                };
+                s2.attach("phone", &mut r, &mut w, mode).await
+            });
+
+            assert_eq!(read(&mut cr).await?.0, OK);
+            let (k_init, init) = read(&mut cr).await?;
+            assert_eq!(k_init, if is_sync { FULL } else { SNAPSHOT });
+            write(&mut cw, DATA, b"\n").await?;
+            let mut vt = vt100::Parser::new(24, 80, HISTORY);
+            vt.process(if is_sync { &init[56..] } else { &init[4..] });
+
+            // Stall consumer until the PTY has pushed the entire 1.6 MiB + alt-screen past WINDOW.
+            wait_for_journal_advance(&session, 1_600_000).await;
+
+            let mut resyncs = 0usize;
+            tokio::time::timeout(Duration::from_secs(15), async {
+                loop {
+                    let (kind, payload) = read(&mut cr).await?;
+                    match kind {
+                        DATA => vt.process(&payload),
+                        FULL => {
+                            assert!(is_sync, "Legacy client must never receive FULL");
+                            assert_eq!(payload[0] & 1, 1);
+                            resyncs += 1;
+                            vt = vt100::Parser::new(24, 80, HISTORY);
+                            vt.process(&payload[56..]);
+                        }
+                        SNAPSHOT => {
+                            assert!(!is_sync, "Sync client must not receive SNAPSHOT");
+                            resyncs += 1;
+                            vt = vt100::Parser::new(24, 80, HISTORY);
+                            vt.process(&payload[4..]);
+                        }
+                        DETACH => break Ok::<_, anyhow::Error>(()),
+                        ERROR => panic!("unexpected ERROR: {}", String::from_utf8_lossy(&payload)),
+                        other => panic!("unexpected frame {other}"),
+                    }
+                }
+            })
+            .await??;
+            assert!(
+                resyncs >= 1,
+                "expected mid-stream resync on >1 MiB alt-screen burst (sync={is_sync})"
+            );
+            assert!(
+                vt.screen().alternate_screen(),
+                "expected alternate screen restored (sync={is_sync}, resyncs={resyncs})"
+            );
+            assert!(
+                vt.screen().contents().contains("ALT_E2E_OK"),
+                "expected alt-screen content (sync={is_sync}, resyncs={resyncs})"
+            );
+            tokio::time::timeout(Duration::from_secs(2), server).await???;
+            let _ = session.terminate();
+        }
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn dropped_transport_mid_backpressured_burst_releases_lock_for_reconnect() -> Result<()> {
+        let session = sh_session("yes '0123456789abcdef0123456789abcdef'")?;
+        let (client_io, server_io) = tokio::io::duplex(4096);
+        let (mut cr, cw) = tokio::io::split(client_io);
+        let (sr, sw) = tokio::io::split(server_io);
+        let s2 = session.clone();
+        let server1 = tokio::spawn(async move {
+            let mut r: Reader = Box::new(sr);
+            let mut w: Writer = Box::new(sw);
+            s2.attach("phone", &mut r, &mut w, AttachMode::Sync(None, true))
+                .await
+        });
+
+        assert_eq!(read(&mut cr).await?.0, OK);
+        assert_eq!(read(&mut cr).await?.0, FULL);
+        // Read one DATA frame, then abruptly drop the transport while server is backpressured.
+        assert_eq!(read(&mut cr).await?.0, DATA);
+        drop(cr);
+        drop(cw);
+
+        let res1 = tokio::time::timeout(Duration::from_secs(2), server1).await??;
+        assert!(res1.is_err(), "dropped transport must exit with IO error");
+
+        // Reconnect immediately and verify writer_lock and ScreenLock are completely healthy.
+        let (c2, s2_io) = tokio::io::duplex(65536);
+        let (mut cr2, mut cw2) = tokio::io::split(c2);
+        let (sr2, sw2) = tokio::io::split(s2_io);
+        let s3 = session.clone();
+        let server2 = tokio::spawn(async move {
+            let mut r: Reader = Box::new(sr2);
+            let mut w: Writer = Box::new(sw2);
+            s3.attach("phone", &mut r, &mut w, AttachMode::Sync(None, true))
+                .await
+        });
+        assert_eq!(
+            tokio::time::timeout(Duration::from_secs(2), read(&mut cr2))
+                .await??
+                .0,
+            OK
+        );
+        assert_eq!(
+            tokio::time::timeout(Duration::from_secs(2), read(&mut cr2))
+                .await??
+                .0,
+            FULL
+        );
+        write(&mut cw2, DETACH, &[]).await?;
+        tokio::time::timeout(Duration::from_secs(2), server2).await???;
+        session.terminate()?;
+        Ok(())
     }
 }
