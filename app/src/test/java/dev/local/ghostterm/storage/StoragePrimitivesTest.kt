@@ -3,9 +3,13 @@ package dev.local.ghostterm.storage
 import java.io.File
 import java.nio.file.Files
 import java.nio.file.StandardCopyOption
+import java.security.InvalidKeyException
+import java.security.KeyStoreException
+import java.util.concurrent.atomic.AtomicInteger
 import javax.crypto.AEADBadTagException
 import javax.crypto.KeyGenerator
 import javax.crypto.SecretKey
+import javax.crypto.spec.SecretKeySpec
 import org.junit.Assert.*
 import org.junit.Rule
 import org.junit.Test
@@ -131,5 +135,68 @@ class StoragePrimitivesTest {
 
         secret.delete()
         assertFalse(secret.isWrapped())
+    }
+
+    @Test fun cachesSecretKeyAndRetriesOnceOnTransientKeyInvalidation() {
+        val goodKey = KeyGenerator.getInstance("AES").apply { init(256) }.generateKey()
+        // An 11-byte AES key causes Cipher.init to throw InvalidKeyException deterministically on JVM.
+        val staleKey: SecretKey = SecretKeySpec(ByteArray(11) { 1 }, "AES")
+        val lookups = AtomicInteger(0)
+        val invalidations = AtomicInteger(0)
+        var serveStale = false
+        val provider = object : KeyProvider {
+            override fun getOrCreate(alias: String): SecretKey {
+                lookups.incrementAndGet()
+                return if (serveStale) staleKey else goodKey
+            }
+
+            override fun invalidate(alias: String) {
+                invalidations.incrementAndGet()
+                serveStale = false
+            }
+        }
+
+        val box = box("cached.v1", provider)
+        repeat(10) { i ->
+            box.write("entry-$i", "payload-$i".encodeToByteArray())
+            assertEquals("payload-$i", box.read("entry-$i")?.decodeToString())
+        }
+        // 20 crypto operations must only resolve the key once.
+        assertEquals(1, lookups.get())
+        assertEquals(0, invalidations.get())
+
+        // Tampered ciphertext (AEADBadTagException) must NOT invalidate or re-fetch the cached key.
+        val target = File(temp.root, "entry-0")
+        val corrupted = target.readBytes().also { it[it.lastIndex] = (it[it.lastIndex].toInt() xor 0xFF).toByte() }
+        target.writeBytes(corrupted)
+        assertThrows(AEADBadTagException::class.java) { box.read("entry-0") }
+        assertEquals(1, lookups.get())
+        assertEquals(0, invalidations.get())
+
+        // A box holding a stale key must invalidate once, fetch a fresh key, and succeed.
+        serveStale = true
+        val recoveringBox = box("cached.v1", provider)
+        recoveringBox.write("recovered", "ok".encodeToByteArray())
+        assertEquals("ok", recoveringBox.read("recovered")?.decodeToString())
+        assertEquals(1, invalidations.get())
+        assertEquals(3, lookups.get()) // 1 initial + 1 stale + 1 refreshed
+
+        // If the provider keeps returning the same broken key, fail fast without looping.
+        val brokenProvider = object : KeyProvider {
+            val calls = AtomicInteger(0)
+            override fun getOrCreate(alias: String): SecretKey {
+                calls.incrementAndGet()
+                return staleKey
+            }
+        }
+        val failingBox = box("broken.v1", brokenProvider)
+        assertThrows(InvalidKeyException::class.java) { failingBox.write("x", byteArrayOf(1)) }
+        assertEquals(2, brokenProvider.calls.get())
+
+        // KeyStoreException from provider on lookup propagates cleanly.
+        val keystoreFailing = object : KeyProvider {
+            override fun getOrCreate(alias: String): SecretKey = throw KeyStoreException("keystore offline")
+        }
+        assertThrows(KeyStoreException::class.java) { box("offline.v1", keystoreFailing).write("x", byteArrayOf(1)) }
     }
 }

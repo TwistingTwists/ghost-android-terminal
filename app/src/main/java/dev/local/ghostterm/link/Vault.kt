@@ -8,27 +8,403 @@ import dev.local.ghostterm.link.model.Remote
 import dev.local.ghostterm.reader.HistoryCheckpoints
 import dev.local.ghostterm.reader.HistoryPrivacy
 import dev.local.ghostterm.reader.HistoryStore
+import dev.local.ghostterm.reader.PageSummary
 import dev.local.ghostterm.reader.ReaderPrivacy
 import dev.local.ghostterm.reader.SavedPage
+import dev.local.ghostterm.storage.AndroidAtomicFileStore
+import dev.local.ghostterm.storage.AndroidKeyStoreProvider
 import dev.local.ghostterm.storage.EncryptedBox
+import dev.local.ghostterm.storage.EntryFileStore
+import dev.local.ghostterm.storage.FileStat
+import dev.local.ghostterm.storage.KeyProvider
 import dev.local.ghostterm.storage.SecretBlob
 import java.io.File
+import java.lang.ref.WeakReference
 import kotlinx.coroutines.CoroutineDispatcher
 import org.json.JSONArray
 import org.json.JSONObject
 
-/** Only rendered text is eligible for history. The identity and address book use separate keys. */
-internal class Vault(private val dir: File, val io: CoroutineDispatcher = AppDispatchers().io) : HistoryStore {
-    constructor(context: Context, io: CoroutineDispatcher = AppDispatchers().io) : this(File(context.noBackupFilesDir, "ghost-link"), io)
+/** Cached encrypted address book ("book") validated against file stat. Caller holds Vault monitor. */
+private class AddressBook(private val box: EncryptedBox) {
+    private class Snapshot(
+        val rawJson: String,
+        val stat: FileStat?,
+        val hosts: List<Host>,
+        val remotes: List<Remote>,
+        val privateIds: List<String>,
+    )
 
-    private val identityBox = EncryptedBox(dir, "ghost.identity.v1")
-    private val historyBox = EncryptedBox(dir, "ghost.history.v1")
+    private var cache: Snapshot? = null
+
+    private fun snapshot(): Snapshot {
+        val currentStat = box.stat(ENTRY)
+        cache?.let { cached -> if (cached.stat == currentStat) return cached }
+        val raw = box.read(ENTRY)?.decodeToString() ?: "{}"
+        return parse(raw, currentStat).also { cache = it }
+    }
+
+    fun hosts(): List<Host> = snapshot().hosts
+
+    fun remotes(onPrivate: (String) -> Unit, isPrivate: (String) -> Boolean): List<Remote> {
+        val current = snapshot()
+        current.privateIds.forEach(onPrivate)
+        return current.remotes.map { it.copy(privateHistory = isPrivate(it.id)) }
+    }
+
+    fun mutableEntries(): JSONObject = JSONObject(snapshot().rawJson)
+
+    fun write(entries: JSONObject) {
+        val raw = entries.toString()
+        box.write(ENTRY, raw.encodeToByteArray())
+        cache = parse(raw, box.stat(ENTRY))
+    }
+
+    fun update(id: String, item: JSONObject?) {
+        val entries = mutableEntries()
+        if (item == null) entries.remove(id) else entries.put(id, item)
+        write(entries)
+    }
+
+    fun delete() {
+        box.delete(ENTRY)
+        cache = null
+    }
+
+    fun exists(): Boolean = box.exists(ENTRY)
+
+    fun clearCache() {
+        cache = null
+    }
+
+    private fun parse(raw: String, stat: FileStat?): Snapshot {
+        val entries = JSONObject(raw)
+        val hosts = mutableListOf<Host>()
+        val remotes = mutableListOf<Remote>()
+        val privateIds = mutableListOf<String>()
+        val keys = entries.keys()
+        while (keys.hasNext()) {
+            val id = keys.next()
+            val entry = entries.getJSONObject(id)
+            if (entry.optBoolean("private")) privateIds.add(id)
+            if (entry.has("ticket")) hosts.add(Host(id, entry.getString("label"), entry.getString("ticket")))
+            if (entry.has("host")) {
+                remotes.add(Remote(id, entry.getString("label"), entry.getString("host"), entry.optBoolean("private")))
+            }
+        }
+        return Snapshot(raw, stat, hosts, remotes, privateIds)
+    }
+
+    private companion object {
+        const val ENTRY = "book"
+    }
+}
+
+/**
+ * Encrypted history page store with anchor-only sidecars (`anchor-<id>`) and a lightweight
+ * metadata index (`index`) so scroll settles avoid rewriting 8 MB page bodies and Hub refreshes
+ * avoid decrypting 32 MB of scrollback. Caller holds Vault monitor.
+ */
+private class HistoryArchive(private val box: EncryptedBox) {
+    private data class IndexedPage(
+        val title: String,
+        val time: Long,
+        val length: Long,
+        val lastModified: Long,
+    )
+
+    private data class CommittedPage(
+        val title: String,
+        val captured: Long,
+        val lines: WeakReference<List<String>>,
+        val stat: FileStat,
+    )
+
+    private var summaryCache: MutableMap<String, IndexedPage>? = null
+    private var indexStat: FileStat? = null
+    private val committedPages = mutableMapOf<String, CommittedPage>()
+
+    fun clearCache() {
+        summaryCache = null
+        indexStat = null
+        committedPages.clear()
+    }
+
+    fun save(id: String, title: String, page: ReadingPage, captured: Long) {
+        val obj = JSONObject().put("title", title).put("time", captured).put("row", page.row)
+            .put("pixels", page.offset).put("lines", JSONArray(page.lines))
+        val bytes = obj.toString().encodeToByteArray()
+        require(bytes.size <= MAX_PAGE_BYTES) { "History exceeds the 8 MB limit." }
+        val pageKey = "$PAGE_PREFIX$id"
+        box.write(pageKey, bytes)
+        deleteAnchor(id)
+        val surviving = prune()
+        val survivingIds = surviving.mapTo(mutableSetOf()) { it.removePrefix(PAGE_PREFIX) }
+        val stat = if (id in survivingIds) box.stat(pageKey) else null
+        val index = loadIndex()
+        var dirty = index.keys.retainAll(survivingIds)
+        if (stat != null) {
+            committedPages[id] = CommittedPage(title, captured, WeakReference(page.lines), stat)
+            index[id] = IndexedPage(title, captured, stat.length, stat.lastModified)
+            dirty = true
+        } else {
+            committedPages.remove(id)
+        }
+        if (dirty) runCatching { persistIndex(index) }
+    }
+
+    fun saveAnchor(id: String, captured: Long, row: Int, pixels: Int): Boolean {
+        val pageKey = pageName(id) ?: return false
+        val anchorKey = anchorName(id) ?: return false
+        if (!box.exists(pageKey)) return false
+        val payload = JSONObject().put("time", captured).put("row", row).put("pixels", pixels)
+            .toString().encodeToByteArray()
+        box.write(anchorKey, payload)
+        box.touch(pageKey)
+        val updatedStat = box.stat(pageKey)
+        if (updatedStat != null) {
+            committedPages[id]?.let { existing ->
+                if (existing.captured == captured) committedPages[id] = existing.copy(stat = updatedStat)
+            }
+            summaryCache?.get(id)?.let { existing ->
+                if (existing.time == captured) summaryCache?.put(id, existing.copy(lastModified = updatedStat.lastModified))
+            }
+        }
+        return true
+    }
+
+    fun saveCheckpoint(saved: SavedPage) {
+        if (canUseAnchorFastPath(saved) &&
+            saveAnchor(saved.id, saved.time, saved.page.row, saved.page.offset)
+        ) {
+            return
+        }
+        save(saved.id, saved.title, saved.page, saved.time)
+    }
+
+    fun deleteFiles(id: String) {
+        pageName(id)?.let { box.delete(it) }
+        deleteAnchor(id)
+        committedPages.remove(id)
+    }
+
+    fun removeFromIndex(ids: List<String>) {
+        if (ids.isEmpty()) return
+        val index = loadIndex()
+        var changed = false
+        for (id in ids) {
+            if (index.remove(id) != null) changed = true
+        }
+        if (changed) runCatching { persistIndex(index) }
+    }
+
+    fun listPageIds(): List<String> = box.list(PAGE_PREFIX).map { it.removePrefix(PAGE_PREFIX) }
+
+    fun clearAllFiles() {
+        for (anchor in box.list(ANCHOR_PREFIX)) box.delete(anchor)
+        box.delete(INDEX_ENTRY)
+        committedPages.clear()
+        summaryCache = mutableMapOf()
+        indexStat = null
+    }
+
+    fun prune(): List<String> {
+        val surviving = box.prune(
+            prefix = PAGE_PREFIX,
+            maxFiles = MAX_PAGES,
+            maxBytes = MAX_TOTAL_BYTES,
+            maxAgeMillis = MAX_PAGE_AGE_MILLIS,
+        )
+        val survivingIds = surviving.mapTo(mutableSetOf()) { it.removePrefix(PAGE_PREFIX) }
+        for (anchorEntry in box.list(ANCHOR_PREFIX)) {
+            if (anchorEntry.removePrefix(ANCHOR_PREFIX) !in survivingIds) box.delete(anchorEntry)
+        }
+        committedPages.keys.retainAll(survivingIds)
+        summaryCache?.keys?.retainAll(survivingIds)
+        return surviving
+    }
+
+    fun page(id: String): SavedPage? {
+        val pageKey = pageName(id) ?: return null
+        val stat = box.stat(pageKey) ?: return null
+        if (System.currentTimeMillis() - stat.lastModified >= MAX_PAGE_AGE_MILLIS) {
+            deleteFiles(id)
+            removeFromIndex(listOf(id))
+            return null
+        }
+        return readPage(id, stat)
+    }
+
+    fun summaries(): List<PageSummary> {
+        val surviving = prune()
+        val index = loadIndex()
+        val survivingIds = surviving.mapTo(mutableSetOf()) { it.removePrefix(PAGE_PREFIX) }
+        var dirty = index.keys.retainAll(survivingIds)
+        val result = ArrayList<PageSummary>(surviving.size)
+        for (name in surviving) {
+            val id = name.removePrefix(PAGE_PREFIX)
+            val stat = box.stat(name) ?: continue
+            val cached = index[id]
+            if (cached != null && indexMatchesPage(cached, id, stat)) {
+                result.add(PageSummary(id, cached.title, cached.time))
+                continue
+            }
+            val loaded = readPage(id, stat)
+            if (loaded != null) {
+                index[id] = IndexedPage(loaded.title, loaded.time, stat.length, stat.lastModified)
+                dirty = true
+                result.add(PageSummary(id, loaded.title, loaded.time))
+            }
+        }
+        if (dirty) runCatching { persistIndex(index) }
+        return result
+    }
+
+    fun pages(): List<SavedPage> = prune().mapNotNull { name ->
+        val id = name.removePrefix(PAGE_PREFIX)
+        val stat = box.stat(name) ?: return@mapNotNull null
+        readPage(id, stat)
+    }
+
+    private fun canUseAnchorFastPath(saved: SavedPage): Boolean {
+        val committed = committedPages[saved.id] ?: return false
+        if (committed.title != saved.title || committed.captured != saved.time) return false
+        if (committed.lines.get() !== saved.page.lines) return false
+        if (anchorName(saved.id) == null) return false
+        val pageKey = pageName(saved.id) ?: return false
+        return box.stat(pageKey) == committed.stat
+    }
+
+    private fun pageName(id: String): String? = "$PAGE_PREFIX$id".takeIf { box.isValidName(it) }
+    private fun anchorName(id: String): String? = "$ANCHOR_PREFIX$id".takeIf { box.isValidName(it) }
+    private fun deleteAnchor(id: String) { anchorName(id)?.let { box.delete(it) } }
+
+    private fun readPage(id: String, stat: FileStat): SavedPage? = try {
+        val raw = box.read("$PAGE_PREFIX$id") ?: return null
+        val obj = JSONObject(raw.decodeToString())
+        val title = obj.getString("title")
+        val captured = obj.getLong("time")
+        val lines = obj.getJSONArray("lines")
+        val existing = committedPages[id]
+        val existingLines = if (existing != null &&
+            existing.title == title &&
+            existing.captured == captured &&
+            existing.stat == stat
+        ) existing.lines.get() else null
+        val lineList = existingLines ?: List(lines.length()) { lines.getString(it) }
+        val page = ReadingPage(lineList, obj.getInt("row"))
+        page.anchor(page.row, obj.getInt("pixels"))
+        applyAnchorSidecar(id, captured, page)
+        committedPages[id] = CommittedPage(title, captured, WeakReference(lineList), stat)
+        SavedPage(id, title, captured, page)
+    } catch (_: Exception) {
+        // One unavailable key or damaged entry must not prevent opening other pages.
+        null
+    }
+
+    private fun applyAnchorSidecar(id: String, captured: Long, page: ReadingPage) {
+        val anchorKey = anchorName(id) ?: return
+        try {
+            val raw = box.read(anchorKey) ?: return
+            val anchor = JSONObject(raw.decodeToString())
+            if (anchor.has("time") && anchor.getLong("time") == captured) {
+                page.anchor(anchor.getInt("row"), anchor.getInt("pixels"))
+            }
+        } catch (_: Exception) {
+            // Corrupt or unreadable anchor sidecar must never break opening the saved page.
+        }
+    }
+
+    private fun indexMatchesPage(entry: IndexedPage, id: String, pageStat: FileStat): Boolean {
+        if (entry.length != pageStat.length) return false
+        if (entry.lastModified == pageStat.lastModified) return true
+        // saveAnchor() touches page-<id> mtime without changing length, title, or captured time.
+        val anchorStat = anchorName(id)?.let { box.stat(it) } ?: return false
+        return pageStat.lastModified >= entry.lastModified && anchorStat.lastModified >= entry.lastModified
+    }
+
+    private fun loadIndex(): MutableMap<String, IndexedPage> {
+        val currentStat = box.stat(INDEX_ENTRY)
+        summaryCache?.let { cached -> if (indexStat == currentStat) return cached }
+        val parsed = mutableMapOf<String, IndexedPage>()
+        try {
+            val raw = box.read(INDEX_ENTRY)
+            if (raw != null) {
+                val obj = JSONObject(raw.decodeToString())
+                val keys = obj.keys()
+                while (keys.hasNext()) {
+                    val id = keys.next()
+                    val item = obj.optJSONObject(id) ?: continue
+                    if (item.has("title") && item.has("time") && item.has("len") && item.has("mtime")) {
+                        parsed[id] = IndexedPage(
+                            title = item.getString("title"),
+                            time = item.getLong("time"),
+                            length = item.getLong("len"),
+                            lastModified = item.getLong("mtime"),
+                        )
+                    }
+                }
+            }
+        } catch (_: Exception) {
+            parsed.clear()
+        }
+        summaryCache = parsed
+        indexStat = currentStat
+        return parsed
+    }
+
+    private fun persistIndex(index: Map<String, IndexedPage>) {
+        if (index.isEmpty()) {
+            box.delete(INDEX_ENTRY)
+            summaryCache = mutableMapOf()
+            indexStat = null
+            return
+        }
+        val root = JSONObject()
+        for ((id, item) in index) {
+            root.put(
+                id,
+                JSONObject()
+                    .put("title", item.title)
+                    .put("time", item.time)
+                    .put("len", item.length)
+                    .put("mtime", item.lastModified),
+            )
+        }
+        box.write(INDEX_ENTRY, root.toString().encodeToByteArray())
+        summaryCache = index.toMutableMap()
+        indexStat = box.stat(INDEX_ENTRY)
+    }
+
+    private companion object {
+        const val PAGE_PREFIX = "page-"
+        const val ANCHOR_PREFIX = "anchor-"
+        const val INDEX_ENTRY = "index"
+        const val MAX_PAGES = 24
+        const val MAX_PAGE_BYTES = 8 * 1024 * 1024
+        const val MAX_TOTAL_BYTES = 32L * 1024 * 1024
+        const val MAX_PAGE_AGE_MILLIS = 604_800_000L
+    }
+}
+
+/** Only rendered text is eligible for history. The identity and address book use separate keys. */
+internal class Vault(
+    private val dir: File,
+    val io: CoroutineDispatcher = AppDispatchers().io,
+    keys: KeyProvider = AndroidKeyStoreProvider,
+    files: EntryFileStore = AndroidAtomicFileStore,
+) : HistoryStore {
+    constructor(context: Context, io: CoroutineDispatcher = AppDispatchers().io) :
+        this(File(context.noBackupFilesDir, "ghost-link"), io)
+
+    private val identityBox = EncryptedBox(dir, "ghost.identity.v1", keys, files)
+    private val book = AddressBook(identityBox)
+    private val archive = HistoryArchive(EncryptedBox(dir, "ghost.history.v1", keys, files))
     private val device = SecretBlob(identityBox, "device")
     private val policies = HistoryPrivacy(this, io, ::privateMode)
     override val privacy: ReaderPrivacy get() = policies
     private val deleted = mutableSetOf<String>()
     private val checkpoints = HistoryCheckpoints(this, io) { saved ->
-        save(saved.id, saved.title, saved.page, saved.time)
+        if (!isPrivate(saved.id) && saved.id !in deleted) archive.saveCheckpoint(saved)
     }
 
     // The original 32-byte seed and its biometric envelope share one atomic file.
@@ -39,18 +415,24 @@ internal class Vault(private val dir: File, val io: CoroutineDispatcher = AppDis
     @Synchronized fun replaceDevice(expected: ByteArray, replacement: ByteArray) =
         device.replace(expected, replacement)
 
+    @Synchronized fun clearMemoryCache() {
+        book.clearCache()
+        archive.clearCache()
+    }
+
     @Synchronized fun resetInvalidIdentity() {
         check(protected())
         File(dir, "transfers").deleteRecursively()
         clear()
         resume(null)
-        identityBox.delete("book")
-        check(!identityBox.exists("book") && prune().isEmpty())
+        book.delete()
+        clearMemoryCache()
+        check(!book.exists() && archive.prune().isEmpty())
         device.delete()
         policies.reset()
     }
 
-    @Synchronized fun hasResume() = identityBox.exists("resume")
+    fun hasResume() = identityBox.exists("resume")
     @Synchronized fun resume(id: String?, reading: Boolean = false) {
         if (id == null) identityBox.delete("resume")
         else identityBox.write("resume", JSONObject().put("id", id).put("reading", reading).toString().encodeToByteArray())
@@ -64,88 +446,102 @@ internal class Vault(private val dir: File, val io: CoroutineDispatcher = AppDis
         return Attach(host, remote, false, cached, saved.optBoolean("reading") && cached != null)
     }
 
-    private fun book() = identityBox.read("book")?.let { JSONObject(it.decodeToString()) } ?: JSONObject()
-    private fun update(id: String, item: JSONObject?) {
-        val book = book()
-        if (item == null) book.remove(id) else book.put(id, item)
-        identityBox.write("book", book.toString().encodeToByteArray())
+    @Synchronized fun restore(hosts: List<Host>, remotes: List<Remote>): Attach? {
+        val saved = identityBox.read("resume")?.let { JSONObject(it.decodeToString()) } ?: return null
+        val remote = remotes.find { it.id == saved.getString("id") } ?: return null
+        val host = hosts.find { it.id == remote.host } ?: return null
+        val cached = if (remote.privateHistory) null else archive.page(remote.id)
+        return Attach(host, remote, false, cached, saved.optBoolean("reading") && cached != null)
     }
 
-    @Synchronized fun remember(host: Host) = update(host.id,
+    @Synchronized fun remember(host: Host) = book.update(host.id,
         JSONObject().put("label", host.label).put("ticket", host.ticket))
+
     @Synchronized fun remember(remote: Remote) {
-        update(remote.id, JSONObject().put("label", remote.label).put("host", remote.host)
+        book.update(remote.id, JSONObject().put("label", remote.label).put("host", remote.host)
             .put("private", remote.privateHistory))
         if (remote.privateHistory) {
             checkpoints.discard(remote.id)
-            historyBox.delete("page-${remote.id}")
+            archive.deleteFiles(remote.id)
+            archive.removeFromIndex(listOf(remote.id))
             policies.committed(remote.id, true)
         }
     }
 
     @Synchronized fun rename(remote: Remote) {
-        val item = book().getJSONObject(remote.id)
+        val entries = book.mutableEntries()
+        val item = entries.getJSONObject(remote.id)
         require(item.getString("host") == remote.host)
-        update(remote.id, item.put("label", remote.label))
+        item.put("label", remote.label)
+        book.write(entries)
     }
 
     // Apply only the shortcuts checked before the network call. A new shell may have
     // been saved in the meantime. Reading copies have their own retention policy.
     @Synchronized fun removeShortcuts(stale: List<Remote>): Boolean {
         if (stale.isEmpty()) return false
-        val entries = book()
+        val entries = book.mutableEntries()
         var changed = false
         for (remote in stale) {
             if (entries.optJSONObject(remote.id)?.optString("host") != remote.host) continue
             entries.remove(remote.id)
             changed = true
         }
-        if (changed) identityBox.write("book", entries.toString().encodeToByteArray())
+        if (changed) book.write(entries)
         return changed
     }
 
     @Synchronized fun forget(id: String) {
         if (id.matches(Regex("[a-f0-9]{64}"))) File(dir, "transfers/$id").deleteRecursively()
-        val entries = book()
-        entries.keys().asSequence().toList().filter { it == id || entries.getJSONObject(it).optString("host") == id }
-            .forEach { entries.remove(it); deletePage(it) }
-        identityBox.write("book", entries.toString().encodeToByteArray())
+        val entries = book.mutableEntries()
+        val removed = entries.keys().asSequence().toList()
+            .filter { it == id || entries.getJSONObject(it).optString("host") == id }
+        removed.forEach { removedId ->
+            entries.remove(removedId)
+            checkpoints.discard(removedId)
+            archive.deleteFiles(removedId)
+            deleted.add(removedId)
+            policies.cancelPending(removedId)
+        }
+        if (removed.isNotEmpty()) archive.removeFromIndex(removed)
+        book.write(entries)
     }
 
-    @Synchronized fun hosts(): List<Host> {
-        val entries = book()
-        return entries.keys().asSequence().mapNotNull { id ->
-            val entry = entries.getJSONObject(id)
-            if (entry.has("ticket")) Host(id, entry.getString("label"), entry.getString("ticket")) else null
-        }.toList()
-    }
+    @Synchronized fun hosts(): List<Host> = book.hosts()
 
-    @Synchronized fun remotes(): List<Remote> {
-        val entries = book()
-        return entries.keys().asSequence().mapNotNull { id ->
-            val entry = entries.getJSONObject(id)
-            if (entry.optBoolean("private") && !privacy[id].changing) policies.committed(id, true)
-            if (entry.has("host")) Remote(id, entry.getString("label"), entry.getString("host"), isPrivate(id)) else null
-        }.toList()
-    }
+    @Synchronized fun remotes(): List<Remote> = book.remotes(
+        onPrivate = { id -> if (!privacy[id].changing) policies.committed(id, true) },
+        isPrivate = ::isPrivate,
+    )
 
     @Synchronized override fun privateMode(id: String, enabled: Boolean) {
         checkpoints.discard(id)
-        if (enabled) historyBox.delete("page-$id")
-        book().optJSONObject(id)?.let { update(id, it.put("private", enabled)) }
+        if (enabled) {
+            archive.deleteFiles(id)
+            archive.removeFromIndex(listOf(id))
+        }
+        val entries = book.mutableEntries()
+        entries.optJSONObject(id)?.let {
+            it.put("private", enabled)
+            book.write(entries)
+        }
         if (!enabled) {
             // Drop any private-period work submitted while updating the address book.
             checkpoints.discard(id)
         }
         policies.committed(id, enabled)
     }
+
     override fun isPrivate(id: String) = !privacy[id].canSave
+
     @Synchronized fun deletePage(id: String) {
         checkpoints.discard(id)
-        historyBox.delete("page-$id")
+        archive.deleteFiles(id)
+        archive.removeFromIndex(listOf(id))
         deleted.add(id)
         policies.cancelPending(id)
     }
+
     @Synchronized override fun begin(id: String) {
         if (deleted.remove(id)) checkpoints.discard(id)
     }
@@ -156,37 +552,28 @@ internal class Vault(private val dir: File, val io: CoroutineDispatcher = AppDis
 
     @Synchronized fun save(id: String, title: String, page: ReadingPage, captured: Long) {
         if (isPrivate(id) || id in deleted) return
-        val obj = JSONObject().put("title", title).put("time", captured).put("row", page.row)
-            .put("pixels", page.offset).put("lines", JSONArray(page.lines))
-        val bytes = obj.toString().encodeToByteArray()
-        require(bytes.size <= 8 * 1024 * 1024) { "History exceeds the 8 MB limit." }
-        historyBox.write("page-$id", bytes)
-        prune()
+        archive.save(id, title, page, captured)
     }
 
-    private fun prune(): List<String> = historyBox.prune(
-        prefix = "page-",
-        maxFiles = 24,
-        maxBytes = 32L * 1024 * 1024,
-        maxAgeMillis = 604_800_000L,
-    )
+    @Synchronized fun saveAnchor(id: String, captured: Long, row: Int, pixels: Int): Boolean {
+        if (isPrivate(id) || id in deleted) return false
+        return archive.saveAnchor(id, captured, row, pixels)
+    }
 
     @Synchronized fun clear() {
         deleted.addAll(checkpoints.clear())
-        prune().forEach { deletePage(it.removePrefix("page-")) }
-    }
-    @Synchronized fun pages(): List<SavedPage> = prune().mapNotNull { name ->
-        try {
-            val obj = JSONObject(checkNotNull(historyBox.read(name)).decodeToString())
-            val lines = obj.getJSONArray("lines")
-            val page = ReadingPage(List(lines.length()) { lines.getString(it) }, obj.getInt("row"))
-            page.anchor(page.row, obj.getInt("pixels"))
-            SavedPage(name.removePrefix("page-"), obj.getString("title"), obj.getLong("time"), page)
-        } catch (_: Exception) {
-            // One unavailable key or damaged entry must not prevent opening other pages.
-            null
+        for (id in archive.listPageIds()) {
+            checkpoints.discard(id)
+            archive.deleteFiles(id)
+            deleted.add(id)
+            policies.cancelPending(id)
         }
+        archive.clearAllFiles()
     }
+
+    @Synchronized fun page(id: String): SavedPage? = archive.page(id)
+    @Synchronized fun pageSummaries(): List<PageSummary> = archive.summaries()
+    @Synchronized fun pages(): List<SavedPage> = archive.pages()
 }
 
 internal interface LinkLibraryOwner {

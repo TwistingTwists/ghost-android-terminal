@@ -10,6 +10,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import dev.local.ghostterm.async.NoticeReceipt
+import dev.local.ghostterm.async.SingleFlight
 import dev.local.ghostterm.link.Attach
 import dev.local.ghostterm.link.CurrentPreview
 import dev.local.ghostterm.link.HostTransferEntry
@@ -18,6 +19,7 @@ import dev.local.ghostterm.link.LinkWorkspace
 import dev.local.ghostterm.link.TransferNotice
 import dev.local.ghostterm.link.model.Host
 import dev.local.ghostterm.link.model.Remote
+import dev.local.ghostterm.reader.PageSummary
 import dev.local.ghostterm.reader.Reader
 import dev.local.ghostterm.reader.ReaderSource
 import dev.local.ghostterm.reader.SavedPage
@@ -43,6 +45,9 @@ internal fun Hub(
     val links = CurrentLinks.current
     val vault = links.vault
     val hub = links.hub ?: return
+    val scope = rememberCoroutineScope()
+    val pageLoader = remember(hub, scope, vault) { SingleFlight(scope, vault.io) }
+    DisposableEffect(pageLoader) { onDispose { pageLoader.close() } }
     val state = hub.state
     val (hosts, remotes, pages, hostsLoaded) = state
     var confirm by remember { mutableStateOf<Pair<String, () -> Unit>?>(null) }
@@ -130,7 +135,28 @@ internal fun Hub(
             onPair = { pairing = true },
             onOpenRecorder = { recordingDialog = true },
             onConfirm = { question, act -> confirm = question to act },
-            onRead = { reading = it },
+            onAttach = { host, remote ->
+                if (remote.privateHistory || pages.none { it.id == remote.id }) {
+                    links.select(Attach(host, remote, false, null))
+                } else {
+                    pageLoader.launch(
+                        onSuccess = { cached -> links.select(Attach(host, remote, false, cached)) },
+                        onError = { links.select(Attach(host, remote, false, null)) },
+                    ) { io { vault.page(remote.id) } }
+                }
+            },
+            onRead = { summary ->
+                pageLoader.launch(
+                    onSuccess = { loaded ->
+                        if (loaded != null) reading = loaded
+                        else {
+                            links.hubFeedback.report("Couldn’t open saved copy.")
+                            hub.refresh()
+                        }
+                    },
+                    onError = { links.hubFeedback.report("Couldn’t open saved copy.") },
+                ) { io { vault.page(summary.id) } }
+            },
             lock = lock,
         )
     }
@@ -152,7 +178,8 @@ private fun ColumnScope.HubMainContent(
     onPair: () -> Unit,
     onOpenRecorder: () -> Unit,
     onConfirm: (String, () -> Unit) -> Unit,
-    onRead: (SavedPage) -> Unit,
+    onAttach: (Host, Remote) -> Unit,
+    onRead: (PageSummary) -> Unit,
     lock: @Composable () -> Unit,
 ) {
     val (hosts, remotes, pages) = state
@@ -188,7 +215,7 @@ private fun ColumnScope.HubMainContent(
     )
     if (hosts.isEmpty()) Text("Pair your Mac or Linux machine to keep a shell running there while you’re away.",
         color = MaterialTheme.colorScheme.onSurfaceVariant)
-    HubHostList(state, links, openHostFiles, { newShellHost = it }, onConfirm)
+    HubHostList(state, links, openHostFiles, { newShellHost = it }, onConfirm, onAttach)
     newShellHost?.let { target ->
         NewShellDialog(target, remotes.count { it.host == target.id }, { newShellHost = null }) { remote ->
             newShellHost = null
@@ -213,15 +240,16 @@ private fun HubHostList(
     openHostFiles: (String) -> Unit,
     onNewShell: (Host) -> Unit,
     onConfirm: (String, () -> Unit) -> Unit,
+    onAttach: (Host, Remote) -> Unit,
 ) {
-    val (hosts, remotes, pages) = state
+    val (hosts, remotes) = state
     hosts.forEach { host ->
         HostCard(
             host = host,
             sessions = remotes.filter { it.host == host.id },
             openFiles = { openHostFiles(host.id) },
             onNewShell = { onNewShell(host) },
-            connect = { remote -> links.select(Attach(host, remote, false, pages.find { it.id == remote.id })) },
+            connect = { remote -> onAttach(host, remote) },
             recover = links::recoverShell,
             forget = {
                 onConfirm("Forget this host and its saved copies? Remote shells keep running.") {
@@ -276,7 +304,7 @@ private fun HubFilesOverlay(
 }
 
 @Composable
-private fun SavedHistorySection(pages: List<SavedPage>, onClear: () -> Unit, onRead: (SavedPage) -> Unit) {
+private fun SavedHistorySection(pages: List<PageSummary>, onClear: () -> Unit, onRead: (PageSummary) -> Unit) {
     Row(verticalAlignment = Alignment.CenterVertically) {
         Text("Saved history", style = MaterialTheme.typography.titleLarge, modifier = Modifier.weight(1f))
         if (pages.isNotEmpty()) TextButton(onClick = onClear) { Text("Clear all") }

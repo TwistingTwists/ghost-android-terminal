@@ -1,22 +1,37 @@
 package dev.local.ghostterm.storage
 
 import android.security.keystore.KeyGenParameterSpec
+import android.security.keystore.KeyPermanentlyInvalidatedException
 import android.security.keystore.KeyProperties
 import android.util.AtomicFile
 import java.io.File
 import java.io.FileNotFoundException
+import java.security.InvalidKeyException
 import java.security.KeyStore
+import java.security.KeyStoreException
 import javax.crypto.Cipher
 import javax.crypto.KeyGenerator
 import javax.crypto.SecretKey
 import javax.crypto.spec.GCMParameterSpec
 
-internal fun interface KeyProvider {
+internal data class FileStat(val length: Long, val lastModified: Long)
+
+internal interface KeyProvider {
     fun getOrCreate(alias: String): SecretKey
+    fun invalidate(alias: String) {}
 }
 
 internal object AndroidKeyStoreProvider : KeyProvider {
-    @Synchronized override fun getOrCreate(alias: String): SecretKey {
+    private val cache = mutableMapOf<String, SecretKey>()
+
+    @Synchronized override fun getOrCreate(alias: String): SecretKey =
+        cache[alias] ?: loadOrCreate(alias).also { cache[alias] = it }
+
+    @Synchronized override fun invalidate(alias: String) {
+        cache.remove(alias)
+    }
+
+    private fun loadOrCreate(alias: String): SecretKey {
         val store = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
         return store.getKey(alias, null) as? SecretKey ?: KeyGenerator.getInstance("AES", "AndroidKeyStore").run {
             init(
@@ -36,12 +51,29 @@ internal interface EntryFileStore {
     fun read(file: File): ByteArray?
     fun write(file: File, iv: ByteArray, ciphertext: ByteArray)
     fun delete(file: File)
+    fun stat(file: File): FileStat? =
+        if (file.exists()) FileStat(file.length(), file.lastModified()) else null
+    fun touch(file: File, now: Long): Boolean =
+        file.exists() && file.setLastModified(now)
 }
 
 internal object AndroidAtomicFileStore : EntryFileStore {
     // On API 26-29, AtomicFile.startWrite() moves baseFile to baseFile.bak before creating the
     // replacement; a crash mid-write leaves only .bak, which AtomicFile.readFully() recovers.
     override fun exists(file: File): Boolean = file.exists() || File("${file.path}.bak").exists()
+
+    override fun stat(file: File): FileStat? {
+        val target = when {
+            file.exists() -> file
+            else -> File("${file.path}.bak").takeIf { it.exists() }
+        } ?: return null
+        return FileStat(target.length(), target.lastModified())
+    }
+
+    override fun touch(file: File, now: Long): Boolean {
+        val target = if (file.exists()) file else File("${file.path}.bak").takeIf { it.exists() } ?: return false
+        return target.setLastModified(now)
+    }
 
     override fun read(file: File): ByteArray? = try {
         AtomicFile(file).readFully()
@@ -80,6 +112,7 @@ internal class EncryptedBox(
     private val files: EntryFileStore = AndroidAtomicFileStore,
 ) {
     private val lock = Any()
+    private var cachedKey: SecretKey? = null
 
     init {
         dir.mkdirs()
@@ -90,29 +123,70 @@ internal class EncryptedBox(
         return File(dir, name)
     }
 
+    private fun keyLocked(): SecretKey =
+        cachedKey ?: keys.getOrCreate(alias).also { cachedKey = it }
+
+    private fun invalidateKeyLocked() {
+        cachedKey = null
+        keys.invalidate(alias)
+    }
+
+    private inline fun <T> withKeyRetryLocked(block: (SecretKey) -> T): T {
+        val first = keyLocked()
+        return try {
+            block(first)
+        } catch (invalidated: KeyPermanentlyInvalidatedException) {
+            invalidateKeyLocked()
+            throw invalidated
+        } catch (failure: Exception) {
+            if (failure !is InvalidKeyException && failure !is KeyStoreException) throw failure
+            invalidateKeyLocked()
+            val refreshed = keyLocked()
+            if (refreshed === first) throw failure
+            block(refreshed)
+        }
+    }
+
+    fun isValidName(name: String): Boolean = ENTRY_NAME.matches(name)
+
     fun exists(name: String): Boolean = synchronized(lock) { files.exists(entry(name)) }
+
+    fun stat(name: String): FileStat? = synchronized(lock) { files.stat(entry(name)) }
+
+    fun touch(name: String, now: Long = System.currentTimeMillis()): Boolean =
+        synchronized(lock) { files.touch(entry(name), now) }
 
     fun write(name: String, plaintext: ByteArray) = synchronized(lock) {
         val target = entry(name)
-        val cipher = Cipher.getInstance(TRANSFORMATION)
-        cipher.init(Cipher.ENCRYPT_MODE, keys.getOrCreate(alias))
-        cipher.updateAAD(name.encodeToByteArray())
-        val iv = cipher.iv
-        check(iv.size == IV_SIZE) { "Expected $IV_SIZE-byte GCM IV (got ${iv.size})" }
-        val encoded = cipher.doFinal(plaintext)
+        val (iv, encoded) = withKeyRetryLocked { key ->
+            val cipher = Cipher.getInstance(TRANSFORMATION)
+            cipher.init(Cipher.ENCRYPT_MODE, key)
+            cipher.updateAAD(name.encodeToByteArray())
+            val generatedIv = cipher.iv
+            check(generatedIv.size == IV_SIZE) { "Expected $IV_SIZE-byte GCM IV (got ${generatedIv.size})" }
+            generatedIv to cipher.doFinal(plaintext)
+        }
         files.write(target, iv, encoded)
     }
 
     fun read(name: String): ByteArray? = synchronized(lock) {
         val bytes = files.read(entry(name)) ?: return null
         require(bytes.size >= IV_SIZE) { "Corrupt encrypted entry: $name" }
-        val cipher = Cipher.getInstance(TRANSFORMATION)
-        cipher.init(Cipher.DECRYPT_MODE, keys.getOrCreate(alias), GCMParameterSpec(TAG_BITS, bytes, 0, IV_SIZE))
-        cipher.updateAAD(name.encodeToByteArray())
-        cipher.doFinal(bytes, IV_SIZE, bytes.size - IV_SIZE)
+        withKeyRetryLocked { key ->
+            val cipher = Cipher.getInstance(TRANSFORMATION)
+            cipher.init(Cipher.DECRYPT_MODE, key, GCMParameterSpec(TAG_BITS, bytes, 0, IV_SIZE))
+            cipher.updateAAD(name.encodeToByteArray())
+            cipher.doFinal(bytes, IV_SIZE, bytes.size - IV_SIZE)
+        }
     }
 
     fun delete(name: String) = synchronized(lock) { files.delete(entry(name)) }
+
+    fun list(prefix: String): List<String> = synchronized(lock) {
+        dir.listFiles().orEmpty()
+            .map { it.name }
+            .filter { it.startsWith(prefix) && it.length > prefix.length && ENTRY_NAME.matches(it) }
+    }
 
     /**
      * Retain newest entries starting with [prefix] within count, byte, and age budgets;
