@@ -21,6 +21,7 @@ import kotlinx.coroutines.withContext
  * Free (in history) or Browsing --[input, Stay]--> Holding
  * Free (in history), Browsing or Holding --[input, Back]--> Away
  * Away --[return]--> Restoring --[validated move or fallback]--> Holding
+ * Restoring --[a taller screen already shows the row]--> Free
  * Restoring --[detach]--> Away
  * Any --[manual history drag, live, mode change]--> Free
  * ```
@@ -138,20 +139,22 @@ internal class ReadingPosition {
             return
         }
         val job = scope.launch(start = CoroutineStart.LAZY) {
-            withContext(worker) {
+            val onScreen = withContext(worker) {
                 // Streaming can change the generation between sampling and taking the VT lock.
                 for (attempt in 0..1) {
                     val before = history.current()
                     val bounds = before.scrollBounds ?: break
-                    if (target < bounds.origin || target > bounds.origin + bounds.maxOffset) break
+                    if (target > bounds.origin + bounds.maxOffset) return@withContext true
+                    if (target < bounds.origin) break
                     val lines = (target - bounds.position).toInt()
                     if (lines == 0) break
                     val result = history.move(before, lines) { isActive }
                     if (!isActive || result != null || history.current() === before) break
                 }
+                false
             }
             if (source === history && (state as? State.Restoring)?.away === away) {
-                state = State.Holding(away.bookmark)
+                state = if (onScreen) State.Free else State.Holding(away.bookmark)
             }
         }
         state = State.Restoring(away, job)

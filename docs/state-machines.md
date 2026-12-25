@@ -189,8 +189,10 @@ Downward movement offsets it. The app controls its own scroll position, so a boo
 holds the last displayed screen and never replays mouse or keyboard input.
 
 Back moves Away through Restoring to Holding. The history owner validates the frame and
-offset under its lock. If the row was pruned, reflowed or rewritten, Holding presents a
-snapshot while the session continues accepting input. A manual history drag or Live output
+offset under its lock. Row positions survive a height change, so opening the keyboard keeps
+the bookmark. If closing it already shows the row, Restoring goes to Free. If the row was
+pruned, rewrapped by a new width or rewritten, Holding presents a snapshot while the session
+continues accepting input. A manual history drag or Live output
 releases the bookmark. Detaching cancels a pending restore and drops the view callbacks.
 The viewport reports its current grid again on returning live, applying deferred keyboard
 resizes without replaying intermediate sizes.

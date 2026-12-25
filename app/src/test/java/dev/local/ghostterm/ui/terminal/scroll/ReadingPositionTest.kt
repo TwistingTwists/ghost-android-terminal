@@ -91,6 +91,18 @@ class ReadingPositionTest {
         assertSame(frame, position.display(frame))
     }
 
+    @Test fun backStaysLiveWhenATallerScreenAlreadyShowsTheRow() {
+        frame = page(15)
+        attach(ScrollOnInput.Back)
+        position.input()
+        // Closing the keyboard pulls rows out of history: row 15 is now below the last offset.
+        frame = page(10).let { it.copy(scrollBounds = ScrollBounds(10, 10, 2, 0)) }
+        position.restore(scope, Dispatchers.Unconfined)
+        assertTrue(requests.isEmpty())
+        assertSame(frame, position.display(frame))
+        assertNull(position.action(frame))
+    }
+
     @Test fun rewrittenTopIsHeldUntilTheUserAsksForLive() {
         val previous = frame
         attach(ScrollOnInput.Stay)
