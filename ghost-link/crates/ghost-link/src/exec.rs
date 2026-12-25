@@ -4,7 +4,7 @@
 //!   client -> server: CMD(utf8), STDIN(bytes)*, STDIN(empty = EOF)
 //!   server -> client: (STDOUT(bytes) | STDERR(bytes))*, EXIT(i32 BE) | ERR(utf8)
 use anyhow::{Result, ensure};
-use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
+use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite};
 
 pub const ALPN: &[u8] = b"ghost/exec/1";
 pub const MAX_CMD: usize = 16 * 1024;
@@ -27,17 +27,15 @@ pub async fn write_frame<W: AsyncWrite + Unpin>(out: &mut W, kind: u8, bytes: &[
     let mut header = [0u8; 5];
     header[0] = kind;
     header[1..5].copy_from_slice(&(bytes.len() as u32).to_be_bytes());
-    out.write_all(&header).await?;
-    if !bytes.is_empty() {
-        out.write_all(bytes).await?;
-    }
-    out.flush().await?;
+    crate::write_framed(out, header, bytes).await?;
     Ok(())
 }
 
 pub async fn read_frame<R: AsyncRead + Unpin>(input: &mut R) -> Result<(u8, Vec<u8>)> {
-    let kind = input.read_u8().await?;
-    let n = input.read_u32().await? as usize;
+    let mut header = [0u8; 5];
+    input.read_exact(&mut header).await?;
+    let kind = header[0];
+    let n = u32::from_be_bytes([header[1], header[2], header[3], header[4]]) as usize;
     let limit = max_len(kind)?;
     ensure!(n <= limit, "invalid exec frame length");
     if kind == EXIT {
@@ -106,5 +104,41 @@ mod tests {
 
         let huge = [STDIN, 0x00, 0x02, 0x00, 0x00]; // 131072 > MAX_CHUNK
         assert!(read_frame(&mut &huge[..]).await.is_err());
+    }
+
+    #[tokio::test]
+    async fn write_frame_round_trips_boundary_sizes_and_errors() {
+        let (a, b) = tokio::net::UnixStream::pair().unwrap();
+        let (ar, mut aw) = a.into_split();
+        let (br, _bw) = b.into_split();
+        let mut br = tokio::io::BufReader::with_capacity(16 * 1024, br);
+        drop(ar);
+
+        let sizes = [0usize, 1, 32, 512, 513, 16 * 1024, 16 * 1024 + 1, MAX_CHUNK];
+        let writer = tokio::spawn(async move {
+            write_frame(&mut aw, CMD, b"cat").await.unwrap();
+            for &sz in &sizes {
+                let data: Vec<u8> = (0..sz).map(|i| (i % 251) as u8).collect();
+                write_frame(&mut aw, STDOUT, &data).await.unwrap();
+            }
+            write_frame(&mut aw, EXIT, &encode_exit(7)).await.unwrap();
+        });
+
+        assert_eq!(read_frame(&mut br).await.unwrap(), (CMD, b"cat".to_vec()));
+        for &sz in &sizes {
+            let expected: Vec<u8> = (0..sz).map(|i| (i % 251) as u8).collect();
+            assert_eq!(read_frame(&mut br).await.unwrap(), (STDOUT, expected));
+        }
+        let (kind, exit_bytes) = read_frame(&mut br).await.unwrap();
+        assert_eq!(kind, EXIT);
+        assert_eq!(decode_exit(&exit_bytes).unwrap(), 7);
+        writer.await.unwrap();
+
+        let eof = read_frame(&mut br).await.unwrap_err();
+        assert!(eof.downcast_ref::<std::io::Error>().is_some());
+        let bad_exit = read_frame(&mut &[EXIT, 0, 0, 0, 2, 1, 2][..])
+            .await
+            .unwrap_err();
+        assert!(bad_exit.downcast_ref::<std::io::Error>().is_none());
     }
 }

@@ -113,12 +113,14 @@ fn socket(fd: RawFd) -> Result<tokio::net::UnixStream> {
 async fn bridge(
     client: &Client,
     link: &transport::Link,
-    (mut input, mut out): (Reader, Writer),
+    (input, mut out): (Reader, Writer),
     data: i32,
     ctrl: i32,
 ) -> Result<()> {
+    let mut input = tokio::io::BufReader::with_capacity(16 * 1024, input);
     let mut keys = socket(data)?;
-    let (mut ops, mut display) = socket(ctrl)?.into_split();
+    let (ops, mut display) = socket(ctrl)?.into_split();
+    let mut ops = tokio::io::BufReader::new(ops);
     let (probe, pending) = tokio::sync::watch::channel(None);
     let (updates, mut health) = tokio::sync::watch::channel(0u8);
     let mut network = client.subscribe_network();

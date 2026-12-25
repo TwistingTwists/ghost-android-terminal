@@ -327,7 +327,7 @@ mod iroh_support {
     }
 
     async fn serve_connection(
-        incoming: iroh::endpoint::Incoming,
+        incoming: crate::transport::Incoming,
         expected_hash: blake3::Hash,
         expires_at: tokio::time::Instant,
         claimed: Arc<AtomicBool>,

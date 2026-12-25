@@ -191,6 +191,21 @@ pub async fn receive_partial(
     Ok(())
 }
 
+/// Complete the receive handshake for a destination already verified to match `offer`.
+pub async fn confirm_existing(
+    offer: &Offer,
+    r: &mut Reader,
+    w: &mut Writer,
+    progress: &mut Writer,
+) -> Result<()> {
+    offer.check()?;
+    write(w, OK, format!("{}:{}", offer.size, offer.hash).as_bytes()).await?;
+    progress.write_u64(offer.size).await?;
+    ensure!(response(r).await? == offer.hash, "File verification failed");
+    write(w, OK, offer.hash.as_bytes()).await?;
+    Ok(())
+}
+
 pub async fn receive(
     part: &Path,
     dest: &Path,

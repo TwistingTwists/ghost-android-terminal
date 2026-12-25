@@ -5,7 +5,7 @@ use ghost_link::{
 };
 use std::time::Duration;
 use tokio::{
-    io::{AsyncReadExt, AsyncWriteExt},
+    io::{AsyncReadExt, AsyncWriteExt, BufReader},
     time::timeout,
 };
 
@@ -20,13 +20,15 @@ pub async fn run(
     command: &str,
     local: tokio::net::UnixStream,
 ) -> Result<String> {
-    let (mut local_r, mut local_w) = local.into_split();
+    let (local_r, mut local_w) = local.into_split();
+    let mut local_r = BufReader::with_capacity(16 * 1024, local_r);
     ensure!(
         !command.is_empty() && command.len() <= ghost_link::exec::MAX_CMD,
         "Invalid command"
     );
     let link = timeout(Duration::from_secs(12), node.exec(addr)).await??;
-    let (mut remote_r, mut remote_w) = link.outgoing().await?;
+    let (remote_r, mut remote_w) = link.outgoing().await?;
+    let mut remote_r = BufReader::with_capacity(16 * 1024, remote_r);
     write_frame(&mut remote_w, CMD, command.as_bytes()).await?;
 
     let up = async {
