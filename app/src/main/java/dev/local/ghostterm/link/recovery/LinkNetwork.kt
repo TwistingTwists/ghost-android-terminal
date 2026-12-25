@@ -21,6 +21,8 @@ internal fun ObserveLinkNetwork(access: LinkAccess) {
             access::updateRoute, access::addressesChanged,
             schedule = { handler.postDelayed(it, 200L) },
             cancel = { handler.removeCallbacks(it) },
+            scheduleRoute = { handler.postDelayed(it, 100L) },
+            cancelRoute = { handler.removeCallbacks(it) },
         )
         val callback = object : ConnectivityManager.NetworkCallback() {
             override fun onAvailable(network: Network) = changes.select(network.networkHandle)
@@ -47,6 +49,7 @@ internal fun ObserveLinkNetwork(access: LinkAccess) {
             }
 
             override fun onLinkPropertiesChanged(network: Network, props: LinkProperties) {
+                if (!changes.accepts(network.networkHandle)) return
                 changes.links(network.networkHandle, listOf(
                     props.linkAddresses.toSet(), props.routes.toSet(), props.dnsServers.toList(), props.mtu,
                 ))

@@ -3,6 +3,7 @@ package dev.local.ghostterm.core
 import java.util.UUID
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
@@ -19,7 +20,7 @@ import kotlinx.coroutines.flow.update
 class SessionStore(
     private val launcher: Shells,
     private val timers: Scheduler = ThreadTimers(),
-    private val scope: CoroutineScope = CoroutineScope(Dispatchers.Default),
+    private val scope: CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.IO),
     private val onExplicitClose: (SessionId) -> Unit = {},
 ) : Sessions {
     /** One open session: the command it runs, the shell behind it, and the gate in front of it. */

@@ -2,7 +2,10 @@ package dev.local.ghostterm.core
 
 import java.util.concurrent.ScheduledThreadPoolExecutor
 import java.util.concurrent.TimeUnit
+import kotlin.coroutines.EmptyCoroutineContext
+import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 
 /**
@@ -78,6 +81,7 @@ internal class Supervisor(
     private val healthy: Long = HEALTHY_RUN_MS,
     /** The command's clean status is the far end closing the session; see [SessionCommand.reportsEndedSession]. */
     private val endsOnCleanExit: Boolean = false,
+    private val ioDispatcher: CoroutineDispatcher? = null,
 ) {
     private enum class Phase {
         /** A child is running and the gate is open. Nothing is pending. */
@@ -109,6 +113,7 @@ internal class Supervisor(
     private var epoch = 0
     private var retry: Timer? = null
     private var health: Timer? = null
+    private var work: Job? = null
 
     /** The child the opener spawned is about to run; from here every exit is a drop to recover. */
     fun start() {
@@ -122,13 +127,17 @@ internal class Supervisor(
 
     /** The user closed the session: nothing more is started, and a timer already in flight is void. */
     fun stop() {
+        var inFlight: Job? = null
         val pending = synchronized(lock) {
             stopped = true
+            inFlight = work
+            work = null
             listOfNotNull(retry, health).also {
                 retry = null
                 health = null
             }
         }
+        inFlight?.cancel()
         pending.forEach(Timer::cancel)
     }
 
@@ -213,28 +222,41 @@ internal class Supervisor(
             Step(Supervision(disconnected = true, attempt = attempt, lastError = lastError), spawned, epoch)
         }
         report(step.state)
-        if (step.spawned) reveal(step.epoch) else respawn()
+        if (step.spawned) reveal(step.epoch) else respawn(step.epoch)
     }
 
-    private fun respawn() {
-        val spawnedIn = synchronized(lock) { ++epoch }
-        try {
-            shell.restart(::exited)
-        } catch (failure: Exception) {
-            val state = synchronized(lock) {
-                lastError = failure.message ?: "Could not start the command."
-                Supervision(disconnected = true, attempt = attempt, lastError = lastError)
+    private fun respawn(expected: Int) {
+        synchronized(lock) {
+            if (stopped || phase == Phase.Ended || epoch != expected) return
+        }
+        launchIo {
+            val spawnedIn = synchronized(lock) {
+                if (stopped || phase == Phase.Ended || epoch != expected) return@launchIo
+                ++epoch
             }
-            report(state)
-            waitToRetry()
-            return
+            try {
+                shell.restart(::exited)
+            } catch (failure: Exception) {
+                val state = synchronized(lock) {
+                    if (stopped || phase == Phase.Ended || epoch != spawnedIn) return@synchronized null
+                    lastError = failure.message ?: "Could not start the command."
+                    Supervision(disconnected = true, attempt = attempt, lastError = lastError)
+                }
+                if (state != null) {
+                    report(state)
+                    waitToRetry()
+                }
+                return@launchIo
+            }
+            // The new child may already have left, which lined up a try of its own.
+            val current = synchronized(lock) {
+                if (stopped || phase == Phase.Ended || epoch != spawnedIn) return@synchronized false
+                spawned = true
+                phase = Phase.Revealing
+                true
+            }
+            if (current) runReveal(spawnedIn)
         }
-        // The new child may already have left, which lined up a try of its own.
-        val current = synchronized(lock) {
-            if (epoch == spawnedIn) spawned = true
-            epoch == spawnedIn
-        }
-        if (current) reveal(spawnedIn)
     }
 
     /**
@@ -247,40 +269,52 @@ internal class Supervisor(
      */
     private fun reveal(expected: Int) {
         val revealedIn = synchronized(lock) {
-            if (stopped || epoch != expected) return
+            if (stopped || phase == Phase.Ended || epoch != expected) return
             phase = Phase.Revealing
             epoch
         }
-        scope.launch {
-            // `resync` is the shell's own boundary work — cancel, soft reset, repaint, then wait for
-            // the repainted screen — so it blocks until the answer is known. It runs here, off the
-            // timer thread, so a slow reveal delays this session and no other.
-            val ready = runCatching(shell::resync).getOrNull()?.let { it.ready != Readiness.Timeout } ?: false
-            val state = synchronized(lock) {
-                if (stopped || epoch != revealedIn) return@synchronized null
-                if (ready) {
-                    attempt = 0
-                    lastError = null
-                    phase = Phase.Connected
-                    armHealth()
-                } else {
-                    lastError = "The screen did not come back."
-                    phase = Phase.Waiting
-                }
-                Supervision(disconnected = !ready, attempt = attempt, lastError = lastError)
+        launchIo { runReveal(revealedIn) }
+    }
+
+    private fun runReveal(revealedIn: Int) {
+        // `resync` is the shell's own boundary work — cancel, soft reset, repaint, then wait for
+        // the repainted screen — so it blocks until the answer is known. It runs here, off the
+        // timer thread and off Dispatchers.Default, so a slow reveal delays this session and no other.
+        val ready = runCatching(shell::resync).getOrNull()?.let { it.ready != Readiness.Timeout } ?: false
+        val state = synchronized(lock) {
+            if (stopped || phase == Phase.Ended || epoch != revealedIn) return@synchronized null
+            if (ready) {
+                attempt = 0
+                lastError = null
+                phase = Phase.Connected
+                gate.reopen()
+                armHealth()
+            } else {
+                lastError = "The screen did not come back."
+                phase = Phase.Waiting
             }
-            when {
-                state == null -> Unit
-                state.disconnected -> {
-                    report(state)
-                    waitToRetry()
-                }
-                else -> {
-                    gate.reopen()
-                    report(state)
-                }
+            Supervision(disconnected = !ready, attempt = attempt, lastError = lastError)
+        }
+        when {
+            state == null -> Unit
+            state.disconnected -> {
+                report(state)
+                waitToRetry()
+            }
+            else -> report(state)
+        }
+    }
+
+    private fun launchIo(block: suspend CoroutineScope.() -> Unit) {
+        val context = ioDispatcher ?: EmptyCoroutineContext
+        val launched = scope.launch(context, block = block)
+        val cancel = synchronized(lock) {
+            if (stopped) true else {
+                work = launched
+                false
             }
         }
+        if (cancel) launched.cancel()
     }
 
     /** A connection that lasts [healthy] is healthy: the next drop starts the ladder over. */
