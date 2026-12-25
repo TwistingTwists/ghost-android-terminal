@@ -201,7 +201,7 @@ private fun ColumnScope.HubMainContent(
     )
     if (hosts.isEmpty()) Text("Pair your Mac or Linux machine to keep a shell running there while you’re away.",
         color = MaterialTheme.colorScheme.onSurfaceVariant)
-    HubHostList(state, links, openHostFiles, { newShellHost = it }, onConfirm, onAttach)
+    HubHostList(state, links, transferEntries, openHostFiles, { newShellHost = it }, onConfirm, onAttach)
     newShellHost?.let { target ->
         NewShellDialog(target, remotes.count { it.host == target.id }, { newShellHost = null }) { remote ->
             newShellHost = null
@@ -260,6 +260,7 @@ private fun HubNoticeBar(
 private fun HubHostList(
     state: HubState,
     links: LinkWorkspace,
+    transferEntries: List<HostTransferEntry>,
     openHostFiles: (String) -> Unit,
     onNewShell: (Host) -> Unit,
     onConfirm: (String, () -> Unit) -> Unit,
@@ -267,9 +268,11 @@ private fun HubHostList(
 ) {
     val (hosts, remotes) = state
     hosts.forEach { host ->
+        val incomingCount = transferEntries.find { it.host.id == host.id }?.transfer?.incomingCount ?: 0
         HostCard(
             host = host,
             sessions = remotes.filter { it.host == host.id },
+            incomingCount = incomingCount,
             openFiles = { openHostFiles(host.id) },
             onNewShell = { onNewShell(host) },
             connect = { remote -> onAttach(host, remote) },
@@ -309,7 +312,7 @@ private fun SavedHistorySection(pages: List<PageSummary>, onClear: () -> Unit, o
 }
 
 @Composable
-private fun HostCard(host: Host, sessions: List<Remote>, openFiles: () -> Unit, onNewShell: () -> Unit, connect: (Remote) -> Unit,
+private fun HostCard(host: Host, sessions: List<Remote>, incomingCount: Int, openFiles: () -> Unit, onNewShell: () -> Unit, connect: (Remote) -> Unit,
     recover: (Remote) -> Unit, forget: () -> Unit, end: (Remote) -> Unit, remove: (Remote) -> Unit) {
     val discovery = rememberDiscovery(host, sessions)
     val preview = CurrentPreview.current
@@ -337,7 +340,7 @@ private fun HostCard(host: Host, sessions: List<Remote>, openFiles: () -> Unit, 
             HorizontalDivider(Modifier.padding(vertical = 4.dp), color = MaterialTheme.colorScheme.surfaceVariant)
             FlowRow(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                 TextButton(onClick = onNewShell) { Text("+ New shell") }
-                HostFilesButton(host, onOpen = openFiles)
+                HostFilesButton(host, incomingCount = incomingCount, onOpen = openFiles)
                 TextButton(onClick = { preview.request(host) }) {
                     Text("Tunnels")
                 }

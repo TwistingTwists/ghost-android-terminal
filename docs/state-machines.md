@@ -30,9 +30,11 @@ Application / ViewModel owners (survive Activity & Compose recreation)
 |   +-- DiscoveryState        Idle -> Loading -> Found(ids) | Failed
 |   +-- DraftState            Empty -> Editing(text) -> Ready(text) -> Empty
 |   +-- PreviewState          Closed -> Configuring -> Connecting -> Serving -> Stopped
-|   +-- TransferState         Idle -> Preparing/Checking/onRemoteOffer -> Offered -> Copying <-> Paused
-|   |                                                                  -> Verified | Exporting -> Idle
-|   +-- HostWatchState        Stopped -> Streaming <-> Backoff -> Polling <-> Backoff | Unsupported | Revoked | Closed
+|   +-- TransferState         Idle -> Preparing -> Offered(outgoing) -> Copying <-> Paused -> Idle
+|   |                         Idle -> Checking | acceptIncoming(f) | acceptSelectedIncoming(sel) -> Copying(f, k/N)
+|   |                                 -> Verified(f) | Exporting(f, k/N) -> Idle  (orthogonal to incomingOffers & savedFiles)
+|   +-- HostWatchState        Stopped(mode) -> Streaming(StreamAll) --[Unsupported]--> Streaming(StreamSingle)
+|   |                                       --[Unsupported]--> Polling(PollSingle) <-> Backoff | Unsupported | Revoked | Closed
 |   +-- FilePickerController  Idle -> Picking(access, host, op) -> Ready | Invalidated -> Idle
 |   +-- HubFeedbackState      Locked (closed) <-> Unlocked(Feedback)
 |   +-- LinkConnection
@@ -160,12 +162,17 @@ Pairing   Requesting -> Approved -> Saving -> Complete
 Hub       Reading -> Ready -> Changing -> Reading
           Reading -- refresh --> discard old result -> Reading
           Any -- lock --> Closed
-Files     Offered or Paused -> Discarding -> Idle
-          Offered(incoming) -- acceptIncoming --> Copying -> Exporting -> Idle (or Verified on API < 29 / export error)
-          onRemoteOffer(offer) -> Offered (deferred while Working; promoted on Idle)
-Offers    Stopped -> Streaming -- Unsupported --> Polling <-> Backoff (30s)
+Files     Offered(outgoing) or Paused or Verified -> Discarding -> Idle
+          incomingOffers (orthogonal queue) <-- onRemoteOffers(list) - suppressedOffers
+          acceptIncoming(f)          -> Copying(f) -> Exporting(f) -> Idle (or Verified on API < 29 / export error)
+          acceptSelectedIncoming(s)  -> sequential Copying(f_k, k/N) -> Exporting(f_k, k/N) -> Idle (acceptAll delegates here)
+          declineIncoming(f)         -> suppresses f immediately; async best-effort notifyDiscard (or discard() if active)
+          declineAllIncoming()       -> suppresses queuedIncomingOffers immediately; async best-effort notifyDiscard per offer
+          savedFiles                 -> session-scoped list (cap 20) prepended on each export; cleared on close
+Offers    Stopped(mode) -> Streaming(StreamAll) -- Unsupported --> Streaming(StreamSingle)
+          Streaming(StreamSingle) -- Unsupported --> Polling(PollSingle) <-> Backoff (30s)
           Streaming or Polling -- Denied --> Revoked; Polling -- Unsupported --> Unsupported
-          Streaming / Polling / Backoff -- background --> Stopped
+          Streaming(mode) / Polling / Backoff(mode) -- background --> Stopped(mode)
 Recording Capturing -- background --> Finishing -> Review
 Download  Installing -- hide --> Installing -- verified --> Installed
           Installing -- interrupted --> Failed -- retry --> Installing
@@ -179,15 +186,22 @@ host draft, and biometric lock still closes all tunnels.
 
 Discard commits locally before the host request. Cancel removes an upload
 partial. Decline removes only the matching outgoing offer under the host's
-transfer lock. When notification fails the controller hides that offer until
-it changes or the unlocked transfer owner closes. One-tap `Accept` downloads
-and streams the verified file into `Downloads/Ghost Terminal` (API 29+) via
+transfer lock. Incoming offers live in an orthogonal `incomingOffers` queue so
+multiple host offers can be queued, accepted individually, accepted in a
+snapshotted sequential batch (`acceptSelectedIncoming` / `acceptAllIncoming`), or declined individually or in bulk (`declineAllIncoming`, excluding any active slot)
+even while another file is copying or paused. Each completed incoming export prepends a `SavedTransfer` entry to the session-scoped `savedFiles` list (capped at 20, cleared on close). When decline notification fails
+the controller suppresses only that offer until the host omits it or the
+unlocked transfer owner closes. One-tap `Accept` and `Accept all` download and
+stream each verified file into `Downloads/Ghost Terminal` (API 29+) via
 `IS_PENDING`, deleting the pending row on error and rolling back to `Verified`
-so the user can retry or choose a location manually. After export succeeds,
-best-effort decline clears the host offer (or suppresses re-notification while
-offline). `OfferWatcher` keeps foreground-only streaming watches per paired
-host, falling back to 30s polling on older hosts (`Unsupported`), stopping on
-`Denied` (`Revoked`), and pausing immediately on `ON_STOP`.
+for the active file so the user can retry or choose a location manually. After
+export succeeds, best-effort decline clears the host offer (or suppresses
+re-notification while offline). `OfferWatcher` keeps foreground-only watches
+per paired host, starting with multi-offer streaming (`file-watch-all`),
+downgrading through single-offer streaming (`file-watch`) to 30s single-offer
+polling (`file-list`) on older hosts (`Unsupported`), preserving the discovered
+mode across background/backoff transitions, stopping on `Denied` (`Revoked`),
+and pausing immediately on `ON_STOP`.
 
 Backgrounding during recorder startup cancels the attempt. Active recording
 finishes its last chunk for review. Hiding setup leaves installation running.

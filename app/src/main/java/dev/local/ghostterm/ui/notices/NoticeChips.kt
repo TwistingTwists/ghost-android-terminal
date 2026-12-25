@@ -53,7 +53,7 @@ import dev.local.ghostterm.async.NoticeId
 
 private val WarningAccent = Color(0xffffcb83)
 private val ChipShape = RoundedCornerShape(8.dp)
-private val MinTouchTarget = 44.dp
+private val MinTouchTarget = 40.dp
 private val MaxChipWidth = 420.dp
 
 private data class TonePalette(
@@ -217,7 +217,7 @@ internal fun LiveStatusChip(
         Column(modifier = Modifier.padding(start = 10.dp, end = if (chip.action != null || chip.dismiss != null) 4.dp else 10.dp)) {
             Row(
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
             ) {
                 if (chip.tone == NoticeTone.Progress && chip.progress == null) {
                     CircularProgressIndicator(
@@ -236,7 +236,7 @@ internal fun LiveStatusChip(
                 Column(
                     modifier = Modifier
                         .weight(1f, fill = false)
-                        .padding(vertical = 7.dp),
+                        .padding(vertical = 3.dp),
                 ) {
                     Text(
                         text = chip.text,
@@ -281,7 +281,7 @@ internal fun LiveStatusChip(
                     progress = { progress.coerceIn(0f, 1f) },
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(bottom = 5.dp)
+                        .padding(bottom = 3.dp)
                         .height(2.dp),
                     color = palette.accent,
                     trackColor = palette.content.copy(alpha = 0.16f),
@@ -298,7 +298,7 @@ private fun ChipActionButton(action: NoticeAction, color: Color) {
         modifier = Modifier
             .sizeIn(minHeight = MinTouchTarget)
             .focusProperties { canFocus = false },
-        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
+        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
     ) {
         Text(
             text = action.label,
@@ -394,11 +394,11 @@ internal fun TerminalNoticeOverlay(
                     .padding(
                         start = clearance.topStartDp.dp + 8.dp,
                         end = clearance.topEndDp.dp + 8.dp,
-                        top = 8.dp,
+                        top = 4.dp,
                         bottom = clearance.bottomCenterDp.dp + 8.dp,
                     ),
                 horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.spacedBy(6.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp),
             ) {
                 if (eligible && started) {
                     visibleLive.forEach { chip ->

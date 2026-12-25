@@ -3,7 +3,7 @@ use anyhow::{Context, Result, ensure};
 use ghost_link::{
     DETACH, OK, PING, PONG, Reader, Writer,
     files::{self, Action, Offer},
-    read, write,
+    offers, read, write,
 };
 use std::{
     collections::HashMap,
@@ -321,37 +321,38 @@ pub async fn handle(
             .get(peer)
             .context("Device not authorized")?
             .subscribe();
-        (
-            s.dir
-                .parent()
-                .context("Invalid home")?
-                .join("files")
-                .join(peer),
-            guard,
-        )
+        (s.home.join("files").join(peer), guard)
     };
 
     let transfer = async {
-        let inbox = root.join("inbox");
-        fs::create_dir_all(&inbox).await?;
-        let _slot = files::lock(&root)?;
-        let offered = root.join("offer.json");
+        fs::create_dir_all(&root).await?;
         let mut silent: Writer = Box::new(tokio::io::sink());
         match action {
             Action::List => {
-                let text = if fs::try_exists(&offered).await? {
-                    Offer::parse(&fs::read_to_string(offered).await?)?.json()?
-                } else {
-                    String::new()
+                let text = {
+                    let _offer_slot = files::offer_lock(&root)?;
+                    match offers::load_locked(&root)?.into_vec().into_iter().next() {
+                        Some(offer) => offer.json()?,
+                        None => String::new(),
+                    }
+                };
+                write(w, OK, text.as_bytes()).await?;
+            }
+            Action::ListAll => {
+                let text = {
+                    let _offer_slot = files::offer_lock(&root)?;
+                    Offer::json_list(&offers::load_locked(&root)?.into_vec())?
                 };
                 write(w, OK, text.as_bytes()).await?;
             }
             Action::Get(offer) => {
-                ensure!(
-                    Offer::parse(&fs::read_to_string(&offered).await?)? == offer,
-                    "Offer changed"
-                );
-                files::send(&root.join("outgoing"), &offer, r, w, &mut silent, || {
+                let _slot = files::lock(&root)?;
+                let file = {
+                    let _offer_slot = files::offer_lock(&root)?;
+                    offers::open_offer_locked(&root, &offer)?
+                };
+                let file = fs::File::from_std(file);
+                files::send_file(file, &offer, r, w, &mut silent, || {
                     state
                         .lock()
                         .unwrap()
@@ -363,6 +364,9 @@ pub async fn handle(
                 write(w, OK, b"saved").await?;
             }
             Action::Put(offer) => {
+                let inbox = root.join("inbox");
+                fs::create_dir_all(&inbox).await?;
+                let _slot = files::lock(&root)?;
                 offer.check()?;
                 let part = inbox.join(format!(".{}.part", offer.hash));
                 match resolve(state, peer, &inbox, &offer).await? {
@@ -398,23 +402,19 @@ pub async fn handle(
                 }
             }
             Action::Decline(offer) => {
-                // The offer publisher takes the same per-peer lock. Never remove a replacement.
-                let mut removed = false;
-                if fs::try_exists(&offered).await? {
-                    ensure!(
-                        Offer::parse(&fs::read_to_string(&offered).await?)? == offer,
-                        "Offer changed"
-                    );
-                    fs::remove_file(&offered).await?;
-                    remove_part(&root.join("outgoing")).await?;
-                    removed = true;
-                }
+                let removed = {
+                    let _offer_slot = files::offer_lock(&root)?;
+                    offers::remove_offer_locked(&root, &offer)?
+                };
                 if removed {
                     state.lock().unwrap().notify_offer(peer);
                 }
                 write(w, OK, b"declined").await?;
             }
             Action::Cancel(offer) => {
+                let inbox = root.join("inbox");
+                fs::create_dir_all(&inbox).await?;
+                let _slot = files::lock(&root)?;
                 offer.check()?;
                 let part = inbox.join(format!(".{}.part", offer.hash));
                 if fs::try_exists(&part).await? {
@@ -450,16 +450,26 @@ impl Drop for WatcherGuard {
     }
 }
 
-async fn read_offer_json(path: &Path) -> Result<String> {
-    match fs::read_to_string(path).await {
-        Ok(raw) => Ok(Offer::parse(&raw)?.json()?),
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(String::new()),
-        Err(error) => Err(error.into()),
+async fn read_watch_payload(root: &Path, all: bool) -> Result<String> {
+    let list = offers::read_unlocked(root).await?;
+    if all {
+        Offer::json_list(&list)
+    } else {
+        match list.first() {
+            Some(offer) => offer.json(),
+            None => Ok(String::new()),
+        }
     }
 }
 
-pub async fn watch(state: &State, peer: &str, r: &mut Reader, w: &mut Writer) -> Result<()> {
-    let (offered, mut revoked, mut signal, mut superseded, _guard) = {
+pub async fn watch(
+    state: &State,
+    peer: &str,
+    all: bool,
+    r: &mut Reader,
+    w: &mut Writer,
+) -> Result<()> {
+    let (root, mut revoked, mut signal, mut superseded, _guard) = {
         let mut s = state.lock().unwrap();
         let revoked = s
             .trusted
@@ -479,16 +489,16 @@ pub async fn watch(state: &State, peer: &str, r: &mut Reader, w: &mut Writer) ->
         {
             let _ = old_tx.send(());
         }
-        let offered = s.home.join("files").join(peer).join("offer.json");
+        let root = s.home.join("files").join(peer);
         let guard = WatcherGuard {
             state: state.clone(),
             peer: peer.to_owned(),
             id: watcher_id,
         };
-        (offered, revoked, signal, cancel_rx, guard)
+        (root, revoked, signal, cancel_rx, guard)
     };
 
-    let mut last_sent = read_offer_json(&offered).await?;
+    let mut last_sent = read_watch_payload(&root, all).await?;
     write(w, OK, last_sent.as_bytes()).await?;
 
     loop {
@@ -515,7 +525,7 @@ pub async fn watch(state: &State, peer: &str, r: &mut Reader, w: &mut Writer) ->
                     if changed.is_err() {
                         anyhow::bail!("Device access revoked");
                     }
-                    let next = read_offer_json(&offered).await?;
+                    let next = read_watch_payload(&root, all).await?;
                     if next != last_sent {
                         write(w, OK, next.as_bytes()).await?;
                         last_sent = next;
@@ -674,12 +684,9 @@ mod tests {
         let mut w: Writer = Box::new(tokio::io::sink());
         let mut stale = offer.clone();
         stale.name = "previous".into();
-        assert!(
-            handle(&state, "phone", Action::Decline(stale), &mut r, &mut w)
-                .await
-                .is_err()
-        );
-        assert!(file.exists());
+        // Declining a non-matching offer is idempotent and must NEVER remove the queued offer.
+        handle(&state, "phone", Action::Decline(stale), &mut r, &mut w).await?;
+        assert!(file.exists() && dir.join("offer.json").exists());
         for _ in 0..2 {
             handle(
                 &state,
@@ -1146,7 +1153,7 @@ mod tests {
         let watcher = tokio::spawn(async move {
             let mut r: Reader = Box::new(sr);
             let mut w: Writer = Box::new(sw);
-            watch(&state_task, "phone", &mut r, &mut w).await
+            watch(&state_task, "phone", false, &mut r, &mut w).await
         });
 
         // Initial absent offer -> empty OK frame.
@@ -1202,8 +1209,7 @@ mod tests {
             (PONG, Vec::new())
         );
 
-        // Release transfer.lock so Action::Decline can run, then verify Decline pushes empty "".
-        drop(_held_lock);
+        // Action::Decline runs even while transfer.lock is STILL held, and pushes empty "".
         let mut empty_r: Reader = Box::new(tokio::io::empty());
         let mut sink_w: Writer = Box::new(tokio::io::sink());
         handle(
@@ -1214,6 +1220,7 @@ mod tests {
             &mut sink_w,
         )
         .await?;
+        drop(_held_lock);
         assert_eq!(
             timeout(Duration::from_secs(2), read(&mut cr)).await??,
             (OK, Vec::new())
@@ -1233,7 +1240,7 @@ mod tests {
         let watcher2 = tokio::spawn(async move {
             let mut r: Reader = Box::new(sr2);
             let mut w: Writer = Box::new(sw2);
-            watch(&state_task2, "phone", &mut r, &mut w).await
+            watch(&state_task2, "phone", false, &mut r, &mut w).await
         });
         assert_eq!(
             timeout(Duration::from_secs(2), read(&mut cr2)).await??,
@@ -1259,7 +1266,7 @@ mod tests {
         let w1 = tokio::spawn(async move {
             let mut r: Reader = Box::new(s1r);
             let mut w: Writer = Box::new(s1w);
-            watch(&st1, "phone", &mut r, &mut w).await
+            watch(&st1, "phone", false, &mut r, &mut w).await
         });
         assert_eq!(
             timeout(Duration::from_secs(2), read(&mut c1r)).await??,
@@ -1274,7 +1281,7 @@ mod tests {
         let w2 = tokio::spawn(async move {
             let mut r: Reader = Box::new(s2r);
             let mut w: Writer = Box::new(s2w);
-            watch(&st2, "phone", &mut r, &mut w).await
+            watch(&st2, "phone", false, &mut r, &mut w).await
         });
         assert_eq!(
             timeout(Duration::from_secs(2), read(&mut c2r)).await??,
@@ -1317,7 +1324,7 @@ mod tests {
         // Untrusted peer is rejected immediately.
         let mut empty_r: Reader = Box::new(tokio::io::empty());
         let mut sink_w: Writer = Box::new(tokio::io::sink());
-        let err = watch(&state, "unknown", &mut empty_r, &mut sink_w)
+        let err = watch(&state, "unknown", false, &mut empty_r, &mut sink_w)
             .await
             .unwrap_err();
         assert_eq!(err.to_string(), "Device not authorized");
@@ -1330,7 +1337,7 @@ mod tests {
         let watcher = tokio::spawn(async move {
             let mut r: Reader = Box::new(sr);
             let mut w: Writer = Box::new(sw);
-            watch(&st, "phone", &mut r, &mut w).await
+            watch(&st, "phone", false, &mut r, &mut w).await
         });
         assert_eq!(
             timeout(Duration::from_secs(2), read(&mut cr)).await??,
@@ -1348,6 +1355,231 @@ mod tests {
         assert_eq!(err.to_string(), "Device access revoked");
         assert!(!state.lock().unwrap().offer_signals.contains_key("phone"));
         assert!(!state.lock().unwrap().offer_watchers.contains_key("phone"));
+        Ok(())
+    }
+
+    async fn stage_queued(dir: &Path, items: &[(&str, &[u8])]) -> Result<Vec<Offer>> {
+        fs::create_dir_all(dir).await?;
+        let mut staged = Vec::with_capacity(items.len());
+        for &(name, bytes) in items {
+            let temp = dir.join(format!(".stage-{}", ghost_link::nonce()?));
+            fs::write(&temp, bytes).await?;
+            let offer = Offer::inspect(&temp, name.into()).await?;
+            staged.push(offers::StagedOffer { offer, temp });
+        }
+        let _lock = files::offer_lock(dir)?;
+        offers::commit_batch_locked(dir, &staged)
+    }
+
+    async fn call_action(state: &State, action: Action) -> Result<Vec<u8>> {
+        let (mut client_rx, server_tx) = duplex(16 * 1024);
+        let mut r: Reader = Box::new(tokio::io::empty());
+        let mut w: Writer = Box::new(server_tx);
+        handle(state, "phone", action, &mut r, &mut w).await?;
+        drop(w);
+        let (kind, bytes) = read(&mut client_rx).await?;
+        assert_eq!(kind, OK);
+        Ok(bytes)
+    }
+
+    #[tokio::test]
+    async fn list_all_and_legacy_list_and_watch_all_offers() -> Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let root = tmp.path().canonicalize()?;
+        let state = test_state(&root);
+        let peer_dir = root.join("files/phone");
+
+        // Empty queue: List -> "", ListAll -> "[]".
+        assert_eq!(call_action(&state, Action::List).await?, b"");
+        assert_eq!(call_action(&state, Action::ListAll).await?, b"[]");
+
+        // Start WatchAllOffers watcher -> initial "[]".
+        let (client, server) = duplex(16 * 1024);
+        let (mut cr, mut cw) = split(client);
+        let (sr, sw) = split(server);
+        let state_task = state.clone();
+        let watcher = tokio::spawn(async move {
+            let mut r: Reader = Box::new(sr);
+            let mut w: Writer = Box::new(sw);
+            watch(&state_task, "phone", true, &mut r, &mut w).await
+        });
+        assert_eq!(
+            timeout(Duration::from_secs(2), read(&mut cr)).await??,
+            (OK, b"[]".to_vec())
+        );
+
+        // Legacy offer.json -> List returns single offer, ListAll returns [legacy].
+        let legacy = stage_offer(&peer_dir, "legacy.txt", b"old").await?;
+        assert_eq!(
+            call_action(&state, Action::List).await?,
+            legacy.json()?.into_bytes()
+        );
+        assert_eq!(
+            call_action(&state, Action::ListAll).await?,
+            Offer::json_list(std::slice::from_ref(&legacy))?.into_bytes()
+        );
+        state.lock().unwrap().notify_offer("phone");
+        assert_eq!(
+            timeout(Duration::from_secs(2), read(&mut cr)).await??,
+            (
+                OK,
+                Offer::json_list(std::slice::from_ref(&legacy))?.into_bytes()
+            )
+        );
+
+        // Multi-file batch migrates legacy and prepends [a, b] -> [a, b, legacy].
+        let queue = stage_queued(&peer_dir, &[("a.txt", b"aaa"), ("b.txt", b"bbb")]).await?;
+        assert_eq!(queue.len(), 3);
+        assert_eq!(queue[0].name, "a.txt");
+        assert_eq!(queue[1].name, "b.txt");
+        assert_eq!(queue[2], legacy);
+
+        // List returns newest (a.txt), ListAll returns full array.
+        assert_eq!(
+            call_action(&state, Action::List).await?,
+            queue[0].json()?.into_bytes()
+        );
+        assert_eq!(
+            call_action(&state, Action::ListAll).await?,
+            Offer::json_list(&queue)?.into_bytes()
+        );
+        state.lock().unwrap().notify_offer("phone");
+        assert_eq!(
+            timeout(Duration::from_secs(2), read(&mut cr)).await??,
+            (OK, Offer::json_list(&queue)?.into_bytes())
+        );
+
+        // Decline head (a.txt) -> watcher receives [b, legacy], List returns b.txt.
+        assert_eq!(
+            call_action(&state, Action::Decline(queue[0].clone())).await?,
+            b"declined"
+        );
+        let remaining = vec![queue[1].clone(), queue[2].clone()];
+        assert_eq!(
+            timeout(Duration::from_secs(2), read(&mut cr)).await??,
+            (OK, Offer::json_list(&remaining)?.into_bytes())
+        );
+        assert_eq!(
+            call_action(&state, Action::List).await?,
+            queue[1].json()?.into_bytes()
+        );
+
+        write(&mut cw, DETACH, &[]).await?;
+        timeout(Duration::from_secs(2), watcher).await???;
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn get_streams_any_queued_offer_while_offers_lock_remains_free() -> Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let root = tmp.path().canonicalize()?;
+        let state = test_state(&root);
+        let peer_dir = root.join("files/phone");
+
+        let payload_b = vec![42u8; 256 * 1024];
+        let queue = stage_queued(
+            &peer_dir,
+            &[("first.bin", b"first"), ("second.bin", &payload_b)],
+        )
+        .await?;
+        let target = queue[1].clone(); // non-head offer!
+
+        // Start Get(target) on a duplex stream so we can pause mid-transfer and verify concurrency.
+        let (client, server) = duplex(16 * 1024);
+        let (mut cr, mut cw) = split(client);
+        let (sr, sw) = split(server);
+        let st_get = state.clone();
+        let target_get = target.clone();
+        let get_task = tokio::spawn(async move {
+            let mut r: Reader = Box::new(sr);
+            let mut w: Writer = Box::new(sw);
+            handle(&st_get, "phone", Action::Get(target_get), &mut r, &mut w).await
+        });
+
+        // Send checkpoint 0 and read first DATA chunk so Get has acquired transfer.lock,
+        // opened target's snapshot FD, dropped offers.lock, and is actively streaming.
+        let empty_hash = blake3::Hasher::new().finalize().to_string();
+        write(&mut cw, OK, format!("0:{empty_hash}").as_bytes()).await?;
+        let (kind, first_chunk) = read(&mut cr).await?;
+        assert_eq!(kind, DATA);
+        assert!(!first_chunk.is_empty());
+
+        // While Get is actively streaming (transfer.lock held):
+        // 1. Action::ListAll succeeds without "Host busy".
+        let listed = Offer::parse_list(&String::from_utf8(
+            call_action(&state, Action::ListAll).await?,
+        )?)?;
+        assert_eq!(listed, queue);
+
+        // 2. Offering a new file succeeds without "Host busy".
+        let updated = stage_queued(&peer_dir, &[("third.bin", b"third")]).await?;
+        assert_eq!(updated.len(), 3);
+        assert_eq!(updated[0].name, "third.bin");
+
+        // 3. Declining the CURRENTLY-STREAMING offer succeeds without "Host busy",
+        //    unlinking its path while the open FD keeps the in-flight Get working!
+        assert_eq!(
+            call_action(&state, Action::Decline(target.clone())).await?,
+            b"declined"
+        );
+        assert!(!peer_dir.join("offers").join(&target.hash).exists());
+
+        // 4. Finish reading the remaining DATA chunks of the in-flight Get and verify full payload!
+        let mut received = first_chunk;
+        while (received.len() as u64) < target.size {
+            let (k, chunk) = read(&mut cr).await?;
+            assert_eq!(k, DATA);
+            received.extend_from_slice(&chunk);
+        }
+        assert_eq!(received, payload_b);
+        assert_eq!(read(&mut cr).await?, (OK, target.hash.as_bytes().to_vec()));
+        write(&mut cw, OK, target.hash.as_bytes()).await?;
+        assert_eq!(read(&mut cr).await?, (OK, b"saved".to_vec()));
+        timeout(Duration::from_secs(2), get_task).await???;
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn decline_preserves_shared_hash_blob_until_last_reference_removed() -> Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let root = tmp.path().canonicalize()?;
+        let state = test_state(&root);
+        let peer_dir = root.join("files/phone");
+
+        let queue = stage_queued(
+            &peer_dir,
+            &[("one.txt", b"shared-content"), ("two.txt", b"shared-content")],
+        )
+        .await?;
+        assert_eq!(queue.len(), 2);
+        assert_eq!(queue[0].hash, queue[1].hash);
+        let blob = peer_dir.join("offers").join(&queue[0].hash);
+        assert!(blob.exists());
+
+        // Declining one.txt removes only one.txt and keeps the shared blob for two.txt.
+        call_action(&state, Action::Decline(queue[0].clone())).await?;
+        assert!(blob.exists());
+        let remaining = Offer::parse_list(&String::from_utf8(
+            call_action(&state, Action::ListAll).await?,
+        )?)?;
+        assert_eq!(remaining, vec![queue[1].clone()]);
+
+        // Idempotent retry of declining one.txt leaves two.txt and its blob untouched.
+        call_action(&state, Action::Decline(queue[0].clone())).await?;
+        assert!(blob.exists());
+        assert_eq!(
+            Offer::parse_list(&String::from_utf8(
+                call_action(&state, Action::ListAll).await?,
+            )?)?,
+            vec![queue[1].clone()]
+        );
+
+        // Declining two.txt removes the last reference and deletes the blob + manifests.
+        call_action(&state, Action::Decline(queue[1].clone())).await?;
+        assert!(!blob.exists());
+        assert!(!peer_dir.join("offers.json").exists());
+        assert!(!peer_dir.join("offer.json").exists());
+        assert!(!peer_dir.join("outgoing").exists());
         Ok(())
     }
 }

@@ -242,11 +242,11 @@ internal fun DictationButton(
     val recording = state is DictationState.Recording
     IconButton(
         onClick = onClick,
-        modifier = Modifier.size(48.dp),
+        modifier = Modifier.size(width = 42.dp, height = 40.dp),
         enabled = state == DictationState.Idle || recording,
     ) {
         if (state == DictationState.Starting) {
-            CircularProgressIndicator(modifier = Modifier.size(20.dp))
+            CircularProgressIndicator(modifier = Modifier.size(18.dp))
         } else if (label != null) {
             // The file gave this key a label, so it is the key; the shipped icon is the default.
             Text(
@@ -256,7 +256,7 @@ internal fun DictationButton(
                     if (recording) stateDescription = "Recording"
                 },
                 fontFamily = FontFamily.Monospace,
-                fontSize = 12.sp,
+                fontSize = 11.5.sp,
                 maxLines = 1,
                 color = if (recording) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurface,
             )

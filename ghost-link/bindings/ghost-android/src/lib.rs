@@ -239,7 +239,10 @@ async fn run(
         return exec_io::run(node, addr, id, socket(data)?).await;
     }
     if op == "file-watch" {
-        return files_io::watch(node, addr, data, ctrl, client.subscribe_network()).await;
+        return files_io::watch(node, addr, false, data, ctrl, client.subscribe_network()).await;
+    }
+    if op == "file-watch-all" {
+        return files_io::watch(node, addr, true, data, ctrl, client.subscribe_network()).await;
     }
     if op.starts_with("file-") {
         return client.transfer(node, addr, op, id, data, ctrl).await;

@@ -13,18 +13,64 @@ import java.io.EOFException
 import java.io.File
 import java.io.OutputStream
 import kotlinx.coroutines.*
+import org.json.JSONArray
 import org.json.JSONObject
 
-internal data class FileOffer(val json: String, val sending: Boolean) {
-    private val meta = JSONObject(json)
-    val name = meta.getString("name")
-    val size = meta.getLong("size")
-    val hash = meta.getString("hash")
+internal class FileOffer(rawJson: String, val sending: Boolean) {
+    private val meta = JSONObject(rawJson)
+    val name: String = meta.getString("name")
+    val size: Long = meta.getLong("size")
+    val hash: String = meta.getString("hash")
+    val json: String
+
     init {
         require(hash.matches(Regex("[0-9a-f]{64}")))
         require(name.matches(Regex("[a-zA-Z0-9_ ()-][a-zA-Z0-9._ ()-]{0,119}")))
         require(size in 0L..268435456L)
+        json = """{"name":"$name","size":$size,"hash":"$hash"}"""
     }
+
+    fun copy(json: String = this.json, sending: Boolean = this.sending): FileOffer =
+        FileOffer(json, sending)
+
+    override fun equals(other: Any?): Boolean {
+        if (this === other) return true
+        if (other !is FileOffer) return false
+        return name == other.name &&
+            size == other.size &&
+            hash == other.hash &&
+            sending == other.sending
+    }
+
+    override fun hashCode(): Int {
+        var result = name.hashCode()
+        result = 31 * result + size.hashCode()
+        result = 31 * result + hash.hashCode()
+        result = 31 * result + sending.hashCode()
+        return result
+    }
+
+    override fun toString(): String =
+        "FileOffer(name=$name, size=$size, hash=${hash.take(12)}, sending=$sending)"
+}
+
+/**
+ * Parses an incoming offer payload from `file-list-all`, `file-watch-all`, `file-list`, or
+ * `file-watch`. Supports empty strings, JSON arrays `[...]` (deduplicated preserving order),
+ * and legacy single JSON objects `{...}`.
+ */
+internal fun parseFileOffers(raw: String): List<FileOffer> {
+    val trimmed = raw.trim()
+    if (trimmed.isEmpty()) return emptyList()
+    if (trimmed.startsWith("[")) {
+        val array = JSONArray(trimmed)
+        val result = LinkedHashSet<FileOffer>(array.length())
+        for (i in 0 until array.length()) {
+            result.add(FileOffer(array.getJSONObject(i).toString(), sending = false))
+        }
+        return result.toList()
+    }
+    return listOf(FileOffer(trimmed, sending = false))
 }
 
 /** Only app-private paths cross JNI. Providers never need to support seek. */
@@ -48,6 +94,12 @@ internal class LinkFiles(private val access: LinkAccess, private val host: Host,
 
     fun offered(): FileOffer? = access.call(host.ticket, LinkOp.FileList, "")
         .takeIf { it.isNotEmpty() }?.let { FileOffer(it, false) }
+
+    fun offeredAll(): List<FileOffer> = try {
+        parseFileOffers(access.call(host.ticket, LinkOp.FileListAll, ""))
+    } catch (error: LinkFailure) {
+        if (error.error == LinkError.Unsupported) listOfNotNull(offered()) else throw error
+    }
 
     suspend fun prepare(resolver: ContentResolver, uri: Uri): FileOffer {
         val raw = resolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)

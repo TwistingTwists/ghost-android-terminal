@@ -83,26 +83,12 @@ fn local(state: &mut Access, req: &Request, ticket: &str) -> Result<String> {
         }
         Request::Revoke(peer) => {
             ensure!(state.trusted.contains_key(peer), "Unknown peer");
-            let root = state
-                .dir
-                .parent()
-                .context("Invalid home")?
-                .join("files")
-                .join(peer);
             fs::remove_file(state.dir.join(peer))?;
             state.trusted.remove(peer);
             state.previews.retain(|_, grant| &grant.peer != peer);
             state.inbox_hashes.remove(peer);
             state.offer_signals.remove(peer);
             state.offer_watchers.remove(peer);
-            // Re-pairing must not silently re-offer a previously shared file.
-            for name in ["offer.json", "outgoing"] {
-                if let Err(e) = fs::remove_file(root.join(name))
-                    && e.kind() != std::io::ErrorKind::NotFound
-                {
-                    eprintln!("Could not clear revoked file offer: {e}");
-                }
-            }
             Ok("Revoked".into())
         }
         Request::OfferNotify(peer) => {
@@ -202,6 +188,20 @@ async fn handle(
         let msg = pair_code::start_invite_code(state, ticket, false).await?;
         return write(out, OK, msg.as_bytes()).await;
     }
+    if let Request::Revoke(target) = &req {
+        ensure!(peer == "local", "Local control only");
+        let (msg, root) = {
+            let mut s = state.lock().unwrap();
+            let root = s.home.join("files").join(target);
+            let msg = local(&mut s, &req, ticket)?;
+            (msg, root)
+        };
+        // Re-pairing must not silently re-offer previously shared files.
+        if let Err(e) = offers::clear_all(&root) {
+            eprintln!("Could not clear revoked file offers: {e}");
+        }
+        return write(out, OK, msg.as_bytes()).await;
+    }
     if matches!(
         req,
         Request::Preview { .. }
@@ -209,7 +209,6 @@ async fn handle(
             | Request::Invite
             | Request::List
             | Request::Approve(_)
-            | Request::Revoke(_)
             | Request::OfferNotify(_)
     ) {
         ensure!(peer == "local", "Local control only");
@@ -270,7 +269,10 @@ async fn handle(
         return files::handle(state, peer, action, input, out).await;
     }
     if matches!(req, Request::WatchOffers) {
-        return files::watch(state, peer, input, out).await;
+        return files::watch(state, peer, false, input, out).await;
+    }
+    if matches!(req, Request::WatchAllOffers) {
+        return files::watch(state, peer, true, input, out).await;
     }
     if let Request::ImageFile(shell, file) = req {
         return images::resume(state, peer, shell, file, input, out).await;
@@ -1014,12 +1016,33 @@ mod tests {
             (OK, offer.json()?.into_bytes())
         );
 
-        // Revoke over local handle() terminates watcher with "Device access revoked".
+        // Revoke over local handle() terminates watcher with "Device access revoked"
+        // and clears offers.json, offers/, offer.json, and outgoing.
+        let staged_tmp = peer_dir.join(".stage-revoke");
+        fs::write(&staged_tmp, b"queued")?;
+        let queued = ghost_link::files::Offer::inspect(&staged_tmp, "queued.bin".into()).await?;
+        {
+            let _slot = ghost_link::files::offer_lock(&peer_dir)?;
+            ghost_link::offers::commit_batch_locked(
+                &peer_dir,
+                &[ghost_link::offers::StagedOffer {
+                    offer: queued.clone(),
+                    temp: staged_tmp,
+                }],
+            )?;
+        }
+        assert!(peer_dir.join("offers.json").exists());
+        assert!(peer_dir.join("offers").join(&queued.hash).exists());
+
         attempt(&state, "local", Request::Revoke(device.clone())).await?;
         let err = timeout(Duration::from_secs(2), watch_task)
             .await??
             .unwrap_err();
         assert_eq!(err.to_string(), "Device access revoked");
+        assert!(!peer_dir.join("offers.json").exists());
+        assert!(!peer_dir.join("offers").exists());
+        assert!(!peer_dir.join("offer.json").exists());
+        assert!(!peer_dir.join("outgoing").exists());
         Ok(())
     }
 }

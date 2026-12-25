@@ -31,18 +31,25 @@ internal data class TransferPresentation(
 internal fun transferPresentation(state: TransferState): TransferPresentation {
     val file = state.file
     val copy = state as? TransferState.Copying
+    val batch = when (state) {
+        is TransferState.Copying -> state.batch
+        is TransferState.Exporting -> state.batch
+        else -> null
+    }
+    val batchSuffix = batch?.takeIf { it.total > 1 }?.let { " ${it.index}/${it.total}" }.orEmpty()
     val badge = when (state) {
         TransferState.Checking -> "Checking"
         TransferState.Preparing -> "Preparing"
-        TransferState.Exporting -> "Saving"
+        is TransferState.Exporting -> "Saving$batchSuffix"
         TransferState.Discarding -> "Discarding"
-        is TransferState.Copying -> if (state.item.sending) "Sending" else "Receiving"
-        is TransferState.Offered -> if (file?.sending == true) "Ready to send" else "Incoming file"
+        is TransferState.Copying -> (if (state.item.sending) "Sending" else "Receiving") + batchSuffix
+        is TransferState.Offered -> "Ready to send"
         is TransferState.Paused -> "Paused"
         is TransferState.Verified -> "Ready to save"
         is TransferState.Failed -> "Transfer failed"
         is TransferState.Idle -> state.message
     }
+    val status = if (batchSuffix.isNotEmpty()) "$badge…" else state.message
     val tone = when (state) {
         is TransferState.Working -> NoticeTone.Progress
         is TransferState.Paused -> NoticeTone.Warning
@@ -51,7 +58,7 @@ internal fun transferPresentation(state: TransferState): TransferPresentation {
         is TransferState.Offered, is TransferState.Idle -> NoticeTone.Info
     }
     return TransferPresentation(
-        status = state.message,
+        status = status,
         badge = badge,
         fileName = file?.let { conciseFileName(it.name) },
         size = file?.let { transferSize(it.size) },

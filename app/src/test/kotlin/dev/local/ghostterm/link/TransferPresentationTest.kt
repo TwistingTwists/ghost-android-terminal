@@ -75,23 +75,24 @@ class TransferPresentationTest {
 
     @Test
     fun restingAndFailureStatesSharePresentationAcrossSurfaces() {
-        val file = offer(name = "backup.bin", size = 1536L, sending = false)
-        val offered = transferPresentation(TransferState.Offered(file))
-        assertEquals("Receive this file?", offered.status)
-        assertEquals("Incoming file", offered.badge)
+        val incoming = offer(name = "backup.bin", size = 1536L, sending = false)
+        val outgoing = offer(name = "upload.bin", size = 1536L, sending = true)
+        val offered = transferPresentation(TransferState.Offered(outgoing))
+        assertEquals("Send to the host inbox?", offered.status)
+        assertEquals("Ready to send", offered.badge)
         assertEquals("1.5 KiB", offered.size)
         assertEquals(NoticeTone.Info, offered.tone)
 
-        val paused = transferPresentation(TransferState.Paused(file))
+        val paused = transferPresentation(TransferState.Paused(incoming))
         assertEquals("Paused", paused.badge)
         assertEquals(NoticeTone.Warning, paused.tone)
 
-        val verified = transferPresentation(TransferState.Verified(file))
+        val verified = transferPresentation(TransferState.Verified(incoming))
         assertEquals("Ready to save", verified.badge)
         assertEquals(NoticeTone.Success, verified.tone)
 
         val failed = transferPresentation(
-            TransferState.Failed("Interrupted. Check the host and retry.", TransferState.Paused(file)),
+            TransferState.Failed("Interrupted. Check the host and retry.", TransferState.Paused(incoming)),
         )
         assertEquals("Interrupted. Check the host and retry.", failed.status)
         assertEquals("Transfer failed", failed.badge)
@@ -104,6 +105,26 @@ class TransferPresentationTest {
         )
         assertNull(checkFailed.fileName)
         assertNull(checkFailed.detail)
+    }
+
+    @Test
+    fun batchProgressFormatsReceivingAndSavingBadgesCleanly() {
+        val file = offer(name = "photo.jpg", size = 2048L, sending = false)
+        val copyingBatch = transferPresentation(
+            TransferState.Copying(file, bytes = 1024L, attemptId = 2L, batch = BatchProgress(2, 3)),
+        )
+        assertEquals("Receiving 2/3", copyingBatch.badge)
+        assertEquals("Receiving 2/3…", copyingBatch.status)
+
+        val exportingBatch = transferPresentation(
+            TransferState.Exporting(file, batch = BatchProgress(2, 3)),
+        )
+        assertEquals("Saving 2/3", exportingBatch.badge)
+        assertEquals("Saving 2/3…", exportingBatch.status)
+
+        val singleExporting = transferPresentation(TransferState.Exporting(file))
+        assertEquals("Saving", singleExporting.badge)
+        assertEquals("Saving on phone…", singleExporting.status)
     }
 
     @Test

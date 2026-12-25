@@ -7,8 +7,8 @@ import dev.local.ghostterm.io.SocketPair
 import dev.local.ghostterm.link.model.Host
 import dev.local.ghostterm.link.transport.LinkAccess
 import dev.local.ghostterm.link.transport.LinkError
-import dev.local.ghostterm.link.transport.LinkRetry
 import dev.local.ghostterm.link.transport.LinkOp
+import dev.local.ghostterm.link.transport.LinkRetry
 import dev.local.ghostterm.link.transport.linkError
 import java.io.BufferedInputStream
 import java.io.DataInputStream
@@ -30,8 +30,8 @@ import kotlinx.coroutines.withContext
 
 /** Narrow I/O port for observing incoming file offers from a paired host. */
 internal interface HostOfferSource {
-    suspend fun watch(host: Host, onOffer: (FileOffer?) -> Unit)
-    suspend fun list(host: Host): FileOffer?
+    suspend fun watch(host: Host, all: Boolean, onOffers: (List<FileOffer>) -> Unit)
+    suspend fun list(host: Host): List<FileOffer>
 }
 
 /**
@@ -44,7 +44,8 @@ internal class LinkHostOfferSource(
     private val workerDispatcher: CoroutineDispatcher = access.io.limitedParallelism(MAX_CONCURRENT_WATCHES),
     private val openPair: () -> SocketPair = ::SocketPair,
 ) : HostOfferSource {
-    override suspend fun watch(host: Host, onOffer: (FileOffer?) -> Unit) {
+    override suspend fun watch(host: Host, all: Boolean, onOffers: (List<FileOffer>) -> Unit) {
+        val op = if (all) LinkOp.FileWatchAll else LinkOp.FileWatch
         withContext(watchDispatcher) {
             openPair().use { data ->
                 openPair().use { stop ->
@@ -61,7 +62,7 @@ internal class LinkHostOfferSource(
                                 checkNotNull(data.claimRemote()).use { stream ->
                                     checkNotNull(stop.claimRemote()).use { signal ->
                                         try {
-                                            access.call(host.ticket, LinkOp.FileWatch, "", stream.fd, signal.fd)
+                                            access.call(host.ticket, op, "", stream.fd, signal.fd)
                                         } catch (failure: IOException) {
                                             owner.ensureActive()
                                             throw failure
@@ -69,7 +70,7 @@ internal class LinkHostOfferSource(
                                     }
                                 }
                             }
-                            readOfferFrames(data, onOffer)
+                            readOfferFrames(data, onOffers)
                             reply.await()
                         } catch (failure: IOException) {
                             ensureActive()
@@ -83,13 +84,11 @@ internal class LinkHostOfferSource(
         }
     }
 
-    override suspend fun list(host: Host): FileOffer? = withContext(watchDispatcher) {
-        access.call(host.ticket, LinkOp.FileList, "")
-            .takeIf { it.isNotEmpty() }
-            ?.let { FileOffer(it, sending = false) }
+    override suspend fun list(host: Host): List<FileOffer> = withContext(watchDispatcher) {
+        parseFileOffers(access.call(host.ticket, LinkOp.FileList, ""))
     }
 
-    private suspend fun readOfferFrames(data: SocketPair, onOffer: (FileOffer?) -> Unit) {
+    private suspend fun readOfferFrames(data: SocketPair, onOffers: (List<FileOffer>) -> Unit) {
         DataInputStream(BufferedInputStream(data.inputStream(), WATCH_BUFFER_BYTES)).use { input ->
             while (true) {
                 coroutineContext.ensureActive()
@@ -99,7 +98,7 @@ internal class LinkHostOfferSource(
                     break
                 }
                 if (len == 0) {
-                    onOffer(null)
+                    onOffers(emptyList())
                     continue
                 }
                 if (len < 0 || len > MAX_OFFER_FRAME_BYTES) {
@@ -107,46 +106,55 @@ internal class LinkHostOfferSource(
                 }
                 val bytes = ByteArray(len)
                 input.readFully(bytes)
-                onOffer(FileOffer(bytes.decodeToString(), sending = false))
+                onOffers(parseFileOffers(bytes.decodeToString()))
             }
         }
     }
 
     companion object {
         internal const val MAX_CONCURRENT_WATCHES = 8
-        internal const val MAX_OFFER_FRAME_BYTES = 8192
+        internal const val MAX_OFFER_FRAME_BYTES = 512 * 1024
         private const val WATCH_BUFFER_BYTES = 8 * 1024
     }
 }
 
 internal enum class WatchMode {
-    Stream,
-    Poll,
+    StreamAll,
+    StreamSingle,
+    PollSingle,
 }
 
 /**
  * Per-host incoming offer observation lifecycle owned by [OfferWatcher].
  *
  * ```
- *   Stopped(mode) --[visible]--> Streaming(attempt, job, retry, receivedFrame)
+ *   Stopped(mode) --[visible]--> Streaming(attempt, StreamAll, job, retry, receivedFrame)
  *                                  |   |   |
  *     [Unsupported]----------------+   |   +--[Denied]--> Revoked (terminal)
- *         |                            +--[error/EOF]--> Backoff(Stream, retry, timer) --[timer]--> Streaming
+ *         |                            +--[error/EOF]--> Backoff(StreamAll, retry, timer) --[timer]--> Streaming(StreamAll)
  *         v
- *   Polling(attempt, job, retry) --[ok]--> Backoff(Poll, 30s timer) --[timer]--> Polling
+ *   Streaming(attempt, StreamSingle, job, retry, receivedFrame)
+ *     |   |   |
+ *     |   |   +--[Denied]-----> Revoked (terminal)
+ *     |   +--[error/EOF]------> Backoff(StreamSingle, retry, timer) --[timer]--> Streaming(StreamSingle)
+ *     +--[Unsupported]
+ *         |
+ *         v
+ *   Polling(attempt, job, retry) --[ok]--> Backoff(PollSingle, 30s timer) --[timer]--> Polling
  *     |              |
- *     |              +--[error]--> Backoff(Poll, retry, timer) --[timer]--> Polling
+ *     |              +--[error]--> Backoff(PollSingle, retry, timer) --[timer]--> Polling
  *     +--[Unsupported]--> Unsupported (terminal)
  *     +--[Denied]-------> Revoked (terminal)
  *
- *   Streaming / Polling / Backoff --[setVisible(false)]--> Stopped(mode)
+ *   Streaming(mode) / Polling / Backoff(mode) --[setVisible(false)]--> Stopped(mode)
  *   Any --[forgetHost / removed / close()]--> Closed (terminal)
  * ```
  */
 internal sealed interface HostWatchState {
-    data class Stopped(val mode: WatchMode = WatchMode.Stream) : HostWatchState
+    data class Stopped(val mode: WatchMode = WatchMode.StreamAll) : HostWatchState
     data class Streaming(
         val attemptId: Long,
+        val mode: WatchMode,
         val job: Job,
         val retry: LinkRetry,
         val receivedFrame: Boolean = false,
@@ -170,9 +178,10 @@ internal sealed interface HostWatchState {
 /**
  * Foreground-gated watcher for incoming file offers across all paired hosts.
  *
- * Prefers streaming push (`file-watch`), falls back to 30-second polling (`file-list`) when an
- * older host returns [LinkError.Unsupported], marks hosts terminally [HostWatchState.Unsupported]
- * or [HostWatchState.Revoked] when appropriate, and deduplicates unchanged offers.
+ * Prefers multi-offer streaming (`file-watch-all`), downgrades to single-offer streaming
+ * (`file-watch`) and then 30-second single-offer polling (`file-list`) when an older host returns
+ * [LinkError.Unsupported], marks hosts terminally [HostWatchState.Unsupported] or
+ * [HostWatchState.Revoked] when appropriate, and deduplicates unchanged offer lists.
  */
 internal class OfferWatcher(
     private val scope: CoroutineScope,
@@ -180,13 +189,13 @@ internal class OfferWatcher(
     private val ioDispatcher: CoroutineDispatcher,
     private val clock: () -> Long = ::monotonicMillis,
     private val scheduler: NoticeScheduler = coroutineNoticeScheduler(scope),
-    private val onOffer: (Host, FileOffer?) -> Unit,
+    private val onOffers: (Host, List<FileOffer>) -> Unit,
 ) : AutoCloseable {
     private class HostSlot(
         var host: Host,
         var state: HostWatchState = HostWatchState.Stopped(),
         var hasDelivered: Boolean = false,
-        var lastDelivered: FileOffer? = null,
+        var lastDelivered: List<FileOffer> = emptyList(),
     )
 
     private val lock = Any()
@@ -206,25 +215,7 @@ internal class OfferWatcher(
             this.visible = visible
             if (!visible) {
                 for (slot in slots.values) {
-                    when (val current = slot.state) {
-                        is HostWatchState.Streaming -> {
-                            jobsToCancel += current.job
-                            slot.state = HostWatchState.Stopped(WatchMode.Stream)
-                        }
-                        is HostWatchState.Polling -> {
-                            jobsToCancel += current.job
-                            slot.state = HostWatchState.Stopped(WatchMode.Poll)
-                        }
-                        is HostWatchState.Backoff -> {
-                            current.timer?.let(timersToClose::add)
-                            slot.state = HostWatchState.Stopped(current.mode)
-                        }
-                        is HostWatchState.Stopped,
-                        HostWatchState.Unsupported,
-                        HostWatchState.Revoked,
-                        HostWatchState.Closed,
-                        -> Unit
-                    }
+                    stopSlotLocked(slot, jobsToCancel, timersToClose)
                 }
             } else {
                 for (slot in slots.values) {
@@ -256,12 +247,12 @@ internal class OfferWatcher(
                 if (existing == null) {
                     val slot = HostSlot(host)
                     slots[id] = slot
-                    if (visible) jobsToStart += startSlotLocked(slot, WatchMode.Stream, LinkRetry())
+                    if (visible) jobsToStart += startSlotLocked(slot, WatchMode.StreamAll, LinkRetry())
                 } else if (existing.host.ticket != host.ticket) {
                     collectResources(existing.state, jobsToCancel, timersToClose)
                     existing.host = host
-                    existing.state = HostWatchState.Stopped(WatchMode.Stream)
-                    if (visible) jobsToStart += startSlotLocked(existing, WatchMode.Stream, LinkRetry())
+                    existing.state = HostWatchState.Stopped(WatchMode.StreamAll)
+                    if (visible) jobsToStart += startSlotLocked(existing, WatchMode.StreamAll, LinkRetry())
                 } else if (existing.host != host) {
                     existing.host = host
                 }
@@ -301,26 +292,55 @@ internal class OfferWatcher(
         timersToClose.forEach { it.close() }
     }
 
+    private fun stopSlotLocked(
+        slot: HostSlot,
+        jobsToCancel: MutableList<Job>,
+        timersToClose: MutableList<AutoCloseable>,
+    ) {
+        when (val current = slot.state) {
+            is HostWatchState.Streaming -> {
+                jobsToCancel += current.job
+                slot.state = HostWatchState.Stopped(current.mode)
+            }
+            is HostWatchState.Polling -> {
+                jobsToCancel += current.job
+                slot.state = HostWatchState.Stopped(WatchMode.PollSingle)
+            }
+            is HostWatchState.Backoff -> {
+                current.timer?.let(timersToClose::add)
+                slot.state = HostWatchState.Stopped(current.mode)
+            }
+            is HostWatchState.Stopped,
+            HostWatchState.Unsupported,
+            HostWatchState.Revoked,
+            HostWatchState.Closed,
+            -> Unit
+        }
+    }
+
     private fun startSlotLocked(slot: HostSlot, mode: WatchMode, retry: LinkRetry): Job {
         val attemptId = nextAttemptId.incrementAndGet()
         val host = slot.host
         val job = scope.launch(ioDispatcher, start = CoroutineStart.LAZY) {
             when (mode) {
-                WatchMode.Stream -> runStream(host, attemptId)
-                WatchMode.Poll -> runPoll(host, attemptId)
+                WatchMode.StreamAll -> runStream(host, attemptId, all = true)
+                WatchMode.StreamSingle -> runStream(host, attemptId, all = false)
+                WatchMode.PollSingle -> runPoll(host, attemptId)
             }
         }
         slot.state = when (mode) {
-            WatchMode.Stream -> HostWatchState.Streaming(attemptId, job, retry, receivedFrame = false)
-            WatchMode.Poll -> HostWatchState.Polling(attemptId, job, retry)
+            WatchMode.StreamAll,
+            WatchMode.StreamSingle,
+            -> HostWatchState.Streaming(attemptId, mode, job, retry, receivedFrame = false)
+            WatchMode.PollSingle -> HostWatchState.Polling(attemptId, job, retry)
         }
         return job
     }
 
-    private suspend fun runStream(host: Host, attemptId: Long) {
+    private suspend fun runStream(host: Host, attemptId: Long, all: Boolean) {
         try {
-            source.watch(host) { offer ->
-                deliverOffer(host.id, attemptId, offer, fromStream = true)
+            source.watch(host, all) { offers ->
+                deliverOffers(host.id, attemptId, offers, fromStream = true)
             }
             onStreamEnded(host.id, attemptId, error = null)
         } catch (cancelled: CancellationException) {
@@ -332,8 +352,8 @@ internal class OfferWatcher(
 
     private suspend fun runPoll(host: Host, attemptId: Long) {
         try {
-            val offer = source.list(host)
-            deliverOffer(host.id, attemptId, offer, fromStream = false)
+            val offers = source.list(host)
+            deliverOffers(host.id, attemptId, offers, fromStream = false)
             onPollFinished(host.id, attemptId, error = null)
         } catch (cancelled: CancellationException) {
             throw cancelled
@@ -342,7 +362,7 @@ internal class OfferWatcher(
         }
     }
 
-    private fun deliverOffer(hostId: String, attemptId: Long, offer: FileOffer?, fromStream: Boolean) {
+    private fun deliverOffers(hostId: String, attemptId: Long, offers: List<FileOffer>, fromStream: Boolean) {
         val targetHost = synchronized(lock) {
             if (closed) return
             val slot = slots[hostId] ?: return
@@ -357,16 +377,16 @@ internal class OfferWatcher(
                 current.retry.healthChanged(clock(), slow = false)
                 slot.state = current.copy(receivedFrame = true)
             }
-            if (slot.hasDelivered && slot.lastDelivered == offer) return
+            if (slot.hasDelivered && slot.lastDelivered == offers) return
             slot.hasDelivered = true
-            slot.lastDelivered = offer
+            slot.lastDelivered = offers
             slot.host
         }
-        onOffer(targetHost, offer)
+        onOffers(targetHost, offers)
     }
 
     private fun onStreamEnded(hostId: String, attemptId: Long, error: Exception?) {
-        var pollJob: Job? = null
+        var nextJob: Job? = null
         var backoffSchedule: Pair<Long, Long>? = null
         synchronized(lock) {
             if (closed) return
@@ -375,10 +395,15 @@ internal class OfferWatcher(
             if (current.attemptId != attemptId) return
             when (error?.linkError()) {
                 LinkError.Unsupported -> {
-                    if (visible) {
-                        pollJob = startSlotLocked(slot, WatchMode.Poll, LinkRetry())
+                    val downgraded = if (current.mode == WatchMode.StreamAll) {
+                        WatchMode.StreamSingle
                     } else {
-                        slot.state = HostWatchState.Stopped(WatchMode.Poll)
+                        WatchMode.PollSingle
+                    }
+                    if (visible) {
+                        nextJob = startSlotLocked(slot, downgraded, LinkRetry())
+                    } else {
+                        slot.state = HostWatchState.Stopped(downgraded)
                     }
                 }
                 LinkError.Denied -> {
@@ -386,17 +411,17 @@ internal class OfferWatcher(
                 }
                 else -> {
                     if (!visible) {
-                        slot.state = HostWatchState.Stopped(WatchMode.Stream)
+                        slot.state = HostWatchState.Stopped(current.mode)
                     } else {
                         val delayMs = current.retry.disconnected(clock())
                         val backoffAttempt = nextAttemptId.incrementAndGet()
-                        slot.state = HostWatchState.Backoff(backoffAttempt, WatchMode.Stream, current.retry)
+                        slot.state = HostWatchState.Backoff(backoffAttempt, current.mode, current.retry)
                         backoffSchedule = backoffAttempt to delayMs
                     }
                 }
             }
         }
-        pollJob?.start()
+        nextJob?.start()
         backoffSchedule?.let { (backoffAttempt, delayMs) ->
             scheduleBackoff(hostId, backoffAttempt, delayMs)
         }
@@ -414,7 +439,7 @@ internal class OfferWatcher(
                 LinkError.Denied -> slot.state = HostWatchState.Revoked
                 else -> {
                     if (!visible) {
-                        slot.state = HostWatchState.Stopped(WatchMode.Poll)
+                        slot.state = HostWatchState.Stopped(WatchMode.PollSingle)
                     } else {
                         val (delayMs, nextRetry) = if (error == null) {
                             POLL_INTERVAL_MS to LinkRetry()
@@ -422,7 +447,7 @@ internal class OfferWatcher(
                             current.retry.disconnected(clock()) to current.retry
                         }
                         val backoffAttempt = nextAttemptId.incrementAndGet()
-                        slot.state = HostWatchState.Backoff(backoffAttempt, WatchMode.Poll, nextRetry)
+                        slot.state = HostWatchState.Backoff(backoffAttempt, WatchMode.PollSingle, nextRetry)
                         backoffSchedule = backoffAttempt to delayMs
                     }
                 }

@@ -18,12 +18,14 @@ internal enum class LinkOp(val wire: String, val transfers: Boolean = false) {
     Upload("upload", true),
     FileInspect("file-inspect"),
     FileList("file-list"),
+    FileListAll("file-list-all"),
     FilePut("file-put", true),
     FileGet("file-get", true),
     FileImage("file-image", true),
     FileCancel("file-cancel"),
     FileDecline("file-decline"),
     FileWatch("file-watch"),
+    FileWatchAll("file-watch-all"),
 }
 
 internal object LinkNative {

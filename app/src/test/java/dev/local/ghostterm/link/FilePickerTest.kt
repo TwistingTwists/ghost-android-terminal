@@ -46,16 +46,19 @@ class FilePickerTest {
         override fun schedule(delayMs: Long, task: () -> Unit): AutoCloseable = AutoCloseable {}
     }
 
+    private class FakeTarget : TransferTarget
+
     private class FakeIo : HostTransferIo {
         var pendingOffer: FileOffer? = null
         var readyOffer: FileOffer? = null
         var offeredRemote: FileOffer? = null
+        var prepareImpl: suspend (TransferTarget) -> FileOffer = { error("unused") }
         var transferImpl: suspend (FileOffer, (Long) -> Unit) -> Unit = { _, _ -> }
         var exportToDownloadsImpl: (FileOffer) -> AutoSaveResult = { AutoSaveResult.ManualSaveRequired }
         override fun pending(): FileOffer? = pendingOffer
         override fun ready(offer: FileOffer): Boolean = readyOffer == offer
         override fun offered(): FileOffer? = offeredRemote
-        override suspend fun prepare(source: TransferTarget): FileOffer = error("unused")
+        override suspend fun prepare(source: TransferTarget): FileOffer = prepareImpl(source)
         override suspend fun transfer(offer: FileOffer, onProgress: (Long) -> Unit) = transferImpl(offer, onProgress)
         override fun export(destination: TransferTarget) = Unit
         override fun exportToDownloads(offer: FileOffer): AutoSaveResult = exportToDownloadsImpl(offer)
@@ -226,13 +229,13 @@ class FilePickerTest {
         val gate = CompletableDeferred<Unit>()
         try {
             val zeroFile = FileOffer("""{"name":"empty.bin","size":0,"hash":"${"a".repeat(64)}"}""", true)
-            io.offeredRemote = zeroFile
+            io.prepareImpl = { zeroFile }
             io.transferImpl = { _, onProgress ->
                 onProgress(0L)
                 gate.await()
             }
 
-            assertTrue(transfer.checkOnOpen())
+            assertTrue(transfer.refreshTarget(FakeTarget(), null))
             pump(main, ioDispatcher)
             assertTrue(transfer.state is TransferState.Offered)
 
@@ -273,7 +276,7 @@ class FilePickerTest {
         try {
             val incoming = FileOffer("""{"name":"report.pdf","size":1536,"hash":"${"a".repeat(64)}"}""", sending = false)
             io.exportToDownloadsImpl = { AutoSaveResult.Saved("report (1).pdf") }
-            transfer.onRemoteOffer(incoming)
+            transfer.onRemoteOffers(listOf(incoming))
 
             val chip = requireNotNull(transferLiveChip(entry, onOpenHost = {}))
             assertEquals("Incoming report.pdf", chip.text)
@@ -291,13 +294,14 @@ class FilePickerTest {
             assertEquals("Saved report (1).pdf", candidate.text)
             assertEquals("Downloads/Ghost Terminal · Mac", candidate.detail)
 
-            // Tapping Decline on a second offer discards back to Idle.
+            // Tapping Decline on a second offer clears incoming queue and keeps Idle.
             val second = FileOffer("""{"name":"skip.txt","size":64,"hash":"${"b".repeat(64)}"}""", sending = false)
-            transfer.onRemoteOffer(second)
+            transfer.onRemoteOffers(listOf(second))
             val secondChip = requireNotNull(transferLiveChip(entry, onOpenHost = {}))
             secondChip.dismiss?.invoke()
             pump(main, ioDispatcher)
             assertTrue(transfer.state is TransferState.Idle)
+            assertTrue(transfer.incomingOffers.isEmpty())
         } finally {
             transfer.close()
             scope.cancel()

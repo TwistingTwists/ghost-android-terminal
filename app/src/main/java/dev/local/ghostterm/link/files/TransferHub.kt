@@ -35,7 +35,7 @@ internal class TransferHub(
             scope = scope,
             source = LinkHostOfferSource(next),
             ioDispatcher = next.io,
-            onOffer = { host, offer -> onRemoteOffer(created, host, offer) },
+            onOffers = { host, offers -> onRemoteOffers(created, host, offers) },
         )
         watcher = created
         created.setVisible(visible)
@@ -97,14 +97,14 @@ internal class TransferHub(
 
     override fun close() = onLock()
 
-    private fun onRemoteOffer(sourceWatcher: OfferWatcher, host: Host, offer: FileOffer?) {
+    private fun onRemoteOffers(sourceWatcher: OfferWatcher, host: Host, offers: List<FileOffer>) {
         scope.launch {
             if (watcher !== sourceWatcher || access == null) return@launch
             if (hosts.none { it.id == host.id }) return@launch
-            if (offer != null) {
-                forHost(host).onRemoteOffer(offer)
+            if (offers.isNotEmpty()) {
+                forHost(host).onRemoteOffers(offers)
             } else {
-                existing(host.id)?.onRemoteOffer(null)
+                existing(host.id)?.onRemoteOffers(emptyList())
             }
         }
     }

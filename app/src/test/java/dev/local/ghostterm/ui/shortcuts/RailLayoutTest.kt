@@ -76,4 +76,15 @@ class RailLayoutTest {
         assertEquals(RailLayout.Pinned, railLayout(312f, keyWidthDp, pinnedModifiers = 1, trailingKeys = 2))
         assertEquals(RailLayout.Scrolling, railLayout(312f, keyWidthDp, pinnedModifiers = 3, trailingKeys = 3))
     }
+
+    @Test
+    fun compactKeysFitTheUploadTrailingSlotOnStandardPhonesAndUnpinWhenTight() {
+        val compactKeyWidthDp = 42f
+        // 360 dp phone (352 dp content): 3 pinned + 3 trailing (upload, dictation, keyboard) = 252 dp, rail = 100 dp.
+        assertEquals(RailLayout.Pinned, railLayout(352f, compactKeyWidthDp, pinnedModifiers = 3, trailingKeys = 3))
+        // 320 dp phone (312 dp content): rail = 60 dp < MIN_RAIL_DP, so modifiers scroll with the rail.
+        assertEquals(RailLayout.Scrolling, railLayout(312f, compactKeyWidthDp, pinnedModifiers = 3, trailingKeys = 3))
+        // Fullscreen 360 dp phone with 48 dp sidebar (304 dp content) and 4 trailing keys (upload, dictation, keyboard, Exit): unpins.
+        assertEquals(RailLayout.Scrolling, railLayout(304f, compactKeyWidthDp, pinnedModifiers = 3, trailingKeys = 4))
+    }
 }

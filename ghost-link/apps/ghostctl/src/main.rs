@@ -62,11 +62,10 @@ async fn run() -> Result<()> {
     let code_mode = args.get(1).is_some_and(|s| s == "--code");
     let req = match args.first().map(String::as_str) {
         Some("offer") => {
-            return offer::offer(
-                id()?,
-                std::path::Path::new(args.get(2).context("Missing file")?),
-            )
-            .await;
+            let peer = id()?;
+            ensure!(args.len() >= 3, "Missing file");
+            let paths: Vec<std::path::PathBuf> = args[2..].iter().map(Into::into).collect();
+            return offer::offer(peer, &paths).await;
         }
         Some("invite" | "pair")
             if args.len() == 1 || (args.len() == 2 && (text_mode || code_mode)) =>
@@ -97,7 +96,7 @@ async fn run() -> Result<()> {
         Some("attach") => Request::Attach(id()?),
         Some("terminate") => Request::Terminate(id()?),
         _ => anyhow::bail!(
-            "ghostctl forward PORT [DEVICE] | stop-forward PORT | preview PORT [DEVICE] | stop-preview PORT | offer DEVICE FILE | pair [--text | --code] | invite [--text | --code] | list | approve DEVICE | revoke DEVICE | new ID | attach ID | terminate ID"
+            "ghostctl forward PORT [DEVICE] | stop-forward PORT | preview PORT [DEVICE] | stop-preview PORT | offer DEVICE FILE [FILE ...] | pair [--text | --code] | invite [--text | --code] | list | approve DEVICE | revoke DEVICE | new ID | attach ID | terminate ID"
         ),
     };
     let (msg, input, out) = control(&req).await?;

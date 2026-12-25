@@ -19,7 +19,20 @@ pub fn lock(root: &Path) -> Result<std::fs::File> {
     Ok(lock)
 }
 
+pub fn offer_lock(root: &Path) -> Result<std::fs::File> {
+    let lock = std::fs::File::options()
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(root.join("offers.lock"))?;
+    lock.lock()?;
+    Ok(lock)
+}
+
 pub const LIMIT: u64 = 256 * 1024 * 1024;
+pub const OFFER_QUEUE_LIMIT: usize = 24;
+pub const OFFER_QUEUE_BYTES: u64 = 4 * LIMIT;
+pub const MAX_OFFER_LIST_JSON: usize = 8192;
 const PROGRESS_INTERVAL: std::time::Duration = std::time::Duration::from_millis(50);
 const PROGRESS_BYTES: u64 = 2 * 1024 * 1024;
 
@@ -60,24 +73,42 @@ pub struct Offer {
 #[derive(Debug, Serialize, Deserialize)]
 pub enum Action {
     List,
+    ListAll,
     Put(Offer),
     Get(Offer),
     Cancel(Offer),
     Decline(Offer),
 }
 
+pub fn check_name(name: &str) -> Result<()> {
+    ensure!(
+        !name.starts_with('.')
+            && (1..=120).contains(&name.len())
+            && name
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b"._- ()".contains(&b)),
+        "Invalid filename"
+    );
+    Ok(())
+}
+
+fn check_list(offers: &[Offer]) -> Result<()> {
+    ensure!(offers.len() <= OFFER_QUEUE_LIMIT, "Too many offers");
+    let mut seen = std::collections::HashSet::with_capacity(offers.len());
+    for offer in offers {
+        offer.check()?;
+        ensure!(
+            seen.insert((offer.name.as_str(), offer.size, offer.hash.as_str())),
+            "Duplicate offer"
+        );
+    }
+    Ok(())
+}
+
 impl Offer {
     pub fn check(&self) -> Result<()> {
         ensure!(self.size <= LIMIT, "File exceeds 256 MiB");
-        ensure!(
-            !self.name.starts_with('.')
-                && (1..=120).contains(&self.name.len())
-                && self
-                    .name
-                    .bytes()
-                    .all(|b| b.is_ascii_alphanumeric() || b"._- ()".contains(&b)),
-            "Invalid filename"
-        );
+        check_name(&self.name)?;
         ensure!(
             blake3::Hash::from_hex(&self.hash)?.to_hex().as_str() == self.hash,
             "Invalid digest"
@@ -91,6 +122,17 @@ impl Offer {
         let offer: Self = serde_json::from_str(value)?;
         offer.check()?;
         Ok(offer)
+    }
+    pub fn json_list(offers: &[Offer]) -> Result<String> {
+        check_list(offers)?;
+        let json = serde_json::to_string(offers)?;
+        ensure!(json.len() <= MAX_OFFER_LIST_JSON, "Offer list too large");
+        Ok(json)
+    }
+    pub fn parse_list(value: &str) -> Result<Vec<Offer>> {
+        let offers: Vec<Offer> = serde_json::from_str(value)?;
+        check_list(&offers)?;
+        Ok(offers)
     }
     pub async fn inspect(path: &Path, name: String) -> Result<Self> {
         let mut file = File::open(path).await?;
@@ -140,13 +182,24 @@ pub async fn send(
     interactive: impl Fn() -> bool,
 ) -> Result<u64> {
     offer.check()?;
+    send_file(File::open(path).await?, offer, r, w, progress, interactive).await
+}
+
+pub async fn send_file(
+    mut file: File,
+    offer: &Offer,
+    r: &mut Reader,
+    w: &mut Writer,
+    progress: &mut Writer,
+    interactive: impl Fn() -> bool,
+) -> Result<u64> {
+    offer.check()?;
     let checkpoint = response(r).await?;
     let (offset, hash) = checkpoint
         .split_once(':')
         .ok_or_else(|| anyhow::anyhow!("Missing checkpoint"))?;
     let start: u64 = offset.parse()?;
     ensure!(start <= offer.size);
-    let mut file = File::open(path).await?;
     ensure!(file.metadata().await?.len() == offer.size, "Source changed");
     let mut digest = prefix(&mut file, start).await?;
     ensure!(
@@ -551,6 +604,61 @@ mod tests {
             ticks.last().copied().unwrap_or(0) < size as u64,
             "aborted transfer must never emit final size, got {ticks:?}"
         );
+        Ok(())
+    }
+
+    #[test]
+    fn offer_list_validation_and_worst_case_frame_budget() -> Result<()> {
+        let mut offers = Vec::with_capacity(OFFER_QUEUE_LIMIT);
+        for i in 0..OFFER_QUEUE_LIMIT {
+            let prefix = format!("{i:02}_");
+            let name = format!("{prefix}{}", "a".repeat(120 - prefix.len()));
+            assert_eq!(name.len(), 120);
+            offers.push(Offer {
+                name,
+                size: LIMIT,
+                hash: blake3::hash(&i.to_be_bytes()).to_hex().to_string(),
+            });
+        }
+        let json = Offer::json_list(&offers)?;
+        assert!(
+            json.len() <= MAX_OFFER_LIST_JSON,
+            "24 worst-case offers serialized to {} bytes (> {MAX_OFFER_LIST_JSON})",
+            json.len()
+        );
+        assert_eq!(Offer::parse_list(&json)?, offers);
+        assert_eq!(Offer::json_list(&[])?, "[]");
+        assert!(Offer::parse_list("[]")?.is_empty());
+
+        // Reject > 24 offers.
+        let mut too_many = offers.clone();
+        too_many.push(Offer {
+            name: "extra.bin".into(),
+            size: 1,
+            hash: blake3::hash(b"extra").to_hex().to_string(),
+        });
+        assert!(Offer::json_list(&too_many).is_err());
+        assert!(Offer::parse_list(&serde_json::to_string(&too_many)?).is_err());
+
+        // Reject duplicate (name, size, hash).
+        let dup = vec![offers[0].clone(), offers[0].clone()];
+        assert!(Offer::json_list(&dup).is_err());
+        assert!(Offer::parse_list(&serde_json::to_string(&dup)?).is_err());
+
+        // Allow different names with identical hash/size.
+        let mut same_hash = offers[0].clone();
+        same_hash.name = "alias.bin".into();
+        let shared = vec![offers[0].clone(), same_hash];
+        assert_eq!(Offer::parse_list(&Offer::json_list(&shared)?)?, shared);
+
+        // Reject invalid offer inside list.
+        let bad = vec![Offer {
+            name: "../bad".into(),
+            size: 1,
+            hash: offers[0].hash.clone(),
+        }];
+        assert!(Offer::json_list(&bad).is_err());
+        assert!(Offer::parse_list(&serde_json::to_string(&bad)?).is_err());
         Ok(())
     }
 }

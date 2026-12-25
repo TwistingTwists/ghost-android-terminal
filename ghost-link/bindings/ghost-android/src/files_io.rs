@@ -22,12 +22,18 @@ async fn write_offer_frame<W: AsyncWrite + Unpin>(out: &mut W, bytes: &[u8]) -> 
 async fn watch_stream<D: AsyncWrite + Unpin, C: AsyncRead + Unpin>(
     mut r: Reader,
     mut w: Writer,
+    all: bool,
     out_data: &mut D,
     cancel: &mut C,
     network: &mut tokio::sync::watch::Receiver<u64>,
 ) -> Result<()> {
+    let req = if all {
+        Request::WatchAllOffers
+    } else {
+        Request::WatchOffers
+    };
     let initial = async {
-        request(&mut w, &Request::WatchOffers).await?;
+        request(&mut w, &req).await?;
         let (kind, bytes) = timeout(WATCH_INITIAL_TIMEOUT, read(&mut r)).await??;
         match kind {
             OK => write_offer_frame(out_data, &bytes).await,
@@ -92,6 +98,7 @@ async fn watch_stream<D: AsyncWrite + Unpin, C: AsyncRead + Unpin>(
 pub async fn watch(
     node: &transport::Node,
     addr: &str,
+    all: bool,
     data: i32,
     ctrl: i32,
     mut network: tokio::sync::watch::Receiver<u64>,
@@ -110,7 +117,7 @@ pub async fn watch(
             res = link.outgoing() => res?,
         };
         let r: Reader = Box::new(tokio::io::BufReader::with_capacity(16 * 1024, r));
-        watch_stream(r, w, &mut out_data, &mut cancel, &mut network).await?;
+        watch_stream(r, w, all, &mut out_data, &mut cancel, &mut network).await?;
         Ok(String::new())
     }
     .await;
@@ -147,6 +154,7 @@ pub async fn run(
     } else {
         let action = match op {
             "file-list" => Action::List,
+            "file-list-all" => Action::ListAll,
             "file-put" => Action::Put(Offer::parse(value)?),
             "file-get" => Action::Get(Offer::parse(value)?),
             "file-decline" => Action::Decline(Offer::parse(value)?),
@@ -241,7 +249,7 @@ mod tests {
         let task = tokio::spawn(async move {
             let r: Reader = Box::new(tokio::io::BufReader::with_capacity(16 * 1024, cr));
             let w: Writer = Box::new(cw);
-            watch_stream(r, w, &mut data_tx, &mut cancel_rx, &mut net_rx).await
+            watch_stream(r, w, false, &mut data_tx, &mut cancel_rx, &mut net_rx).await
         });
 
         // Server receives WatchOffers hello and sends initial empty OK.
@@ -295,7 +303,7 @@ mod tests {
             let task = tokio::spawn(async move {
                 let r: Reader = Box::new(cr);
                 let w: Writer = Box::new(cw);
-                watch_stream(r, w, &mut data_tx, &mut cancel_rx, &mut net_rx).await
+                watch_stream(r, w, false, &mut data_tx, &mut cancel_rx, &mut net_rx).await
             });
             assert!(matches!(receive(&mut sr).await?, Request::WatchOffers));
             write(&mut sw, ERROR, msg.as_bytes()).await?;
@@ -319,7 +327,7 @@ mod tests {
         let task = tokio::spawn(async move {
             let r: Reader = Box::new(cr);
             let w: Writer = Box::new(cw);
-            watch_stream(r, w, &mut data_tx, &mut cancel_rx, &mut net_rx).await
+            watch_stream(r, w, false, &mut data_tx, &mut cancel_rx, &mut net_rx).await
         });
 
         assert!(matches!(receive(&mut sr).await?, Request::WatchOffers));
@@ -335,6 +343,63 @@ mod tests {
         let err = task.await?.unwrap_err();
         assert_eq!(err.to_string(), "Host watch timed out");
         assert_eq!(classify(&err), Code::Timeout);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn watch_all_stream_forwards_array_frames_and_maps_unsupported() -> Result<()> {
+        let (client_link, server_link) = duplex(8192);
+        let (cr, cw) = split(client_link);
+        let (sr, sw) = split(server_link);
+        let mut sr: Reader = Box::new(sr);
+        let mut sw: Writer = Box::new(sw);
+
+        let (mut data_tx, mut data_rx) = duplex(8192);
+        let (cancel_tx, mut cancel_rx) = duplex(64);
+        let (_net_tx, mut net_rx) = tokio::sync::watch::channel(0u64);
+
+        let task = tokio::spawn(async move {
+            let r: Reader = Box::new(tokio::io::BufReader::with_capacity(16 * 1024, cr));
+            let w: Writer = Box::new(cw);
+            watch_stream(r, w, true, &mut data_tx, &mut cancel_rx, &mut net_rx).await
+        });
+
+        assert!(matches!(receive(&mut sr).await?, Request::WatchAllOffers));
+        write(&mut sw, OK, b"[]").await?;
+        assert_eq!(read_offer_packet(&mut data_rx).await?, b"[]");
+
+        let array_payload =
+            br#"[{"name":"a.txt","size":1,"hash":"abc"},{"name":"b.txt","size":2,"hash":"def"}]"#;
+        write(&mut sw, OK, array_payload).await?;
+        assert_eq!(read_offer_packet(&mut data_rx).await?, array_payload);
+
+        drop(cancel_tx);
+        timeout(Duration::from_secs(2), task).await???;
+
+        // Legacy daemon rejecting WatchAllOffers maps to Code::Unsupported.
+        let (client_link, server_link) = duplex(4096);
+        let (cr, cw) = split(client_link);
+        let (sr, sw) = split(server_link);
+        let mut sr: Reader = Box::new(sr);
+        let mut sw: Writer = Box::new(sw);
+        let (mut data_tx, _data_rx) = duplex(4096);
+        let (_cancel_tx, mut cancel_rx) = duplex(64);
+        let (_net_tx, mut net_rx) = tokio::sync::watch::channel(0u64);
+
+        let task = tokio::spawn(async move {
+            let r: Reader = Box::new(cr);
+            let w: Writer = Box::new(cw);
+            watch_stream(r, w, true, &mut data_tx, &mut cancel_rx, &mut net_rx).await
+        });
+        assert!(matches!(receive(&mut sr).await?, Request::WatchAllOffers));
+        write(
+            &mut sw,
+            ERROR,
+            b"unknown variant `WatchAllOffers`, expected one of ...",
+        )
+        .await?;
+        let err = timeout(Duration::from_secs(2), task).await??.unwrap_err();
+        assert_eq!(classify(&err), Code::Unsupported);
         Ok(())
     }
 }

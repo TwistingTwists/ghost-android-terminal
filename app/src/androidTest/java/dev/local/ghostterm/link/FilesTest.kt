@@ -98,6 +98,7 @@ class FilesTest {
         var prepareImpl: suspend (TransferTarget) -> FileOffer = { error("unexpected prepare") }
         var transferImpl: suspend (FileOffer, (Long) -> Unit) -> Unit = { _, _ -> }
         var exportImpl: (TransferTarget) -> Unit = {}
+        var exportToDownloadsImpl: (FileOffer) -> AutoSaveResult = { AutoSaveResult.ManualSaveRequired }
         var discardImpl: (FileOffer) -> Unit = {}
 
         override fun pending(): FileOffer? {
@@ -109,26 +110,29 @@ class FilesTest {
         override suspend fun prepare(source: TransferTarget): FileOffer = prepareImpl(source)
         override suspend fun transfer(offer: FileOffer, onProgress: (Long) -> Unit) = transferImpl(offer, onProgress)
         override fun export(destination: TransferTarget) = exportImpl(destination)
+        override fun exportToDownloads(offer: FileOffer): AutoSaveResult = exportToDownloadsImpl(offer)
         override fun notifyDiscard(offer: FileOffer) = Unit
         override fun discard(offer: FileOffer) = discardImpl(offer)
     }
 
-    private fun testOffer(name: String, sending: Boolean, size: Long = 100L) =
-        FileOffer("""{"name":"$name","size":$size,"hash":"${"a".repeat(64)}"}""", sending)
+    private fun testOffer(name: String, sending: Boolean, size: Long = 100L, hashChar: Char = 'a') =
+        FileOffer("""{"name":"$name","size":$size,"hash":"${hashChar.toString().repeat(64)}"}""", sending)
 
     @Test fun onlyOffersAndPausedCopiesCanTransfer() {
         val hash = "a".repeat(64)
-        val file = FileOffer("""{"name":"sample","size":4,"hash":"$hash"}""", false)
+        val incoming = FileOffer("""{"name":"sample","size":4,"hash":"$hash"}""", false)
+        val outgoing = incoming.copy(sending = true)
         assertNull(TransferState.Idle().start())
-        val offered = TransferState.Offered(file)
+        val offered = TransferState.Offered(outgoing)
         val copying = requireNotNull(offered.start())
         assertNull(copying.start())
         assertTrue(copying.interrupted(offered) is TransferState.Paused)
         assertSame(offered, TransferState.Checking.interrupted(offered))
-        assertNull(TransferState.Verified(file).start())
-        assertNull(TransferState.Failed("retry export", TransferState.Verified(file)).start())
-        assertEquals(copying, TransferState.Paused(file).start())
-        assertTrue(runCatching { TransferState.Verified(file.copy(sending = true)) }.isFailure)
+        assertNull(TransferState.Verified(incoming).start())
+        assertNull(TransferState.Failed("retry export", TransferState.Verified(incoming)).start())
+        assertEquals(copying, TransferState.Paused(outgoing).start())
+        assertTrue(runCatching { TransferState.Offered(incoming) }.isFailure)
+        assertTrue(runCatching { TransferState.Verified(outgoing) }.isFailure)
     }
 
     @Test fun pairedResume() = runBlocking {
@@ -224,9 +228,8 @@ class FilesTest {
             }
             transfer.discard()
             pump(main, ioDispatcher)
-            transfer.refresh(null, null)
-            pump(main, ioDispatcher)
-            transfer.transfer()
+            transfer.onRemoteOffers(listOf(offer))
+            assertTrue(transfer.acceptIncoming(offer))
             pump(main, ioDispatcher)
             ui.waitForIdle()
 
@@ -267,8 +270,8 @@ class FilesTest {
         var dialogOpen by mutableStateOf(true)
         try {
             val offer = testOffer("notes.txt", sending = true, size = 10L)
-            io.offeredRemote = offer
-            transfer.checkOnOpen()
+            io.prepareImpl = { offer }
+            transfer.refreshTarget(FakeTarget(), null)
             pump(main, ioDispatcher)
             transfer.transfer()
             pump(main, ioDispatcher)
@@ -398,7 +401,9 @@ class FilesTest {
         val gate = CompletableDeferred<Unit>()
         try {
             val offer = testOffer("quarterly-build-artifact-2026-12-20-final.tar.gz", sending = true, size = 2L * 1024L * 1024L)
-            io.offeredRemote = offer
+            io.prepareImpl = { offer }
+            transfer.refreshTarget(FakeTarget(), null)
+            pump(main, ioDispatcher)
             ui.setContent {
                 HostFilesDialog(host = host, task = transfer, picker = null, onClose = {})
             }
@@ -480,6 +485,59 @@ class FilesTest {
         } finally {
             transferA.close()
             transferB.close()
+            scope.cancel()
+        }
+    }
+
+    @Test fun fullPageInboxSupportsMultiSelectBatchAcceptSavedListAndDeclineAll() {
+        val main = ManualDispatcher()
+        val ioDispatcher = ManualDispatcher()
+        val scope = CoroutineScope(SupervisorJob() + main)
+        val clock = FakeClock()
+        val scheduler = FakeScheduler(clock)
+        val host = Host("host-inbox", "Mac", "ticket")
+        val io = FakeIo().apply {
+            exportToDownloadsImpl = { AutoSaveResult.Saved(it.name) }
+        }
+        val transfer = HostTransfer(scope, io, ioDispatcher, clock, scheduler)
+        try {
+            val a = testOffer("build.apk", sending = false, size = 2048L, hashChar = 'a')
+            val b = testOffer("crash.log", sending = false, size = 1024L, hashChar = 'b')
+            val c = testOffer("notes.pdf", sending = false, size = 1024L, hashChar = 'c')
+            transfer.onRemoteOffers(listOf(a, b, c))
+
+            ui.setContent {
+                HostFilesDialog(host = host, task = transfer, picker = null, onClose = {})
+            }
+            ui.waitForIdle()
+            pump(main, ioDispatcher)
+            ui.waitForIdle()
+
+            ui.onNodeWithText("Incoming (3) · 4.0 KiB").assertIsDisplayed()
+            ui.onNodeWithText("Accept all (3) · 4.0 KiB").assertIsDisplayed()
+
+            // Select build.apk and accept only the selected item.
+            ui.onNodeWithText("build.apk").performClick()
+            ui.waitForIdle()
+            ui.onNodeWithText("Accept selected (1) · 2.0 KiB").assertIsDisplayed().performClick()
+            pump(main, ioDispatcher)
+            ui.waitForIdle()
+
+            ui.onNodeWithText("Saved (1) · Downloads/$DOWNLOADS_SUBDIR").assertIsDisplayed()
+            ui.onNodeWithText("Incoming (2) · 2.0 KiB").assertIsDisplayed()
+
+            // Decline remaining two via inline confirmation.
+            ui.onNodeWithText("Decline all").performClick()
+            ui.waitForIdle()
+            ui.onNodeWithText("Decline all 2 files?").assertIsDisplayed()
+            ui.onNodeWithText("Confirm").performClick()
+            pump(main, ioDispatcher)
+            ui.waitForIdle()
+
+            assertTrue(transfer.incomingOffers.isEmpty())
+            assertEquals(1, transfer.savedFiles.size)
+        } finally {
+            transfer.close()
             scope.cancel()
         }
     }

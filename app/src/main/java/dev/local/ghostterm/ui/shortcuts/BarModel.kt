@@ -13,7 +13,7 @@ internal sealed interface BarEntry {
         val description: String,
         val shortcut: TerminalShortcut,
         val emphasized: Boolean = false,
-        val labelSizeSp: Float = 12f,
+        val labelSizeSp: Float = 11.5f,
         /** True for the built-in Esc/Ctrl/Tab, the only keys the pinning rule may pull out. */
         val modifier: Boolean = false,
     ) : BarEntry
@@ -187,7 +187,7 @@ private fun entry(key: BarKey, bar: EffectiveBar, keyboardVisible: Boolean): Bar
         description = barDescription(key, keyboardVisible),
         shortcut = shortcut,
         emphasized = key == BarKey.ExitFullscreen,
-        labelSizeSp = if (key == BarKey.Keyboard) 14f else 12f,
+        labelSizeSp = if (key == BarKey.Keyboard) 13f else 11.5f,
     )
 }
 

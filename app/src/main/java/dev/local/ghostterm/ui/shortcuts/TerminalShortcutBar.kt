@@ -1,22 +1,30 @@
 package dev.local.ghostterm.ui.shortcuts
 
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.LocalMinimumInteractiveComponentSize
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.StrokeJoin
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -41,6 +49,13 @@ internal sealed interface TerminalShortcut {
 
 /** One 48 dp key and the peek of the next one, so the rail is worth scrolling. */
 internal const val MIN_RAIL_DP = 88f
+
+private val KEY_HEIGHT = 40.dp
+private val KEY_MIN_WIDTH = 42.dp
+private val KEY_INSET = 1.5.dp
+private val KEY_CORNER = 8.dp
+
+private fun shortcutKeyWidth(fontScale: Float): Dp = maxOf(KEY_MIN_WIDTH, 30.dp * fontScale)
 
 /** Where the configured modifier keys render: outside the scrolling rail or inside it. */
 internal enum class RailLayout { Pinned, Scrolling }
@@ -84,52 +99,120 @@ internal fun TerminalShortcutBar(
     dictation: @Composable (label: String?, description: String?) -> Unit,
     modifier: Modifier = Modifier,
     sidebar: (@Composable () -> Unit)? = null,
+    uploadImage: (@Composable () -> Unit)? = null,
     onShortcut: (TerminalShortcut) -> Unit,
 ) {
     if (!model.visible) return
     val scroll = rememberScrollState()
-    BoxWithConstraints(Modifier.fillMaxWidth().then(modifier).padding(horizontal = 4.dp)) {
-        val keyWidth = maxOf(48.dp, 32.dp * LocalDensity.current.fontScale)
-        val pinPrimary = when (model.pinModifiers) {
-            ModifierPinning.Always -> model.pinned.isNotEmpty()
-            ModifierPinning.Never -> false
-            ModifierPinning.Auto -> model.pinned.isNotEmpty() && railLayout(
-                contentWidthDp = maxWidth.value - (if (sidebar != null) 48f else 0f),
-                keyWidthDp = keyWidth.value,
-                pinnedModifiers = model.pinned.size,
-                trailingKeys = model.trailing.size,
-            ) == RailLayout.Pinned
-        }
-        Column(Modifier.fillMaxWidth()) {
-            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                sidebar?.invoke()
-                if (pinPrimary) {
-                    Row { BarEntries(model.pinned, keyWidth, ctrlLatched, false, dictation, onShortcut) }
-                }
-                Box(Modifier.weight(1f).clipToBounds().scrollEdgeFades(scroll)) {
-                    Row(Modifier.horizontalScroll(scroll)
-                        .semantics { contentDescription = "Scrollable terminal keys" }) {
-                        // Pinned modifiers are drawn outside; unpinned ones keep their file order.
-                        val rail = if (pinPrimary) {
-                            model.rail.filterNot { it is BarEntry.Key && it.modifier }
-                        } else {
-                            model.rail
+    // Keys own their compact 40 dp height instead of Material's 48 dp minimum interactive box.
+    CompositionLocalProvider(LocalMinimumInteractiveComponentSize provides 0.dp) {
+        BoxWithConstraints(Modifier.fillMaxWidth().then(modifier).padding(horizontal = 4.dp)) {
+            val keyWidth = shortcutKeyWidth(LocalDensity.current.fontScale)
+            val trailingKeys = model.trailing.size + if (uploadImage != null) 1 else 0
+            val pinPrimary = when (model.pinModifiers) {
+                ModifierPinning.Always -> model.pinned.isNotEmpty()
+                ModifierPinning.Never -> false
+                ModifierPinning.Auto -> model.pinned.isNotEmpty() && railLayout(
+                    contentWidthDp = maxWidth.value - (if (sidebar != null) 48f else 0f),
+                    keyWidthDp = keyWidth.value,
+                    pinnedModifiers = model.pinned.size,
+                    trailingKeys = trailingKeys,
+                ) == RailLayout.Pinned
+            }
+            Column(Modifier.fillMaxWidth()) {
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                    sidebar?.invoke()
+                    if (pinPrimary) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            BarEntries(model.pinned, keyWidth, ctrlLatched, false, dictation, onShortcut)
                         }
-                        BarEntries(rail, keyWidth, ctrlLatched, false, dictation, onShortcut)
+                    }
+                    Box(Modifier.weight(1f).clipToBounds().scrollEdgeFades(scroll)) {
+                        Row(
+                            Modifier.horizontalScroll(scroll)
+                                .semantics { contentDescription = "Scrollable terminal keys" },
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            // Pinned modifiers are drawn outside; unpinned ones keep their file order.
+                            val rail = if (pinPrimary) {
+                                model.rail.filterNot { it is BarEntry.Key && it.modifier }
+                            } else {
+                                model.rail
+                            }
+                            BarEntries(rail, keyWidth, ctrlLatched, false, dictation, onShortcut)
+                        }
+                    }
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        uploadImage?.invoke()
+                        BarEntries(model.trailing, keyWidth, ctrlLatched, false, dictation, onShortcut)
                     }
                 }
-                Row {
-                    BarEntries(model.trailing, keyWidth, ctrlLatched, false, dictation, onShortcut)
-                }
-            }
-            // The IME already animates the viewport. A second height animation here
-            // would keep resizing the PTY after the keyboard reaches its target.
-            if (model.expandedVisible && expandedAllowed) {
-                Row(Modifier.fillMaxWidth().padding(top = 2.dp)) {
-                    BarEntries(model.expanded, keyWidth, ctrlLatched, true, dictation, onShortcut)
+                // The IME already animates the viewport. A second height animation here
+                // would keep resizing the PTY after the keyboard reaches its target.
+                if (model.expandedVisible && expandedAllowed) {
+                    Row(Modifier.fillMaxWidth().padding(top = 2.dp), verticalAlignment = Alignment.CenterVertically) {
+                        BarEntries(model.expanded, keyWidth, ctrlLatched, true, dictation, onShortcut)
+                    }
                 }
             }
         }
+    }
+}
+
+@Composable
+internal fun UploadImageKey(
+    enabled: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val palette = MaterialTheme.colorScheme
+    val keyWidth = shortcutKeyWidth(LocalDensity.current.fontScale)
+    val face = if (enabled) palette.surfaceContainerHigh else palette.surfaceContainerHigh.copy(alpha = 0.55f)
+    val ink = if (enabled) palette.onSurface else palette.onSurface.copy(alpha = 0.38f)
+    TextButton(
+        onClick = onClick,
+        enabled = enabled,
+        modifier = modifier
+            .widthIn(min = keyWidth)
+            .heightIn(min = KEY_HEIGHT)
+            .drawKeyFace(face)
+            .semantics { contentDescription = "Upload image" },
+        colors = ButtonDefaults.textButtonColors(contentColor = ink, disabledContentColor = ink),
+        shape = MaterialTheme.shapes.small,
+        contentPadding = PaddingValues(0.dp),
+    ) {
+        UploadImageGlyph(ink)
+    }
+}
+
+@Composable
+private fun UploadImageGlyph(tint: Color) {
+    Canvas(Modifier.size(18.dp)) {
+        val u = size.width / 24f
+        val stroke = Stroke(width = 1.6.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round)
+        drawRoundRect(
+            color = tint,
+            topLeft = Offset(3f * u, 4.5f * u),
+            size = Size(18f * u, 15f * u),
+            cornerRadius = CornerRadius(3f * u),
+            style = stroke,
+        )
+        drawCircle(
+            color = tint,
+            radius = 1.4f * u,
+            center = Offset(8.5f * u, 9.5f * u),
+        )
+        drawPath(
+            path = Path().apply {
+                moveTo(4.2f * u, 18.2f * u)
+                lineTo(9.5f * u, 13f * u)
+                lineTo(13f * u, 16f * u)
+                lineTo(16f * u, 12.5f * u)
+                lineTo(19.8f * u, 18.2f * u)
+            },
+            color = tint,
+            style = stroke,
+        )
     }
 }
 
@@ -184,6 +267,18 @@ private fun Modifier.scrollEdgeFades(scroll: ScrollState): Modifier = drawWithCo
     }
 }
 
+private fun Modifier.drawKeyFace(face: Color): Modifier = drawWithContent {
+    // The inset belongs to the painted key face. The full cell remains tappable.
+    val gap = KEY_INSET.toPx()
+    drawRoundRect(
+        face,
+        Offset(gap, gap),
+        Size(size.width - 2 * gap, size.height - 2 * gap),
+        CornerRadius(KEY_CORNER.toPx()),
+    )
+    drawContent()
+}
+
 @Composable
 private fun ShortcutKey(
     label: String,
@@ -191,7 +286,7 @@ private fun ShortcutKey(
     modifier: Modifier = Modifier,
     latched: Boolean? = null,
     emphasized: Boolean = false,
-    labelSize: TextUnit = 12.sp,
+    labelSize: TextUnit = 11.5.sp,
     onClick: () -> Unit,
 ) {
     val highlighted = emphasized || latched == true
@@ -208,21 +303,20 @@ private fun ShortcutKey(
     }
     TextButton(
         onClick = onClick,
-        modifier = modifier.heightIn(min = 48.dp).drawWithContent {
-            // The inset belongs to the painted key face. The full cell remains tappable.
-            val gap = 2.dp.toPx()
-            drawRoundRect(face, Offset(gap, gap), Size(size.width - 2 * gap, size.height - 2 * gap),
-                androidx.compose.ui.geometry.CornerRadius(10.dp.toPx()))
-            drawContent()
-        }.semantics {
+        modifier = modifier.heightIn(min = KEY_HEIGHT).drawKeyFace(face).semantics {
             contentDescription = description
             if (latched != null) stateDescription = if (latched) "On" else "Off"
         },
         colors = ButtonDefaults.textButtonColors(contentColor = ink),
         shape = MaterialTheme.shapes.small,
-        contentPadding = PaddingValues(horizontal = 4.dp),
+        contentPadding = PaddingValues(horizontal = 3.dp),
     ) {
-        Text(label, fontFamily = FontFamily.Monospace, maxLines = 1, fontSize = labelSize,
-            fontWeight = if (highlighted) FontWeight.Bold else FontWeight.Medium)
+        Text(
+            label,
+            fontFamily = FontFamily.Monospace,
+            maxLines = 1,
+            fontSize = labelSize,
+            fontWeight = if (highlighted) FontWeight.Bold else FontWeight.Medium,
+        )
     }
 }

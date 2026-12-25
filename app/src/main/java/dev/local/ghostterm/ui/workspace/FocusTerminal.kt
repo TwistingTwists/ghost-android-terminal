@@ -2,6 +2,8 @@ package dev.local.ghostterm.ui.workspace
 
 import android.content.ClipData
 import android.net.Uri
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.material3.*
@@ -48,6 +50,7 @@ import kotlinx.coroutines.delay
 import dev.local.ghostterm.ui.shortcuts.BarModel
 import dev.local.ghostterm.ui.shortcuts.TerminalShortcut
 import dev.local.ghostterm.ui.shortcuts.TerminalShortcutBar
+import dev.local.ghostterm.ui.shortcuts.UploadImageKey
 import dev.local.ghostterm.ui.shortcuts.barModel
 import dev.local.ghostterm.ui.terminal.DictationButton
 import dev.local.ghostterm.ui.terminal.DictationSubtitle
@@ -206,7 +209,8 @@ internal fun FocusTerminal(
                     onOpenTransfers = onOpenTransfers,
                 )
             }
-            ShortcutRail(barRows, immersive, workspace, input, feedback, keyboardVisible, ctrl, pane, dictationState, dictationAction?.trigger)
+            ShortcutRail(barRows, immersive, workspace, input, feedback, keyboardVisible, ctrl, pane,
+                dictationState, dictationAction?.trigger, paste, binding.paste.capabilities.images, navigation.inputPaused || notice != null)
         }
         // A custom config can hide the entire shortcut bar, including its sidebar button.
         if (immersive && !barRows.visible) FullscreenOverlay(workspace.openDrawer, keyboardHeight > 0)
@@ -264,7 +268,13 @@ private fun ShortcutRail(
     barRows: BarModel, immersive: Boolean, workspace: WorkspaceNavigation, input: TerminalInput,
     feedback: Feedback, keyboardVisible: Boolean, ctrl: Boolean, pane: TerminalViewport,
     dictationState: DictationState, onDictation: (() -> Unit)?,
+    paste: TerminalPaste, imagesSupported: Boolean, inputBlocked: Boolean,
 ) {
+    val interactive = !workspace.covered && !pane.reading
+    val uploadEnabled = imagesSupported && interactive && !inputBlocked
+    val pickImage = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->
+        if (uri != null && interactive) paste.image(uri)
+    }
     val railInsets = if (immersive) {
         Modifier.windowInsetsPadding(WindowInsets.displayCutout.only(WindowInsetsSides.Horizontal + WindowInsetsSides.Bottom))
     } else Modifier
@@ -280,6 +290,14 @@ private fun ShortcutRail(
         },
         modifier = if (pane.reading) railInsets.clearAndSetSemantics {} else railInsets,
         sidebar = if (immersive) ({ SidebarButton(workspace.openDrawer) }) else null,
+        uploadImage = if (imagesSupported) {
+            {
+                UploadImageKey(
+                    enabled = uploadEnabled,
+                    onClick = { if (uploadEnabled) pickImage.launch("image/*") },
+                )
+            }
+        } else null,
         onShortcut = { shortcut ->
             if (pane.reading || workspace.covered) return@TerminalShortcutBar
             when (shortcut) {

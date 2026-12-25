@@ -7,6 +7,7 @@ use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 pub mod exec;
 pub mod files;
 pub mod forward;
+pub mod offers;
 pub mod pair_code;
 pub mod sync;
 #[cfg(feature = "iroh")]
@@ -89,6 +90,7 @@ pub enum Request {
     Files(files::Action),
     OfferNotify(String),
     WatchOffers,
+    WatchAllOffers,
     Sync {
         id: String,
         create: bool,
