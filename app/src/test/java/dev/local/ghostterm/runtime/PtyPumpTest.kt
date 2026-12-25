@@ -411,6 +411,11 @@ class PtyPumpTest {
         assertEquals(Readiness.Event, resyncResult[0]?.ready)
 
         // 2. Quiet window settles with Readiness.Idle after 50 ms.
+        val consumedQuietChunk = CountDownLatch(1)
+        harness.onConsume = {
+            consumedQuietChunk.countDown()
+            1
+        }
         val idleDone = CountDownLatch(1)
         val idleResult = arrayOfNulls<dev.local.ghostterm.core.Resync>(1)
         Thread {
@@ -419,8 +424,10 @@ class PtyPumpTest {
         }.start()
 
         harness.awaitWake()
+        harness.awaitPollWithTimeout(33)
         harness.advanceMs(5)
         harness.pushPoll(1) // chunk arrived, no prompt
+        assertTrue(consumedQuietChunk.await(5, TimeUnit.SECONDS))
         harness.awaitPollWithTimeout(33)
         harness.advanceMs(55)
         harness.pushPoll(0) // timeout -> settle(now) sees >= 50 ms quiet

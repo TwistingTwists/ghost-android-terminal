@@ -97,9 +97,9 @@ private class AliasMatcher private constructor(
                 return created
             }
             if (singleKey != NO_KEY) {
-                if (codePoint == singleKey) return singleChild!!
+                val existingChild = requireNotNull(singleChild)
+                if (codePoint == singleKey) return existingChild
                 val existingKey = singleKey
-                val existingChild = singleChild!!
                 singleKey = NO_KEY
                 singleChild = null
                 val newKeys = IntArray(4)
@@ -121,10 +121,10 @@ private class AliasMatcher private constructor(
                 size = 2
                 return created
             }
-            var keyArray = keys!!
-            var childArray = children!!
+            var keyArray = requireNotNull(keys)
+            var childArray = requireNotNull(children)
             val index = binarySearch(keyArray, size, codePoint)
-            if (index >= 0) return childArray[index]!!
+            if (index >= 0) return requireNotNull(childArray[index])
             val insertAt = -(index + 1)
             if (size == keyArray.size) {
                 val nextCapacity = keyArray.size * 2

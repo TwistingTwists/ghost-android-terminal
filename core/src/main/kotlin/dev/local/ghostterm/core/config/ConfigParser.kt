@@ -205,7 +205,7 @@ private fun readBar(document: TomlDocument, problems: Problems): BarConfig {
     }
 
     // Each `[[bar.custom]]` is one key: its fields were collected table by table above.
-    for (fields in customFields.groupBy { it.table!!.id }.values) {
+    for (fields in customFields.groupBy { requireNotNull(it.table).id }.values) {
         readCustomKey(fields, problems)?.let { custom += it }
     }
 
@@ -283,7 +283,7 @@ private fun readLabel(entry: TomlEntry, labels: MutableMap<BarKey, String>, prob
 }
 
 private fun readCustomKey(fields: List<TomlEntry>, problems: Problems): CustomKey? {
-    val table = fields.first().table!!
+    val table = requireNotNull(fields.first().table)
     var label: String? = null
     var labelLine = table.line
     var send: String? = null
