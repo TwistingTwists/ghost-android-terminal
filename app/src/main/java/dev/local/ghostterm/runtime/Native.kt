@@ -28,7 +28,7 @@ internal object Native {
     external fun openWakeFd(): Int
     external fun wakePump(wakeFd: Int)
     external fun closeWakeFd(wakeFd: Int)
-    external fun pump(master: Int, wakeFd: Int, revealing: Boolean): Int
+    external fun pump(master: Int, wakeFd: Int, timeoutMs: Int): Int
     external fun consume(handle: Long): Int
     external fun send(handle: Long, bytes: ByteArray)
     external fun key(handle: Long, key: Int, shift: Boolean, ctrl: Boolean, alt: Boolean)
@@ -118,6 +118,13 @@ internal object HistoryNative {
     external fun history(handle: Long, before: Boolean): ByteArray
     external fun redraw(handle: Long)
     external fun feed(handle: Long, bytes: ByteArray)
+}
+
+internal object PtyNative {
+    init { System.loadLibrary("ghostterm") }
+
+    external fun writeFd(fd: Int, bytes: ByteArray)
+    external fun stopProcess(pid: Int)
 }
 
 internal object NativeVtBackend : VtBackend {
