@@ -6,6 +6,8 @@ import java.nio.file.Files
 import java.nio.file.LinkOption.NOFOLLOW_LINKS
 import java.nio.file.StandardCopyOption.ATOMIC_MOVE
 import java.nio.file.StandardCopyOption.REPLACE_EXISTING
+import java.nio.file.attribute.BasicFileAttributes
+import java.util.concurrent.ConcurrentHashMap
 
 /**
  * The guest half of the contracts in `docs/config.md` and the shell setup in `README.md`.
@@ -51,6 +53,87 @@ internal object GuestTools {
     const val SHELL_CONFIGURATION_SOURCE =
         "source \"\$HOME/.config/ghost-terminal/shared/ghost-shell.zsh\""
     private const val LEGACY_SOURCE = "source \"\$HOME/.config/ghost-terminal/alpine.zsh\""
+
+    private data class SkillStamp(
+        val name: String,
+        val path: String,
+        val length: Long,
+        val modified: Long,
+    )
+
+    private data class PreparedStamp(
+        val rootKey: Any,
+        val alpine: Boolean,
+        val skills: List<SkillStamp>,
+    )
+
+    private val preparedRoots = ConcurrentHashMap<String, PreparedStamp>()
+
+    /** Drops cached preparation state for [root], e.g. after a distro reinstall or removal. */
+    fun invalidate(root: File) {
+        preparedRoots.remove(root.path)
+    }
+
+    /** Clears all cached root preparation entries (used by tests). */
+    fun clearCache() {
+        preparedRoots.clear()
+    }
+
+    /**
+     * Runs mount-point creation, startup recovery, shell startup checks and skill installation for
+     * [root], skipping redundant guest file reads when [root] (matched by inode/fileKey, `.zshrc`
+     * presence and source skill stamps) has already been prepared in this process. Returns whether
+     * full preparation ran.
+     */
+    @Synchronized
+    fun prepareForLaunch(
+        root: File,
+        alpine: Boolean,
+        configDirectory: File,
+        skills: List<Pair<String, File>>,
+    ): Boolean {
+        val rootKey = directoryKey(root)
+        val cached = preparedRoots[root.path]
+        if (cached != null && rootKey != null &&
+            cached.rootKey == rootKey && cached.alpine == alpine &&
+            matchesSkills(cached.skills, skills) && File(root, STARTUP_RELATIVE).isFile
+        ) {
+            return false
+        }
+        prepareRoot(root)
+        if (alpine) restoreAlpineStartup(root, configDirectory)
+        ensureShellStartup(root)
+        for ((name, skill) in skills) installSkill(root, skill, name)
+        val stamps = captureSkillStamps(skills)
+        if (rootKey != null && stamps != null) {
+            preparedRoots[root.path] = PreparedStamp(rootKey, alpine, stamps)
+        } else {
+            preparedRoots.remove(root.path)
+        }
+        return true
+    }
+
+    private fun directoryKey(root: File): Any? = runCatching {
+        val attrs = Files.readAttributes(root.toPath(), BasicFileAttributes::class.java)
+        if (attrs.isDirectory) attrs.fileKey() else null
+    }.getOrNull()
+
+    private fun matchesSkills(cached: List<SkillStamp>, skills: List<Pair<String, File>>): Boolean {
+        if (cached.size != skills.size) return false
+        for (i in skills.indices) {
+            val expected = cached[i]
+            val (name, file) = skills[i]
+            if (expected.name != name || expected.path != file.path) return false
+            if (file.length() != expected.length || file.lastModified() != expected.modified) return false
+        }
+        return true
+    }
+
+    private fun captureSkillStamps(skills: List<Pair<String, File>>): List<SkillStamp>? = runCatching {
+        skills.map { (name, file) ->
+            SkillStamp(name, file.path, file.length(), file.lastModified())
+        }
+    }.getOrNull()
 
     /**
      * Creates the config directory, the dotfiles mount point and the skill's home inside a distro

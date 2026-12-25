@@ -136,7 +136,7 @@ std::optional<Pane> paneAt(GhosttyTerminal term, GhosttyPointCoordinate pos) {
     return inferPane(cols, first, last, pos, [term](uint16_t x, uint32_t y) { return glyph(term, x, y); });
 }
 
-std::optional<Line> lineAt(GhosttyTerminal term, const GhosttyGridRef& ref) {
+std::optional<Line> lineAt(GhosttyTerminal term, const GhosttyGridRef& ref, bool requireFillsWidth = false) {
     Line line;
     GhosttyTerminalSelectLineOptions options{};
     options.size = sizeof(options);
@@ -151,18 +151,21 @@ std::optional<Line> lineAt(GhosttyTerminal term, const GhosttyGridRef& ref) {
     uint16_t cols = 0;
     ghostty_terminal_get(term, GHOSTTY_TERMINAL_DATA_COLS, &cols);
     line.fillsWidth = end.x + 1 == cols;
+    if (requireFillsWidth && !line.fillsWidth) return line;
     // Read the first physical row. Keep column indices, including wide-cell spacers.
     std::u32string prefix;
+    prefix.reserve(cols);
     GhosttyRowSemanticPrompt rowType = GHOSTTY_ROW_SEMANTIC_NONE;
+    {
+        GhosttyRow row{};
+        if (ghostty_grid_ref_row(&line.range.start, &row) == GHOSTTY_SUCCESS) {
+            ghostty_row_get(row, GHOSTTY_ROW_DATA_SEMANTIC_PROMPT, &rowType);
+        }
+    }
     for (uint16_t x = 0; x < cols; ++x) {
         GhosttyGridRef cellRef{};
         GhosttyCell cell{};
         if (!at(term, x, start.y, cellRef) || ghostty_grid_ref_cell(&cellRef, &cell) != GHOSTTY_SUCCESS) break;
-        if (x == 0) {
-            GhosttyRow row{};
-            ghostty_grid_ref_row(&cellRef, &row);
-            ghostty_row_get(row, GHOSTTY_ROW_DATA_SEMANTIC_PROMPT, &rowType);
-        }
         uint32_t cp = 0;
         ghostty_cell_get(cell, GHOSTTY_CELL_DATA_CODEPOINT, &cp);
         prefix.push_back(cp ? cp : U' ');
@@ -199,10 +202,15 @@ std::optional<Line> lineAt(GhosttyTerminal term, const GhosttyGridRef& ref) {
     return line;
 }
 
-std::optional<Line> lineAtRow(GhosttyTerminal term, uint32_t y) {
+std::optional<Line> lineAtRow(GhosttyTerminal term, uint32_t y, bool requireFillsWidth = false) {
     GhosttyGridRef ref{};
-    return at(term, 0, y, ref) ? lineAt(term, ref) : std::nullopt;
+    return at(term, 0, y, ref) ? lineAt(term, ref, requireFillsWidth) : std::nullopt;
 }
+
+// Bound heuristic full-width (Prompt::none + fillsWidth) joins used for ash
+// explicit-CRLF commands so long-pressing wide output (base64, hexdump, logs)
+// never walks unbounded scrollback while holding the terminal lock.
+constexpr uint32_t kMaxHeuristicWrappedLines = 32;
 
 // ash can emit an explicit CRLF at the right margin while editing a long
 // command. Ghostty then sees two logical lines. Only join these rows after
@@ -327,16 +335,25 @@ bool begin(GhosttyTerminal term, const GhosttyGridRef& touched, GhosttySelection
     }
     if (!line) return false;
     selection = line->range;
+    uint32_t backwardHeuristicSteps = 0;
     while (line->prompt != Prompt::primary && line->first > (pane ? pane->top : 0)) {
-        auto prev = lineAtRow(term, line->first - 1);
+        const bool heuristic = line->prompt == Prompt::none;
+        if (heuristic && backwardHeuristicSteps >= kMaxHeuristicWrappedLines) break;
+        auto prev = lineAtRow(term, line->first - 1, /*requireFillsWidth=*/heuristic);
         if (!prev || (pane && prev->first < pane->top) || prev->last >= line->first || !follows(*prev, *line)) break;
+        if (heuristic) ++backwardHeuristicSteps;
         line = prev;
     }
     if (line->prompt != Prompt::primary) return false;
     selection.start = line->input;
     selection.end = line->range.end;
+    uint32_t forwardHeuristicSteps = 0;
     while (auto next = lineAtRow(term, line->last + 1)) {
         if ((pane && next->last > pane->bottom) || next->last <= line->last || !follows(*line, *next)) break;
+        if (next->prompt == Prompt::none) {
+            if (forwardHeuristicSteps >= kMaxHeuristicWrappedLines) break;
+            ++forwardHeuristicSteps;
+        }
         selection.end = next->range.end;
         line = next;
     }
