@@ -83,7 +83,7 @@ internal fun collectTransferReceipts(
         val receipt = key(entry.host.id, entry.transfer) {
             entry.transfer.observeNotice().collectAsStateWithLifecycle().value
         }
-        if (receipt != null && !transferNoticeDuplicatesState(receipt.value, entry.transfer.state)) {
+        if (receipt != null && !transferNoticeDuplicatesState(receipt.value) { entry.transfer.state }) {
             add(entry to receipt)
         }
     }
@@ -233,7 +233,7 @@ internal fun HostFilesDialog(
     val state = task.state
     val presentation = transferPresentation(state)
     val noticeReceipt by key(task) { task.observeNotice().collectAsStateWithLifecycle() }
-    val suppressNotice = noticeReceipt?.let { transferNoticeDuplicatesState(it.value, state) } == true
+    val suppressNotice = noticeReceipt?.let { transferNoticeDuplicatesState(it.value) { state } } == true
     val noticeCandidate = remember(noticeReceipt, host.id, task, suppressNotice) {
         noticeReceipt
             ?.takeUnless { suppressNotice }
@@ -261,10 +261,16 @@ internal fun HostFilesDialog(
 }
 
 /** The live chip and Files dialog already show these outcomes. */
-private fun transferNoticeDuplicatesState(notice: TransferNotice, state: TransferState): Boolean =
+private fun transferNoticeDuplicatesState(notice: TransferNotice, state: () -> TransferState): Boolean =
     when (notice) {
-        is TransferNotice.Offered -> state is TransferState.Offered && state.file == notice.offer
-        is TransferNotice.Failed -> state is TransferState.Failed && !state.fromCheck
+        is TransferNotice.Offered -> {
+            val current = state()
+            current is TransferState.Offered && current.file == notice.offer
+        }
+        is TransferNotice.Failed -> {
+            val current = state()
+            current is TransferState.Failed && !current.fromCheck
+        }
         is TransferNotice.Sent, is TransferNotice.Exported -> false
     }
 

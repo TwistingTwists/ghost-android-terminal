@@ -10,6 +10,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import dev.local.ghostterm.async.NoticeReceipt
+import dev.local.ghostterm.core.Feedback
 import dev.local.ghostterm.link.Attach
 import dev.local.ghostterm.link.CurrentPreview
 import dev.local.ghostterm.link.HostTransferEntry
@@ -30,6 +31,7 @@ import dev.local.ghostterm.ui.workspace.Workspace
 import dev.local.ghostterm.ui.workspace.WorkspaceWindow
 import java.text.DateFormat
 import java.util.Date
+import java.util.Locale
 
 @Composable
 internal fun Hub(
@@ -55,8 +57,8 @@ internal fun Hub(
         if (hostsLoaded) links.filePicker.pruneMissingHosts(true, knownHostIds)
     }
     val openHostFiles: (String) -> Unit = { hostId -> links.filePicker.openFiles(hostId, hostsLoaded, knownHostIds) }
-    val activeTransferIds = activeTransferHostIds(transferEntries, transferReceipts, isHostActive)
     val openTransfers: () -> Unit = {
+        val activeTransferIds = activeTransferHostIds(transferEntries, transferReceipts, isHostActive)
         if (activeTransferIds.size == 1) openHostFiles(activeTransferIds.single()) else links.filePicker.openFilesList()
     }
     val filesCovered = links.filePicker.selectedFilesHostId != null || links.filePicker.filesListOpen || links.filePicker.pickerActive
@@ -163,28 +165,15 @@ private fun ColumnScope.HubMainContent(
     }
     Text("Ghost Link", style = MaterialTheme.typography.headlineMedium)
     var newShellHost by remember { mutableStateOf<Host?>(null) }
-    val shares = LocalSharedImages.current
-    val sharedReceipt = shares?.observeNotice()?.collectAsStateWithLifecycle()?.value
-    val shareDialogOpen = shares?.dialogOpen == true
-    val hubFeedback = links.hubFeedback
-    val hubFeedbackReceipt by hubFeedback.observe().collectAsStateWithLifecycle()
-    val hubLiveChips = transferEntries.mapNotNull { transferLiveChip(it, openHostFiles, isHostActive) }
-    val transferNoticeCandidates = transferReceipts
-        .filterNot { it.first.host.id == links.filePicker.selectedFilesHostId }
-        .filter { isHostActive(it.first.host.id) }
-        .map { (entry, receipt) -> toTransferNoticeCandidate(entry.host, entry.transfer, receipt, openHostFiles) }
-    val hubReceipts = remember(transferNoticeCandidates, hubFeedback, hubFeedbackReceipt, shares, sharedReceipt) {
-        buildList(transferNoticeCandidates.size + 2) {
-            addAll(transferNoticeCandidates)
-            hubFeedbackReceipt?.let { add(feedbackNoticeCandidate(hubFeedback, it)) }
-            shares?.noticeCandidate(sharedReceipt)?.let(::add)
-        }
-    }
-    NoticeHostBar(
-        liveChips = hubLiveChips,
-        receipts = hubReceipts,
-        eligible = !filesCovered && !recordingDialog && !confirmOpen && newShellHost == null && !shareDialogOpen,
-        onOpenTransfers = openTransfers,
+    HubNoticeBar(
+        transferEntries = transferEntries,
+        transferReceipts = transferReceipts,
+        selectedFilesHostId = links.filePicker.selectedFilesHostId,
+        hubFeedback = links.hubFeedback,
+        eligible = !filesCovered && !recordingDialog && !confirmOpen && newShellHost == null,
+        isHostActive = isHostActive,
+        openHostFiles = openHostFiles,
+        openTransfers = openTransfers,
     )
     if (hosts.isEmpty()) Text("Pair your Mac or Linux machine to keep a shell running there while you’re away.",
         color = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -203,6 +192,41 @@ private fun ColumnScope.HubMainContent(
         pages = pages,
         onClear = { onConfirm("Clear all saved terminal history?", links::clearHistory) },
         onRead = onRead,
+    )
+}
+
+@Composable
+private fun HubNoticeBar(
+    transferEntries: List<HostTransferEntry>,
+    transferReceipts: List<Pair<HostTransferEntry, NoticeReceipt<TransferNotice>>>,
+    selectedFilesHostId: String?,
+    hubFeedback: Feedback,
+    eligible: Boolean,
+    isHostActive: (String) -> Boolean,
+    openHostFiles: (String) -> Unit,
+    openTransfers: () -> Unit,
+) {
+    val shares = LocalSharedImages.current
+    val sharedReceipt = shares?.observeNotice()?.collectAsStateWithLifecycle()?.value
+    val shareDialogOpen = shares?.dialogOpen == true
+    val hubFeedbackReceipt by hubFeedback.observe().collectAsStateWithLifecycle()
+    val hubLiveChips = transferEntries.mapNotNull { transferLiveChip(it, openHostFiles, isHostActive) }
+    val transferNoticeCandidates = transferReceipts
+        .filterNot { it.first.host.id == selectedFilesHostId }
+        .filter { isHostActive(it.first.host.id) }
+        .map { (entry, receipt) -> toTransferNoticeCandidate(entry.host, entry.transfer, receipt, openHostFiles) }
+    val hubReceipts = remember(transferNoticeCandidates, hubFeedback, hubFeedbackReceipt, shares, sharedReceipt) {
+        buildList(transferNoticeCandidates.size + 2) {
+            addAll(transferNoticeCandidates)
+            hubFeedbackReceipt?.let { add(feedbackNoticeCandidate(hubFeedback, it)) }
+            shares?.noticeCandidate(sharedReceipt)?.let(::add)
+        }
+    }
+    NoticeHostBar(
+        liveChips = hubLiveChips,
+        receipts = hubReceipts,
+        eligible = eligible && !shareDialogOpen,
+        onOpenTransfers = openTransfers,
     )
 }
 
@@ -277,6 +301,9 @@ private fun HubFilesOverlay(
 
 @Composable
 private fun SavedHistorySection(pages: List<SavedPage>, onClear: () -> Unit, onRead: (SavedPage) -> Unit) {
+    val dateFormat = remember(Locale.getDefault()) {
+        DateFormat.getDateTimeInstance(DateFormat.SHORT, DateFormat.SHORT)
+    }
     Row(verticalAlignment = Alignment.CenterVertically) {
         Text("Saved history", style = MaterialTheme.typography.titleLarge, modifier = Modifier.weight(1f))
         if (pages.isNotEmpty()) TextButton(onClick = onClear) { Text("Clear all") }
@@ -286,7 +313,7 @@ private fun SavedHistorySection(pages: List<SavedPage>, onClear: () -> Unit, onR
     if (pages.isEmpty()) Text("Open Local history in a terminal to save a reading copy.")
     pages.forEach { page ->
         ListItem(headlineContent = { Text(page.title, maxLines = 1, overflow = TextOverflow.Ellipsis) },
-            supportingContent = { Text(DateFormat.getDateTimeInstance(DateFormat.SHORT, DateFormat.SHORT).format(Date(page.time))) },
+            supportingContent = { Text(dateFormat.format(Date(page.time))) },
             trailingContent = { TextButton(onClick = { onRead(page) }) { Text("Read") } })
     }
 }

@@ -11,6 +11,7 @@ import dev.local.ghostterm.link.transport.LinkFailure
 import dev.local.ghostterm.link.transport.LinkOp
 import java.io.EOFException
 import java.io.File
+import java.io.OutputStream
 import kotlinx.coroutines.*
 import org.json.JSONObject
 
@@ -100,9 +101,13 @@ internal class LinkFiles(private val access: LinkAccess, private val host: Host,
     fun export(resolver: ContentResolver, uri: Uri) {
         check(ready(requireNotNull(pending())))
         requireNotNull(resolver.openOutputStream(uri, "wt")).use { out ->
-            received.inputStream().use { it.copyTo(out) }
+            copyReceivedTo(out)
         }
         clear()
+    }
+
+    internal fun copyReceivedTo(out: OutputStream) {
+        received.inputStream().use { it.copyTo(out, EXPORT_BUFFER_BYTES) }
     }
 
     fun discard(offer: FileOffer) {
@@ -119,6 +124,8 @@ internal class LinkFiles(private val access: LinkAccess, private val host: Host,
         listOf(upload, received, partial, manifest).forEach { check(!it.exists() || it.delete()) }
     }
 }
+
+internal const val EXPORT_BUFFER_BYTES = 256 * 1024
 
 internal suspend fun transferBytes(
     access: LinkAccess, host: Host, op: LinkOp, argument: String, progress: (Long) -> Unit,

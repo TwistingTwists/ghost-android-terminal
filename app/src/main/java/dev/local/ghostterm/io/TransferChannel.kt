@@ -1,5 +1,6 @@
 package dev.local.ghostterm.io
 
+import java.io.BufferedInputStream
 import java.io.DataInputStream
 import java.io.DataOutputStream
 import java.io.IOException
@@ -24,7 +25,9 @@ internal class TransferChannel<T>(
     private val worker: (dataFd: Int, cancelFd: Int) -> T,
 ) {
     suspend fun receive(read: (DataInputStream) -> Unit): T =
-        exchange { pair -> DataInputStream(pair.inputStream()).use(read) }
+        exchange { pair ->
+            DataInputStream(BufferedInputStream(pair.inputStream(), RECEIVE_BUFFER_BYTES)).use(read)
+        }
 
     suspend fun send(write: suspend (DataOutputStream) -> Unit): T =
         exchange { pair -> DataOutputStream(pair.outputStream()).use { write(it) } }
@@ -71,6 +74,8 @@ internal class TransferChannel<T>(
         }
     }
 }
+
+private const val RECEIVE_BUFFER_BYTES = 8 * 1024
 
 // A blocking local read can occupy the last ordinary IO slot. Use an elastic view so
 // the corresponding native worker can always start, even with IO parallelism set to one.

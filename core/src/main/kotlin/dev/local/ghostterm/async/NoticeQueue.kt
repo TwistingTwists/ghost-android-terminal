@@ -110,8 +110,19 @@ class NoticeQueue<T>(
         var timer: AutoCloseable? = null,
     )
 
+    private class ReceiptStream<T> {
+        private val backing = MutableStateFlow<NoticeReceipt<T>?>(null)
+        private val readOnly: StateFlow<NoticeReceipt<T>?> = backing.asStateFlow()
+
+        fun publish(receipt: NoticeReceipt<T>?) {
+            backing.value = receipt
+        }
+
+        fun flow(): StateFlow<NoticeReceipt<T>?> = readOnly
+    }
+
     private val lock = Any()
-    private val stateFlow = MutableStateFlow<NoticeReceipt<T>?>(null)
+    private val stream = ReceiptStream<T>()
     private val waiting = ArrayDeque<Entry<T>>()
 
     private var isClosed = false
@@ -137,7 +148,7 @@ class NoticeQueue<T>(
         if (alreadyClosed) handle?.dispose()
     }
 
-    fun observe(): StateFlow<NoticeReceipt<T>?> = stateFlow.asStateFlow()
+    fun observe(): StateFlow<NoticeReceipt<T>?> = stream.flow()
 
     /**
      * Admit [value] with visible lifetime [durationMs].
@@ -395,18 +406,20 @@ class NoticeQueue<T>(
 
     private fun publishLocked() {
         val currentHead = head
-        stateFlow.value = if (currentHead == null) {
-            null
-        } else {
-            NoticeReceipt(
-                id = currentHead.id,
-                value = currentHead.value,
-                admittedAtMs = currentHead.admittedAtMs,
-                remainingMs = currentHead.remainingMs,
-                omitted = currentHead.omitted,
-                presenting = presentation != null,
-            )
-        }
+        stream.publish(
+            if (currentHead == null) {
+                null
+            } else {
+                NoticeReceipt(
+                    id = currentHead.id,
+                    value = currentHead.value,
+                    admittedAtMs = currentHead.admittedAtMs,
+                    remainingMs = currentHead.remainingMs,
+                    omitted = currentHead.omitted,
+                    presenting = presentation != null,
+                )
+            },
+        )
     }
 
     companion object {

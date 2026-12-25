@@ -14,6 +14,7 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -556,5 +557,32 @@ class NoticeQueueTest {
         val second = monotonicMillis()
         assertNotNull(first)
         assertTrue(second >= first)
+    }
+
+    @Test fun observeReturnsStableCachedStateFlowInstance() {
+        val clock = FakeClock()
+        val scheduler = FakeScheduler(clock)
+        val queue = NoticeQueue<String>(clock = clock::read, scheduler = scheduler)
+
+        val initial = queue.observe()
+        assertSame(initial, queue.observe())
+
+        val id = checkNotNull(queue.post("ready", 1_000L))
+        assertSame(initial, queue.observe())
+        assertEquals("ready", initial.value?.value)
+
+        val token = PresentationToken.next()
+        assertTrue(queue.present(id, token))
+        assertSame(initial, queue.observe())
+
+        queue.hide(token)
+        assertSame(initial, queue.observe())
+
+        queue.dismiss(id)
+        assertSame(initial, queue.observe())
+
+        queue.close()
+        assertSame(initial, queue.observe())
+        assertNull(initial.value)
     }
 }

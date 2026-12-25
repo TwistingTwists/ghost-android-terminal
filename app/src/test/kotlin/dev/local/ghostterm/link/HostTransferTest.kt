@@ -2,8 +2,14 @@ package dev.local.ghostterm.link
 
 import dev.local.ghostterm.async.NoticeScheduler
 import dev.local.ghostterm.async.PresentationToken
+import dev.local.ghostterm.link.model.Host
+import dev.local.ghostterm.link.transport.LinkAccess
 import dev.local.ghostterm.link.transport.LinkFailure
+import java.io.ByteArrayOutputStream
+import java.io.File
 import java.io.IOException
+import java.io.OutputStream
+import java.nio.file.Files
 import java.util.ArrayDeque
 import kotlin.coroutines.CoroutineContext
 import kotlinx.coroutines.CompletableDeferred
@@ -13,6 +19,7 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
+import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
@@ -56,9 +63,16 @@ class HostTransferTest {
 
     private class ManualDispatcher : CoroutineDispatcher() {
         private val queue = ArrayDeque<Runnable>()
+        var dispatchCount = 0
+            private set
 
         override fun dispatch(context: CoroutineContext, block: Runnable) {
+            dispatchCount += 1
             queue.addLast(block)
+        }
+
+        fun resetDispatchCount() {
+            dispatchCount = 0
         }
 
         fun drain() {
@@ -897,6 +911,194 @@ class HostTransferTest {
             assertNull(transfer.state.file)
         } finally {
             h.closeScope()
+        }
+    }
+
+    @Test
+    fun progressThrottlesBurstWhileGuaranteeingFirstResumedAndFinalTicks() {
+        val h = Harness()
+        try {
+            val total = 256L * 1024L * 1024L
+            val file = sampleOffer(name = "big.bin", size = total, sending = true)
+            h.io.offeredRemote = file
+            assertTrue(h.transfer.checkOnOpen())
+            h.drainAll()
+
+            val gate = CompletableDeferred<Unit>()
+            lateinit var emit: (Long) -> Unit
+            h.io.transferImpl = { _, onProgress ->
+                emit = onProgress
+                gate.await()
+            }
+            h.transfer.transfer()
+            h.main.drain()
+            h.ioDispatcher.drain()
+            h.main.resetDispatchCount()
+
+            val observed = mutableListOf<Long>()
+            var pos = 0L
+            emit(0L)
+            h.main.drain()
+            observed += (h.transfer.state as TransferState.Copying).bytes
+            while (pos < total) {
+                pos = (pos + 65536L).coerceAtMost(total)
+                emit(pos)
+                val before = h.main.dispatchCount
+                h.main.drain()
+                if (h.main.dispatchCount > before || observed.last() != (h.transfer.state as TransferState.Copying).bytes) {
+                    val current = (h.transfer.state as TransferState.Copying).bytes
+                    if (current != observed.last()) observed += current
+                }
+            }
+
+            assertEquals(0L, observed.first())
+            assertEquals(total, observed.last())
+            assertTrue(observed.zipWithNext().all { it.first < it.second })
+            assertTrue(
+                "Expected <= 105 throttled dispatches for 256 MiB, got ${h.main.dispatchCount}",
+                h.main.dispatchCount <= 105,
+            )
+
+            gate.complete(Unit)
+            h.drainAll()
+            assertTrue(h.transfer.state is TransferState.Idle)
+            assertEquals(TransferNotice.Sent(file.name), h.transfer.observeNotice().value?.value)
+
+            // Resumed transfer must emit its resumed offset immediately and final byte immediately.
+            val resumeOffset = 128L * 1024L * 1024L + 123L
+            h.io.offeredRemote = file
+            assertTrue(h.transfer.checkOnOpen())
+            h.drainAll()
+            val gate2 = CompletableDeferred<Unit>()
+            h.io.transferImpl = { _, onProgress ->
+                emit = onProgress
+                gate2.await()
+            }
+            h.transfer.transfer()
+            h.main.drain()
+            h.ioDispatcher.drain()
+            h.main.resetDispatchCount()
+
+            emit(resumeOffset)
+            h.main.drain()
+            assertEquals(resumeOffset, (h.transfer.state as TransferState.Copying).bytes)
+
+            // Small step below threshold at same timestamp is throttled.
+            emit(resumeOffset + 65536L)
+            assertEquals(1, h.main.dispatchCount)
+
+            // Final byte always commits immediately regardless of clock/byte delta.
+            emit(total)
+            h.main.drain()
+            assertEquals(total, (h.transfer.state as TransferState.Copying).bytes)
+            assertEquals(2, h.main.dispatchCount)
+
+            gate2.complete(Unit)
+            h.drainAll()
+        } finally {
+            h.closeScope()
+        }
+    }
+
+    @Test
+    fun progressSlowTricklingTransferCommitsOnTimeIntervalAndIgnoresDuplicates() {
+        val h = Harness()
+        try {
+            val total = 512L * 1024L // < 1 MiB byte threshold
+            val file = sampleOffer(name = "trickle.bin", size = total, sending = false)
+            h.io.offeredRemote = file
+            assertTrue(h.transfer.checkOnOpen())
+            h.drainAll()
+
+            val gate = CompletableDeferred<Unit>()
+            lateinit var emit: (Long) -> Unit
+            h.io.transferImpl = { _, onProgress ->
+                emit = onProgress
+                gate.await()
+            }
+            h.transfer.transfer()
+            h.main.drain()
+            h.ioDispatcher.drain()
+            h.main.resetDispatchCount()
+
+            emit(0L)
+            h.main.drain()
+            assertEquals(0L, (h.transfer.state as TransferState.Copying).bytes)
+            assertEquals(1, h.main.dispatchCount)
+
+            // Sub-interval tick (< 50ms, < 1 MiB) is coalesced.
+            h.clock.advance(HostTransfer.PROGRESS_INTERVAL_MS - 1L)
+            emit(65536L)
+            assertEquals(1, h.main.dispatchCount)
+
+            // Reaching >= 50ms commits live progress even for small byte increments.
+            h.clock.advance(1L)
+            emit(131072L)
+            h.main.drain()
+            assertEquals(131072L, (h.transfer.state as TransferState.Copying).bytes)
+            assertEquals(2, h.main.dispatchCount)
+
+            // Duplicate / regressing ticks are ignored even after >= 50ms.
+            h.clock.advance(HostTransfer.PROGRESS_INTERVAL_MS)
+            emit(131072L)
+            emit(65536L)
+            assertEquals(2, h.main.dispatchCount)
+
+            // Final byte commits immediately even with 0ms elapsed.
+            emit(total)
+            h.main.drain()
+            assertEquals(total, (h.transfer.state as TransferState.Copying).bytes)
+            assertEquals(3, h.main.dispatchCount)
+
+            gate.complete(Unit)
+            h.drainAll()
+            assertTrue(h.transfer.state is TransferState.Verified)
+        } finally {
+            h.closeScope()
+        }
+    }
+
+    @Test
+    fun linkFilesExportCopiesWithLargeBufferAndPreservesExactContent() {
+        val root = Files.createTempDirectory("link-files-export-test").toFile()
+        try {
+            val hostId = "b".repeat(64)
+            val transferDir = File(root, "transfers/$hostId").apply { mkdirs() }
+            val received = File(transferDir, "received")
+            val payload = ByteArray(1024 * 1024 + 123) { (it * 37 % 251).toByte() }
+            received.writeBytes(payload)
+
+            val files = LinkFiles(LinkAccess(ByteArray(32)), Host(hostId, "Mac", "ticket"), root)
+            val capture = ByteArrayOutputStream()
+            var writeCalls = 0
+            var maxWriteLen = 0
+            val countingOut = object : OutputStream() {
+                override fun write(b: Int) {
+                    writeCalls += 1
+                    capture.write(b)
+                }
+
+                override fun write(b: ByteArray, off: Int, len: Int) {
+                    writeCalls += 1
+                    if (len > maxWriteLen) maxWriteLen = len
+                    capture.write(b, off, len)
+                }
+            }
+            files.copyReceivedTo(countingOut)
+
+            assertArrayEquals(payload, capture.toByteArray())
+            assertEquals(EXPORT_BUFFER_BYTES, maxWriteLen)
+            assertEquals(5, writeCalls) // 4 x 256 KiB + 1 x 123 B (vs 129 writes at 8 KiB)
+
+            // Empty file copies cleanly with zero writes.
+            received.writeBytes(ByteArray(0))
+            writeCalls = 0
+            capture.reset()
+            files.copyReceivedTo(countingOut)
+            assertEquals(0, capture.size())
+            assertEquals(0, writeCalls)
+        } finally {
+            root.deleteRecursively()
         }
     }
 }
