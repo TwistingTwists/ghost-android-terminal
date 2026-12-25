@@ -155,6 +155,54 @@ internal sealed interface ScreenSync {
     data object Frozen : ScreenSync
 }
 
+private const val FRAME_COALESCE_NANOS = 16_000_000L
+
+/**
+ * Burst output coalescer for a remote screen stream.
+ *
+ * ```
+ *   Idle --[record(n, more=true, dt<16ms)]--> Pending(bytes)
+ *     ^                                         |         |
+ *     |<---[drainPending() on dt>=16ms,         |<-[record(n, more=true, dt<16ms)]
+ *     |     more=false, control tag, or user]---+
+ *     |<---[reset() on close/no-vt drop]--------+
+ * ```
+ */
+internal class OutputCoalescer(
+    private val clockNanos: () -> Long = System::nanoTime,
+    private val intervalNanos: Long = FRAME_COALESCE_NANOS,
+) {
+    private var pendingBytes = 0L
+    private var hasPending = false
+    private var hasPublished = false
+    private var lastPublishNanos = 0L
+
+    fun markPublished() {
+        hasPublished = true
+        lastPublishNanos = clockNanos()
+    }
+
+    fun record(byteCount: Int, moreBuffered: Boolean): Boolean {
+        pendingBytes += byteCount
+        hasPending = true
+        val now = clockNanos()
+        return !moreBuffered || !hasPublished || now - lastPublishNanos >= intervalNanos
+    }
+
+    fun drainPending(): Long? {
+        if (!hasPending) return null
+        val bytes = pendingBytes
+        pendingBytes = 0L
+        hasPending = false
+        return bytes
+    }
+
+    fun reset() {
+        pendingBytes = 0L
+        hasPending = false
+    }
+}
+
 internal class LinkProgress(
     private val resume: ResumeScreen?,
     private val createEngine: (Int, Int) -> DetachedVt = { columns, rows ->
@@ -216,11 +264,19 @@ internal class LinkProgress(
             else metrics.value.copy(server = ByteBuffer.wrap(bytes).long)
     }
 
-    fun advance(size: Int) {
+    fun advance(size: Int) = advance(size.toLong())
+
+    fun advance(size: Long) {
         check(screen is ScreenSync.Live)
-        screen = ScreenSync.Live(cursor?.let { it.copy(offset = it.offset + size) })
-        metrics.value = metrics.value.copy(local = cursor?.offset)
-        unread.value = true
+        val next = cursor?.let { it.copy(offset = it.offset + size) }
+        screen = ScreenSync.Live(next)
+        val offset = next?.offset
+        if (metrics.value.local != offset) {
+            metrics.value = metrics.value.copy(local = offset)
+        }
+        if (!unread.value) {
+            unread.value = true
+        }
     }
 
     fun prepare(tag: Int, bytes: ByteArray): IncomingScreen {

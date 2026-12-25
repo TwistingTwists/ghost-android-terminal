@@ -8,8 +8,8 @@ internal class LinkAccess(
     private val seed: ByteArray,
     val biometric: Boolean = false,
     val io: CoroutineDispatcher = AppDispatchers().io,
+    val recorder: LinkRecorder = LinkRecorder(),
 ) : AutoCloseable {
-    val recorder = LinkRecorder()
     private var closed = false
     private val handler by lazy { android.os.Handler(android.os.Looper.getMainLooper()) }
     private val lifetime = LinkLifetime(

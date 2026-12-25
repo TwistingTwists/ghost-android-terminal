@@ -17,6 +17,8 @@ internal class TypingPreview {
     private var typed = ""
     private var confirmed = 0
 
+    @Synchronized fun hasPending(): Boolean = typed.isNotEmpty()
+
     @Synchronized fun clear() {
         typed = ""
         confirmed = 0
