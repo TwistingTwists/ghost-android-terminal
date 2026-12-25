@@ -41,6 +41,7 @@ internal object Native {
     external fun scrollInput(handle: Long, lines: Int, x: Float, y: Float): Boolean
     external fun tapInput(handle: Long, x: Float, y: Float, shift: Boolean, ctrl: Boolean, alt: Boolean): Boolean
     external fun frame(handle: Long): ByteArray?
+    external fun frameDelta(handle: Long, allowDelta: Boolean): ByteArray?
     external fun reap(fd: Int, pid: Int, stop: Boolean): Int
 
     /** The milestones the scanner in consume() saw since the last call, one bit each. */
@@ -144,6 +145,8 @@ internal object NativeVtBackend : VtBackend {
         Native.selectRange(handle, range.start.first, range.start.second, range.end.first, range.end.second)
     override fun selectionText(handle: Long): String? = Native.selectionText(handle)?.decodeToString()
     override fun frame(handle: Long): Frame? = Native.frame(handle)?.let { decodeTerminalFrame(it) }
+    override fun frame(handle: Long, previous: Frame?): Frame? =
+        Native.frameDelta(handle, previous != null)?.let { decodeTerminalFrame(it, previous) }
 
     override fun moveHistory(handle: Long, expected: Frame, lines: Int, commit: Boolean): Frame? {
         val bounds = expected.scrollBounds ?: return null
@@ -171,8 +174,12 @@ internal object NativeVtBackend : VtBackend {
 
 private val ascii = Array(128) { it.toChar().toString() }
 
-/** Mirrors encode_frame. A partial packet only includes the newly exposed cells. */
-private fun decodeTerminalFrame(data: ByteArray, previous: Frame? = null): Frame {
+private const val FRAME_FLAG_DIRTY_DELTA = 1
+private const val FRAME_FLAG_CLEAN = 2
+private const val ROW_FLAG_DIRTY = 4
+
+/** Mirrors encode_frame. Full, displaced, dirty-delta, or clean frames reuse unchanged row lists by identity. */
+internal fun decodeTerminalFrame(data: ByteArray, previous: Frame? = null): Frame {
     val chars = ByteBuffer.wrap(data).order(ByteOrder.nativeOrder()).asCharBuffer()
     fun number() = chars.get().code
     fun number32() = (number() shl 16) or number()
@@ -202,22 +209,69 @@ private fun decodeTerminalFrame(data: ByteArray, previous: Frame? = null): Frame
     val origin = number64()
     val bounds = if (offset >= 0) ScrollBounds(offset, maxOffset, generation, origin) else null
     val displacement = number().toShort().toInt()
-    val source = if (displacement == 0) null else requireNotNull(previous).rows
-    val links = List(number()) { ByteArray(number()) { number().toByte() }.decodeToString() }
+    val flags = number()
+    val linkTableOffset = number32()
+    val cursor = if (x < columns && y < rows) x to y else null
+
+    if (flags and FRAME_FLAG_CLEAN != 0) {
+        val prev = requireNotNull(previous) { "Clean frame requires a previous frame." }
+        check(prev.rows.size == rows && (rows == 0 || prev.rows[0].size == columns)) {
+            "Clean frame dimensions (${columns}x$rows) do not match previous (${prev.rows.firstOrNull()?.size ?: 0}x${prev.rows.size})."
+        }
+        return Frame(prev.rows, background, cursor, cursorStyle, cursorBlinking,
+            selectionStart, selectionEnd, prev.continuedRows, prev.lastRowWraps, bounds,
+            hasSelection = hasSelection, selectionColumns = selectionColumns, mouseTracking = offset == -2)
+    }
+
+    val links = if (linkTableOffset == 0) emptyList() else {
+        val rowsStart = chars.position()
+        chars.position(linkTableOffset)
+        val count = number()
+        val table = List(count) {
+            val length = number()
+            ByteArray(length) { number().toByte() }.decodeToString()
+        }
+        chars.position(rowsStart)
+        table
+    }
+
+    val dirtyDelta = flags and FRAME_FLAG_DIRTY_DELTA != 0
+    val source = when {
+        displacement != 0 -> requireNotNull(previous) { "Displaced frame requires a previous frame." }.rows
+        dirtyDelta -> requireNotNull(previous) { "Dirty-delta frame requires a previous frame." }.rows.also {
+            check(it.size == rows && (rows == 0 || it[0].size == columns)) {
+                "Dirty-delta frame dimensions (${columns}x$rows) do not match previous (${it.firstOrNull()?.size ?: 0}x${it.size})."
+            }
+        }
+        else -> null
+    }
+
     val continuedRows = mutableSetOf<Int>()
     var lastRowWraps = false
     var blank: Cell? = null
-    val cells = List(rows) { row ->
-        val wrap = number()
+    val cells = ArrayList<List<Cell>>(rows)
+    for (row in 0 until rows) {
+        val wrap = chars.get().code
         if (wrap and 2 != 0) continuedRows.add(row)
         if (row == rows - 1) lastRowWraps = wrap and 1 != 0
-        source?.getOrNull(row + displacement) ?: List(columns) {
-            val fg = color()
-            val bg = color()
-            val style = number()
-            val span = number()
-            val link = links.getOrNull(number() - 1)
-            val length = number()
+        val reused = when {
+            displacement != 0 -> source?.getOrNull(row + displacement)
+            dirtyDelta && (wrap and ROW_FLAG_DIRTY == 0) -> source!![row]
+            else -> null
+        }
+        if (reused != null) {
+            cells.add(reused)
+            continue
+        }
+        val rowCells = ArrayList<Cell>(columns)
+        for (column in 0 until columns) {
+            val fg = 0xff000000.toInt() or (chars.get().code shl 8) or chars.get().code
+            val bg = 0xff000000.toInt() or (chars.get().code shl 8) or chars.get().code
+            val style = chars.get().code
+            val span = chars.get().code
+            val linkIndex = chars.get().code
+            val link = if (linkIndex == 0) null else links.getOrNull(linkIndex - 1)
+            val length = chars.get().code
             val text = when (length) {
                 0 -> ""
                 1 -> chars.get().let { ascii.getOrNull(it.code) ?: it.toString() }
@@ -225,12 +279,16 @@ private fun decodeTerminalFrame(data: ByteArray, previous: Frame? = null): Frame
             }
             val empty = blank
             if (text.isEmpty() && link == null && span == 1 && style == 0 && bg == background) {
-                if (empty != null && empty.foreground == fg) empty
-                else Cell("", fg, bg, 0, 1).also { blank = it }
-            } else Cell(text, fg, bg, style, span, link)
+                rowCells.add(
+                    if (empty != null && empty.foreground == fg) empty
+                    else Cell("", fg, bg, 0, 1).also { blank = it }
+                )
+            } else {
+                rowCells.add(Cell(text, fg, bg, style, span, link))
+            }
         }
+        cells.add(rowCells)
     }
-    val cursor = if (x < columns && y < rows) x to y else null
     return Frame(cells, background, cursor, cursorStyle, cursorBlinking,
         selectionStart, selectionEnd, continuedRows, lastRowWraps, bounds,
         hasSelection = hasSelection, selectionColumns = selectionColumns, mouseTracking = offset == -2)

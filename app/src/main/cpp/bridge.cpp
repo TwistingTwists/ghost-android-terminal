@@ -203,10 +203,34 @@ private:
     bool fresh = true;  // origin_ already starts a new epoch
 };
 
+struct LastFrameState {
+    bool valid = false;
+    uint16_t columns = 0;
+    uint16_t rows = 0;
+    GhosttyColorRgb fg{};
+    GhosttyColorRgb bg{};
+    GhosttyColorRgb cursor{};
+    bool cursor_has_value = false;
+    GhosttyColorRgb palette[256]{};
+    bool local = false;
+    uint64_t position = 0;
+    uint32_t unavailable = 0;
+    bool selected = false;
+    uint64_t selection_generation = 0;
+    bool viewport_mapped = false;
+    uint32_t viewport_top = 0;
+};
+
 struct Engine {
     uint64_t generation = next_generation();
+    uint64_t selection_generation = 0;
     // Positions of the rows this engine publishes. Private to encode_frame and apply_size.
     Anchor anchor;
+    LastFrameState last_frame;
+    std::vector<jchar> frame_output;
+    std::vector<jchar> frame_links;
+    std::vector<uint32_t> frame_points;
+    std::unordered_map<std::string, jchar> frame_link_ids;
     explicit Engine(int fd) : master(fd) { mouseSize.size = sizeof(mouseSize); }
     ~Engine() {
         ghostty_render_state_row_cells_free(cells);
@@ -334,6 +358,8 @@ static void write_vt(Engine& engine, const uint8_t* data, size_t length) {
 
 static bool set_selection(Engine& engine, const GhosttySelection* selection) {
     engine.generation = next_generation();
+    ++engine.selection_generation;
+    engine.last_frame.valid = false;
     return ghostty_terminal_set(engine.terminal, GHOSTTY_TERMINAL_OPT_SELECTION, selection) == GHOSTTY_SUCCESS;
 }
 
@@ -457,6 +483,7 @@ static void apply_size(Engine& engine, int columns, int rows, int width, int hei
     }
     ghostty_terminal_resize(engine.terminal, columns, rows, width, height);
     engine.anchor.restart();
+    engine.last_frame.valid = false;
     engine.gridColumns = columns;
     engine.gridRows = rows;
     engine.gridWidth = width;
@@ -537,6 +564,7 @@ static jint cancel_pending(Engine& engine) {
  */
 extern "C" JNIEXPORT jint JNICALL JNI(resync)(JNIEnv*, jobject, jlong handle) {
     auto& engine = *reinterpret_cast<Engine*>(handle);
+    engine.last_frame.valid = false;
     jint report = cancel_pending(engine);
     constexpr uint8_t soft_reset[] = {0x1b, '[', '!', 'p'};  // DECSTR
     engine.scanner.scan(soft_reset, sizeof(soft_reset));
@@ -872,45 +900,276 @@ static void number32(std::vector<jchar>& output, uint32_t value) {
     output.push_back(value & 0xffff);
 }
 
-// A signed displacement of zero carries a full frame. Otherwise row y inherits the
-// immutable cells at y + displacement. Keep fresh wrap flags for both viewport edges.
-static jbyteArray encode_frame(JNIEnv* env, Engine& engine, int previous_offset = -1) {
-    if (ghostty_render_state_update(engine.render, engine.terminal) != GHOSTTY_SUCCESS) return nullptr;
-    GhosttyColorRgb fg{}, bg{};
+static bool rgb_equal(GhosttyColorRgb a, GhosttyColorRgb b) {
+    return a.r == b.r && a.g == b.g && a.b == b.b;
+}
+
+static constexpr jchar FRAME_FLAG_DIRTY_DELTA = 1;
+static constexpr jchar FRAME_FLAG_CLEAN = 2;
+static constexpr jchar ROW_FLAG_DIRTY = 4;
+
+static void append_codepoint(std::vector<jchar>& output, uint32_t point) {
+    if (point <= 0xffff) {
+        output.push_back(static_cast<jchar>(point));
+    } else {
+        point -= 0x10000;
+        output.push_back(static_cast<jchar>(0xd800 + (point >> 10)));
+        output.push_back(static_cast<jchar>(0xdc00 + (point & 0x3ff)));
+    }
+}
+
+static inline void encode_cell(
+    Engine& engine,
+    std::vector<jchar>& output,
+    std::vector<jchar>& link_table,
+    std::unordered_map<std::string, jchar>& link_ids,
+    std::array<uint8_t, 8192>& uri_buffer,
+    std::vector<uint32_t>& points,
+    uint32_t row,
+    int column,
+    bool row_has_links,
+    GhosttyColorRgb fg,
+    GhosttyColorRgb bg,
+    bool selected,
+    bool spansKnown,
+    bool rowSelected,
+    const GhosttyRenderStateRowSelection& range,
+    const std::vector<terminal_selection::RowSpan>& selectionSpans,
+    size_t spanIndex,
+    bool rowHasSpan,
+    bool viewportMapped,
+    uint32_t screenRow,
+    bool& previousSelected,
+    bool& previousWideHead
+) {
+    GhosttyCell raw{};
+    auto wide = GHOSTTY_CELL_WIDE_NARROW;
+    bool has_styling = true;
+    bool has_text = true;
+    auto content_tag = GHOSTTY_CELL_CONTENT_CODEPOINT_GRAPHEME;
+    uint32_t codepoint = 0;
+    bool has_link = false;
+    const bool have_raw = ghostty_render_state_row_cells_get(
+        engine.cells, GHOSTTY_RENDER_STATE_ROW_CELLS_DATA_RAW, &raw) == GHOSTTY_SUCCESS;
+    if (have_raw) {
+        static constexpr GhosttyCellData keys_with_link[] = {
+            GHOSTTY_CELL_DATA_WIDE,
+            GHOSTTY_CELL_DATA_HAS_STYLING,
+            GHOSTTY_CELL_DATA_HAS_TEXT,
+            GHOSTTY_CELL_DATA_CONTENT_TAG,
+            GHOSTTY_CELL_DATA_CODEPOINT,
+            GHOSTTY_CELL_DATA_HAS_HYPERLINK,
+        };
+        static constexpr GhosttyCellData keys_plain[] = {
+            GHOSTTY_CELL_DATA_WIDE,
+            GHOSTTY_CELL_DATA_HAS_STYLING,
+            GHOSTTY_CELL_DATA_HAS_TEXT,
+            GHOSTTY_CELL_DATA_CONTENT_TAG,
+            GHOSTTY_CELL_DATA_CODEPOINT,
+        };
+        if (row_has_links) {
+            void* vals[] = {&wide, &has_styling, &has_text, &content_tag, &codepoint, &has_link};
+            ghostty_cell_get_multi(raw, 6, keys_with_link, vals, nullptr);
+        } else {
+            void* vals[] = {&wide, &has_styling, &has_text, &content_tag, &codepoint};
+            ghostty_cell_get_multi(raw, 5, keys_plain, vals, nullptr);
+        }
+    }
+    auto cell_fg = fg;
+    auto cell_bg = bg;
+    jchar style_bits = 0;
+    if (has_styling) {
+        GhosttyColorRgb resolved{};
+        if (ghostty_render_state_row_cells_get(engine.cells, GHOSTTY_RENDER_STATE_ROW_CELLS_DATA_FG_COLOR, &resolved) == GHOSTTY_SUCCESS) cell_fg = resolved;
+        if (ghostty_render_state_row_cells_get(engine.cells, GHOSTTY_RENDER_STATE_ROW_CELLS_DATA_BG_COLOR, &resolved) == GHOSTTY_SUCCESS) cell_bg = resolved;
+        GhosttyStyle style{};
+        style.size = sizeof(style);
+        ghostty_render_state_row_cells_get(engine.cells, GHOSTTY_RENDER_STATE_ROW_CELLS_DATA_STYLE, &style);
+        if (style.inverse) std::swap(cell_fg, cell_bg);
+        style_bits = static_cast<jchar>(style.bold | (style.italic << 1) | ((style.underline != 0) << 2) |
+            (style.strikethrough << 3) | (style.invisible << 4) | (style.faint << 5));
+    } else if (content_tag == GHOSTTY_CELL_CONTENT_BG_COLOR_PALETTE ||
+               content_tag == GHOSTTY_CELL_CONTENT_BG_COLOR_RGB) {
+        GhosttyColorRgb resolved{};
+        if (ghostty_render_state_row_cells_get(engine.cells, GHOSTTY_RENDER_STATE_ROW_CELLS_DATA_BG_COLOR, &resolved) == GHOSTTY_SUCCESS) cell_bg = resolved;
+    }
+    if (selected) {
+        bool inSelection;
+        if (spansKnown) {
+            // The computed spans are authoritative. A computed empty list
+            // paints nothing; only a missing mapping uses the pane rectangle.
+            inSelection = rowHasSpan &&
+                column >= selectionSpans[spanIndex].start && column <= selectionSpans[spanIndex].end;
+        } else {
+            inSelection = rowSelected && column >= range.start_x && column <= range.end_x;
+            if (inSelection && engine.pane) {
+                // The renderer already limits rows to the selected anchors. Always enforce
+                // horizontal walls, even when screen coordinates are unavailable.
+                inSelection = (!viewportMapped ||
+                    (screenRow >= engine.pane->top && screenRow <= engine.pane->bottom)) &&
+                    column >= engine.pane->left && column <= engine.pane->right;
+            }
+        }
+        // Keep a selected wide glyph's spacer tail highlighted, like FrozenScreen,
+        // without crossing the pane walls.
+        if (!inSelection && previousSelected && previousWideHead &&
+            wide == GHOSTTY_CELL_WIDE_SPACER_TAIL &&
+            (!engine.pane || !engine.pane->clipsColumns ||
+             (column >= engine.pane->left && column <= engine.pane->right)))
+            inSelection = true;
+        previousSelected = inSelection;
+        previousWideHead = wide == GHOSTTY_CELL_WIDE_WIDE;
+        if (inSelection) {
+            cell_bg = {0x32, 0x65, 0x59};
+            cell_fg = {0xff, 0xff, 0xff};
+        }
+    }
+    color(output, cell_fg);
+    color(output, cell_bg);
+    output.push_back(style_bits);
+    output.push_back(wide == GHOSTTY_CELL_WIDE_SPACER_TAIL ? 0 : wide == GHOSTTY_CELL_WIDE_WIDE ? 2 : 1);
+    jchar link_id = 0;
+    GhosttyGridRef cell{};
+    size_t uri_length = 0;
+    if (has_link && viewport_cell(engine.terminal, column, row, cell) &&
+        ghostty_grid_ref_hyperlink_uri(&cell, uri_buffer.data(), uri_buffer.size(), &uri_length) == GHOSTTY_SUCCESS &&
+        uri_length > 0) {
+        std::string uri(reinterpret_cast<const char*>(uri_buffer.data()), uri_length);
+        auto [link, added] = link_ids.try_emplace(std::move(uri), static_cast<jchar>(link_ids.size() + 1));
+        link_id = link->second;
+        if (added) {
+            ++link_table.front();
+            link_table.push_back(static_cast<jchar>(uri_length));
+            link_table.insert(link_table.end(), uri_buffer.begin(), uri_buffer.begin() + uri_length);
+        }
+    }
+    output.push_back(link_id);
+    if (!has_text) {
+        output.push_back(0);
+    } else if (content_tag == GHOSTTY_CELL_CONTENT_CODEPOINT) {
+        if (codepoint == 0) {
+            output.push_back(0);
+        } else if (codepoint <= 0xffff) {
+            output.push_back(1);
+            output.push_back(static_cast<jchar>(codepoint));
+        } else {
+            output.push_back(2);
+            append_codepoint(output, codepoint);
+        }
+    } else {
+        uint32_t count = 0;
+        ghostty_render_state_row_cells_get(engine.cells, GHOSTTY_RENDER_STATE_ROW_CELLS_DATA_GRAPHEMES_LEN, &count);
+        const size_t length_index = output.size();
+        output.push_back(0);
+        if (count > 0 && count < 32768) {
+            points.resize(count);
+            ghostty_render_state_row_cells_get(engine.cells, GHOSTTY_RENDER_STATE_ROW_CELLS_DATA_GRAPHEMES_BUF, points.data());
+            for (auto point : points) append_codepoint(output, point);
+            output[length_index] = static_cast<jchar>(output.size() - length_index - 1);
+        }
+    }
+}
+
+// Encodes a live, dirty-delta, clean, or displacement frame.
+// - displacement != 0: HistoryNative_move packet; row y inherits cells at y + displacement.
+// - FRAME_FLAG_CLEAN: viewport unchanged; zero row payloads follow.
+// - FRAME_FLAG_DIRTY_DELTA: only rows with ROW_FLAG_DIRTY carry cell payloads; clean rows reuse previous.
+// - Link table is appended at the tail (referenced by link_table_offset) to avoid memmove.
+static jbyteArray encode_frame(
+    JNIEnv* env, Engine& engine, int previous_offset = -1, bool allow_delta = false, bool track_dirty = false
+) {
+    if (ghostty_render_state_update(engine.render, engine.terminal) != GHOSTTY_SUCCESS) {
+        engine.last_frame.valid = false;
+        return nullptr;
+    }
+    GhosttyRenderStateColors colors{};
+    colors.size = sizeof(colors);
+    ghostty_render_state_colors_get(engine.render, &colors);
+    const GhosttyColorRgb fg = colors.foreground;
+    const GhosttyColorRgb bg = colors.background;
+
     uint16_t columns = 0, rows = 0, x = 0, y = 0;
     bool visible = false, has_cursor = false, cursor_blinking = false;
-    ghostty_render_state_get(engine.render, GHOSTTY_RENDER_STATE_DATA_COLOR_BACKGROUND, &bg);
-    ghostty_render_state_get(engine.render, GHOSTTY_RENDER_STATE_DATA_COLOR_FOREGROUND, &fg);
-    ghostty_render_state_get(engine.render, GHOSTTY_RENDER_STATE_DATA_COLS, &columns);
-    ghostty_render_state_get(engine.render, GHOSTTY_RENDER_STATE_DATA_ROWS, &rows);
-    ghostty_render_state_get(engine.render, GHOSTTY_RENDER_STATE_DATA_CURSOR_VISIBLE, &visible);
-    ghostty_render_state_get(engine.render, GHOSTTY_RENDER_STATE_DATA_CURSOR_VIEWPORT_HAS_VALUE, &has_cursor);
+    auto cursor_style = GHOSTTY_RENDER_STATE_CURSOR_VISUAL_STYLE_BLOCK;
+    auto global_dirty = GHOSTTY_RENDER_STATE_DIRTY_FULL;
+    static constexpr GhosttyRenderStateData state_keys[] = {
+        GHOSTTY_RENDER_STATE_DATA_COLS,
+        GHOSTTY_RENDER_STATE_DATA_ROWS,
+        GHOSTTY_RENDER_STATE_DATA_CURSOR_VISIBLE,
+        GHOSTTY_RENDER_STATE_DATA_CURSOR_VIEWPORT_HAS_VALUE,
+        GHOSTTY_RENDER_STATE_DATA_CURSOR_VISUAL_STYLE,
+        GHOSTTY_RENDER_STATE_DATA_CURSOR_BLINKING,
+        GHOSTTY_RENDER_STATE_DATA_DIRTY,
+    };
+    void* state_vals[] = {
+        &columns, &rows, &visible, &has_cursor, &cursor_style, &cursor_blinking, &global_dirty,
+    };
+    ghostty_render_state_get_multi(engine.render, 7, state_keys, state_vals, nullptr);
     if (has_cursor && visible) {
-        ghostty_render_state_get(engine.render, GHOSTTY_RENDER_STATE_DATA_CURSOR_VIEWPORT_X, &x);
-        ghostty_render_state_get(engine.render, GHOSTTY_RENDER_STATE_DATA_CURSOR_VIEWPORT_Y, &y);
         bool wide_tail = false;
-        ghostty_render_state_get(engine.render, GHOSTTY_RENDER_STATE_DATA_CURSOR_VIEWPORT_WIDE_TAIL, &wide_tail);
+        static constexpr GhosttyRenderStateData cursor_keys[] = {
+            GHOSTTY_RENDER_STATE_DATA_CURSOR_VIEWPORT_X,
+            GHOSTTY_RENDER_STATE_DATA_CURSOR_VIEWPORT_Y,
+            GHOSTTY_RENDER_STATE_DATA_CURSOR_VIEWPORT_WIDE_TAIL,
+        };
+        void* cursor_vals[] = {&x, &y, &wide_tail};
+        ghostty_render_state_get_multi(engine.render, 3, cursor_keys, cursor_vals, nullptr);
         if (wide_tail && x > 0) --x;
     } else {
         x = y = UINT16_MAX;
     }
-    auto cursor_style = GHOSTTY_RENDER_STATE_CURSOR_VISUAL_STYLE_BLOCK;
-    ghostty_render_state_get(engine.render, GHOSTTY_RENDER_STATE_DATA_CURSOR_VISUAL_STYLE, &cursor_style);
-    ghostty_render_state_get(engine.render, GHOSTTY_RENDER_STATE_DATA_CURSOR_BLINKING, &cursor_blinking);
+
     GhosttyTerminalScrollbar bar{};
     const bool local = local_history(engine, bar);
     if (local) engine.anchor.follow(engine.terminal, engine.generation, rows);
     const uint64_t origin = engine.anchor.origin();
+    const uint64_t position = local ? origin + bar.offset : 0;
+    // Negative offsets distinguish wheel input (-2) from alternate-screen keys (-1).
+    const uint32_t unavailable = !local && mouse_tracking(engine) ? UINT32_MAX - 1 : UINT32_MAX;
     int displacement = local && previous_offset >= 0 ? static_cast<int>(bar.offset) - previous_offset : 0;
     if (std::abs(displacement) >= rows) displacement = 0;
-    const size_t exposed = displacement == 0 ? rows : std::abs(displacement);
-    std::vector<jchar> output;
-    output.reserve(31 + rows + exposed * columns * 9);
-    output.insert(output.end(), {columns, rows, x, y, static_cast<jchar>(cursor_style), static_cast<jchar>(cursor_blinking)});
-    color(output, bg);
+
     GhosttySelection selection{};
     selection.size = sizeof(selection);
     const bool selected = ghostty_terminal_get(engine.terminal, GHOSTTY_TERMINAL_DATA_SELECTION, &selection) == GHOSTTY_SUCCESS;
+    // Map viewport row 0 to its screen row when a selection is active.
+    bool viewportMapped = false;
+    uint32_t viewportTop = 0;
+    if (selected && rows) {
+        GhosttyGridRef firstViewport{};
+        GhosttyPointCoordinate firstScreen{};
+        viewportMapped = viewport_cell(engine.terminal, 0, 0, firstViewport) &&
+            screen_cell(engine.terminal, firstViewport, firstScreen);
+        if (viewportMapped) viewportTop = firstScreen.y;
+    }
+
+    const auto& prev = engine.last_frame;
+    const bool same_colors = rgb_equal(fg, prev.fg) && rgb_equal(bg, prev.bg) &&
+        colors.cursor_has_value == prev.cursor_has_value &&
+        (!colors.cursor_has_value || rgb_equal(colors.cursor, prev.cursor)) &&
+        std::memcmp(colors.palette, prev.palette, sizeof(colors.palette)) == 0;
+    const bool can_delta = allow_delta && displacement == 0 && prev.valid &&
+        global_dirty != GHOSTTY_RENDER_STATE_DIRTY_FULL &&
+        columns == prev.columns && rows == prev.rows &&
+        same_colors &&
+        local == prev.local &&
+        (local ? position == prev.position : unavailable == prev.unavailable) &&
+        selected == prev.selected &&
+        engine.selection_generation == prev.selection_generation &&
+        (!selected || (viewportMapped == prev.viewport_mapped && viewportTop == prev.viewport_top));
+    const bool is_clean = can_delta && global_dirty == GHOSTTY_RENDER_STATE_DIRTY_FALSE;
+    const bool is_dirty_delta = can_delta && !is_clean;
+    const jchar frame_flags = is_clean ? FRAME_FLAG_CLEAN : (is_dirty_delta ? FRAME_FLAG_DIRTY_DELTA : 0);
+
+    auto& output = engine.frame_output;
+    output.clear();
+    if (!is_clean) {
+        const size_t expected_rows = is_dirty_delta ? 4 : (displacement == 0 ? rows : static_cast<size_t>(std::abs(displacement)));
+        const size_t reserve_size = 31 + rows + expected_rows * columns * 9;
+        if (output.capacity() < reserve_size) output.reserve(reserve_size);
+    }
+    output.insert(output.end(), {columns, rows, x, y, static_cast<jchar>(cursor_style), static_cast<jchar>(cursor_blinking)});
+    color(output, bg);
     for (const auto* ref : {&selection.start, &selection.end}) {
         GhosttyPointCoordinate coord{};
         const bool shown = selected && ghostty_terminal_point_from_grid_ref(engine.terminal, ref,
@@ -921,26 +1180,36 @@ static jbyteArray encode_frame(JNIEnv* env, Engine& engine, int previous_offset 
     output.push_back(selected);
     output.push_back(selected && engine.pane ? engine.pane->left : UINT16_MAX);
     output.push_back(selected && engine.pane ? engine.pane->right : UINT16_MAX);
-    // Negative offsets distinguish wheel input (-2) from alternate-screen keys (-1).
-    const uint32_t unavailable = !local && mouse_tracking(engine) ? UINT32_MAX - 1 : UINT32_MAX;
     number32(output, local ? bar.offset : unavailable);
     number32(output, local ? bar.total - bar.len : 0);
     number32(output, engine.generation >> 32);
-    number32(output, engine.generation);
+    number32(output, static_cast<uint32_t>(engine.generation));
     number32(output, origin >> 32);
-    number32(output, origin);
+    number32(output, static_cast<uint32_t>(origin));
     output.push_back(static_cast<jchar>(displacement));
-    const size_t header_end = output.size();
-    std::vector<jchar> link_table{0};
-    std::unordered_map<std::string, jchar> link_ids;
+    output.push_back(frame_flags);
+    const size_t link_offset_idx = output.size();
+    output.push_back(0);
+    output.push_back(0);
+
+    if (is_clean) {
+        auto result = env->NewByteArray(static_cast<jsize>(output.size() * sizeof(jchar)));
+        if (result) {
+            env->SetByteArrayRegion(result, 0, static_cast<jsize>(output.size() * sizeof(jchar)),
+                reinterpret_cast<const jbyte*>(output.data()));
+        } else {
+            engine.last_frame.valid = false;
+        }
+        return result;
+    }
+
+    auto& link_table = engine.frame_links;
+    link_table.clear();
+    link_table.push_back(0);
+    auto& link_ids = engine.frame_link_ids;
+    link_ids.clear();
     std::array<uint8_t, 8192> uri_buffer;
-    // Map viewport row 0 to its screen row. Without that mapping a pane-clipped
-    // selection has no usable spans; that is unavailable, not an empty result.
-    GhosttyGridRef firstViewport{};
-    GhosttyPointCoordinate firstScreen{};
-    const bool viewportMapped = rows && viewport_cell(engine.terminal, 0, 0, firstViewport) &&
-        screen_cell(engine.terminal, firstViewport, firstScreen);
-    const uint32_t viewportTop = viewportMapped ? firstScreen.y : 0;
+
     // Spans cover only the visible rows, with the selection's own partial
     // endpoints kept while their row stays inside the viewport.
     std::vector<terminal_selection::RowSpan> selectionSpans;
@@ -963,30 +1232,50 @@ static jbyteArray encode_frame(JNIEnv* env, Engine& engine, int previous_offset 
             spansKnown = true;
         }
     }
+
     size_t spanIndex = 0;
     ghostty_render_state_get(engine.render, GHOSTTY_RENDER_STATE_DATA_ROW_ITERATOR, &engine.rows);
-    std::vector<uint32_t> points;
+    auto& points = engine.frame_points;
     uint32_t row = 0;
     while (ghostty_render_state_row_iterator_next(engine.rows)) {
-        GhosttyGridRef first_cell{};
         GhosttyRow raw_row{};
+        bool row_dirty = true;
+        static constexpr GhosttyRenderStateRowData row_keys[] = {
+            GHOSTTY_RENDER_STATE_ROW_DATA_RAW,
+            GHOSTTY_RENDER_STATE_ROW_DATA_DIRTY,
+        };
+        void* row_vals[] = {&raw_row, &row_dirty};
+        bool have_row = ghostty_render_state_row_get_multi(engine.rows, 2, row_keys, row_vals, nullptr) == GHOSTTY_SUCCESS;
         bool wraps = false, continued = false, row_has_links = false;
-        if (viewport_cell(engine.terminal, 0, row, first_cell) &&
-            ghostty_grid_ref_row(&first_cell, &raw_row) == GHOSTTY_SUCCESS) {
-            ghostty_row_get(raw_row, GHOSTTY_ROW_DATA_WRAP, &wraps);
-            ghostty_row_get(raw_row, GHOSTTY_ROW_DATA_WRAP_CONTINUATION, &continued);
-            ghostty_row_get(raw_row, GHOSTTY_ROW_DATA_HYPERLINK, &row_has_links);
+        if (!have_row) {
+            GhosttyGridRef first_cell{};
+            have_row = viewport_cell(engine.terminal, 0, row, first_cell) &&
+                ghostty_grid_ref_row(&first_cell, &raw_row) == GHOSTTY_SUCCESS;
+            row_dirty = true;
         }
-        output.push_back(wraps | (continued << 1));
+        if (have_row) {
+            static constexpr GhosttyRowData rkeys[] = {
+                GHOSTTY_ROW_DATA_WRAP,
+                GHOSTTY_ROW_DATA_WRAP_CONTINUATION,
+                GHOSTTY_ROW_DATA_HYPERLINK,
+            };
+            void* rvals[] = {&wraps, &continued, &row_has_links};
+            ghostty_row_get_multi(raw_row, 3, rkeys, rvals, nullptr);
+        }
         const int source = static_cast<int>(row) + displacement;
-        if (displacement != 0 && source >= 0 && source < rows) {
+        const bool skip_row = (displacement != 0 && source >= 0 && source < rows) ||
+            (is_dirty_delta && !row_dirty);
+        output.push_back(static_cast<jchar>((wraps ? 1 : 0) | (continued ? 2 : 0) |
+            ((is_dirty_delta && !skip_row) ? ROW_FLAG_DIRTY : 0)));
+        if (skip_row) {
             ++row;
             continue;
         }
         ghostty_render_state_row_get(engine.rows, GHOSTTY_RENDER_STATE_ROW_DATA_CELLS, &engine.cells);
         GhosttyRenderStateRowSelection range{};
         range.size = sizeof(range);
-        bool rowSelected = ghostty_render_state_row_get(engine.rows, GHOSTTY_RENDER_STATE_ROW_DATA_SELECTION, &range) == GHOSTTY_SUCCESS;
+        const bool rowSelected = selected && !spansKnown &&
+            ghostty_render_state_row_get(engine.rows, GHOSTTY_RENDER_STATE_ROW_DATA_SELECTION, &range) == GHOSTTY_SUCCESS;
         const uint32_t screenRow = viewportMapped ? viewportTop + row : 0;
         while (spanIndex < selectionSpans.size() && selectionSpans[spanIndex].row < screenRow) ++spanIndex;
         const bool rowHasSpan = spanIndex < selectionSpans.size() && selectionSpans[spanIndex].row == screenRow;
@@ -994,100 +1283,68 @@ static jbyteArray encode_frame(JNIEnv* env, Engine& engine, int previous_offset 
         bool previousSelected = false, previousWideHead = false;
         while (ghostty_render_state_row_cells_next(engine.cells)) {
             ++column;
-            GhosttyCell raw{};
-            auto wide = GHOSTTY_CELL_WIDE_NARROW;
-            bool has_link = false;
-            if (ghostty_render_state_row_cells_get(engine.cells, GHOSTTY_RENDER_STATE_ROW_CELLS_DATA_RAW, &raw) == GHOSTTY_SUCCESS) {
-                ghostty_cell_get(raw, GHOSTTY_CELL_DATA_WIDE, &wide);
-                if (row_has_links) ghostty_cell_get(raw, GHOSTTY_CELL_DATA_HAS_HYPERLINK, &has_link);
-            }
-            auto cell_fg = fg;
-            auto cell_bg = bg;
-            GhosttyColorRgb resolved{};
-            if (ghostty_render_state_row_cells_get(engine.cells, GHOSTTY_RENDER_STATE_ROW_CELLS_DATA_FG_COLOR, &resolved) == GHOSTTY_SUCCESS) cell_fg = resolved;
-            if (ghostty_render_state_row_cells_get(engine.cells, GHOSTTY_RENDER_STATE_ROW_CELLS_DATA_BG_COLOR, &resolved) == GHOSTTY_SUCCESS) cell_bg = resolved;
-            GhosttyStyle style{};
-            style.size = sizeof(style);
-            ghostty_render_state_row_cells_get(engine.cells, GHOSTTY_RENDER_STATE_ROW_CELLS_DATA_STYLE, &style);
-            if (style.inverse) std::swap(cell_fg, cell_bg);
-            bool inSelection;
-            if (spansKnown) {
-                // The computed spans are authoritative. A computed empty list
-                // paints nothing; only a missing mapping uses the pane rectangle.
-                inSelection = rowHasSpan &&
-                    column >= selectionSpans[spanIndex].start && column <= selectionSpans[spanIndex].end;
-            } else {
-                inSelection = rowSelected && column >= range.start_x && column <= range.end_x;
-                if (inSelection && engine.pane) {
-                    // The renderer already limits rows to the selected anchors. Always enforce
-                    // horizontal walls, even when screen coordinates are unavailable.
-                    inSelection = (!viewportMapped ||
-                        (screenRow >= engine.pane->top && screenRow <= engine.pane->bottom)) &&
-                        column >= engine.pane->left && column <= engine.pane->right;
-                }
-            }
-            // Keep a selected wide glyph's spacer tail highlighted, like FrozenScreen,
-            // without crossing the pane walls.
-            if (!inSelection && previousSelected && previousWideHead &&
-                wide == GHOSTTY_CELL_WIDE_SPACER_TAIL &&
-                (!engine.pane || !engine.pane->clipsColumns ||
-                 (column >= engine.pane->left && column <= engine.pane->right)))
-                inSelection = true;
-            previousSelected = inSelection;
-            previousWideHead = wide == GHOSTTY_CELL_WIDE_WIDE;
-            if (inSelection) {
-                cell_bg = {0x32, 0x65, 0x59};
-                cell_fg = {0xff, 0xff, 0xff};
-            }
-            color(output, cell_fg);
-            color(output, cell_bg);
-            output.push_back(style.bold | (style.italic << 1) | ((style.underline != 0) << 2) |
-                (style.strikethrough << 3) | (style.invisible << 4) | (style.faint << 5));
-            output.push_back(wide == GHOSTTY_CELL_WIDE_SPACER_TAIL ? 0 : wide == GHOSTTY_CELL_WIDE_WIDE ? 2 : 1);
-            jchar link_id = 0;
-            GhosttyGridRef cell{};
-            size_t uri_length = 0;
-            if (has_link && viewport_cell(engine.terminal, column, row, cell) &&
-                ghostty_grid_ref_hyperlink_uri(&cell, uri_buffer.data(), uri_buffer.size(), &uri_length) == GHOSTTY_SUCCESS &&
-                uri_length > 0) {
-                std::string uri(reinterpret_cast<const char*>(uri_buffer.data()), uri_length);
-                auto [link, added] = link_ids.try_emplace(std::move(uri), link_ids.size() + 1);
-                link_id = link->second;
-                if (added) {
-                    ++link_table.front();
-                    link_table.push_back(uri_length);
-                    link_table.insert(link_table.end(), uri_buffer.begin(), uri_buffer.begin() + uri_length);
-                }
-            }
-            output.push_back(link_id);
-            uint32_t count = 0;
-            ghostty_render_state_row_cells_get(engine.cells, GHOSTTY_RENDER_STATE_ROW_CELLS_DATA_GRAPHEMES_LEN, &count);
-            const size_t length_index = output.size();
-            output.push_back(0);
-            if (count > 0 && count < 32768) {
-                points.resize(count);
-                ghostty_render_state_row_cells_get(engine.cells, GHOSTTY_RENDER_STATE_ROW_CELLS_DATA_GRAPHEMES_BUF, points.data());
-                for (auto point : points) {
-                    if (point <= 0xffff) output.push_back(point);
-                    else {
-                        point -= 0x10000;
-                        output.push_back(0xd800 + (point >> 10));
-                        output.push_back(0xdc00 + (point & 0x3ff));
-                    }
-                }
-                output[length_index] = output.size() - length_index - 1;
-            }
+            encode_cell(
+                engine, output, link_table, link_ids, uri_buffer, points,
+                row, column, row_has_links, fg, bg, selected, spansKnown, rowSelected,
+                range, selectionSpans, spanIndex, rowHasSpan, viewportMapped, screenRow,
+                previousSelected, previousWideHead);
+        }
+        if (track_dirty) {
+            const bool clean_row = false;
+            ghostty_render_state_row_set(engine.rows, GHOSTTY_RENDER_STATE_ROW_OPTION_DIRTY, &clean_row);
         }
         ++row;
     }
-    output.insert(output.begin() + header_end, link_table.begin(), link_table.end());
-    auto result = env->NewByteArray(output.size() * sizeof(jchar));
-    if (result) env->SetByteArrayRegion(result, 0, output.size() * sizeof(jchar), reinterpret_cast<const jbyte*>(output.data()));
+    if (link_table.front() > 0) {
+        const uint32_t link_offset = static_cast<uint32_t>(output.size());
+        output[link_offset_idx] = static_cast<jchar>(link_offset >> 16);
+        output[link_offset_idx + 1] = static_cast<jchar>(link_offset & 0xffff);
+        output.insert(output.end(), link_table.begin(), link_table.end());
+    }
+    auto result = env->NewByteArray(static_cast<jsize>(output.size() * sizeof(jchar)));
+    if (result) {
+        env->SetByteArrayRegion(result, 0, static_cast<jsize>(output.size() * sizeof(jchar)),
+            reinterpret_cast<const jbyte*>(output.data()));
+    }
+    if (track_dirty) {
+        const auto clean_global = GHOSTTY_RENDER_STATE_DIRTY_FALSE;
+        ghostty_render_state_set(engine.render, GHOSTTY_RENDER_STATE_OPTION_DIRTY, &clean_global);
+        if (result) {
+            auto& next = engine.last_frame;
+            next.valid = true;
+            next.columns = columns;
+            next.rows = rows;
+            next.fg = fg;
+            next.bg = bg;
+            next.cursor = colors.cursor;
+            next.cursor_has_value = colors.cursor_has_value;
+            std::memcpy(next.palette, colors.palette, sizeof(next.palette));
+            next.local = local;
+            next.position = position;
+            next.unavailable = unavailable;
+            next.selected = selected;
+            next.selection_generation = engine.selection_generation;
+            next.viewport_mapped = viewportMapped;
+            next.viewport_top = viewportTop;
+        } else {
+            engine.last_frame.valid = false;
+        }
+    } else {
+        engine.last_frame.valid = false;
+    }
+    if (output.capacity() > 1024 * 1024) {
+        output.clear();
+        output.shrink_to_fit();
+    }
     return result;
 }
 
 extern "C" JNIEXPORT jbyteArray JNICALL JNI(frame)(JNIEnv* env, jobject, jlong handle) {
-    return encode_frame(env, *reinterpret_cast<Engine*>(handle));
+    return encode_frame(env, *reinterpret_cast<Engine*>(handle), -1, false, false);
+}
+
+extern "C" JNIEXPORT jbyteArray JNICALL JNI(frameDelta)(JNIEnv* env, jobject, jlong handle, jboolean allow_delta) {
+    return encode_frame(env, *reinterpret_cast<Engine*>(handle), -1, allow_delta != JNI_FALSE, true);
 }
 
 // Only the VT owner calls this while holding its session lock. Never reroute a
@@ -1103,7 +1360,7 @@ extern "C" JNIEXPORT jbyteArray JNICALL Java_dev_local_ghostterm_runtime_History
     scroll.tag = GHOSTTY_SCROLL_VIEWPORT_DELTA;
     scroll.value.delta = lines;
     ghostty_terminal_scroll_viewport(engine.terminal, scroll);
-    auto result = encode_frame(env, engine, offset);
+    auto result = encode_frame(env, engine, offset, false, false);
     if (!commit || !result) {
         // Restore the live tail as a live tail so new output continues to follow it.
         scroll.tag = bar.offset + bar.len == bar.total ? GHOSTTY_SCROLL_VIEWPORT_BOTTOM : GHOSTTY_SCROLL_VIEWPORT_ROW;
