@@ -5,6 +5,7 @@ import dev.local.ghostterm.ui.link.transferPresentation
 import dev.local.ghostterm.ui.link.transferProgressLabel
 import dev.local.ghostterm.ui.link.transferSize
 import dev.local.ghostterm.ui.notices.NoticeTone
+import java.util.Locale
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -113,5 +114,47 @@ class TransferPresentationTest {
         assertEquals("Send to the host inbox?", presentation.status)
         assertEquals("Ready to send", presentation.badge)
         assertEquals("50 B", presentation.size)
+    }
+
+    @Test
+    fun transferSizeMatchesLocaleUsStringFormatAcrossBoundariesAndSampledRanges() {
+        fun reference(bytes: Long): String {
+            val value = bytes.coerceAtLeast(0L)
+            return when {
+                value < 1024L -> "$value B"
+                value < 1024L * 1024L -> String.format(Locale.US, "%.1f KiB", value / 1024.0)
+                else -> String.format(Locale.US, "%.1f MiB", value / (1024.0 * 1024.0))
+            }
+        }
+
+        // Negative values clamp to 0 B.
+        assertEquals("0 B", transferSize(Long.MIN_VALUE))
+        assertEquals("0 B", transferSize(-1024L))
+
+        // Exhaustive check around B -> KiB boundary (including exact .25/.75 half-up ties).
+        for (v in 0L..4096L) {
+            assertEquals("Mismatch at $v", reference(v), transferSize(v))
+        }
+
+        // Exhaustive check around KiB -> MiB boundary (including 1048575 -> "1024.0 KiB").
+        val mib = 1024L * 1024L
+        for (v in (mib - 2048L)..(mib + 2048L)) {
+            assertEquals("Mismatch at $v", reference(v), transferSize(v))
+        }
+
+        // Sampled values across 0..256 MiB including exact MiB ties (0.25, 0.75, etc.).
+        val maxTransfer = 256L * mib
+        var v = mib
+        while (v <= maxTransfer) {
+            for (delta in listOf(0L, 1L, 52428L, 52429L, 262144L, 524288L, 786432L, 996147L, 996148L, mib - 1L)) {
+                val sample = v + delta
+                assertEquals("Mismatch at $sample", reference(sample), transferSize(sample))
+            }
+            v += 7L * mib + 131_072L
+        }
+        assertEquals("256.0 MiB", transferSize(maxTransfer))
+
+        // Large values must not overflow Long arithmetic.
+        assertEquals(reference(Long.MAX_VALUE), transferSize(Long.MAX_VALUE))
     }
 }

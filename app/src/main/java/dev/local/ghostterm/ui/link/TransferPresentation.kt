@@ -2,7 +2,6 @@ package dev.local.ghostterm.ui.link
 
 import dev.local.ghostterm.link.TransferState
 import dev.local.ghostterm.ui.notices.NoticeTone
-import java.util.Locale
 
 /**
  * One display-only projection of [TransferState] shared by the Files dialog, the transfers
@@ -62,13 +61,28 @@ internal fun transferPresentation(state: TransferState): TransferPresentation {
     )
 }
 
+private const val KIB = 1024L
+private const val MIB = 1024L * 1024L
+
 /** Human-readable binary file size with one decimal for KiB and MiB. */
 internal fun transferSize(bytes: Long): String {
     val value = bytes.coerceAtLeast(0L)
     return when {
-        value < 1024L -> "$value B"
-        value < 1024L * 1024L -> String.format(Locale.US, "%.1f KiB", value / 1024.0)
-        else -> String.format(Locale.US, "%.1f MiB", value / (1024.0 * 1024.0))
+        value < KIB -> "$value B"
+        value < MIB -> formatOneDecimal(value, KIB, "KiB")
+        else -> formatOneDecimal(value, MIB, "MiB")
+    }
+}
+
+/** Exact half-up 1-decimal binary unit formatting matching `String.format(Locale.US, "%.1f", ...)`. */
+private fun formatOneDecimal(value: Long, divisor: Long, unit: String): String {
+    val whole = value / divisor
+    val rem = value % divisor
+    val tenths = (rem * 10L + divisor / 2L) / divisor
+    return if (tenths == 10L) {
+        "${whole + 1L}.0 $unit"
+    } else {
+        "$whole.$tenths $unit"
     }
 }
 

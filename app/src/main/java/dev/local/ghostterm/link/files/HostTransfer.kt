@@ -191,7 +191,7 @@ internal class HostTransfer(
     scope: CoroutineScope,
     private val io: HostTransferIo,
     ioDispatcher: CoroutineDispatcher? = null,
-    clock: () -> Long = ::monotonicMillis,
+    private val clock: () -> Long = ::monotonicMillis,
     scheduler: NoticeScheduler = coroutineNoticeScheduler(scope),
 ) : AutoCloseable {
     constructor(
@@ -423,8 +423,29 @@ internal class HostTransfer(
         }
         runTask(next) { attemptId ->
             val file = next.item
+            val progressLock = Any()
+            val byteThreshold = maxOf(PROGRESS_MIN_BYTES, file.size / 100L)
+            var lastCommittedBytes = -1L
+            var lastCommittedAtMs = 0L
             io.transfer(file) { reported ->
                 val safeBytes = reported.coerceAtLeast(0L)
+                val shouldCommit = synchronized(progressLock) {
+                    val now = clock()
+                    val emit = shouldCommitProgress(
+                        safeBytes = safeBytes,
+                        totalBytes = file.size,
+                        lastCommittedBytes = lastCommittedBytes,
+                        lastCommittedAtMs = lastCommittedAtMs,
+                        nowMs = now,
+                        byteThreshold = byteThreshold,
+                    )
+                    if (emit) {
+                        lastCommittedBytes = safeBytes
+                        lastCommittedAtMs = now
+                    }
+                    emit
+                }
+                if (!shouldCommit) return@transfer
                 commit {
                     synchronized(stateLock) {
                         if (!closed && activeAttemptId == attemptId) {
@@ -477,7 +498,24 @@ internal class HostTransfer(
         }
     }
 
+    private fun shouldCommitProgress(
+        safeBytes: Long,
+        totalBytes: Long,
+        lastCommittedBytes: Long,
+        lastCommittedAtMs: Long,
+        nowMs: Long,
+        byteThreshold: Long,
+    ): Boolean {
+        if (lastCommittedBytes < 0L) return true
+        if (safeBytes <= lastCommittedBytes) return false
+        if (totalBytes > 0L && safeBytes >= totalBytes) return true
+        return (nowMs - lastCommittedAtMs) >= PROGRESS_INTERVAL_MS ||
+            (safeBytes - lastCommittedBytes) >= byteThreshold
+    }
+
     companion object {
         const val NOTICE_DURATION_MS = 6_000L
+        internal const val PROGRESS_INTERVAL_MS = 50L
+        internal const val PROGRESS_MIN_BYTES = 1024L * 1024L
     }
 }

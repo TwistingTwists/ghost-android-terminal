@@ -82,6 +82,7 @@ internal fun FocusTerminal(
     onOpenLink: (Uri) -> Unit,
     onSystemBars: (fullscreen: Boolean) -> Unit,
     liveChips: List<LiveChip> = emptyList(),
+    liveChipsProvider: (() -> List<LiveChip>)? = null,
     notices: List<NoticeCandidate> = emptyList(),
     noticeCovered: Boolean = false,
     reserveTopEnd: Boolean = false,
@@ -124,13 +125,9 @@ internal fun FocusTerminal(
             keyboardVisible = keyboardVisible,
         )
     }
-    fun press(key: TerminalKey, modifiers: KeyModifiers = KeyModifiers()) =
-        feedback.perform { input.key(key, modifiers) }
-
+    fun press(key: TerminalKey, modifiers: KeyModifiers = KeyModifiers()) = feedback.perform { input.key(key, modifiers) }
     fun enter(text: String) = feedback.perform { input.type(text) }
-    fun pasteClipboard() {
-        if (interactive && !pane.reading) paste.clipboard(onPaste)
-    }
+    fun pasteClipboard() { if (interactive && !pane.reading) paste.clipboard(onPaste) }
     val dictationAction = if (!pane.reading) {
         terminalDictationAction(dictation, services.dictationEngines, dictationState, binding.engine())
     } else null
@@ -203,6 +200,7 @@ internal fun FocusTerminal(
                     pasteController = binding.paste,
                     feedback = feedback,
                     liveChips = liveChips,
+                    liveChipsProvider = liveChipsProvider,
                     notices = notices,
                     reserveTopEnd = reserveTopEnd,
                     onOpenTransfers = onOpenTransfers,
@@ -308,6 +306,7 @@ private fun TerminalNotices(
     pasteController: PasteController,
     feedback: Feedback,
     liveChips: List<LiveChip>,
+    liveChipsProvider: (() -> List<LiveChip>)?,
     notices: List<NoticeCandidate>,
     reserveTopEnd: Boolean,
     onOpenTransfers: (() -> Unit)?,
@@ -328,9 +327,10 @@ private fun TerminalNotices(
             }
         }
     }
-    val combinedLiveChips = remember(liveChips, sessionOverlay, onNewSession, pasteActive, pasteTick) {
-        buildList(liveChips.size + 2) {
-            addAll(liveChips)
+    val resolvedLiveChips = liveChipsProvider?.invoke() ?: liveChips
+    val combinedLiveChips = remember(resolvedLiveChips, sessionOverlay, onNewSession, pasteActive, pasteTick) {
+        buildList(resolvedLiveChips.size + 2) {
+            addAll(resolvedLiveChips)
             sessionOverlay?.let { add(it.toLiveChip(onNewSession)) }
             pasteActive?.let { add(pasteLiveChip(it, pasteTick)) }
         }

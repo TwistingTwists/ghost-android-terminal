@@ -307,9 +307,6 @@ private fun LiveScreen(
         linkGapCandidate(gapReceipt, host.id, connection)
     }
     val transferReceipts = collectTransferReceipts(transfers)
-    val transferLiveChips = transfers.mapNotNull { entry ->
-        transferLiveChip(entry, onOpenFiles, isHostActive)
-    }
     val transferNoticeCandidates = remember(transferReceipts, hiddenFilesHostId, onOpenFiles, isHostActive) {
         transferReceipts
             .filterNot { it.first.host.id == hiddenFilesHostId }
@@ -318,9 +315,17 @@ private fun LiveScreen(
                 toTransferNoticeCandidate(entry.host, entry.transfer, receipt, onOpenFiles)
             }
     }
-    val combinedLiveChips = buildList {
-        connectionChip?.let(::add)
-        addAll(transferLiveChips)
+    // Defer reading entry.transfer.state into TerminalNotices so byte progress ticks never
+    // recompose LiveScreen, FocusTerminal, AndroidView, or TerminalShortcutBar.
+    val resolveLiveChips = remember(connectionChip, transfers, onOpenFiles, isHostActive) {
+        {
+            buildList {
+                connectionChip?.let(::add)
+                transfers.forEach { entry ->
+                    transferLiveChip(entry, onOpenFiles, isHostActive)?.let(::add)
+                }
+            }
+        }
     }
     val combinedNotices = remember(gapCandidate, transferNoticeCandidates) {
         buildList {
@@ -366,7 +371,7 @@ private fun LiveScreen(
         onPaste = window.clip,
         onOpenLink = { uri -> if (!ports.intercept(host, uri)) window.openInBrowser(uri) },
         onSystemBars = window.systemBars,
-        liveChips = combinedLiveChips,
+        liveChipsProvider = resolveLiveChips,
         notices = combinedNotices,
         noticeCovered = confirmDetach || recordingDialog || previewOpen || draftOpen || filesCovered || sessions.modalCovered,
         reserveTopEnd = tools.state is DraftState.Ready,
