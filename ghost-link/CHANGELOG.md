@@ -1,5 +1,11 @@
 # Ghost Link host releases
 
+## 0.24.9 · 2026-12-25
+
+- Push incoming `ghostctl offer DEVICE FILE` updates live to connected Android clients over `Request::WatchOffers` and local `Request::OfferNotify`, without blocking `transfer.lock` or active file transfers.
+- Deduplicate unchanged offer payloads, supersede stale watchers per peer, and clear watch state immediately on `ghostctl revoke` or `Decline`.
+- Older Android clients continue to work unchanged; newer Ghost Terminal 0.26.0 falls back to 30-second foreground polling against older `ghostd`. Finish open shells before restarting `ghostd`.
+
 ## 0.24.8 · 2026-12-20
 
 - Run `ghost tunnel PORT` from Herdr or tmux. The CLI can find a single remote shell through the local daemon, prompt when several are running, or target a shell with `--session ID`.

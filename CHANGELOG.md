@@ -6,6 +6,7 @@ IDs, and notes. This file is only the index; write the entry before you release 
 <!-- changelog:index:start -->
 | Version | Released | Code | Notes |
 | --- | --- | --- | --- |
+| [0.26.0](changelog/0.26.0.md) | 2026-12-25 | 89 | Live incoming Ghost Link upload notifications with one-tap Accept. |
 | [0.25.0](changelog/0.25.0.md) | 2026-12-25 | 88 | Major runtime speedup across terminal rendering, shells, and Ghost Link. |
 | [0.24.19](changelog/0.24.19.md) | 2026-12-23 | 87 | Live output shrinks to a small down arrow after three seconds. |
 | [0.24.18](changelog/0.24.18.md) | 2026-12-23 | 86 | Keep your place in scrollback while typing or pasting into a live terminal. |
