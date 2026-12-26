@@ -56,6 +56,7 @@ Application / ViewModel owners (survive Activity & Compose recreation)
 |   +-- HistoryPrivacy.Mode   Public -> MakingPrivate -> Private -> EnablingSave -> Public
 |   +-- HistoryCheckpoints    Idle -> Pending -> Writing -> Idle
 |   +-- ModelInstallation     Absent -> Installing -> Installed | Failed | Absent
+|   +-- PhononWorker.Session  Cold -> Ready(process) -> Failed | Cold; Failed -> Cold on hide or deselect
 |
 +-- Disposable UI & input boundary
     +-- InputOwner            Unbound -> Suspended(bound) <-> Focused(bound) -> Closed
@@ -106,6 +107,7 @@ Application / ViewModel owners (survive Activity & Compose recreation)
 | `HostWatchState` | `OfferWatcher` / `TransferHub` | `app/src/main/java/dev/local/ghostterm/link/files/OfferWatcher.kt` |
 | `HistoryPrivacy.Mode`, `HistoryCheckpoints` | `Vault` | `app/src/main/java/dev/local/ghostterm/reader/{HistoryPrivacy,HistoryCheckpoints}.kt` |
 | `ModelInstallation` | `ModelInstaller` | `app/src/main/java/dev/local/ghostterm/runtime/dictation/ModelInstaller.kt` |
+| `PhononWorker.Session` | `PhononModel` | `app/src/main/java/dev/local/ghostterm/runtime/dictation/PhononWorker.kt` |
 | `TakeArchive` | `DictationController` | `core/src/main/kotlin/dev/local/ghostterm/core/dictation/TakeArchive.kt` |
 | `DictationState`, `ControllerPhase` | `DictationController` | `core/src/main/kotlin/dev/local/ghostterm/core/dictation/DictationController.kt` |
 | `ChunkPhase` | `DictationChunks` | `app/src/main/java/dev/local/ghostterm/runtime/dictation/DictationChunks.kt` |

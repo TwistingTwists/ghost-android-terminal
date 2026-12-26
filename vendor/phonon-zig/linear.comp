@@ -1,0 +1,36 @@
+#version 450
+#extension GL_EXT_control_flow_attributes : require
+#ifndef TILE
+#define TILE 8
+#endif
+layout(local_size_x=64) in;
+layout(binding=0,std430) readonly buffer Model { uint data[]; };
+layout(binding=1,std430) readonly buffer Input { vec4 x[]; };
+layout(binding=2,std430) writeonly buffer Output { vec4 y[]; };
+layout(push_constant) uniform Shape { uint signs, flags, lo, hi, rows, k, n; } s;
+vec4 scale(uint offset) {
+    return uintBitsToFloat(uvec4(data[offset],data[offset+1],data[offset+2],data[offset+3]));
+}
+void main() {
+    uint c = gl_GlobalInvocationID.x * 4;
+    uint row = gl_GlobalInvocationID.y * TILE;
+    if (c >= s.n) return;
+    vec4 a = scale(s.lo+c), b = scale(s.hi+c);
+    precise vec4 sum[TILE];
+    [[unroll]] for(int r=0;r<TILE;r++) sum[r]=vec4(0);
+    for(uint i=0;i<s.k;i+=4) {
+        vec4 weights[4];
+        [[unroll]] for(uint l=0;l<4;l++) {
+            uint j=(i+l)*s.n+c;
+            uint bits=data[s.signs+(j>>4)] >> ((c&15)*2);
+            uint mask=data[s.flags+(j>>5)] >> (c&31);
+            ivec4 q=ivec4((uvec4(bits)>>uvec4(0,2,4,6))&3u)-1;
+            weights[l]=vec4(q)*mix(a,b,notEqual(uvec4(mask)&uvec4(1,2,4,8),uvec4(0)));
+        }
+        [[unroll]] for(int r=0;r<TILE;r++) {
+            vec4 v=x[((row+r)*s.k+i)/4];
+            [[unroll]] for(int l=0;l<4;l++) sum[r]+=v[l]*weights[l];
+        }
+    }
+    [[unroll]] for(int r=0;r<TILE;r++) if(row+r<s.rows) y[((row+r)*s.n+c)/4]=sum[r];
+}

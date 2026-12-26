@@ -159,6 +159,14 @@ internal fun DictationSettings(
                         pickArchive.launch(arrayOf("*/*"))
                     }
                     HorizontalDivider(Modifier.padding(vertical = 8.dp))
+                    PhononBackendOptions(engines, busy) { backend ->
+                        runAction {
+                            check(engines.selectPhononBackend(backend)) {
+                                "Wait for dictation to finish before switching the Phonon backend."
+                            }
+                        }
+                    }
+                    HorizontalDivider(Modifier.padding(vertical = 8.dp))
                     PhononLanguageOptions(engines, busy) { language ->
                         runAction {
                             withContext(io) { engines.setPhononLanguage(language) }

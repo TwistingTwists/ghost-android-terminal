@@ -12,7 +12,16 @@ val ghostAndroid by tasks.registering(Exec::class) {
     })
     outputs.file(rootProject.file("ghost-link/target/android-libs/arm64-v8a/libghost_android.so"))
 }
-tasks.named("preBuild") { dependsOn(ghostAndroid) }
+val phononDir = rootProject.file("vendor/phonon-zig")
+val phononZig by tasks.registering(Exec::class) {
+    workingDir(phononDir)
+    commandLine("bash", "build.sh")
+    inputs.files(fileTree(phononDir) {
+        include("src/*.zig", "*.c", "*.comp", "build.sh")
+    })
+    outputs.file(phononDir.resolve("build/jniLibs/arm64-v8a/libphonon_zig.so"))
+}
+tasks.named("preBuild") { dependsOn(ghostAndroid, phononZig) }
 
 android {
     namespace = "dev.local.ghostterm"
@@ -52,9 +61,11 @@ android {
     externalNativeBuild.cmake { path = file("src/main/cpp/CMakeLists.txt"); version = "3.22.1" }
     sourceSets["main"].jniLibs.srcDir(rootProject.file("native-deps/jniLibs"))
     sourceSets["main"].jniLibs.srcDir(rootProject.file("ghost-link/target/android-libs"))
+    sourceSets["main"].jniLibs.srcDir(phononDir.resolve("build/jniLibs"))
     sourceSets["main"].assets.srcDir(rootProject.file("native-deps/distro-assets"))
     packaging.jniLibs {
         useLegacyPackaging = true
+        keepDebugSymbols += "**/libphonon_zig.so" // Pre-stripped PIE, executed from nativeLibraryDir.
         keepDebugSymbols += setOf("**/libproot.so", "**/libproot-loader.so", "**/libtalloc.so", "**/libandroid-shmem.so")
     }
 }

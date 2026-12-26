@@ -2,6 +2,7 @@ package dev.local.ghostterm.runtime
 
 import android.content.Context
 import android.net.Uri
+import android.os.Build
 import dev.local.ghostterm.core.dictation.Transcriber
 import dev.local.ghostterm.io.VerifiedCopy
 import java.io.File
@@ -56,6 +57,8 @@ internal class PhononModel(
     private val modelFiles = mapOf("tokens.txt" to 54_086L, "weights.bin" to 255_253_016L, "weights.json" to 93_163L)
     private val inferenceLock = Mutex()
     private val modelDirectory = File(context.noBackupFilesDir, "phonon-2.5-c-v1")
+    private val worker = PhononWorker.installed(context.applicationInfo.nativeLibraryDir, modelDirectory)
+    @Volatile private var zigEnabled = false
     private val installer = ModelInstaller(
         context, scope, ioDispatcher, "Phonon 2.5",
         staging = File(context.noBackupFilesDir, "phonon-2.5-download"),
@@ -110,23 +113,43 @@ internal class PhononModel(
         check(remaining.isEmpty()) { "The model archive is incomplete." }
     }
 
+    fun setZigEnabled(enabled: Boolean) {
+        val useZig = enabled && Build.VERSION.SDK_INT >= 29
+        if (zigEnabled == useZig) return
+        zigEnabled = useZig
+        scope.launch(Dispatchers.IO) {
+            inferenceLock.withLock {
+                if (!visible || !zigEnabled) worker.close()
+                if (!visible || zigEnabled) closeNative()
+            }
+        }
+    }
+
     override fun setVisible(visible: Boolean) {
         this.visible = visible
         if (visible) return
-        scope.launch {
+        scope.launch(Dispatchers.IO) {
             inferenceLock.withLock {
-                if (!this@PhononModel.visible && nativeHandle != 0L) {
-                    PhononNative.closePhonon(nativeHandle)
-                    nativeHandle = 0L
+                if (!this@PhononModel.visible) {
+                    worker.close()
+                    closeNative()
                 }
             }
         }
     }
 
+    private fun closeNative() {
+        if (nativeHandle != 0L) {
+            PhononNative.closePhonon(nativeHandle)
+            nativeHandle = 0L
+        }
+    }
+
     override fun preload() {
-        scope.launch {
+        scope.launch(Dispatchers.IO) {
             inferenceLock.withLock {
-                if (visible) openEngineIfNeeded()
+                if (!visible || !isInstalled()) return@withLock
+                if (!zigEnabled || !worker.preload()) openEngineIfNeeded()
             }
         }
     }
@@ -135,13 +158,18 @@ internal class PhononModel(
         if (nativeHandle == 0L && isInstalled()) nativeHandle = PhononNative.openPhonon(modelDirectory.absolutePath)
     }
 
-    override suspend fun transcribe(pcm: ShortArray, sampleRate: Int): String = withContext(Dispatchers.Default) {
+    override suspend fun transcribe(pcm: ShortArray, sampleRate: Int): String = withContext(Dispatchers.IO) {
         inferenceLock.withLock {
             if (!visible) throw CancellationException("Dictation is no longer visible.")
+            val english = englishOnly()
+            val response = if (zigEnabled && isInstalled()) worker.transcribe(pcm, sampleRate, english) else null
+            currentCoroutineContext().ensureActive()
+            if (!visible) throw CancellationException("Dictation is no longer visible.")
+            if (response != null) return@withLock response
             openEngineIfNeeded()
             currentCoroutineContext().ensureActive()
             check(nativeHandle != 0L) { "Could not load Phonon 2.5." }
-            val text = PhononNative.transcribePcm(nativeHandle, pcm, sampleRate, englishOnly())
+            val text = PhononNative.transcribePcm(nativeHandle, pcm, sampleRate, english)
             checkNotNull(text) { "Phonon 2.5 could not transcribe the recording." }.decodeToString()
         }
     }

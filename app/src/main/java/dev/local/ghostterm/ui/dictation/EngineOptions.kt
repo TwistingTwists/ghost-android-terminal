@@ -24,6 +24,7 @@ import dev.local.ghostterm.core.dictation.DictationLanguage
 import dev.local.ghostterm.runtime.ModelInstallation
 import dev.local.ghostterm.runtime.dictation.DictationEngine
 import dev.local.ghostterm.runtime.dictation.DictationEngines
+import dev.local.ghostterm.runtime.dictation.PhononBackend
 import dev.local.ghostterm.runtime.dictation.canSelectDictationEngine
 
 @Composable
@@ -58,6 +59,43 @@ internal fun EngineOptions(engines: DictationEngines, busy: Boolean, onImport: (
 }
 
 @Composable
+internal fun PhononBackendOptions(
+    engines: DictationEngines,
+    busy: Boolean,
+    onSelect: (PhononBackend) -> Unit,
+) {
+    val selected by engines.phononBackend.collectAsStateWithLifecycle()
+    val held by engines.phononHeld.collectAsStateWithLifecycle()
+    Text("Phonon backend", style = MaterialTheme.typography.titleSmall)
+    Text(
+        if (held) "Wait for dictation to finish before switching." else "Both options use the same Phonon download.",
+        style = MaterialTheme.typography.bodySmall,
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+    )
+    Spacer(Modifier.height(4.dp))
+    Column(Modifier.selectableGroup()) {
+        PhononOption(
+            label = "C++ (default)",
+            summary = "Runs on the CPU.",
+            selected = selected == PhononBackend.Cpp,
+            enabled = !busy && !held,
+            onSelect = { onSelect(PhononBackend.Cpp) },
+        )
+        PhononOption(
+            label = "Zig / Vulkan (experimental)",
+            summary = if (engines.zigSupported) {
+                "Uses the GPU when available. Falls back to the CPU. Results may vary."
+            } else {
+                "Requires Android 10 or later."
+            },
+            selected = selected == PhononBackend.Zig,
+            enabled = !busy && !held && engines.zigSupported,
+            onSelect = { onSelect(PhononBackend.Zig) },
+        )
+    }
+}
+
+@Composable
 internal fun PhononLanguageOptions(
     engines: DictationEngines,
     busy: Boolean,
@@ -72,14 +110,14 @@ internal fun PhononLanguageOptions(
     )
     Spacer(Modifier.height(4.dp))
     Column(Modifier.selectableGroup()) {
-        LanguageOption(
+        PhononOption(
             label = "English only",
             summary = "Prevents foreign-language drift on short or noisy takes.",
             selected = selected == DictationLanguage.English,
             enabled = !busy,
             onSelect = { onSelect(DictationLanguage.English) },
         )
-        LanguageOption(
+        PhononOption(
             label = "Auto (multilingual)",
             summary = "Detects the spoken language automatically.",
             selected = selected == DictationLanguage.Auto,
@@ -90,7 +128,7 @@ internal fun PhononLanguageOptions(
 }
 
 @Composable
-private fun LanguageOption(
+private fun PhononOption(
     label: String,
     summary: String,
     selected: Boolean,

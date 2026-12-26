@@ -173,6 +173,110 @@ class DictationEnginesTest {
     }
 
     @Test
+    fun phononBackendRequiresExplicitOptInAndSurvivesRestart() {
+        val job = Job()
+        var saved: String? = null
+        var enabled = true
+        fun engines(supported: Boolean = true) = DictationEngines(
+            listOf(DictationEngine(DictationEngineCatalog.phonon, FakeModel(phonon, true))),
+            CoroutineScope(job + Dispatchers.Unconfined),
+            zigSupported = supported,
+            savedBackend = saved,
+            writeBackend = { saved = it },
+            setZigEnabled = { enabled = it },
+        )
+        try {
+            assertEquals(PhononBackend.Cpp, engines().phononBackend.value)
+            assertFalse(enabled)
+            saved = "unknown"
+            val first = engines()
+            assertEquals(PhononBackend.Cpp, first.phononBackend.value)
+            assertTrue(first.selectPhononBackend(PhononBackend.Zig))
+            assertTrue(enabled)
+            assertEquals("zig", saved)
+            val oldDevice = engines(supported = false)
+            assertFalse(enabled)
+            assertFalse(oldDevice.selectPhononBackend(PhononBackend.Zig))
+            assertEquals(PhononBackend.Cpp, oldDevice.phononBackend.value)
+            val restarted = engines()
+            assertTrue(enabled)
+            assertEquals(PhononBackend.Zig, restarted.phononBackend.value)
+            assertTrue(restarted.selectPhononBackend(PhononBackend.Cpp))
+            assertFalse(enabled)
+            assertEquals("cpp", saved)
+            assertEquals(PhononBackend.Cpp, engines().phononBackend.value)
+        } finally {
+            job.cancel()
+        }
+    }
+
+    @Test
+    fun phononBackendCannotChangeUntilEveryPhononTakeReleases() {
+        val job = Job()
+        val writes = mutableListOf<String>()
+        val applied = mutableListOf<Boolean>()
+        try {
+            val engines = DictationEngines(
+                listOf(
+                    DictationEngine(DictationEngineCatalog.phonon, FakeModel(phonon, true)),
+                    DictationEngine(DictationEngineCatalog.whistle, FakeModel(whistle, true)),
+                ),
+                CoroutineScope(job + Dispatchers.Unconfined),
+                zigSupported = true,
+                writeBackend = { writes.add(it) },
+                setZigEnabled = { applied.add(it) },
+            )
+            val first = engines.transcriber()
+            val second = engines.transcriber()
+            assertTrue(engines.phononHeld.value)
+            assertTrue(engines.select(whistle))
+            val other = engines.transcriber()
+            first.release()
+            first.release()
+            engines.setVisible(false)
+            assertFalse(engines.selectPhononBackend(PhononBackend.Zig))
+            assertEquals(PhononBackend.Cpp, engines.phononBackend.value)
+            assertTrue(writes.isEmpty())
+            assertEquals(listOf(false), applied)
+            second.release()
+            assertFalse(engines.phononHeld.value)
+            assertTrue(engines.selectPhononBackend(PhononBackend.Zig))
+            assertTrue(engines.selectPhononBackend(PhononBackend.Zig))
+            assertEquals(listOf("zig"), writes)
+            assertEquals(listOf(false, true), applied)
+            assertEquals(whistle, engines.active.value.info.id)
+            other.release()
+        } finally {
+            job.cancel()
+        }
+    }
+
+    @Test
+    fun backendWriteFailureLeavesCurrentSelectionAndModelUnchanged() {
+        val job = Job()
+        var enabled = true
+        try {
+            val engines = DictationEngines(
+                listOf(DictationEngine(DictationEngineCatalog.phonon, FakeModel(phonon, true))),
+                CoroutineScope(job + Dispatchers.Unconfined),
+                zigSupported = true,
+                writeBackend = { error("storage unavailable") },
+                setZigEnabled = { enabled = it },
+            )
+            try {
+                engines.selectPhononBackend(PhononBackend.Zig)
+                throw AssertionError("Expected preference write to fail")
+            } catch (failure: IllegalStateException) {
+                assertEquals("storage unavailable", failure.message)
+            }
+            assertFalse(enabled)
+            assertEquals(PhononBackend.Cpp, engines.phononBackend.value)
+        } finally {
+            job.cancel()
+        }
+    }
+
+    @Test
     fun phononLanguageDefaultsToEnglishAndSurvivesRestart() {
         val job = Job()
         var savedLanguage: String? = null

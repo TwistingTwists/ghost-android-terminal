@@ -2,6 +2,8 @@
 
 Tap the microphone in the terminal shortcut bar. On first use, download Phonon 2.5 (183 MB), then tap the microphone again and grant microphone access. Phonon is the default and runs offline in 25 languages.
 
+Open **Terminal options → Dictation settings → Phonon backend** to choose how Phonon runs. **C++ (default)** uses the CPU. On Android 10 and later, **Zig / Vulkan (experimental)** uses the GPU when available and falls back to the CPU. Speed and wording can vary by device. Both options use the same installed model and language setting. Wait until transcription finishes before switching. The app remembers your choice across restarts.
+
 To try Whistle, open **Terminal options → Dictation settings** and choose Whistle. Its weights download separately. Use the same mic button with any model and switch back to Phonon in settings. Whistle supports English, German, French, Spanish, Italian, Dutch, and Polish. [Whistle model](https://www.cactuscompute.com/blog/whistle)
 
 On ARM64 devices with dot-product instructions, open **Terminal options → Dictation settings → Cohere Nano Redux**. Tap **Download 175 MB**, wait for **Installed**, then select the engine. For offline setup, choose **Install from file** and select the [pinned model](https://huggingface.co/d-s-b/cohere-nano-redux-1.58bit/resolve/2631330c1dadf86fe153a32ca801e7b550dda504/cohere-nano-redux.bin). The app checks the file size and SHA-256. You can switch back to Phonon at any time.

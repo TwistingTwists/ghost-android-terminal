@@ -2,6 +2,7 @@ package dev.local.ghostterm.runtime.dictation
 
 import android.content.Context
 import android.net.Uri
+import android.os.Build
 import dev.local.ghostterm.core.dictation.DictationEngineTag
 import dev.local.ghostterm.core.dictation.DictationLanguage
 import dev.local.ghostterm.core.dictation.Transcriber
@@ -105,11 +106,18 @@ internal fun resolveDictationEngine(
 internal fun canSelectDictationEngine(info: DictationEngineInfo, installed: Boolean): Boolean =
     !info.optional || installed
 
+internal enum class PhononBackend(val preference: String) {
+    Cpp("cpp"),
+    Zig("zig"),
+}
+
 /**
  * Owns the engines, the saved choice and each take's hold on its engine.
  *
  *     Closed --[visible and selected, or held]--> Open
  *     Closed <--[hidden or deselected, no holds]-- Open
+ *     Cpp <--[select while no Phonon take is held, Android 10+]--> Zig
+ *     Either --[first Phonon hold]--> Locked --[last release]--> Same backend
  *
  * An engine finishes the final chunk even when the app backgrounds. Installation failures
  * leave the previous choice available for the next recording.
@@ -122,10 +130,15 @@ internal class DictationEngines(
     private val readLanguage: () -> String? = { null },
     private val writeLanguage: (String) -> Unit = {},
     private val onLanguageApplied: (DictationLanguage) -> Unit = {},
+    val zigSupported: Boolean = false,
+    savedBackend: String? = null,
+    private val writeBackend: (String) -> Unit = {},
+    private val setZigEnabled: (Boolean) -> Unit = {},
 ) {
     internal companion object {
         const val PREFERENCES = "dictation-engines"
         const val PREFERENCE_ENGINE = "engine"
+        const val PREFERENCE_BACKEND = "phonon_backend"
         const val PREFERENCE_LANGUAGE = "phonon_language"
     }
 
@@ -147,12 +160,20 @@ internal class DictationEngines(
     private val activeState = MutableStateFlow(effective(readPreference()?.takeIf { it in knownIds }))
     val active: StateFlow<DictationEngine> = activeState.asStateFlow()
 
+    private val backendState = MutableStateFlow(
+        if (zigSupported && savedBackend == PhononBackend.Zig.preference) PhononBackend.Zig else PhononBackend.Cpp,
+    )
+    val phononBackend: StateFlow<PhononBackend> = backendState.asStateFlow()
+    private val phononHeldState = MutableStateFlow(false)
+    val phononHeld: StateFlow<Boolean> = phononHeldState.asStateFlow()
+
     /** Language mode for Phonon 2.5 decoding, defaulting to English-only. */
     private val languageState = MutableStateFlow(resolveDictationLanguage(readLanguage()))
     val phononLanguage: StateFlow<DictationLanguage> = languageState.asStateFlow()
 
     init {
         synchronized(lock) {
+            setZigEnabled(backendState.value == PhononBackend.Zig)
             // Make the default (or a repaired saved choice) explicit on disk so a restart and the
             // device-side checks see the same value the terminal is already using.
             if (readPreference() !in knownIds) writePreference(activeState.value.info.id)
@@ -201,6 +222,18 @@ internal class DictationEngines(
 
     /** Back to the shipped engine, for a failure dialog that must leave dictation working. */
     fun useDefault(): Boolean = select(DictationEngineCatalog.PhononId)
+
+    /** A take may still be finishing on Phonon behind a newly selected engine. */
+    fun selectPhononBackend(backend: PhononBackend): Boolean = synchronized(lock) {
+        if (backend == backendState.value) return@synchronized true
+        if (DictationEngineCatalog.PhononId in held) return@synchronized false
+        if (backend == PhononBackend.Zig && !zigSupported) return@synchronized false
+        // SharedPreferences.apply and the model flag are nonblocking. No native work under lock.
+        writeBackend(backend.preference)
+        setZigEnabled(backend == PhononBackend.Zig)
+        backendState.value = backend
+        true
+    }
 
     /** Sets Phonon 2.5's decoding language mode for the next dictation take. */
     fun setPhononLanguage(language: DictationLanguage) {
@@ -269,6 +302,7 @@ internal class DictationEngines(
      * bookkeeping makes repeated selection updates cheap for a model whose visibility is costly.
      */
     private fun applyVisibilityLocked() {
+        phononHeldState.value = DictationEngineCatalog.PhononId in held
         val shown = visible.value
         val activeId = effective(activeState.value.info.id).info.id
         for (engine in engines) {
@@ -315,25 +349,25 @@ internal fun newDictationEngines(
         readLanguageConfig?.invoke() ?: preferences.getString(DictationEngines.PREFERENCE_LANGUAGE, null),
     )
     val language = AtomicReference(initial)
+    val phonon = PhononModel(
+        context,
+        scope,
+        ioDispatcher,
+        englishOnly = { language.get() == DictationLanguage.English },
+    )
     val engines = DictationEngines(
         engines = buildList {
-            add(
-                DictationEngine(
-                    DictationEngineCatalog.phonon,
-                    PhononModel(
-                        context,
-                        scope,
-                        ioDispatcher,
-                        englishOnly = { language.get() == DictationLanguage.English },
-                    ),
-                ),
-            )
+            add(DictationEngine(DictationEngineCatalog.phonon, phonon))
             add(DictationEngine(DictationEngineCatalog.whistle, WhistleModel(context, scope, ioDispatcher)))
             if (Native.supportsPhononDotprod()) {
                 add(DictationEngine(DictationEngineCatalog.redux, ReduxModel(context, scope, ioDispatcher)))
             }
         },
         scope = scope,
+        zigSupported = Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q,
+        savedBackend = preferences.all[DictationEngines.PREFERENCE_BACKEND] as? String,
+        writeBackend = { preferences.edit().putString(DictationEngines.PREFERENCE_BACKEND, it).apply() },
+        setZigEnabled = phonon::setZigEnabled,
         readPreference = { preferences.getString(DictationEngines.PREFERENCE_ENGINE, null) },
         writePreference = { preferences.edit().putString(DictationEngines.PREFERENCE_ENGINE, it).apply() },
         readLanguage = { readLanguageConfig?.invoke() ?: preferences.getString(DictationEngines.PREFERENCE_LANGUAGE, null) },
