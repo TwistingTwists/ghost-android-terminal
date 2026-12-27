@@ -1,5 +1,6 @@
 package dev.local.ghostterm.ui.terminal
 
+import androidx.compose.ui.unit.Density
 import dev.local.ghostterm.core.dictation.DictationCorrection
 import dev.local.ghostterm.core.dictation.DictationDraft
 import dev.local.ghostterm.core.dictation.DictationState
@@ -18,6 +19,16 @@ import kotlin.math.abs
  */
 class DictationMotionTest {
     private val family = "\uD83D\uDC68\u200D\uD83D\uDC69\u200D\uD83D\uDC67\u200D\uD83D\uDC66"
+
+    @Test
+    fun waveformAndGapStayOutsideTheSlidingTextInBothDirections() {
+        val viewport = Density(1.25f).transcriptViewportPx(400)
+        // Start 23, end 28, wave 28 and gap 15 are measured independently.
+        assertEquals(306f, viewport, 0f)
+        assertEquals(-34f, dictationPreviewTargetOffsetPx(340f, viewport, rtl = false), 0f)
+        assertEquals(34f, dictationPreviewTargetOffsetPx(340f, viewport, rtl = true), 0f)
+        assertEquals(0f, Density(2f).transcriptViewportPx(50), 0f)
+    }
 
     @Test
     fun shortTranscriptIsReturnedUnchanged() {

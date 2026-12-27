@@ -1,6 +1,6 @@
-# Ghost Terminal · Obsidian
+# Ghost Terminal · Graphite
 
-Obsidian is the visual language for Ghost Terminal. It keeps the session and launch behavior of 0.24.7.
+Graphite uses a quiet shell around live terminal content. The strongest silver edge belongs to the recording capsule. A warm fill identifies the active session and latched keys. The implementation keeps the existing ObsidianTheme entry point.
 
 ## Palette
 
@@ -9,32 +9,34 @@ The palette lives once in `ui/theme/Obsidian.kt`. `res/values/obsidian.xml` keep
 | Role | Color | Use |
 | --- | --- | --- |
 | Terminal | `#101214` | Fallback canvas before the first terminal frame |
-| Ink | `#111112` | Screens, system bar backing, labels on primary buttons |
-| Panel glass | `#24282D` → `#111316` (alpha `#F7` → `#FC`) | `GlassRole.Panel` fill for cards, rows, headers, bars and action surfaces |
-| Raised glass | `#2B3035` → `#16191C` (alpha `#F7` → `#FC`) | `GlassRole.Raised` fill for local actions, emphasised keys and in-progress rows |
-| Selected glass | `#41372A` → `#25211D` | `GlassRole.Selected` warm fill on selected rows and keys; inset ring `#66F2D39C` |
-| Ivory | `#FFF7E9` | Primary labels and icons |
-| Muted text | `#C4BBB0` | Secondary labels and hints |
+| Ink | `#0C0E10` | Screens, system bar backing, labels on primary buttons |
+| Panel glass | `#24282D` → `#1B1E22` | `GlassRole.Panel` fill for keys, cards and grouped controls |
+| Raised glass | `#2B3035` → `#202429` | `GlassRole.Raised` fill for local actions, emphasised keys and in-progress rows |
+| Selected glass | `#3B352C` → `#292621` | `GlassRole.Selected` warm fill on selected rows and keys; inset ring `#29FFE6BF` |
+| Primary text | `#F2F3F4` | Primary labels and icons |
+| Muted text | `#AAB3BC` | Secondary labels and hints |
 | Champagne | `#F5D6A6` | Primary actions, focus, cursor, selection handles and latched Ctrl |
 | Selected ink | `#FFDDA8` | `SelectedInk`: text and glyphs on a selected glass surface |
 | Recording face | `#522E2C` → `#3A2423` | `GlassRole.Recording`: mic stop key face only; recording is distinct from error |
 | Recording capsule | `#1E2226` → `#0E1013` (alpha `#F5` → `#FC`) | `GlassRole.RecordingCapsule`: dark glass fill for the recording dock capsule |
 | Recording ink | `#FFAEA0` | Mic stop icon |
 | Warm accent | `#E0B062` | Warning accents and in-progress row dots |
-| Sage | `#C6D7BC` | Healthy status dots, always paired with a label |
+| Sage | `#93D9BC` | Healthy status dots, always paired with a label |
 | Error face | `#341C1F` → `#1A0F11` | Failure surfaces; `colorScheme.error` stays failure text |
 
 ## Glass material
 
 - `Modifier.glass(role, shape, enabled, elevation)` in `ui/theme/Glass.kt` draws every shared surface. The role enum is `Panel`, `Raised`, `Selected`, `Recording`, `RecordingCapsule` and `Error`; call sites map their own state to a role (rows map `RowStatus`, notices map `NoticeTone`, the dictation mic key maps `Recording`, the recording dock capsule maps `RecordingCapsule`, the drawer maps `Selected`).
-- Panel and Raised draw a vertical fill (panel `#24282D` → `#111316`, raised `#2B3035` → `#16191C`), a thin directional silver rim (`#989DA3` → `#272A2E` 24% → `#343639` 75% → `#74787E`), a soft inner top reflection and a restrained drop shadow. Dense elements such as the compact shortcut keys pass `elevation = 0.dp` to skip the shadow layer.
-- Selected draws a warm fill (`#41372A` → `#25211D`), `SelectedInk` (`#FFDDA8`) where the component owns text, and a 1 dp inset ring (`#66F2D39C`).
+- Panel and Raised use opaque graphite gradients with a faint edge that fades to transparent. The launcher, session header and drawer actions stay flat. Compact keys use 8 dp corners and zero elevation.
+- Selected draws a warm fill (`#3B352C` → `#292621`), `SelectedInk` (`#FFDDA8`) where the component owns text, and a 1 dp inset ring (`#29FFE6BF`).
 - Recording draws the red face (`#522E2C` → `#3A2423`) with the `#9E655E` rim and `#FFAEA0` ink. It stays on the mic stop key only and never reuses `colorScheme.error`. The recording dock capsule uses `RecordingCapsule`: dark glass (`#1E2226` → `#0E1013`) with the silver rim and the moving glint.
 - Glass is draw-only: it adds no semantics of its own and changes no measured size. Pinned shortcut key geometry (42 dp minimum width, 40 dp minimum height, 1.5 dp face inset) and header/overlay geometry are unchanged; some rows and controls gained 48 dp minimum touch targets and padding for touch.
-- Glass covers cards, rows, headers, bars and action surfaces. Material `DropdownMenu` and platform `AlertDialog`/dialog containers keep their existing Material containers.
+- In the drawer, place the current session above setup notices. Group tools under muted section labels. Keep Ghost Link neutral while a shell is selected.
 - Text and icons, transcripts, live terminal content, `AndroidView` and scrolling lists never take the effect. There is no backdrop blur or terminal sampling; dark panels and scrims carry the depth.
 
 ## Motion and fallback
+
+- During live transcription, reserve 22 dp for six decorative bars and 12 dp for the gap before measuring overflow. Mirror placement with text direction. The bars indicate recording activity, not microphone volume. Hold them still when motion is disabled.
 
 - The cached static gradient is the default and the fallback. It stays legible when effects are disabled, unsupported by the renderer, in preview or too costly, with identical geometry and contrast.
 - An API 33 AGSL `RuntimeShader` draws only the moving rim reflection on an active `Recording` or `RecordingCapsule` surface, clipped to the rim. Shaders, brushes, paths and uniform arrays are cached outside the draw lambda and scalar uniforms update in the draw phase.
@@ -43,8 +45,8 @@ The palette lives once in `ui/theme/Obsidian.kt`. `res/values/obsidian.xml` keep
 
 ## Screen conventions
 
-- Use ObsidianTheme across the local and linked workspaces, with the shared glass material on cards, rows, headers, bars and action surfaces (drawers and settings included). Material `DropdownMenu` and platform `AlertDialog`/dialog containers keep their existing Material containers. Keep the native startup window aligned through the Obsidian Android style.
-- On the chooser, pair the Ghost Link action with the ring motif. Group local shells and setup actions by environment. Only show SSH actions for ready guests.
+- Use ObsidianTheme across local and linked workspaces. Keep startup colors aligned in obsidian.xml. The header drawer icon retains the session count in its accessible name.
+- On the chooser, center the Ghost Link action below 32 fine silver and champagne ellipses. Group local shells and setup actions by environment. Only show SSH actions for ready guests.
 - Keep artwork outside the live terminal. Preserve application-supplied terminal colors and the full touch area around each inset key face. The compact shortcut key cell (42 dp minimum width, 40 dp minimum height, 1.5 dp face inset) is the deliberate compact-target exception: the full cell is the hit target and the inset face alone is not. The mic key shares this cell geometry.
 - Use a muted surface for secondary controls, including Reader metadata. Keep status and error text legible without relying on color. Require 4.5:1 contrast for normal text over the lightest relevant fill.
 - Section headings share `SectionLabel` in `ui/components/Rows.kt`. Selected, healthy, warm and error states stay distinct.

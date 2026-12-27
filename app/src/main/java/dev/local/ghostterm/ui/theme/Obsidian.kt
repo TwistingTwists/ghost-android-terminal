@@ -31,10 +31,11 @@ internal val CapsuleFillBottom = Color(0xfc0e1013)
 internal val WarmAccent = Color(0xffe0b062)
 
 /** Glass material fills, rims and reflections. ui/theme/Glass.kt caches the brushes. */
-internal val GlassFillTop = Color(0xf724282d)
-internal val GlassFillBottom = Color(0xfc111316)
-internal val GlassRaisedTop = Color(0xf72b3035)
-internal val GlassRaisedBottom = Color(0xfc16191c)
+internal val GlassFillTop = Color(0xff24282d)
+internal val GlassFillBottom = Color(0xff1b1e22)
+internal val GlassRaisedTop = Color(0xff2b3035)
+internal val GlassRaisedBottom = Color(0xff202429)
+internal val PanelEdge = Color(0x19ffffff)
 internal val GlassRimTop = Color(0xff989da3)
 internal val GlassRimDeep = Color(0xff272a2e)
 internal val GlassRimMid = Color(0xff343639)
@@ -42,30 +43,30 @@ internal val GlassRimBottom = Color(0xff74787e)
 internal val GlassReflection = Color(0x08ffffff)
 internal val GlassShadow = Color(0x33000000)
 internal val GlassGlint = Color(0xfff3f9ff)
-internal val SelectedFillTop = Color(0xff41372a)
-internal val SelectedFillBottom = Color(0xff25211d)
-internal val SelectedRing = Color(0x66f2d39c)
+internal val SelectedFillTop = Color(0xff3b352c)
+internal val SelectedFillBottom = Color(0xff292621)
+internal val SelectedRing = Color(0x29ffe6bf)
 internal val ErrorFillTop = Color(0xff341c1f)
 internal val ErrorFillBottom = Color(0xff1a0f11)
 internal val ErrorRim = Color(0xff8e4a44)
 
-private val Ink = Color(0xff111112)
-private val Ivory = Color(0xfffff7e9)
+private val Ink = Color(0xff0c0e10)
+private val GraphiteText = Color(0xfff2f3f4)
 private val ObsidianColors = darkColorScheme(
     primary = Champagne, onPrimary = Ink, surfaceTint = Champagne,
     primaryContainer = Color(0xff47351e), onPrimaryContainer = Color(0xffffe4bb),
-    secondary = Color(0xffe1c7a8), onSecondary = Ink,
-    secondaryContainer = Color(0xff39312a), onSecondaryContainer = Ivory,
-    tertiary = Color(0xffc6d7bc), onTertiary = Ink,
+    secondary = Color(0xffc7cdd1), onSecondary = Ink,
+    secondaryContainer = Color(0xff30373c), onSecondaryContainer = GraphiteText,
+    tertiary = Color(0xff93d9bc), onTertiary = Ink,
     tertiaryContainer = Color(0xff303b2c), onTertiaryContainer = Color(0xffe1efd8),
-    background = Ink, onBackground = Ivory, surface = Ink, onSurface = Ivory,
-    surfaceVariant = Color(0xff3a3836), onSurfaceVariant = Color(0xffc4bbb0),
-    surfaceDim = Ink, surfaceBright = Color(0xff403e3c),
-    surfaceContainerLowest = Color(0xff0c0c0d), surfaceContainerLow = Color(0xff19191a),
-    surfaceContainer = Color(0xff201e1d), surfaceContainerHigh = Color(0xff242325),
-    surfaceContainerHighest = Color(0xff302e2d),
-    outline = Color(0xff9a8f80), outlineVariant = Color(0xff50483e),
-    inverseSurface = Ivory, inverseOnSurface = Ink, inversePrimary = Color(0xff745021),
+    background = Ink, onBackground = GraphiteText, surface = Ink, onSurface = GraphiteText,
+    surfaceVariant = Color(0xff30363b), onSurfaceVariant = Color(0xffaab3bc),
+    surfaceDim = Ink, surfaceBright = Color(0xff3e454c),
+    surfaceContainerLowest = Color(0xff0c0c0d), surfaceContainerLow = Color(0xff121518),
+    surfaceContainer = Color(0xff191d21), surfaceContainerHigh = Color(0xff22272b),
+    surfaceContainerHighest = Color(0xff30353a),
+    outline = Color(0xff939da6), outlineVariant = Color(0xff343a40),
+    inverseSurface = GraphiteText, inverseOnSurface = Ink, inversePrimary = Color(0xff745021),
 )
 
 private val ObsidianType = Typography().run {
@@ -73,7 +74,7 @@ private val ObsidianType = Typography().run {
         titleLarge = titleLarge.copy(fontWeight = FontWeight.Medium, letterSpacing = (-0.4).sp),
         titleMedium = titleMedium.copy(letterSpacing = 0.sp),
         titleSmall = titleSmall.copy(fontSize = 15.sp, lineHeight = 21.sp, letterSpacing = 0.sp),
-        labelLarge = labelLarge.copy(letterSpacing = 0.35.sp),
+        labelLarge = labelLarge.copy(letterSpacing = 0.sp),
     )
 }
 

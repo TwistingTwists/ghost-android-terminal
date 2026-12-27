@@ -19,7 +19,6 @@ import dev.local.ghostterm.core.DistroState
 import dev.local.ghostterm.core.Environment
 import dev.local.ghostterm.core.SessionId
 import dev.local.ghostterm.ui.components.RowStatus
-import dev.local.ghostterm.ui.components.SectionLabel
 import dev.local.ghostterm.ui.components.StatusDot
 import dev.local.ghostterm.ui.components.edgeToEdgeScroll
 import dev.local.ghostterm.ui.components.label
@@ -45,30 +44,29 @@ internal val OpenLibrary = staticCompositionLocalOf<() -> Unit> { {} }
 
 private const val MIN_TARGET_DP = 48
 
-/** The overlay drawer is a rounded glass panel anchored to the start edge. */
+/** The overlay drawer is a rounded graphite panel anchored to the start edge. */
 internal val SessionDrawerShape = RoundedCornerShape(topEnd = 26.dp, bottomEnd = 26.dp)
 
 /** The scrim behind the overlay drawer, dark enough to separate the panel from the terminal. */
 internal val SessionDrawerScrim = Color(0x88000000)
 
-private val SelectedSessionShape = RoundedCornerShape(17.dp)
+private val SelectedSessionShape = RoundedCornerShape(15.dp)
 
 @Composable
 internal fun LocalSessionRows(state: WorkspaceState, actions: Workspace, onDismiss: () -> Unit) {
     val running = state.running
     val library = OpenLibrary.current
-    if (running.isNotEmpty() && state.distro(Environment.Alpine) != DistroState.Ready) {
-        state.drawerNotice(actions)?.let { Notice(it) }
-    }
-
     running.sortedBy { it.id !in state.pinned }.forEach { row ->
         key(row.id) {
             SessionItem(row, state, actions, onDismiss)
         }
     }
-    WorkspaceAction(WorkspaceIcon.Link, "Ghost Link & saved history", highlighted = true) {
+    WorkspaceAction(WorkspaceIcon.Link, "Ghost Link & saved history") {
         onDismiss()
         library()
+    }
+    if (running.isNotEmpty() && state.distro(Environment.Alpine) != DistroState.Ready) {
+        state.drawerNotice(actions)?.let { Notice(it) }
     }
 }
 
@@ -95,10 +93,10 @@ internal fun SessionDrawer(
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
             Text(
                 title,
-                style = MaterialTheme.typography.titleMedium,
+                style = MaterialTheme.typography.titleLarge,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.weight(1f),
+                modifier = Modifier.weight(1f).padding(start = 6.dp),
             )
             TextButton(enabled = create != null, onClick = { onDismiss(); create?.invoke() }) { Text("+ New") }
             if (dismissible) {
@@ -110,8 +108,8 @@ internal fun SessionDrawer(
             }
         }
 
+        Spacer(Modifier.height(4.dp))
         rows(onDismiss)
-        HorizontalDivider(Modifier.padding(vertical = 10.dp), color = MaterialTheme.colorScheme.surfaceVariant)
         if (exitFullscreen != null) {
             val exitShape = MaterialTheme.shapes.medium
             OutlinedButton(
@@ -126,8 +124,7 @@ internal fun SessionDrawer(
                 border = null,
             ) { Text("Exit fullscreen") }
         }
-        Spacer(Modifier.height(8.dp))
-        SectionLabel("Settings")
+        DrawerGroup("Settings")
         WorkspaceAction(WorkspaceIcon.Settings, "Terminal config", "Shortcuts, layout and TOML") {
             onDismiss()
             show(WorkspaceTab.Config)
@@ -136,8 +133,7 @@ internal fun SessionDrawer(
             onDismiss()
             show(WorkspaceTab.Dictation)
         }
-        HorizontalDivider(Modifier.padding(vertical = 8.dp), color = MaterialTheme.colorScheme.surfaceVariant)
-        SectionLabel("Manage")
+        DrawerGroup("Manage")
         WorkspaceAction(WorkspaceIcon.Distros, "Distros", "Linux, SSH and phone storage") {
             onDismiss()
             show(WorkspaceTab.Distros)
@@ -152,6 +148,19 @@ internal fun SessionDrawer(
             onDismiss()
             show(WorkspaceTab.About)
         }
+    }
+}
+
+@Composable
+private fun DrawerGroup(title: String) {
+    Column(Modifier.padding(horizontal = 6.dp, vertical = 6.dp)) {
+        HorizontalDivider(color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.08f))
+        Text(
+            title,
+            modifier = Modifier.padding(top = 16.dp),
+            style = MaterialTheme.typography.labelMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
     }
 }
 
@@ -174,7 +183,7 @@ private fun SessionItem(
     val detail = listOfNotNull(row.status.label(), context?.program, context?.directory,
         info.environment.label.takeIf { !row.name.startsWith(it) }).joinToString(" · ")
     val rowBase = Modifier.fillMaxWidth().animateContentSize().heightIn(min = 64.dp)
-    val rowSurface = if (selected) rowBase.glass(role = GlassRole.Selected, shape = SelectedSessionShape) else rowBase
+    val rowSurface = if (selected) rowBase.glass(role = GlassRole.Selected, shape = SelectedSessionShape, elevation = 0.dp) else rowBase
     Box {
         Row(rowSurface
             .pointerInput(row.id) {
@@ -222,34 +231,22 @@ private fun SessionItem(
     }
 }
 
-/**
- * The Alpine state as one row with one action. It sits above the sessions because an unfinished
- * install is why the list is short, and leaving the drawer must not be the only way to see it.
- */
+/** Keep setup available beneath the live sessions, with a separate action target. */
 @Composable
 private fun Notice(notice: DrawerNotice) {
-    val shape = MaterialTheme.shapes.medium
-    Surface(
-        color = Color.Transparent,
-        contentColor = MaterialTheme.colorScheme.onSurface,
-        shape = shape,
-        modifier = Modifier.fillMaxWidth().padding(top = 10.dp)
-            .glass(role = GlassRole.Raised, shape = shape),
+    Row(
+        Modifier.fillMaxWidth().padding(start = 6.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
     ) {
-        Column(Modifier.padding(start = 12.dp, end = 6.dp, top = 8.dp, bottom = 4.dp)) {
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                StatusDot(RowStatus.Installing)
-                Text(
-                    notice.text,
-                    style = MaterialTheme.typography.labelMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis,
-                )
-            }
-            TextButton(onClick = notice.onAction, modifier = Modifier.heightIn(min = MIN_TARGET_DP.dp)) {
-                Text(notice.actionLabel)
-            }
+        Text(
+            notice.text,
+            modifier = Modifier.weight(1f),
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        TextButton(onClick = notice.onAction, modifier = Modifier.heightIn(min = MIN_TARGET_DP.dp)) {
+            Text(notice.actionLabel)
         }
     }
 }

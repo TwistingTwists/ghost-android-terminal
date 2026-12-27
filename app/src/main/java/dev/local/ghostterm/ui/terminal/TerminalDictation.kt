@@ -13,6 +13,9 @@ import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -21,6 +24,7 @@ import androidx.compose.animation.scaleOut
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
@@ -66,10 +70,12 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.CompositingStrategy
+import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
@@ -89,6 +95,7 @@ import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.ResolvedTextDirection
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Constraints
+import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
@@ -110,6 +117,7 @@ import dev.local.ghostterm.ui.theme.RecordingInk
 import dev.local.ghostterm.ui.theme.glass
 import dev.local.ghostterm.ui.theme.glassMovesRim
 import java.text.BreakIterator
+import kotlin.math.cos
 import kotlinx.coroutines.delay
 
 private val DictationDoneGreen = Color(0xff5fc987)
@@ -121,7 +129,7 @@ internal const val DICTATION_MORPH_MS = 240
 internal const val DICTATION_OVERFLOW_MS = 160
 internal const val DICTATION_CIRCLE_DP = 50f
 internal const val DICTATION_SHEET_RADIUS_DP = 22f
-private const val PREVIEW_FADE_FRACTION = 0.12f
+private const val PREVIEW_FADE_FRACTION = 0.09f
 private const val MAX_PREVIEW_CLUSTER_CODE_UNITS = 256
 internal const val DICTATION_DISABLED_FACE_ALPHA = 0.55f
 internal const val DICTATION_DISABLED_INK_ALPHA = 0.38f
@@ -133,6 +141,14 @@ private val KeyFaceShape = RoundedCornerShape(8.dp)
 private val PillStartPadding = 18.dp
 private val PillEndPadding = 22.dp
 private val PillVerticalPadding = 15.dp
+private val WaveWidth = 22.dp
+private val WaveGap = 12.dp
+private val WaveHeights = floatArrayOf(5f, 13f, 20f, 10f, 16f, 6f)
+
+/** Match Compose's independent pixel rounding for the padding, six bars and gap at full extension. */
+internal fun Density.transcriptViewportPx(capsuleWidthPx: Int): Float =
+    (capsuleWidthPx - PillStartPadding.roundToPx() - PillEndPadding.roundToPx() -
+        WaveWidth.roundToPx() - WaveGap.roundToPx()).coerceAtLeast(0).toFloat()
 
 /** Width and corner radius of the recording capsule at one morph fraction. */
 internal data class DictationMorphGeometry(val widthDp: Float, val cornerRadiusDp: Float)
@@ -670,10 +686,16 @@ internal fun DictationButton(
                     color = (if (recording) RecordingInk else MaterialTheme.colorScheme.onSurface)
                         .copy(alpha = inkAlpha),
                 )
+                recording -> Box(
+                    Modifier.size(10.dp)
+                        .background(RecordingInk.copy(alpha = inkAlpha), RoundedCornerShape(3.dp))
+                        .semantics { contentDescription = dictationDescription(description, recording = true) },
+                )
                 else -> Icon(
-                    painterResource(if (recording) R.drawable.ic_dictation_stop else R.drawable.ic_dictation_mic),
-                    contentDescription = dictationDescription(description, recording),
-                    tint = (if (recording) RecordingInk else Champagne).copy(alpha = inkAlpha),
+                    painterResource(R.drawable.ic_dictation_mic),
+                    contentDescription = dictationDescription(description, recording = false),
+                    modifier = Modifier.size(18.dp),
+                    tint = Champagne.copy(alpha = inkAlpha),
                 )
             }
         }
@@ -815,7 +837,7 @@ private fun DictationDockCard(
         val shape = RoundedCornerShape(geometry.cornerRadiusDp.dp)
         val borderModifier = if (borderWidth > 0.dp) Modifier.border(borderWidth, borderColor, shape) else Modifier
         val morphing = recorded && morph.value < 1f
-        val previewAvailableWidthDp = (maxWidthDp - (PillStartPadding + PillEndPadding).value).coerceAtLeast(0f)
+        val previewWidthPx = density.transcriptViewportPx(constraints.maxWidth)
         Box(
             modifier = Modifier
                 .width(geometry.widthDp.dp)
@@ -836,7 +858,8 @@ private fun DictationDockCard(
                     transcript = state.transcript,
                     active = active,
                     openKey = morphTrigger,
-                    availableWidthDp = previewAvailableWidthDp,
+                    availableWidthPx = previewWidthPx,
+                    motionEnabled = motionEnabled,
                 )
                 is DictationState.Review -> ReviewDockContent(dictation, state, engine.label, interactive)
                 is DictationState.Inserted -> InsertedDockContent(state.text)
@@ -893,17 +916,40 @@ private fun rememberAnimationsEnabled(): Boolean {
 
 private data class DictationPreviewLayout(val textWidthPx: Float, val rtl: Boolean)
 
+/** Decorative recording indicator. The microphone action already announces the recording state. */
+@Composable
+private fun RecordingWave(animate: Boolean) {
+    val cycle = if (animate) {
+        rememberInfiniteTransition(label = "recording-wave").animateFloat(
+            initialValue = 0f,
+            targetValue = 1f,
+            animationSpec = infiniteRepeatable(tween(1400, easing = LinearEasing)),
+            label = "recording-wave-phase",
+        )
+    } else null
+    Canvas(Modifier.size(WaveWidth, 20.dp)) {
+        val unit = size.width / 22f
+        val phase = cycle?.value
+        WaveHeights.forEachIndexed { index, height ->
+            val amplitude = if (phase == null) 1f else 0.66f + 0.34f * cos((phase + index * 0.15f) * 6.2831855f)
+            val x = (index * 4f + 1f) * unit
+            val half = (height * amplitude / 2f - 1f).coerceAtLeast(0f) * unit
+            drawLine(Champagne, Offset(x, center.y - half), Offset(x, center.y + half), 2f * unit, StrokeCap.Round)
+        }
+    }
+}
+
 @Composable
 private fun RecordingPill(
     transcript: String,
     active: Boolean,
     openKey: Int,
-    availableWidthDp: Float,
+    availableWidthPx: Float,
+    motionEnabled: Boolean,
 ) {
     val snippet = remember(transcript) { dictationPreviewSnippet(transcript) }
-    val style = MaterialTheme.typography.bodyMedium
+    val style = MaterialTheme.typography.bodyLarge.copy(lineHeight = 20.sp, letterSpacing = 0.sp)
     val measurer = rememberTextMeasurer()
-    val density = LocalDensity.current
     val appLayoutDirection = LocalLayoutDirection.current
     val preview = remember(snippet, style, appLayoutDirection, measurer) {
         val fallbackRtl = appLayoutDirection == LayoutDirection.Rtl
@@ -928,15 +974,7 @@ private fun RecordingPill(
     }
     val rtl = preview.rtl
     val textWidthPx = preview.textWidthPx
-    val motionEnabled = rememberAnimationsEnabled()
     val offset = remember { Animatable(0f) }
-    val availableWidthPx = remember(availableWidthDp, density) {
-        if (availableWidthDp.isFinite()) {
-            with(density) { availableWidthDp.coerceAtLeast(0f).dp.toPx() }
-        } else {
-            0f
-        }
-    }
     val targetOffsetPx = dictationPreviewTargetOffsetPx(textWidthPx, availableWidthPx, rtl)
     val slideMode = dictationSlideMode(active = active, motionEnabled = motionEnabled)
     var seenOpenKey by remember { mutableIntStateOf(openKey) }
@@ -961,7 +999,7 @@ private fun RecordingPill(
         Modifier
     }
     CompositionLocalProvider(LocalLayoutDirection provides if (rtl) LayoutDirection.Rtl else LayoutDirection.Ltr) {
-        Box(
+        Row(
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(
@@ -971,10 +1009,12 @@ private fun RecordingPill(
                     bottom = PillVerticalPadding,
                 )
                 .clipToBounds(),
-            contentAlignment = Alignment.CenterStart,
+            verticalAlignment = Alignment.CenterVertically,
         ) {
+            RecordingWave(animate = active && motionEnabled)
+            Spacer(Modifier.width(WaveGap))
             Box(
-                modifier = Modifier.fillMaxWidth().then(fadeModifier),
+                modifier = Modifier.weight(1f).clipToBounds().then(fadeModifier),
                 contentAlignment = Alignment.CenterStart,
             ) {
                 Text(

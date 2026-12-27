@@ -66,6 +66,7 @@ private val KEY_MIN_WIDTH = 42.dp
 private val KEY_INSET = 1.5.dp
 private val KEY_CORNER = 8.dp
 private val KeyShape = RoundedCornerShape(KEY_CORNER)
+private val KeyInk = Color(0xffe2e6e9)
 
 private const val KEY_PRESS_SCALE = 0.95f
 private const val KEY_PRESS_MS = 100
@@ -200,9 +201,8 @@ internal fun UploadImageKey(
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    val palette = MaterialTheme.colorScheme
     val keyWidth = shortcutKeyWidth(LocalDensity.current.fontScale)
-    val ink = if (enabled) palette.onSurface else palette.onSurface.copy(alpha = 0.38f)
+    val ink = if (enabled) KeyInk else KeyInk.copy(alpha = 0.38f)
     GlassKeyButton(
         onClick = onClick,
         role = GlassRole.Panel,
@@ -220,7 +220,7 @@ internal fun UploadImageKey(
 
 @Composable
 private fun UploadImageGlyph(tint: Color) {
-    Canvas(Modifier.size(18.dp)) {
+    Canvas(Modifier.size(16.dp)) {
         val u = size.width / 24f
         val stroke = Stroke(width = 1.6.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round)
         drawRoundRect(
@@ -352,7 +352,7 @@ private fun GlassKeyButton(
                 contentColor = contentColor,
                 disabledContentColor = contentColor,
             ),
-            shape = MaterialTheme.shapes.small,
+            shape = KeyShape,
             contentPadding = contentPadding,
             content = content,
         )
@@ -376,7 +376,7 @@ private fun ShortcutKey(
     val ink = when {
         latched == true -> SelectedInk
         emphasized -> palette.primary
-        else -> palette.onSurface
+        else -> KeyInk
     }
     GlassKeyButton(
         onClick = onClick,
@@ -396,7 +396,8 @@ private fun ShortcutKey(
             fontFamily = FontFamily.Monospace,
             maxLines = 1,
             fontSize = labelSize,
-            fontWeight = if (highlighted) FontWeight.Bold else FontWeight.Medium,
+            letterSpacing = 0.sp,
+            fontWeight = if (highlighted) FontWeight.Bold else FontWeight.Normal,
         )
     }
 }

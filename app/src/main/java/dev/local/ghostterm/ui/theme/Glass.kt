@@ -65,12 +65,9 @@ internal data class GlassFace(
 
 private val PanelFace = GlassFace(
     fillTop = GlassFillTop, fillBottom = GlassFillBottom,
-    rimTop = GlassRimTop, rimDeep = GlassRimDeep, rimMid = GlassRimMid, rimBottom = GlassRimBottom,
+    rimTop = PanelEdge, rimDeep = Color.Transparent, rimMid = Color.Transparent, rimBottom = Color.Transparent,
 )
-private val RaisedFace = GlassFace(
-    fillTop = GlassRaisedTop, fillBottom = GlassRaisedBottom,
-    rimTop = GlassRimTop, rimDeep = GlassRimDeep, rimMid = GlassRimMid, rimBottom = GlassRimBottom,
-)
+private val RaisedFace = PanelFace.copy(fillTop = GlassRaisedTop, fillBottom = GlassRaisedBottom)
 private val SelectedFace = GlassFace(
     fillTop = SelectedFillTop, fillBottom = SelectedFillBottom,
     rimTop = SelectedRing, rimDeep = SelectedRing, rimMid = SelectedRing, rimBottom = SelectedRing,

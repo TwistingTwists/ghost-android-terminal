@@ -21,8 +21,8 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import dev.local.ghostterm.ui.theme.GlassRole
-import dev.local.ghostterm.ui.theme.SelectedInk
 import dev.local.ghostterm.ui.theme.glass
 
 internal enum class WorkspaceIcon { Menu, Settings, Shell, Link, Mic, Distros, Control, About, Down }
@@ -32,11 +32,11 @@ internal enum class WorkspaceIcon { Menu, Settings, Shell, Link, Mic, Distros, C
 internal fun WorkspaceGlyph(
     icon: WorkspaceIcon,
     modifier: Modifier = Modifier,
-    tint: Color = MaterialTheme.colorScheme.primary,
+    tint: Color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.82f),
 ) {
-    Canvas(modifier.size(22.dp)) {
+    Canvas(modifier.size(20.dp)) {
         val u = size.width / 24f
-        val stroke = Stroke(1.8f * u, cap = StrokeCap.Round)
+        val stroke = Stroke(1.65f * u, cap = StrokeCap.Round)
         fun point(x: Int, y: Int) = Offset(x * u, y * u)
         fun line(x: Int, y: Int, endX: Int, endY: Int) =
             drawLine(tint, point(x, y), point(endX, endY), stroke.width, stroke.cap)
@@ -104,34 +104,32 @@ internal fun WorkspaceAction(
     icon: WorkspaceIcon,
     label: String,
     detail: String? = null,
-    highlighted: Boolean = false,
+    trailing: (@Composable () -> Unit)? = null,
     onClick: () -> Unit,
 ) {
-    val shape = MaterialTheme.shapes.medium
-    val role = if (highlighted) GlassRole.Selected else GlassRole.Panel
     Surface(
         onClick = onClick,
-        modifier = Modifier.glass(role = role, shape = shape),
-        shape = shape,
+        shape = MaterialTheme.shapes.medium,
         color = Color.Transparent,
-        contentColor = if (highlighted) SelectedInk else MaterialTheme.colorScheme.onSurface,
+        contentColor = MaterialTheme.colorScheme.onSurface,
     ) {
         Row(
-            Modifier.fillMaxWidth().heightIn(min = 54.dp).padding(horizontal = 12.dp, vertical = 10.dp),
+            Modifier.fillMaxWidth().heightIn(min = 54.dp).padding(horizontal = 6.dp, vertical = 8.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(14.dp),
         ) {
-            WorkspaceGlyph(icon, tint = if (highlighted) SelectedInk else MaterialTheme.colorScheme.primary)
+            WorkspaceGlyph(icon)
             Column(Modifier.weight(1f)) {
-                Text(label, style = MaterialTheme.typography.titleSmall)
+                Text(label, style = MaterialTheme.typography.bodyLarge, fontSize = 15.sp)
                 if (detail != null) {
                     Text(
                         detail,
                         style = MaterialTheme.typography.bodySmall,
-                        color = if (highlighted) SelectedInk.copy(alpha = 0.82f) else MaterialTheme.colorScheme.onSurfaceVariant,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                 }
             }
+            trailing?.invoke()
         }
     }
 }

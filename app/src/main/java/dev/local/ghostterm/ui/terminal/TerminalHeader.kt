@@ -7,12 +7,10 @@ import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
@@ -27,13 +25,13 @@ import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import dev.local.ghostterm.core.SessionId
 import dev.local.ghostterm.core.SessionInfo
-import dev.local.ghostterm.ui.theme.GlassRole
 import dev.local.ghostterm.ui.theme.WarmAccent
-import dev.local.ghostterm.ui.theme.glass
 
 /** Attached shells have a display identity but no local environment or child process. */
 internal data class TerminalPane(val id: SessionId, val title: String, val local: SessionInfo? = null, val destination: String = title) {
@@ -64,8 +62,8 @@ internal data class TerminalSelectionActions(val onCopy: () -> Unit, val onCance
 /** Last non-null subtitle, kept for a selection overlay that measures the identity slot. */
 private class HeaderSubtitleMemory { var value: String? = null }
 
-/** Pill shape for the quiet glass header surface. Draw-only: header bounds stay unchanged. */
-private val HeaderShape = RoundedCornerShape(25.dp)
+private val HeaderInk = Color(0xffc7cdd1)
+private val HeaderDivider = Color(0x0effffff)
 
 /** The session state the header dot reports, with its TalkBack state label. */
 internal enum class HeaderStatus(val label: String) {
@@ -124,7 +122,7 @@ internal fun TerminalSessionHeader(
                 },
                     onLongClickLabel = "Choose environment").semantics { contentDescription = "New session" },
                     contentAlignment = Alignment.Center) {
-                    HeaderGlyph(HeaderIcon.Add, if (onAdd != null) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.38f))
+                    HeaderGlyph(HeaderIcon.Add, if (onAdd != null) HeaderInk else HeaderInk.copy(alpha = 0.38f))
                 }
                 Box {
                     HeaderButton(
@@ -157,7 +155,7 @@ internal fun TerminalSessionHeader(
             }
             if (selection != null) TerminalSelectionOverlay(selection, Modifier.matchParentSize())
         }
-        HorizontalDivider(color = MaterialTheme.colorScheme.surfaceVariant)
+        HorizontalDivider(color = HeaderDivider)
         val strip = navigation.statusBar
         if (strip != null) {
             Box(Modifier.fillMaxWidth()) {
@@ -183,10 +181,7 @@ private fun RowScope.SessionIdentity(
         enabled = enabled,
         modifier = Modifier.semantics { contentDescription = "Sessions, $count" },
     ) {
-        Box(Modifier.size(26.dp).border(1.5.dp, MaterialTheme.colorScheme.primary, RoundedCornerShape(7.dp)),
-            contentAlignment = Alignment.Center) {
-            Text("$count", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary)
-        }
+        HeaderGlyph(HeaderIcon.Drawer, HeaderInk)
     }
     Column(Modifier.weight(1f).combinedClickable(
         enabled = enabled,
@@ -197,15 +192,15 @@ private fun RowScope.SessionIdentity(
         .heightIn(min = 48.dp).padding(horizontal = 8.dp), verticalArrangement = Arrangement.Center) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             HeaderStatusDot(status)
-            Column(Modifier.weight(1f).padding(start = 8.dp)) {
-                Text(
-                    session.title, style = MaterialTheme.typography.titleMedium, maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-                if (subtitle != null) Text(subtitle, style = MaterialTheme.typography.labelSmall, maxLines = 1,
-                    overflow = TextOverflow.Ellipsis, color = MaterialTheme.colorScheme.onSurfaceVariant)
-            }
+            Text(
+                session.title, modifier = Modifier.padding(start = 6.dp),
+                style = MaterialTheme.typography.titleSmall, letterSpacing = (-0.25).sp,
+                maxLines = 1, overflow = TextOverflow.Ellipsis,
+            )
         }
+        if (subtitle != null) Text(subtitle, style = MaterialTheme.typography.labelSmall, maxLines = 1,
+            fontFamily = FontFamily.Monospace, letterSpacing = 0.sp,
+            overflow = TextOverflow.Ellipsis, color = MaterialTheme.colorScheme.onSurfaceVariant)
     }
 }
 
@@ -217,7 +212,7 @@ private fun HeaderStatusDot(status: HeaderStatus) {
         HeaderStatus.Reconnecting -> WarmAccent
         HeaderStatus.Exited -> MaterialTheme.colorScheme.outline
     }
-    val dot = Modifier.size(7.dp)
+    val dot = Modifier.size(6.dp)
     if (status.isFilledDot()) Box(dot.background(tint, CircleShape)) else Box(dot.border(1.5.dp, tint, CircleShape))
 }
 
@@ -252,7 +247,7 @@ internal fun TerminalReaderHeader(
 
 @Composable
 private fun TerminalSelectionOverlay(selection: TerminalSelectionActions, modifier: Modifier = Modifier) {
-    Box(modifier.clip(HeaderShape).background(MaterialTheme.colorScheme.surface)) {
+    Box(modifier.background(MaterialTheme.colorScheme.surface)) {
         // Block touches over the hidden title and buttons without disturbing the action buttons above.
         Box(Modifier.matchParentSize().consumeTouches())
         Row(
@@ -284,15 +279,14 @@ private fun Modifier.consumeTouches(): Modifier = pointerInput(Unit) {
 @Composable
 private fun HeaderRow(modifier: Modifier = Modifier, content: @Composable RowScope.() -> Unit) {
     HeaderSurface(modifier, content)
-    HorizontalDivider(color = MaterialTheme.colorScheme.surfaceVariant)
+    HorizontalDivider(color = HeaderDivider)
 }
 
 @Composable
 private fun HeaderSurface(modifier: Modifier = Modifier, content: @Composable RowScope.() -> Unit) {
     Row(
         modifier.fillMaxWidth()
-            .glass(role = GlassRole.Panel, shape = HeaderShape)
-            .clip(HeaderShape)
+            .background(MaterialTheme.colorScheme.surfaceContainerLow)
             .padding(horizontal = 4.dp),
         verticalAlignment = Alignment.CenterVertically,
         content = content,
@@ -306,11 +300,11 @@ private fun HeaderButton(label: String, icon: HeaderIcon, onClick: () -> Unit, e
         enabled = enabled,
         modifier = Modifier.size(48.dp).semantics { contentDescription = label },
     ) {
-        HeaderGlyph(icon, MaterialTheme.colorScheme.onSurface)
+        HeaderGlyph(icon, HeaderInk)
     }
 }
 
-private enum class HeaderIcon { Fullscreen, Add, More }
+private enum class HeaderIcon { Drawer, Fullscreen, Add, More }
 
 @Composable
 private fun HeaderGlyph(icon: HeaderIcon, tint: Color) {
@@ -318,6 +312,13 @@ private fun HeaderGlyph(icon: HeaderIcon, tint: Color) {
         val unit = size.width / 20f
         val stroke = Stroke(width = 1.6.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round)
         when (icon) {
+            HeaderIcon.Drawer -> {
+                drawRoundRect(
+                    tint, Offset(unit, 2f * unit), androidx.compose.ui.geometry.Size(18f * unit, 16f * unit),
+                    androidx.compose.ui.geometry.CornerRadius(3f * unit), style = stroke,
+                )
+                drawLine(tint, Offset(7f * unit, 2f * unit), Offset(7f * unit, 18f * unit), stroke.width)
+            }
             HeaderIcon.Fullscreen -> drawPath(Path().apply {
                 for (x in listOf(3, 17)) for (y in listOf(3, 17)) {
                     moveTo(unit * (if (x == 3) 8 else 12), unit * y)

@@ -1,6 +1,7 @@
 package dev.local.ghostterm.ui.workspace
 
 import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.systemGestureExclusion
@@ -9,8 +10,8 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
@@ -21,10 +22,9 @@ import dev.local.ghostterm.ui.dictation.DictationSettings
 import dev.local.ghostterm.ui.notices.NoticeHostBar
 import dev.local.ghostterm.ui.terminal.LocalTerminalServices
 import dev.local.ghostterm.ui.terminal.feedbackNoticeCandidate
-import dev.local.ghostterm.ui.theme.GlassRole
-import dev.local.ghostterm.ui.theme.glass
 import kotlinx.coroutines.launch
 
+private val DrawerBackground = Brush.linearGradient(0f to Color(0xff22272b), 0.6f to Color(0xff121518))
 private val DrawerColumnWidth = 300.dp
 internal val PermanentDrawerWidth = 600.dp
 
@@ -86,11 +86,11 @@ internal fun WorkspaceScaffold(
             if (permanent) {
                 Box(
                     Modifier.width(DrawerColumnWidth).fillMaxHeight()
-                        .glass(role = GlassRole.Panel, shape = RectangleShape),
+                        .background(DrawerBackground),
                 ) {
                     SessionDrawer(title, create, rows, null, show, dismissible = false, onDismiss = {}, developerMode = developerMode)
                 }
-                VerticalDivider(color = MaterialTheme.colorScheme.surfaceVariant)
+                VerticalDivider(color = MaterialTheme.colorScheme.outlineVariant)
             }
             ModalNavigationDrawer(
                 modifier = Modifier.weight(1f).clipToBounds()
@@ -101,7 +101,7 @@ internal fun WorkspaceScaffold(
                 drawerContent = {
                     ModalDrawerSheet(
                         drawerState = drawer,
-                        modifier = Modifier.width(width).glass(role = GlassRole.Panel, shape = SessionDrawerShape),
+                        modifier = Modifier.width(width).background(DrawerBackground, SessionDrawerShape),
                         drawerShape = SessionDrawerShape,
                         drawerContainerColor = Color.Transparent,
                         drawerContentColor = MaterialTheme.colorScheme.onSurface,
