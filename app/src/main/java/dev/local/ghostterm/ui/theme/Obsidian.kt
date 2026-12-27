@@ -23,6 +23,10 @@ internal val RecordingFaceTop = Color(0xff522e2c)
 internal val RecordingRim = Color(0xff9e655e)
 internal val RecordingInk = Color(0xffffaea0)
 
+/** Dark glass fill for the recording dock capsule; the red RecordingFace stays on the mic stop key. */
+internal val CapsuleFillTop = Color(0xf51e2226)
+internal val CapsuleFillBottom = Color(0xfc0e1013)
+
 /** The warm amber shared by warning accents and in-progress row dots. */
 internal val WarmAccent = Color(0xffe0b062)
 
