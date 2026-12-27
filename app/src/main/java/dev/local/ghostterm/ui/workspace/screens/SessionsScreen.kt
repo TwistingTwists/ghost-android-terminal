@@ -7,6 +7,7 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.drawscope.Stroke
@@ -28,7 +29,8 @@ internal fun SessionsScreen(state: WorkspaceState, actions: Workspace, openDrawe
         val headerShape = RoundedCornerShape(25.dp)
         Row(
             Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 6.dp)
-                .glass(role = GlassRole.Panel, shape = headerShape),
+                .glass(role = GlassRole.Panel, shape = headerShape)
+                .clip(headerShape),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             if (openDrawer != null) {
@@ -58,7 +60,6 @@ internal fun SessionsScreen(state: WorkspaceState, actions: Workspace, openDrawe
             Column {
                 WorkspaceAction(WorkspaceIcon.Shell, "Open Android shell") { actions.open(Environment.Android) }
                 for (guest in listOf(Environment.Alpine, Environment.Ubuntu)) {
-                    HorizontalDivider(color = MaterialTheme.colorScheme.surfaceVariant)
                     GuestLaunch(guest, state.distro(guest), actions)
                 }
             }

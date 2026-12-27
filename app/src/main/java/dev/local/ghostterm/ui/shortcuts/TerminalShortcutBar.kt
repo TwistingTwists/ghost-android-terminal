@@ -321,7 +321,7 @@ private fun GlassKeyButton(
 ) {
     val interaction = remember { MutableInteractionSource() }
     val pressed by interaction.collectIsPressedAsState()
-    val pressScale by animateFloatAsState(
+    val pressScale = animateFloatAsState(
         targetValue = keyPressScale(pressed),
         animationSpec = tween(KEY_PRESS_MS),
         label = "shortcutKeyPressScale",
@@ -332,11 +332,14 @@ private fun GlassKeyButton(
                 .matchParentSize()
                 .padding(KEY_INSET)
                 .graphicsLayer {
-                    scaleX = pressScale
-                    scaleY = pressScale
+                    // Read the animated state in the layer phase so pressing does not recompose keys per frame.
+                    val scale = pressScale.value
+                    scaleX = scale
+                    scaleY = scale
                     alpha = faceAlpha
                 }
-                .glass(role = role, shape = KeyShape),
+                // Compact keys skip the shadow layer; the inset face alone reads clearly at this size.
+                .glass(role = role, shape = KeyShape, elevation = 0.dp),
         )
         TextButton(
             onClick = onClick,
