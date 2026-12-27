@@ -6,6 +6,7 @@ IDs, and notes. This file is only the index; write the entry before you release 
 <!-- changelog:index:start -->
 | Version | Released | Code | Notes |
 | --- | --- | --- | --- |
+| [0.29.1](changelog/0.29.1.md) | 2026-12-27 | 98 | Fix glass reflections, dictation text direction and the recording capsule. |
 | [0.29.0](changelog/0.29.0.md) | 2026-12-27 | 97 | Glass controls and a sliding transcript keep the latest words visible. |
 | [0.28.0](changelog/0.28.0.md) | 2026-12-27 | 96 | Ghost Terminal now requires Android 13 or newer. |
 | [0.27.0](changelog/0.27.0.md) | 2026-12-26 | 95 | Choose C++ or experimental Zig/Vulkan in Phonon dictation settings. |

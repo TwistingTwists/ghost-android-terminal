@@ -36,6 +36,7 @@ Use the `GT-` ID when referring to a feature in a plan, changelog entry, or comm
 | GT-28 | Keep your place in terminal scrollback during input and return to live output. | Implemented |
 | GT-29 | Glass controls and a sliding transcript keep the latest words visible. | Implemented |
 | GT-30 | Run on Android 13 and newer. | Implemented |
+| GT-31 | Show the newest dictated words in any script and keep the recording capsule dark glass. | Implemented |
 
 The [product requirements](../PRD.md) describe the terminal features and roadmap. The [changelog](../CHANGELOG.md) indexes shipped versions, with one entry per version in [`changelog/`](../changelog/).
 
