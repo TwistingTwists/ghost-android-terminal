@@ -7,6 +7,7 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -191,7 +192,7 @@ private fun ColumnScope.HubMainContent(
 ) {
     val (hosts, remotes, pages) = state
     Row(
-        Modifier.glass(role = GlassRole.Panel, shape = HubHeaderShape),
+        Modifier.glass(role = GlassRole.Panel, shape = HubHeaderShape).clip(HubHeaderShape),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         TextButton(onClick = dismiss) { Text("‹ Terminal") }

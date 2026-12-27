@@ -15,6 +15,7 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontFamily
@@ -148,6 +149,9 @@ internal fun TerminalConfigScreen(
     }
 }
 
+/** The disabled glass face dims to 55%, matching the compact shortcut keys. */
+internal fun configButtonFaceAlpha(enabled: Boolean): Float = if (enabled) 1f else 0.55f
+
 @Composable
 private fun ConfigHeader(onDismiss: () -> Unit, busy: Boolean, onReload: () -> Unit) {
     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
@@ -158,17 +162,26 @@ private fun ConfigHeader(onDismiss: () -> Unit, busy: Boolean, onReload: () -> U
             modifier = Modifier.weight(1f).padding(start = 8.dp),
         )
         val reloadShape = MaterialTheme.shapes.medium
-        OutlinedButton(
-            enabled = !busy,
-            onClick = onReload,
-            modifier = Modifier.heightIn(min = 48.dp).glass(role = GlassRole.Raised, shape = reloadShape),
-            shape = reloadShape,
-            colors = ButtonDefaults.outlinedButtonColors(
-                containerColor = Color.Transparent,
-                contentColor = MaterialTheme.colorScheme.onSurface,
-            ),
-            border = null,
-        ) { Text("Reload") }
+        val reloadFace = configButtonFaceAlpha(enabled = !busy)
+        Box(Modifier.heightIn(min = 48.dp)) {
+            Box(
+                Modifier.matchParentSize()
+                    .graphicsLayer { alpha = reloadFace }
+                    .glass(role = GlassRole.Raised, shape = reloadShape),
+            )
+            OutlinedButton(
+                enabled = !busy,
+                onClick = onReload,
+                modifier = Modifier.heightIn(min = 48.dp),
+                shape = reloadShape,
+                colors = ButtonDefaults.outlinedButtonColors(
+                    containerColor = Color.Transparent,
+                    contentColor = MaterialTheme.colorScheme.onSurface,
+                    disabledContentColor = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.38f),
+                ),
+                border = null,
+            ) { Text("Reload") }
+        }
     }
 }
 

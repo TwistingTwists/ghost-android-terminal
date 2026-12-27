@@ -26,6 +26,7 @@ import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import dev.local.ghostterm.core.SessionId
@@ -65,6 +66,23 @@ private class HeaderSubtitleMemory { var value: String? = null }
 
 /** Pill shape for the quiet glass header surface. Draw-only: header bounds stay unchanged. */
 private val HeaderShape = RoundedCornerShape(25.dp)
+
+/** The session state the header dot reports, with its TalkBack state label. */
+internal enum class HeaderStatus(val label: String) {
+    Connected("Connected"),
+    Reconnecting("Reconnecting"),
+    Exited("Exited"),
+}
+
+/** Resolves the header state from the local session fields; linked panes with no local session stay connected. */
+internal fun headerStatus(local: SessionInfo?): HeaderStatus = when {
+    local?.disconnected == true -> HeaderStatus.Reconnecting
+    local?.exitCode != null -> HeaderStatus.Exited
+    else -> HeaderStatus.Connected
+}
+
+/** Only the healthy state is a filled dot; the other states draw a hollow ring so color is never the only cue. */
+internal fun HeaderStatus.isFilledDot(): Boolean = this == HeaderStatus.Connected
 
 @Composable
 internal fun TerminalSessionHeader(
@@ -159,6 +177,7 @@ private fun RowScope.SessionIdentity(
     enabled: Boolean = true,
 ) {
     val count = navigation.count
+    val status = headerStatus(session.local)
     IconButton(
         onClick = navigation.open,
         enabled = enabled,
@@ -174,32 +193,32 @@ private fun RowScope.SessionIdentity(
         onClick = navigation.open, onLongClick = onRename,
         onLongClickLabel = if (onRename != null) "Rename session" else null,
     )
+        .semantics { stateDescription = status.label }
         .heightIn(min = 48.dp).padding(horizontal = 8.dp), verticalArrangement = Arrangement.Center) {
         Row(verticalAlignment = Alignment.CenterVertically) {
-            HeaderStatusDot(session)
-            Text(
-                session.title, style = MaterialTheme.typography.titleMedium, maxLines = 1,
-                overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f).padding(start = 8.dp),
-            )
+            HeaderStatusDot(status)
+            Column(Modifier.weight(1f).padding(start = 8.dp)) {
+                Text(
+                    session.title, style = MaterialTheme.typography.titleMedium, maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                if (subtitle != null) Text(subtitle, style = MaterialTheme.typography.labelSmall, maxLines = 1,
+                    overflow = TextOverflow.Ellipsis, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
         }
-        if (subtitle != null) Text(subtitle, style = MaterialTheme.typography.labelSmall, maxLines = 1,
-            overflow = TextOverflow.Ellipsis, color = MaterialTheme.colorScheme.onSurfaceVariant)
     }
 }
 
-/** Session state as a dot, always beside the session title text so color is never the only cue. */
+/** Session state as a dot beside the title and subtitle; its state is also reported as semantics. */
 @Composable
-private fun HeaderStatusDot(session: TerminalPane) {
-    val local = session.local
-    val tint: Color
-    val filled: Boolean
-    when {
-        local?.disconnected == true -> { tint = WarmAccent; filled = true }
-        local?.exitCode != null -> { tint = MaterialTheme.colorScheme.outline; filled = false }
-        else -> { tint = MaterialTheme.colorScheme.tertiary; filled = true }
+private fun HeaderStatusDot(status: HeaderStatus) {
+    val tint = when (status) {
+        HeaderStatus.Connected -> MaterialTheme.colorScheme.tertiary
+        HeaderStatus.Reconnecting -> WarmAccent
+        HeaderStatus.Exited -> MaterialTheme.colorScheme.outline
     }
     val dot = Modifier.size(7.dp)
-    if (filled) Box(dot.background(tint, CircleShape)) else Box(dot.border(1.5.dp, tint, CircleShape))
+    if (status.isFilledDot()) Box(dot.background(tint, CircleShape)) else Box(dot.border(1.5.dp, tint, CircleShape))
 }
 
 /**
@@ -273,6 +292,7 @@ private fun HeaderSurface(modifier: Modifier = Modifier, content: @Composable Ro
     Row(
         modifier.fillMaxWidth()
             .glass(role = GlassRole.Panel, shape = HeaderShape)
+            .clip(HeaderShape)
             .padding(horizontal = 4.dp),
         verticalAlignment = Alignment.CenterVertically,
         content = content,
