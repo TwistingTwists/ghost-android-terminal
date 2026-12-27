@@ -23,6 +23,9 @@ import dev.local.ghostterm.ui.components.SectionLabel
 import dev.local.ghostterm.ui.components.StatusDot
 import dev.local.ghostterm.ui.components.edgeToEdgeScroll
 import dev.local.ghostterm.ui.components.label
+import dev.local.ghostterm.ui.theme.GlassRole
+import dev.local.ghostterm.ui.theme.SelectedInk
+import dev.local.ghostterm.ui.theme.glass
 
 /** One session row the drawer renders. Status is decided by the caller, never here. */
 internal data class DrawerSession(
@@ -41,6 +44,14 @@ internal data class DrawerNotice(val text: String, val actionLabel: String, val 
 internal val OpenLibrary = staticCompositionLocalOf<() -> Unit> { {} }
 
 private const val MIN_TARGET_DP = 48
+
+/** The overlay drawer is a rounded glass panel anchored to the start edge. */
+internal val SessionDrawerShape = RoundedCornerShape(topEnd = 26.dp, bottomEnd = 26.dp)
+
+/** The scrim behind the overlay drawer, dark enough to separate the panel from the terminal. */
+internal val SessionDrawerScrim = Color(0x88000000)
+
+private val SelectedSessionShape = RoundedCornerShape(17.dp)
 
 @Composable
 internal fun LocalSessionRows(state: WorkspaceState, actions: Workspace, onDismiss: () -> Unit) {
@@ -102,9 +113,17 @@ internal fun SessionDrawer(
         rows(onDismiss)
         HorizontalDivider(Modifier.padding(vertical = 10.dp), color = MaterialTheme.colorScheme.surfaceVariant)
         if (exitFullscreen != null) {
+            val exitShape = MaterialTheme.shapes.medium
             OutlinedButton(
                 onClick = { onDismiss(); exitFullscreen() },
-                modifier = Modifier.fillMaxWidth().heightIn(min = MIN_TARGET_DP.dp),
+                modifier = Modifier.fillMaxWidth().heightIn(min = MIN_TARGET_DP.dp)
+                    .glass(role = GlassRole.Raised, shape = exitShape),
+                shape = exitShape,
+                colors = ButtonDefaults.outlinedButtonColors(
+                    containerColor = Color.Transparent,
+                    contentColor = MaterialTheme.colorScheme.onSurface,
+                ),
+                border = null,
             ) { Text("Exit fullscreen") }
         }
         Spacer(Modifier.height(8.dp))
@@ -154,9 +173,10 @@ private fun SessionItem(
     }
     val detail = listOfNotNull(row.status.label(), context?.program, context?.directory,
         info.environment.label.takeIf { !row.name.startsWith(it) }).joinToString(" · ")
+    val rowBase = Modifier.fillMaxWidth().animateContentSize().heightIn(min = 64.dp)
+    val rowSurface = if (selected) rowBase.glass(role = GlassRole.Selected, shape = SelectedSessionShape) else rowBase
     Box {
-        Row(Modifier.fillMaxWidth().animateContentSize().heightIn(min = 64.dp)
-            .background(if (selected) MaterialTheme.colorScheme.primaryContainer else Color.Transparent, RoundedCornerShape(14.dp))
+        Row(rowSurface
             .pointerInput(row.id) {
                 var distance = 0f
                 detectHorizontalDragGestures(
@@ -171,16 +191,21 @@ private fun SessionItem(
                 StatusDot(row.status)
                 Column(Modifier.padding(start = 12.dp)) {
                     Text(if (pinned) "★ " + row.name else row.name, style = MaterialTheme.typography.titleMedium,
+                        color = if (selected) SelectedInk else MaterialTheme.colorScheme.onSurface,
                         maxLines = 1, overflow = TextOverflow.Ellipsis)
-                    Text(detail, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    Text(detail, style = MaterialTheme.typography.bodySmall,
+                        color = if (selected) SelectedInk.copy(alpha = 0.82f) else MaterialTheme.colorScheme.onSurfaceVariant,
                         maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
             }
             TextButton(onClick = { actions.sessionActions().requestClose(row.id) },
                 modifier = Modifier.sizeIn(minWidth = 48.dp, minHeight = 48.dp)
                     .semantics { contentDescription = "Close " + row.name }) {
-                Text(if (reveal) "Close" else "×", color = if (reveal) MaterialTheme.colorScheme.error
-                    else MaterialTheme.colorScheme.onSurfaceVariant,
+                Text(if (reveal) "Close" else "×", color = when {
+                    reveal -> MaterialTheme.colorScheme.error
+                    selected -> SelectedInk
+                    else -> MaterialTheme.colorScheme.onSurfaceVariant
+                },
                     style = if (reveal) MaterialTheme.typography.labelLarge else MaterialTheme.typography.headlineSmall)
             }
         }
@@ -203,10 +228,13 @@ private fun SessionItem(
  */
 @Composable
 private fun Notice(notice: DrawerNotice) {
+    val shape = MaterialTheme.shapes.medium
     Surface(
-        color = MaterialTheme.colorScheme.surfaceContainerHigh,
-        shape = MaterialTheme.shapes.medium,
-        modifier = Modifier.fillMaxWidth().padding(top = 10.dp),
+        color = Color.Transparent,
+        contentColor = MaterialTheme.colorScheme.onSurface,
+        shape = shape,
+        modifier = Modifier.fillMaxWidth().padding(top = 10.dp)
+            .glass(role = GlassRole.Raised, shape = shape),
     ) {
         Column(Modifier.padding(start = 12.dp, end = 6.dp, top = 8.dp, bottom = 4.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {

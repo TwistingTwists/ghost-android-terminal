@@ -1,13 +1,14 @@
 package dev.local.ghostterm.ui.workspace
 
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.*
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -18,11 +19,18 @@ import dev.local.ghostterm.core.Environment
 import dev.local.ghostterm.core.GuestPorts
 import dev.local.ghostterm.ui.components.SectionLabel
 import dev.local.ghostterm.ui.components.edgeToEdgeScroll
+import dev.local.ghostterm.ui.theme.GlassRole
+import dev.local.ghostterm.ui.theme.glass
 
 @Composable
 internal fun SessionsScreen(state: WorkspaceState, actions: Workspace, openDrawer: (() -> Unit)?) {
     Column(Modifier.fillMaxSize()) {
-        Row(Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+        val headerShape = RoundedCornerShape(25.dp)
+        Row(
+            Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 6.dp)
+                .glass(role = GlassRole.Panel, shape = headerShape),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
             if (openDrawer != null) {
                 IconButton(onClick = openDrawer, modifier = Modifier.semantics { contentDescription = "Open sidebar" }) {
                     WorkspaceGlyph(WorkspaceIcon.Menu)
@@ -47,13 +55,11 @@ internal fun SessionsScreen(state: WorkspaceState, actions: Workspace, openDrawe
             RemoteLaunch(OpenLibrary.current)
             Spacer(Modifier.height(2.dp))
             SectionLabel("On this phone")
-            Surface(shape = MaterialTheme.shapes.large, color = MaterialTheme.colorScheme.surfaceContainerHigh) {
-                Column {
-                    WorkspaceAction(WorkspaceIcon.Shell, "Open Android shell") { actions.open(Environment.Android) }
-                    for (guest in listOf(Environment.Alpine, Environment.Ubuntu)) {
-                        HorizontalDivider(color = MaterialTheme.colorScheme.surfaceVariant)
-                        GuestLaunch(guest, state.distro(guest), actions)
-                    }
+            Column {
+                WorkspaceAction(WorkspaceIcon.Shell, "Open Android shell") { actions.open(Environment.Android) }
+                for (guest in listOf(Environment.Alpine, Environment.Ubuntu)) {
+                    HorizontalDivider(color = MaterialTheme.colorScheme.surfaceVariant)
+                    GuestLaunch(guest, state.distro(guest), actions)
                 }
             }
             val ready = Environment.entries.filter { it != Environment.Android && state.distro(it).isReady }
@@ -70,10 +76,12 @@ internal fun SessionsScreen(state: WorkspaceState, actions: Workspace, openDrawe
 @Composable
 private fun RemoteLaunch(open: () -> Unit) {
     val colors = MaterialTheme.colorScheme
+    val shape = MaterialTheme.shapes.extraLarge
     Surface(
-        shape = MaterialTheme.shapes.extraLarge,
-        color = colors.surfaceContainer,
-        border = BorderStroke(1.dp, colors.primary.copy(alpha = 0.32f)),
+        modifier = Modifier.glass(role = GlassRole.Panel, shape = shape),
+        shape = shape,
+        color = Color.Transparent,
+        contentColor = colors.onSurface,
     ) {
         Column(Modifier.fillMaxWidth().padding(18.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
@@ -125,10 +133,22 @@ private fun GuestLaunch(guest: Environment, distro: DistroState, actions: Worksp
 
 @Composable
 private fun GuestProgress(name: String, stage: String, progress: Float?, cancel: () -> Unit) {
-    Column(Modifier.fillMaxWidth().padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+    val colors = MaterialTheme.colorScheme
+    Column(
+        Modifier.fillMaxWidth()
+            .glass(role = GlassRole.Raised, shape = MaterialTheme.shapes.medium)
+            .padding(12.dp),
+        verticalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
         Text("$name · $stage", style = MaterialTheme.typography.titleSmall)
-        if (progress == null) LinearProgressIndicator(Modifier.fillMaxWidth())
-        else LinearProgressIndicator(progress = { progress }, modifier = Modifier.fillMaxWidth())
+        if (progress == null) {
+            LinearProgressIndicator(Modifier.fillMaxWidth(), color = colors.primary, trackColor = colors.surfaceVariant)
+        } else {
+            LinearProgressIndicator(
+                progress = { progress }, modifier = Modifier.fillMaxWidth(),
+                color = colors.primary, trackColor = colors.surfaceVariant,
+            )
+        }
         TextButton(onClick = cancel) { Text("Cancel setup") }
     }
 }
