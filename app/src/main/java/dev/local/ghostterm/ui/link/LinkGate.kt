@@ -8,10 +8,12 @@ import androidx.activity.compose.LocalActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.LifecycleStartEffect
@@ -34,6 +36,8 @@ import dev.local.ghostterm.reader.LocalHistoryStore
 import dev.local.ghostterm.ui.components.edgeToEdgeScroll
 import dev.local.ghostterm.ui.notices.AmbientNotices
 import dev.local.ghostterm.ui.notices.LocalAmbientNotices
+import dev.local.ghostterm.ui.theme.GlassRole
+import dev.local.ghostterm.ui.theme.glass
 import dev.local.ghostterm.ui.workspace.OpenLibrary
 import dev.local.ghostterm.ui.workspace.Workspace
 import dev.local.ghostterm.ui.workspace.WorkspaceWindow
@@ -42,6 +46,8 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 private val EmptyAmbientNotices = AmbientNotices()
+private val LockPanelShape = RoundedCornerShape(24.dp)
+private val LockRowShape = RoundedCornerShape(16.dp)
 
 private class UnlockedLinkSession(
     val transferEntries: List<HostTransferEntry>,
@@ -348,11 +354,20 @@ private fun LockedLinkScreen(
         Modifier.fillMaxSize().edgeToEdgeScroll().padding(24.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp, Alignment.CenterVertically),
     ) {
-        Text("Ghost Link", style = MaterialTheme.typography.headlineMedium)
-        if (error.isNotEmpty()) Text(error)
-        Button(enabled = !pending && identity !is AccessState.Invalidated, onClick = onUnlock) { Text("Unlock") }
-        if (identity is AccessState.Invalidated) ResetLink(onReset)
-        TextButton(onClick = onDismiss) { Text("Back to terminal") }
+        Surface(
+            modifier = Modifier.fillMaxWidth().glass(role = GlassRole.Panel, shape = LockPanelShape),
+            shape = LockPanelShape,
+            color = Color.Transparent,
+            contentColor = MaterialTheme.colorScheme.onSurface,
+        ) {
+            Column(Modifier.padding(20.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                Text("Ghost Link", style = MaterialTheme.typography.headlineMedium)
+                if (error.isNotEmpty()) Text(error, color = MaterialTheme.colorScheme.error)
+                Button(enabled = !pending && identity !is AccessState.Invalidated, onClick = onUnlock) { Text("Unlock") }
+                if (identity is AccessState.Invalidated) ResetLink(onReset)
+                TextButton(onClick = onDismiss) { Text("Back to terminal") }
+            }
+        }
     }
 }
 
@@ -365,22 +380,33 @@ private fun BiometricLockControl(
     onToggle: (Boolean) -> Unit,
 ) {
     val available = biometricAvailable(context)
-    Row(verticalAlignment = Alignment.CenterVertically) {
-        Column(Modifier.weight(1f)) {
-            Text("Biometric lock", style = MaterialTheme.typography.titleMedium)
-            Text(
-                if (locked || available) "Unlock when opening Ghost Link or returning to the app."
-                else "Requires Android 11 and an enrolled strong biometric.",
-                style = MaterialTheme.typography.bodySmall,
-            )
+    val role = if (error.isNotEmpty()) GlassRole.Error else GlassRole.Panel
+    Surface(
+        modifier = Modifier.fillMaxWidth().glass(role = role, shape = LockRowShape),
+        shape = LockRowShape,
+        color = Color.Transparent,
+        contentColor = MaterialTheme.colorScheme.onSurface,
+    ) {
+        Column(Modifier.padding(horizontal = 14.dp, vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Column(Modifier.weight(1f)) {
+                    Text("Biometric lock", style = MaterialTheme.typography.titleMedium)
+                    Text(
+                        if (locked || available) "Unlock when opening Ghost Link or returning to the app."
+                        else "Requires Android 11 and an enrolled strong biometric.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+                Switch(
+                    checked = locked,
+                    enabled = !pending && (locked || available),
+                    onCheckedChange = onToggle,
+                )
+            }
+            if (error.isNotEmpty()) Text(error, color = MaterialTheme.colorScheme.error)
         }
-        Switch(
-            checked = locked,
-            enabled = !pending && (locked || available),
-            onCheckedChange = onToggle,
-        )
     }
-    if (error.isNotEmpty()) Text(error, color = MaterialTheme.colorScheme.error)
 }
 
 @Composable

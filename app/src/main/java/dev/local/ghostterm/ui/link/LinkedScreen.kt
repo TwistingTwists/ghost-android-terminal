@@ -2,10 +2,12 @@ package dev.local.ghostterm.ui.link
 
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
@@ -45,6 +47,8 @@ import dev.local.ghostterm.ui.terminal.LocalTerminalServices
 import dev.local.ghostterm.ui.terminal.SessionNavigation
 import dev.local.ghostterm.ui.terminal.TerminalMenuAction
 import dev.local.ghostterm.ui.terminal.TerminalPane
+import dev.local.ghostterm.ui.theme.GlassRole
+import dev.local.ghostterm.ui.theme.glass
 import dev.local.ghostterm.ui.workspace.AboutScreen
 import dev.local.ghostterm.ui.workspace.FocusTerminal
 import dev.local.ghostterm.ui.workspace.Workspace
@@ -53,6 +57,8 @@ import dev.local.ghostterm.ui.workspace.WorkspaceWindow
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+
+private val DisconnectedShape = RoundedCornerShape(20.dp)
 
 @Composable
 internal fun LinkedScreen(
@@ -189,18 +195,10 @@ private fun LinkedAttachment(
                     backEnabled = !navigation.covered,
                 )
             }
-            is LinkedView.Disconnected -> {
-                Column(Modifier.fillMaxSize().edgeToEdgeScroll().padding(20.dp),
-                    verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                    Row {
-                        TextButton(onClick = detach) { Text("‹ Ghost Link") }
-                        navigation.drawerButton?.let { open -> TextButton(onClick = open) { Text("Sessions") } }
-                    }
-                    Text(title, style = MaterialTheme.typography.titleLarge)
-                    Text(view.message)
-                    if (view.canRetry) Button(onClick = { connection.retry(session) }) { Text("Retry now") }
-                }
-            }
+            is LinkedView.Disconnected -> LinkedDisconnected(
+                view = view, title = title, connection = connection, session = session,
+                detach = detach, drawerButton = navigation.drawerButton,
+            )
             is LinkedView.Live -> {
                 val keyboardVisible by rememberUpdatedState(WindowInsets.ime.getBottom(LocalDensity.current) > 0)
                 DisposableEffect(Unit) { onDispose { keyboard = keyboardVisible } }
@@ -218,6 +216,38 @@ private fun LinkedAttachment(
                     ) { keyboard = false }
                     RecoveryTools(tools, session, view.paused == null)
                 }
+            }
+        }
+    }
+}
+
+@Composable
+private fun LinkedDisconnected(
+    view: LinkedView.Disconnected,
+    title: String,
+    connection: LinkConnection,
+    session: RemoteTerminal,
+    detach: () -> Unit,
+    drawerButton: (() -> Unit)?,
+) {
+    Column(
+        Modifier.fillMaxSize().edgeToEdgeScroll().padding(20.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        Surface(
+            modifier = Modifier.fillMaxWidth().glass(role = GlassRole.Panel, shape = DisconnectedShape),
+            shape = DisconnectedShape,
+            color = Color.Transparent,
+            contentColor = MaterialTheme.colorScheme.onSurface,
+        ) {
+            Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                Row {
+                    TextButton(onClick = detach) { Text("‹ Ghost Link") }
+                    drawerButton?.let { open -> TextButton(onClick = open) { Text("Sessions") } }
+                }
+                Text(title, style = MaterialTheme.typography.titleLarge)
+                Text(view.message)
+                if (view.canRetry) Button(onClick = { connection.retry(session) }) { Text("Retry now") }
             }
         }
     }
