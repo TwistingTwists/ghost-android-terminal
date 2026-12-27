@@ -2,10 +2,12 @@ package dev.local.ghostterm.ui.link
 
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -29,11 +31,17 @@ import dev.local.ghostterm.ui.input.LocalSharedImages
 import dev.local.ghostterm.ui.input.noticeCandidate
 import dev.local.ghostterm.ui.notices.NoticeHostBar
 import dev.local.ghostterm.ui.terminal.feedbackNoticeCandidate
+import dev.local.ghostterm.ui.theme.GlassRole
+import dev.local.ghostterm.ui.theme.glass
 import dev.local.ghostterm.ui.workspace.Workspace
 import dev.local.ghostterm.ui.workspace.WorkspaceWindow
 import java.text.DateFormat
 import java.util.Date
 import java.util.Locale
+
+private val HubPanelShape = RoundedCornerShape(20.dp)
+private val HubRowShape = RoundedCornerShape(16.dp)
+private val HubHeaderShape = RoundedCornerShape(25.dp)
 
 @Composable
 internal fun Hub(
@@ -182,7 +190,10 @@ private fun ColumnScope.HubMainContent(
     lock: @Composable () -> Unit,
 ) {
     val (hosts, remotes, pages) = state
-    Row(verticalAlignment = Alignment.CenterVertically) {
+    Row(
+        Modifier.glass(role = GlassRole.Panel, shape = HubHeaderShape),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
         TextButton(onClick = dismiss) { Text("‹ Terminal") }
         Spacer(Modifier.weight(1f))
         Button(onClick = onPair) { Text("Pair host") }
@@ -209,7 +220,16 @@ private fun ColumnScope.HubMainContent(
         }
     }
     HorizontalDivider()
-    TextButton(onClick = onOpenRecorder) { Text("Connection recorder") }
+    Surface(
+        modifier = Modifier.fillMaxWidth().glass(role = GlassRole.Panel, shape = HubRowShape),
+        shape = HubRowShape,
+        color = Color.Transparent,
+        contentColor = MaterialTheme.colorScheme.onSurface,
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            TextButton(onClick = onOpenRecorder) { Text("Connection recorder") }
+        }
+    }
     lock()
     HorizontalDivider()
     SavedHistorySection(
@@ -305,9 +325,19 @@ private fun SavedHistorySection(pages: List<PageSummary>, onClear: () -> Unit, o
         color = MaterialTheme.colorScheme.onSurfaceVariant)
     if (pages.isEmpty()) Text("Open Local history in a terminal to save a reading copy.")
     pages.forEach { page ->
-        ListItem(headlineContent = { Text(page.title, maxLines = 1, overflow = TextOverflow.Ellipsis) },
-            supportingContent = { Text(dateFormat.format(Date(page.time))) },
-            trailingContent = { TextButton(onClick = { onRead(page) }) { Text("Read") } })
+        Surface(
+            modifier = Modifier.fillMaxWidth().glass(role = GlassRole.Panel, shape = HubRowShape),
+            shape = HubRowShape,
+            color = Color.Transparent,
+            contentColor = MaterialTheme.colorScheme.onSurface,
+        ) {
+            ListItem(
+                headlineContent = { Text(page.title, maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                supportingContent = { Text(dateFormat.format(Date(page.time))) },
+                trailingContent = { TextButton(onClick = { onRead(page) }) { Text("Read") } },
+                colors = ListItemDefaults.colors(containerColor = Color.Transparent),
+            )
+        }
     }
 }
 
@@ -316,9 +346,11 @@ private fun HostCard(host: Host, sessions: List<Remote>, incomingCount: Int, ope
     recover: (Remote) -> Unit, forget: () -> Unit, end: (Remote) -> Unit, remove: (Remote) -> Unit) {
     val discovery = rememberDiscovery(host, sessions)
     val preview = CurrentPreview.current
-    Card(
-        Modifier.fillMaxWidth(),
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerHigh),
+    Surface(
+        modifier = Modifier.fillMaxWidth().glass(role = GlassRole.Panel, shape = HubPanelShape),
+        shape = HubPanelShape,
+        color = Color.Transparent,
+        contentColor = MaterialTheme.colorScheme.onSurface,
     ) {
         Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
             Text(host.label, style = MaterialTheme.typography.titleLarge)

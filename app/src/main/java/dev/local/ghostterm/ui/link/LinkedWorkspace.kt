@@ -2,11 +2,13 @@ package dev.local.ghostterm.ui.link
 
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import dev.local.ghostterm.core.Environment
@@ -17,10 +19,16 @@ import dev.local.ghostterm.link.model.Remote
 import dev.local.ghostterm.ui.components.SectionLabel
 import dev.local.ghostterm.ui.components.edgeToEdgeScroll
 import dev.local.ghostterm.ui.terminal.SessionNavigation
+import dev.local.ghostterm.ui.theme.GlassRole
+import dev.local.ghostterm.ui.theme.SelectedInk
+import dev.local.ghostterm.ui.theme.glass
 import dev.local.ghostterm.ui.workspace.*
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+
+private val RemoteGroupShape = RoundedCornerShape(14.dp)
+private val RemoteRowShape = RoundedCornerShape(17.dp)
 
 /** Session choices belong to the attachment, even while its stream is reconnecting. */
 @Composable
@@ -140,20 +148,46 @@ private fun RemoteRows(
 ) {
     hosts.sortedBy { it.id != current.host }.forEach { host ->
         HorizontalDivider()
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Text(host.label, Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis,
-                style = MaterialTheme.typography.titleMedium)
-            if (host.id != current.host) TextButton(onClick = { create(host) }) { Text("+ New") }
+        Surface(
+            modifier = Modifier.fillMaxWidth().glass(role = GlassRole.Panel, shape = RemoteGroupShape),
+            shape = RemoteGroupShape,
+            color = Color.Transparent,
+            contentColor = MaterialTheme.colorScheme.onSurface,
+        ) {
+            Row(
+                Modifier.padding(horizontal = 12.dp, vertical = 4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(host.label, Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis,
+                    style = MaterialTheme.typography.titleMedium)
+                if (host.id != current.host) TextButton(onClick = { create(host) }) { Text("+ New") }
+            }
         }
         remotes.filter { it.host == host.id }.forEach { shell ->
-            ListItem(
-                headlineContent = { Text(shell.label, maxLines = 1, overflow = TextOverflow.Ellipsis) },
-                trailingContent = {
-                    if (shell.id == current.id) Text("Attached", color = MaterialTheme.colorScheme.primary)
-                    else Text("Attach")
-                },
-                modifier = Modifier.clickable { select(host, shell) },
-            )
+            val selected = shell.id == current.id
+            val role = if (selected) GlassRole.Selected else GlassRole.Panel
+            val content = if (selected) SelectedInk else MaterialTheme.colorScheme.onSurface
+            Surface(
+                modifier = Modifier.fillMaxWidth().glass(role = role, shape = RemoteRowShape),
+                shape = RemoteRowShape,
+                color = Color.Transparent,
+                contentColor = content,
+            ) {
+                ListItem(
+                    headlineContent = {
+                        Text(shell.label, maxLines = 1, overflow = TextOverflow.Ellipsis, color = content)
+                    },
+                    trailingContent = {
+                        if (selected) Text("Attached", color = SelectedInk)
+                        else Text("Attach", color = MaterialTheme.colorScheme.primary)
+                    },
+                    colors = ListItemDefaults.colors(
+                        containerColor = Color.Transparent,
+                        headlineColor = content,
+                    ),
+                    modifier = Modifier.clickable { select(host, shell) },
+                )
+            }
         }
     }
 }
