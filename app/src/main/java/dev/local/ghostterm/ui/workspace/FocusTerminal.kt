@@ -6,6 +6,7 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -68,6 +69,8 @@ import dev.local.ghostterm.ui.terminal.feedbackNoticeCandidate
 import androidx.lifecycle.compose.LifecycleStartEffect
 import dev.local.ghostterm.ui.terminal.tapShowsKeyboard
 import dev.local.ghostterm.ui.terminal.terminalDictationAction
+import dev.local.ghostterm.ui.theme.GlassRole
+import dev.local.ghostterm.ui.theme.glass
 
 @Composable
 internal fun FocusTerminal(
@@ -414,11 +417,18 @@ private fun BoxScope.FullscreenOverlay(open: () -> Unit, imeOpen: Boolean) {
     }
 }
 
+/** The same circular glass face as the header buttons, kept at its 48 dp target. */
+private val SidebarShape = CircleShape
+
 @Composable
 private fun SidebarButton(open: () -> Unit) {
     FilledTonalIconButton(
         onClick = open,
-        modifier = Modifier.size(48.dp).semantics { contentDescription = "Open sidebar" },
+        modifier = Modifier.size(48.dp)
+            .glass(role = GlassRole.Panel, shape = SidebarShape)
+            .semantics { contentDescription = "Open sidebar" },
+        shape = SidebarShape,
+        colors = IconButtonDefaults.filledTonalIconButtonColors(containerColor = Color.Transparent),
     ) { WorkspaceGlyph(WorkspaceIcon.Menu) }
 }
 
