@@ -35,6 +35,20 @@ class KeyboardGateTest {
         assertEquals(1, deliveries)
     }
 
+    @Test fun dismissingDuringRestoreClearsThePendingTarget() = runBlocking {
+        val gate = KeyboardGate()
+        gate.cover(211)
+        val started = CompletableDeferred<Unit>()
+        val job = launch {
+            gate.restore({ started.complete(Unit) }, { awaitCancellation() }, { fail() })
+        }
+        started.await()
+        gate.dismiss()
+        job.cancelAndJoin()
+        assertTrue(gate.ready)
+        gate.restore({ fail() }, { fail() }, { fail() })
+    }
+
     @Test fun cancelledRestoreLeavesTheOriginalTargetForTheNextView() = runBlocking {
         val gate = KeyboardGate()
         gate.cover(211)

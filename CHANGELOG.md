@@ -6,6 +6,7 @@ IDs, and notes. This file is only the index; write the entry before you release 
 <!-- changelog:index:start -->
 | Version | Released | Code | Notes |
 | --- | --- | --- | --- |
+| [0.29.4](changelog/0.29.4.md) | 2026-12-27 | 100 | Hardware keyboard focus returns reliably after closing the sessions drawer. |
 | [0.29.3](changelog/0.29.3.md) | 2026-12-27 | 99 | Graphite simplifies the launcher, session drawer and terminal controls. |
 | [0.29.1](changelog/0.29.1.md) | 2026-12-27 | 98 | Fix glass reflections, dictation text direction and the recording capsule. |
 | [0.29.0](changelog/0.29.0.md) | 2026-12-27 | 97 | Glass controls and a sliding transcript keep the latest words visible. |

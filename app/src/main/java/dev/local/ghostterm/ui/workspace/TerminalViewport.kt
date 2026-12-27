@@ -43,7 +43,10 @@ internal class TerminalViewport(private val keyboard: KeyboardGate) {
     val selecting get() = !reading && view?.selection?.active != null
     private var menuKeyboardHeight by mutableIntStateOf(0)
 
-    fun createView(context: android.content.Context) = TerminalView(context).also { view = it }
+    fun createView(context: android.content.Context) = TerminalView(context).also { view ->
+        view.inputFocus.onKeyboardDismissed = keyboard::dismiss
+        this.view = view
+    }
 
     fun resize(session: TerminalSession, grid: Grid, covered: Boolean) {
         if (!covered && !reading && keyboard.ready && imeGrid?.ready == true) session.resize(grid)
@@ -84,6 +87,14 @@ internal class TerminalViewport(private val keyboard: KeyboardGate) {
         val ime = WindowInsets.ime
         val density = LocalDensity.current
         val target = WindowInsets.imeAnimationTarget
+        val imeHeight = ime.getBottom(density)
+        val previousIme = remember(view) { mutableIntStateOf(imeHeight) }
+        LaunchedEffect(view, imeHeight, workspace.covered, reading) {
+            if (view == null) return@LaunchedEffect
+            val previous = previousIme.intValue
+            previousIme.intValue = imeHeight
+            if (previous > 0 && imeHeight == 0 && !workspace.covered && !reading) keyboard.dismiss()
+        }
         LaunchedEffect(session, view, ime, target, density) {
             val terminal = view ?: return@LaunchedEffect
             val read = { ImeGridGate.Insets(ime.getBottom(density), target.getBottom(density)) }
@@ -226,10 +237,11 @@ internal fun rememberViewport(
  * Hardware focus preservation across covering overlays.
  *
  * ```
- *   Idle --[covered & hasFocus]--> Captured --[interactive]--> Idle (requestFocus)
+ *   Idle --[covered]--> Captured --[interactive]--> Idle (requestHardwareFocus)
  * ```
  *
- * Hardware focus and soft keyboard visibility are independent. Capture focus before disabling it.
+ * Hardware focus and soft keyboard visibility are independent. Capture focus before disabling it;
+ * TerminalInputFocus keeps the request pending until the view can actually take focus again.
  */
 private class TerminalFocus {
     private enum class Phase { Idle, Captured }
@@ -237,14 +249,17 @@ private class TerminalFocus {
 
     fun update(view: TerminalView, covered: Boolean) {
         val interactive = !covered
-        if (covered && view.hasFocus()) phase = Phase.Captured
+        if (covered) {
+            phase = Phase.Captured
+            view.inputFocus.cancelHardwareFocus()
+        }
         view.isFocusableInTouchMode = interactive
         view.isFocusable = interactive
         view.importantForAccessibility = if (interactive) android.view.View.IMPORTANT_FOR_ACCESSIBILITY_AUTO
             else android.view.View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
         if (interactive && phase == Phase.Captured) {
             phase = Phase.Idle
-            view.requestFocus()
+            view.inputFocus.requestHardwareFocus()
         }
     }
 }

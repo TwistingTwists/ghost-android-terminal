@@ -440,7 +440,7 @@ internal class WorkspaceNavigationBehaviorTest : WorkspaceNavigationFixture() {
             view.hideKeyboard()
         }
         assertFalse("Settings must not forward keys", typed().endsWith("q"))
-        ui.waitUntil(5000) { !ime() }
+        awaitImeSettled(view, false) { it == fullHeight }
         ui.runOnIdle { assertTrue("A hidden keyboard must still return hardware focus", view.hasFocus()) }
 
         badge()
@@ -452,15 +452,17 @@ internal class WorkspaceNavigationBehaviorTest : WorkspaceNavigationFixture() {
         key(KeyEvent.KEYCODE_E)
         ui.waitForIdle()
         back()
-        assertFalse(ime())
-        ui.runOnIdle { assertTrue("Drawer should return hardware focus", view.hasFocus()) }
+        ui.waitUntil(5000) { ui.runOnUiThread { view.hasFocus() } }
+        awaitImeSettled(view, false) { it == fullHeight }
+        assertFalse("Drawer must not open the hidden keyboard", ime())
         assertFalse("The drawer must not forward keys", typed().endsWith("e"))
         badge()
         choose("Terminal config")
         text("Reload").assertExists()
         back()
-        ui.runOnIdle { assertTrue("Settings should return hardware focus", view.hasFocus()) }
-        assertFalse(ime())
+        ui.waitUntil(5000) { ui.runOnUiThread { view.hasFocus() } }
+        awaitImeSettled(view, false) { it == fullHeight }
+        assertFalse("Settings must not open the hidden keyboard", ime())
         key(KeyEvent.KEYCODE_Q)
         ui.waitUntil(3000) { ui.runOnUiThread { view.frame?.text()?.trimEnd()?.endsWith("q") == true } }
     }

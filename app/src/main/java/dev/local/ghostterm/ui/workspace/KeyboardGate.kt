@@ -11,6 +11,7 @@ import kotlinx.coroutines.withTimeoutOrNull
  *   ^                            ^                                   |
  *   |                            +------- cover or interruption -----+
  *   +------------------ original height reached or timeout -----------+
+ *   +-------------------------------- dismiss (keyboard closed) --------+
  *
  * A nested overlay inherits the first target. A late completion cannot release a newer gate.
  */
@@ -28,6 +29,11 @@ internal class KeyboardGate(savedHeight: Int = 0) {
     fun cover(height: Int) {
         val target = if (ready) height else pendingHeight
         if (target > 0) phase = Phase.Suppressed(target)
+    }
+
+    /** The user closed the keyboard while uncovered; abandon any pending restoration. */
+    fun dismiss() {
+        phase = Phase.Ready
     }
 
     /** The caller supplies platform events. Only the winning restoration delivers a grid. */

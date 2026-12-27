@@ -54,7 +54,8 @@ internal class TerminalView(context: Context) : View(context) {
     private val gestures = TerminalGestures(
         this, selection, TouchScroll(this, ::presentFrame), { renderer }, { frozen }, { held }, { fontSizeSp }, { !inputSuspended },
     )
-    private var keyboardRequested = false
+    var onKeyboardDismissed: (() -> Unit)? = null
+    val inputFocus = TerminalInputFocus(this)
 
     fun captureLastDrawn(): FrozenScreen? {
         val screen = painted ?: return null
@@ -158,13 +159,6 @@ internal class TerminalView(context: Context) : View(context) {
         invalidate()
     }
 
-    private val showRequestedKeyboard = Runnable {
-        if (keyboardRequested && isAttachedToWindow && hasWindowFocus()) {
-            keyboardRequested = false
-            showKeyboard()
-        }
-    }
-
     init {
         isFocusableInTouchMode = true
         isClickable = true
@@ -172,15 +166,12 @@ internal class TerminalView(context: Context) : View(context) {
     }
 
 
-    fun requestKeyboardOnWindowFocus() {
-        keyboardRequested = true
-        if (hasWindowFocus()) post(showRequestedKeyboard)
-    }
+    fun requestKeyboardOnWindowFocus() = inputFocus.requestKeyboardOnWindowFocus()
 
     override fun onAttachedToWindow() {
         super.onAttachedToWindow()
         gestures.scroll.attach()
-        if (keyboardRequested && hasWindowFocus()) post(showRequestedKeyboard)
+        inputFocus.onAttachedToWindow()
         cursor.reset()
     }
 
@@ -189,14 +180,14 @@ internal class TerminalView(context: Context) : View(context) {
         renderer.release()
         selection.clear()
         removeCallbacks(cursor)
-        removeCallbacks(showRequestedKeyboard)
+        inputFocus.onDetachedFromWindow()
         super.onDetachedFromWindow()
     }
 
     override fun onWindowFocusChanged(hasWindowFocus: Boolean) {
         super.onWindowFocusChanged(hasWindowFocus)
         if (!hasWindowFocus) gestures.stop()
-        if (hasWindowFocus && keyboardRequested) post(showRequestedKeyboard)
+        inputFocus.onWindowFocusChanged(hasWindowFocus)
         cursor.reset()
     }
 
@@ -253,18 +244,11 @@ internal class TerminalView(context: Context) : View(context) {
     override fun performClick(): Boolean {
         if (frozen != null) return false
         super.performClick()
-        showKeyboard()
+        inputFocus.showKeyboard()
         return true
     }
 
-    private fun showKeyboard() {
-        if (requestFocus()) SoftwareKeyboardControllerCompat(this).show()
-    }
-
-    fun hideKeyboard() {
-        keyboardRequested = false
-        SoftwareKeyboardControllerCompat(this).hide()
-    }
+    fun hideKeyboard() = inputFocus.hideKeyboard(!inputSuspended)
 
     override fun onCheckIsTextEditor() = frozen == null
 
@@ -348,6 +332,72 @@ internal class TerminalView(context: Context) : View(context) {
         }
     }
 }
+
+/**
+ * Keyboard and hardware-focus requests for one terminal view.
+ *
+ * Requests made while the view is detached or its window is unfocused stay pending until it can
+ * satisfy them. Restoring hardware focus never asks for the soft keyboard.
+ */
+internal class TerminalInputFocus(private val view: View) {
+    var onKeyboardDismissed: (() -> Unit)? = null
+    private var keyboardRequested = false
+    private var focusRestorePending = false
+
+    private val showRequestedKeyboard = Runnable {
+        if (keyboardRequested && view.isAttachedToWindow && view.hasWindowFocus()) {
+            keyboardRequested = false
+            showKeyboard()
+        }
+    }
+    private val restoreFocus = Runnable {
+        if (focusRestorePending && view.isAttachedToWindow && view.hasWindowFocus() && view.requestFocus()) {
+            focusRestorePending = false
+        }
+    }
+
+    fun showKeyboard() {
+        if (view.requestFocus()) SoftwareKeyboardControllerCompat(view).show()
+    }
+
+    fun requestKeyboardOnWindowFocus() {
+        keyboardRequested = true
+        if (view.hasWindowFocus()) view.post(showRequestedKeyboard)
+    }
+
+    fun hideKeyboard(notifyDismissed: Boolean) {
+        keyboardRequested = false
+        if (notifyDismissed) onKeyboardDismissed?.invoke()
+        SoftwareKeyboardControllerCompat(view).hide()
+    }
+
+    fun requestHardwareFocus() {
+        focusRestorePending = true
+        if (!view.isAttachedToWindow || !view.hasWindowFocus()) return
+        if (!view.requestFocus()) view.post(restoreFocus)
+    }
+
+    fun cancelHardwareFocus() {
+        focusRestorePending = false
+        view.removeCallbacks(restoreFocus)
+    }
+
+    fun onAttachedToWindow() {
+        if (keyboardRequested && view.hasWindowFocus()) view.post(showRequestedKeyboard)
+        if (focusRestorePending && view.hasWindowFocus()) view.post(restoreFocus)
+    }
+
+    fun onDetachedFromWindow() {
+        view.removeCallbacks(showRequestedKeyboard)
+        view.removeCallbacks(restoreFocus)
+    }
+
+    fun onWindowFocusChanged(hasWindowFocus: Boolean) {
+        if (hasWindowFocus && keyboardRequested) view.post(showRequestedKeyboard)
+        if (hasWindowFocus && focusRestorePending) view.post(restoreFocus)
+    }
+}
+
 
 /** Only the visible, focused terminal needs a blink timer. */
 private class CursorBlink(private val view: View, private val enabled: () -> Boolean) : Runnable {

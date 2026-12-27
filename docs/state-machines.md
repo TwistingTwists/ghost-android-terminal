@@ -61,7 +61,7 @@ Application / ViewModel owners (survive Activity & Compose recreation)
 +-- Disposable UI & input boundary
     +-- InputOwner            Unbound -> Suspended(bound) <-> Focused(bound) -> Closed
     +-- ShareState            Empty -> Staging -> Pending <-> Replacing -> Pasting
-    +-- KeyboardGate.Phase    Ready -> Suppressed(height) -> Restoring(height) -> Ready
+    +-- KeyboardGate.Phase    Ready -> Suppressed(height) -> Restoring(height) -> Ready; any -> Ready on dismiss
     +-- ImeGridGate           Ready -> Waiting -> Ready; detach -> Closed
     +-- TerminalFocus.Phase   Idle <-> Captured
     +-- HistoryMotion         Idle -> Resting -> Moving -> Settling -> Idle

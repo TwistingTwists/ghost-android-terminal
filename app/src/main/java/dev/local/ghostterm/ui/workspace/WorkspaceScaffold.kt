@@ -2,6 +2,7 @@ package dev.local.ghostterm.ui.workspace
 
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
+import androidx.compose.foundation.focusable
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.systemGestureExclusion
@@ -10,8 +11,15 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.type
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
@@ -76,13 +84,21 @@ internal fun WorkspaceScaffold(
         val drawer = rememberDrawerState(DrawerValue.Closed)
         val scope = rememberCoroutineScope()
         val visible = !permanent && (drawer.isOpen || drawer.targetValue == DrawerValue.Open)
+        val keyFocus = remember { FocusRequester() }
+        LaunchedEffect(visible) { if (visible) keyFocus.requestFocus() }
         val open: () -> Unit = { if (!permanent) scope.launch { drawer.open() } }
         val close: () -> Unit = { scope.launch { drawer.close() } }
         val width = minOf(DrawerColumnWidth, maxWidth - 40.dp).coerceAtLeast(0.dp)
         LaunchedEffect(permanent) { if (permanent) drawer.snapTo(DrawerValue.Closed) }
 
         // Keep content at one composition site across resizes and fullscreen transitions.
-        Row(Modifier.fillMaxSize()) {
+        Row(Modifier.fillMaxSize().then(
+            if (visible) Modifier.onPreviewKeyEvent { event ->
+                if (event.key != Key.Back) return@onPreviewKeyEvent false
+                if (event.type == KeyEventType.KeyUp) close()
+                true
+            }.focusRequester(keyFocus).focusable() else Modifier,
+        )) {
             if (permanent) {
                 Box(
                     Modifier.width(DrawerColumnWidth).fillMaxHeight()
@@ -122,8 +138,8 @@ internal fun WorkspaceScaffold(
                     ))
                     if (!permanent && !visible && !selectionActive.value) EdgeSwipe(open)
                 }
-                BackHandler(enabled = visible, onBack = close)
             }
+            BackHandler(enabled = visible, onBack = close)
         }
     }
     WorkspaceSettings(tab, management, managementFeedback, managementCovered) { show(WorkspaceTab.Sessions) }
