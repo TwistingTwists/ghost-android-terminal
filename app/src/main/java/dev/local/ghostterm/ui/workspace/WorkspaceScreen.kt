@@ -6,7 +6,9 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import dev.local.ghostterm.core.DistroState
@@ -17,6 +19,8 @@ import dev.local.ghostterm.ui.input.noticeCandidate
 import dev.local.ghostterm.ui.notices.LocalAmbientNotices
 import dev.local.ghostterm.ui.notices.NoticeHostBar
 import dev.local.ghostterm.ui.terminal.feedbackNoticeCandidate
+import dev.local.ghostterm.ui.theme.GlassRole
+import dev.local.ghostterm.ui.theme.glass
 
 internal class WorkspaceWindow(
     val copy: (label: String, text: String, sensitive: Boolean) -> Unit,
@@ -88,9 +92,14 @@ internal fun WorkspaceScreen(
 
 @Composable
 private fun dialogs(state: WorkspaceState, actions: Workspace) {
+    val dialogShape = MaterialTheme.shapes.extraLarge
     state.pendingClose?.let { session ->
         AlertDialog(
             onDismissRequest = actions.sessionActions()::cancelClose,
+            modifier = Modifier.glass(role = GlassRole.Panel, shape = dialogShape),
+            shape = dialogShape,
+            containerColor = Color.Transparent,
+            tonalElevation = 0.dp,
             title = { Text("Close ${session.title}?") },
             text = { Text("This ends the session and may stop running commands. You’ll lose its scrollback.") },
             confirmButton = {
@@ -102,14 +111,38 @@ private fun dialogs(state: WorkspaceState, actions: Workspace) {
     if (state.choosing) {
         AlertDialog(
             onDismissRequest = { actions.sessionActions().choose(false) },
+            modifier = Modifier.glass(role = GlassRole.Panel, shape = dialogShape),
+            shape = dialogShape,
+            containerColor = Color.Transparent,
+            tonalElevation = 0.dp,
             title = { Text("New session") },
             text = {
-                Column(Modifier.verticalScroll(androidx.compose.foundation.rememberScrollState())) {
+                Column(
+                    Modifier.verticalScroll(androidx.compose.foundation.rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
                     drawerEnvironments(state, actions::open, actions::openSsh).forEach { option ->
-                        TextButton(modifier = Modifier.fillMaxWidth(), onClick = {
-                            actions.sessionActions().choose(false)
-                            option.onClick()
-                        }) { Text(if (option.label == "SSH") "Alpine SSH" else option.label) }
+                        val rowShape = MaterialTheme.shapes.medium
+                        Surface(
+                            onClick = {
+                                actions.sessionActions().choose(false)
+                                option.onClick()
+                            },
+                            modifier = Modifier.fillMaxWidth().glass(role = GlassRole.Raised, shape = rowShape),
+                            shape = rowShape,
+                            color = Color.Transparent,
+                            contentColor = MaterialTheme.colorScheme.onSurface,
+                        ) {
+                            Box(
+                                Modifier.fillMaxWidth().heightIn(min = 48.dp).padding(horizontal = 14.dp, vertical = 10.dp),
+                                contentAlignment = Alignment.CenterStart,
+                            ) {
+                                Text(
+                                    text = if (option.label == "SSH") "Alpine SSH" else option.label,
+                                    style = MaterialTheme.typography.titleSmall,
+                                )
+                            }
+                        }
                     }
                 }
             },
@@ -169,8 +202,13 @@ internal fun sshLabel(environment: Environment): String = when (environment) {
 
 @Composable
 private fun RenameDialog(rename: RenameSession, actions: Workspace) {
+    val dialogShape = MaterialTheme.shapes.extraLarge
     AlertDialog(
         onDismissRequest = actions::dismissRename,
+        modifier = Modifier.glass(role = GlassRole.Panel, shape = dialogShape),
+        shape = dialogShape,
+        containerColor = Color.Transparent,
+        tonalElevation = 0.dp,
         title = { Text("Rename session") },
         text = { OutlinedTextField(rename.name, actions::editName, singleLine = true, label = { Text("Name") }) },
         confirmButton = { TextButton(onClick = actions::saveName) { Text("Save") } },
