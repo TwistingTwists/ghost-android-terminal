@@ -1,7 +1,6 @@
 package dev.local.ghostterm.ui.link
 
 import android.net.Uri
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -16,7 +15,9 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
@@ -46,6 +47,10 @@ import dev.local.ghostterm.ui.notices.NoticeCandidate
 import dev.local.ghostterm.ui.notices.NoticeHostBar
 import dev.local.ghostterm.ui.notices.NoticeSourceOrder
 import dev.local.ghostterm.ui.notices.NoticeTone
+import dev.local.ghostterm.ui.theme.Champagne
+import dev.local.ghostterm.ui.theme.GlassRole
+import dev.local.ghostterm.ui.theme.SelectedInk
+import dev.local.ghostterm.ui.theme.glass
 import kotlinx.coroutines.CancellationException
 
 /**
@@ -91,9 +96,24 @@ internal class FilePicker(
 
 internal val CurrentPicker = staticCompositionLocalOf<FilePicker?> { null }
 
+private val FilesCardShape = RoundedCornerShape(14.dp)
+private val FilesRowShape = RoundedCornerShape(10.dp)
+private val FilesTopBarShape = RoundedCornerShape(bottomStart = 20.dp, bottomEnd = 20.dp)
+private val FilesBottomBarShape = RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp)
+private val FilesPillShape = RoundedCornerShape(999.dp)
+
 @Composable
 internal fun HostFilesButton(host: Host, incomingCount: Int = 0, onOpen: () -> Unit) {
-    TextButton(onClick = onOpen) {
+    val shape = MaterialTheme.shapes.small
+    TextButton(
+        onClick = onOpen,
+        modifier = Modifier.glass(role = GlassRole.Raised, shape = shape),
+        shape = shape,
+        colors = ButtonDefaults.textButtonColors(
+            containerColor = Color.Transparent,
+            contentColor = MaterialTheme.colorScheme.primary,
+        ),
+    ) {
         Text(if (incomingCount > 0) "Files ($incomingCount)" else "Files")
     }
 }
@@ -361,7 +381,7 @@ internal fun HostFilesDialog(
         Column(
             modifier = Modifier
                 .fillMaxSize()
-                .background(MaterialTheme.colorScheme.background)
+                .glass(role = GlassRole.Panel, shape = RectangleShape)
                 .windowInsetsPadding(WindowInsets.safeDrawing),
         ) {
             HostFilesTopBar(
@@ -479,7 +499,12 @@ private fun HostFilesTopBar(
     onSend: () -> Unit,
     onClose: () -> Unit,
 ) {
-    Surface(color = MaterialTheme.colorScheme.surfaceContainerHigh) {
+    Surface(
+        modifier = Modifier.fillMaxWidth().glass(role = GlassRole.Raised, shape = FilesTopBarShape),
+        shape = FilesTopBarShape,
+        color = Color.Transparent,
+        contentColor = MaterialTheme.colorScheme.onSurface,
+    ) {
         Column {
             Row(
                 modifier = Modifier
@@ -535,16 +560,12 @@ private fun ActiveTransferCard(
     state: TransferState,
     presentation: TransferPresentation,
 ) {
-    val borderColor = when (state) {
-        is TransferState.Failed -> MaterialTheme.colorScheme.error.copy(alpha = 0.55f)
-        is TransferState.Copying -> MaterialTheme.colorScheme.primary.copy(alpha = 0.45f)
-        else -> MaterialTheme.colorScheme.surfaceVariant
-    }
+    val role = if (state is TransferState.Failed) GlassRole.Error else GlassRole.Raised
     Surface(
-        modifier = Modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(14.dp),
-        color = MaterialTheme.colorScheme.surfaceContainerHigh,
-        border = BorderStroke(1.dp, borderColor),
+        modifier = Modifier.fillMaxWidth().glass(role = role, shape = FilesCardShape),
+        shape = FilesCardShape,
+        color = Color.Transparent,
+        contentColor = MaterialTheme.colorScheme.onSurface,
     ) {
         Column(
             modifier = Modifier.padding(14.dp),
@@ -609,19 +630,23 @@ private fun ActiveTransferCard(
 
 @Composable
 private fun TransferStatusPill(badge: String, state: TransferState) {
-    val (bg, fg) = when (state) {
-        is TransferState.Failed ->
-            MaterialTheme.colorScheme.errorContainer to MaterialTheme.colorScheme.onErrorContainer
-        is TransferState.Verified ->
-            MaterialTheme.colorScheme.tertiaryContainer to MaterialTheme.colorScheme.onTertiaryContainer
-        is TransferState.Copying, is TransferState.Exporting ->
-            MaterialTheme.colorScheme.primaryContainer to MaterialTheme.colorScheme.onPrimaryContainer
-        else ->
-            MaterialTheme.colorScheme.surfaceContainer to MaterialTheme.colorScheme.onSurfaceVariant
+    val role = when (state) {
+        is TransferState.Failed -> GlassRole.Error
+        is TransferState.Verified -> GlassRole.Selected
+        is TransferState.Copying, is TransferState.Exporting -> GlassRole.Raised
+        else -> GlassRole.Panel
+    }
+    val fg = when (state) {
+        is TransferState.Failed -> MaterialTheme.colorScheme.error
+        is TransferState.Verified -> SelectedInk
+        is TransferState.Copying, is TransferState.Exporting -> MaterialTheme.colorScheme.onPrimaryContainer
+        else -> MaterialTheme.colorScheme.onSurfaceVariant
     }
     Surface(
-        shape = RoundedCornerShape(999.dp),
-        color = bg,
+        modifier = Modifier.glass(role = role, shape = FilesPillShape),
+        shape = FilesPillShape,
+        color = Color.Transparent,
+        contentColor = fg,
     ) {
         Text(
             text = badge,
@@ -775,10 +800,10 @@ private fun DeclineAllConfirmBar(
     onConfirm: () -> Unit,
 ) {
     Surface(
-        modifier = Modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(10.dp),
-        color = MaterialTheme.colorScheme.surfaceContainerHigh,
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.error.copy(alpha = 0.55f)),
+        modifier = Modifier.fillMaxWidth().glass(role = GlassRole.Error, shape = FilesRowShape),
+        shape = FilesRowShape,
+        color = Color.Transparent,
+        contentColor = MaterialTheme.colorScheme.onSurface,
     ) {
         Row(
             modifier = Modifier
@@ -841,10 +866,12 @@ private fun SelectionCheckbox(selected: Boolean) {
 
 @Composable
 private fun FileTypePill(tag: String) {
+    val shape = RoundedCornerShape(6.dp)
     Surface(
-        shape = RoundedCornerShape(6.dp),
-        color = MaterialTheme.colorScheme.surfaceContainer,
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.surfaceVariant),
+        modifier = Modifier.glass(role = GlassRole.Panel, shape = shape),
+        shape = shape,
+        color = Color.Transparent,
+        contentColor = MaterialTheme.colorScheme.onSurfaceVariant,
     ) {
         Text(
             text = tag,
@@ -868,16 +895,14 @@ private fun IncomingOfferRow(
     onAccept: () -> Unit,
     onDecline: () -> Unit,
 ) {
-    val borderColor = if (selected) {
-        MaterialTheme.colorScheme.primary
-    } else {
-        MaterialTheme.colorScheme.surfaceVariant
-    }
+    val role = if (selected) GlassRole.Selected else GlassRole.Raised
+    val contentColor = if (selected) SelectedInk else MaterialTheme.colorScheme.onSurface
+    val secondaryColor = if (selected) SelectedInk.copy(alpha = 0.82f) else MaterialTheme.colorScheme.onSurfaceVariant
     Surface(
-        modifier = Modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(10.dp),
-        color = MaterialTheme.colorScheme.surfaceContainerHigh,
-        border = BorderStroke(1.dp, borderColor),
+        modifier = Modifier.fillMaxWidth().glass(role = role, shape = FilesRowShape),
+        shape = FilesRowShape,
+        color = Color.Transparent,
+        contentColor = contentColor,
     ) {
         Row(
             modifier = Modifier
@@ -895,14 +920,14 @@ private fun IncomingOfferRow(
                 Text(
                     text = conciseFileName(offer.name, maxChars = 28),
                     style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.onSurface,
+                    color = contentColor,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
                 Text(
                     text = transferSize(offer.size),
                     style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    color = secondaryColor,
                     maxLines = 1,
                 )
             }
@@ -921,7 +946,7 @@ private fun IncomingOfferRow(
                     .semantics { contentDescription = "Decline ${offer.name}" },
                 contentPadding = PaddingValues(0.dp),
             ) {
-                Text("×", color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Text("×", color = if (selected) SelectedInk else MaterialTheme.colorScheme.onSurfaceVariant)
             }
         }
     }
@@ -934,10 +959,10 @@ private fun HostFilesEmptyState(
     onChooseFile: () -> Unit,
 ) {
     Surface(
-        modifier = Modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(14.dp),
-        color = MaterialTheme.colorScheme.surfaceContainer,
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.surfaceVariant),
+        modifier = Modifier.fillMaxWidth().glass(role = GlassRole.Raised, shape = FilesCardShape),
+        shape = FilesCardShape,
+        color = Color.Transparent,
+        contentColor = MaterialTheme.colorScheme.onSurface,
     ) {
         Column(
             modifier = Modifier
@@ -979,10 +1004,10 @@ private fun SavedFilesSection(saved: List<SavedTransfer>) {
         for ((index, item) in saved.withIndex()) {
             key(index, item.name, item.size) {
                 Surface(
-                    modifier = Modifier.fillMaxWidth(),
-                    shape = RoundedCornerShape(10.dp),
-                    color = MaterialTheme.colorScheme.surfaceContainer,
-                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.surfaceVariant),
+                    modifier = Modifier.fillMaxWidth().glass(role = GlassRole.Raised, shape = FilesRowShape),
+                    shape = FilesRowShape,
+                    color = Color.Transparent,
+                    contentColor = MaterialTheme.colorScheme.onSurface,
                 ) {
                     Row(
                         modifier = Modifier
@@ -1037,7 +1062,12 @@ private fun StickyBatchActionBar(
     } else {
         "Accept all ($totalCount) · ${transferSize(totalBytes)}"
     }
-    Surface(color = MaterialTheme.colorScheme.surfaceContainer) {
+    Surface(
+        modifier = Modifier.fillMaxWidth().glass(role = GlassRole.Raised, shape = FilesBottomBarShape),
+        shape = FilesBottomBarShape,
+        color = Color.Transparent,
+        contentColor = MaterialTheme.colorScheme.onSurface,
+    ) {
         Column {
             HorizontalDivider(thickness = 1.dp, color = MaterialTheme.colorScheme.surfaceVariant)
             Box(
@@ -1048,6 +1078,10 @@ private fun StickyBatchActionBar(
                 Button(
                     onClick = onAccept,
                     shape = RoundedCornerShape(12.dp),
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = Champagne,
+                        contentColor = MaterialTheme.colorScheme.onPrimary,
+                    ),
                     modifier = Modifier
                         .fillMaxWidth()
                         .heightIn(min = 48.dp),
@@ -1074,8 +1108,13 @@ internal fun TransfersListDialog(
                 receiptByHost.containsKey(entry.host.id)
             )
     }
+    val dialogShape = MaterialTheme.shapes.extraLarge
     AlertDialog(
         onDismissRequest = onClose,
+        modifier = Modifier.glass(role = GlassRole.Panel, shape = dialogShape),
+        shape = dialogShape,
+        containerColor = Color.Transparent,
+        tonalElevation = 0.dp,
         title = { Text("Host transfers") },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -1121,33 +1160,43 @@ private fun TransferListRow(
         state is TransferState.Failed -> presentation.status
         else -> presentation.size
     }
-    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(4.dp),
+    Surface(
+        modifier = Modifier.fillMaxWidth().glass(role = GlassRole.Raised, shape = FilesRowShape),
+        shape = FilesRowShape,
+        color = Color.Transparent,
+        contentColor = MaterialTheme.colorScheme.onSurface,
+    ) {
+        Column(
+            modifier = Modifier.padding(10.dp),
+            verticalArrangement = Arrangement.spacedBy(4.dp),
         ) {
-            Column(Modifier.weight(1f)) {
-                Text(entry.host.label, style = MaterialTheme.typography.titleSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                Text(statusText, style = MaterialTheme.typography.bodySmall, maxLines = 2, overflow = TextOverflow.Ellipsis)
-                detailText?.let { detail ->
-                    Text(detail, style = MaterialTheme.typography.bodySmall, maxLines = 2, overflow = TextOverflow.Ellipsis)
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                Column(Modifier.weight(1f)) {
+                    Text(entry.host.label, style = MaterialTheme.typography.titleSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Text(statusText, style = MaterialTheme.typography.bodySmall, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                    detailText?.let { detail ->
+                        Text(detail, style = MaterialTheme.typography.bodySmall, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                    }
                 }
+                if (state is TransferState.Idle && incoming.size == 1) {
+                    val offer = incoming.single()
+                    TextButton(onClick = { entry.transfer.acceptIncoming(offer) }) { Text("Accept") }
+                } else if (state is TransferState.Copying) {
+                    TextButton(onClick = { entry.transfer.pauseAttempt(state.attemptId) }) { Text("Pause") }
+                }
+                TextButton(onClick = onOpenHost) { Text("Open") }
             }
-            if (state is TransferState.Idle && incoming.size == 1) {
-                val offer = incoming.single()
-                TextButton(onClick = { entry.transfer.acceptIncoming(offer) }) { Text("Accept") }
-            } else if (state is TransferState.Copying) {
-                TextButton(onClick = { entry.transfer.pauseAttempt(state.attemptId) }) { Text("Pause") }
-            }
-            TextButton(onClick = onOpenHost) { Text("Open") }
-        }
-        if (state is TransferState.Copying) {
-            val progress = presentation.progress
-            if (progress != null) {
-                LinearProgressIndicator(progress = { progress }, modifier = Modifier.fillMaxWidth())
-            } else {
-                LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+            if (state is TransferState.Copying) {
+                val progress = presentation.progress
+                if (progress != null) {
+                    LinearProgressIndicator(progress = { progress }, modifier = Modifier.fillMaxWidth())
+                } else {
+                    LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+                }
             }
         }
     }
