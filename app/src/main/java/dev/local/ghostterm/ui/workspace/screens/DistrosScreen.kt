@@ -6,6 +6,7 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -20,6 +21,8 @@ import dev.local.ghostterm.ui.components.SectionLabel
 import dev.local.ghostterm.ui.components.edgeToEdgeScroll
 import dev.local.ghostterm.ui.components.progressLabel
 import dev.local.ghostterm.ui.components.stageDetail
+import dev.local.ghostterm.ui.theme.GlassRole
+import dev.local.ghostterm.ui.theme.glass
 
 @Composable
 internal fun DistrosScreen(state: WorkspaceState, actions: Workspace) {
@@ -47,26 +50,30 @@ internal fun DistrosScreen(state: WorkspaceState, actions: Workspace) {
  */
 @Composable
 private fun DistroSection(environment: Environment, state: DistroState, actions: Workspace) {
-    Column {
+    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
         DistroCard(environment, state, actions)
         when {
-            state.isReady -> Row {
-                TextButton(onClick = { actions.openSsh(environment) }, modifier = Modifier.heightIn(min = 48.dp)) {
-                    Text(if (environment == Environment.Alpine) "Connect via SSH" else "SSH on ${GuestPorts.ssh(environment)}")
-                }
-                TextButton(
+            state.isReady -> Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                WorkspaceGlassAction(
+                    label = if (environment == Environment.Alpine) {
+                        "Connect via SSH"
+                    } else {
+                        "SSH on ${GuestPorts.ssh(environment)}"
+                    },
+                    onClick = { actions.openSsh(environment) },
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                WorkspaceGlassAction(
+                    label = "Run setup again",
                     onClick = { actions.setup(environment, rerun = true) },
-                    modifier = Modifier.heightIn(min = 48.dp),
-                ) {
-                    Text("Run setup again")
-                }
+                    modifier = Modifier.fillMaxWidth(),
+                )
             }
-            state.hasUnconfiguredShell -> TextButton(
+            state.hasUnconfiguredShell -> WorkspaceGlassAction(
+                label = "Open existing ${environment.label} shell",
                 onClick = { actions.open(environment) },
-                modifier = Modifier.heightIn(min = 48.dp),
-            ) {
-                Text("Open existing ${environment.label} shell")
-            }
+                modifier = Modifier.fillMaxWidth(),
+            )
         }
     }
 }
@@ -135,9 +142,16 @@ private fun DistroProgress(environment: Environment, stage: String, bytes: Long,
  */
 @Composable
 private fun PhoneStorageControls(storage: StorageAccess, onToggle: (Boolean) -> Unit, onGrant: () -> Unit) {
-    HorizontalDivider()
+    HorizontalDivider(color = MaterialTheme.colorScheme.surfaceVariant)
     SectionLabel("Storage")
-    Surface(shape = MaterialTheme.shapes.large, color = MaterialTheme.colorScheme.surfaceContainerHigh) {
+    val shape = MaterialTheme.shapes.large
+    val role = if (storage == StorageAccess.Requesting) GlassRole.Raised else GlassRole.Panel
+    Surface(
+        modifier = Modifier.fillMaxWidth().glass(role = role, shape = shape),
+        shape = shape,
+        color = Color.Transparent,
+        contentColor = MaterialTheme.colorScheme.onSurface,
+    ) {
         Column(Modifier.fillMaxWidth()) {
             Row(
                 Modifier.fillMaxWidth().toggleable(value = storage.enabled, role = Role.Switch, onValueChange = onToggle)
@@ -167,9 +181,11 @@ private fun PhoneStorageControls(storage: StorageAccess, onToggle: (Boolean) -> 
                 Switch(checked = storage.enabled, onCheckedChange = null)
             }
             if (storage.needsGrant) {
-                TextButton(onClick = onGrant, modifier = Modifier.heightIn(min = 48.dp).padding(start = 4.dp)) {
-                    Text("Grant storage access")
-                }
+                WorkspaceGlassAction(
+                    label = "Grant storage access",
+                    onClick = onGrant,
+                    modifier = Modifier.fillMaxWidth().padding(start = 4.dp, end = 4.dp, bottom = 4.dp),
+                )
             }
         }
     }

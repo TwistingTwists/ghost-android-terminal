@@ -2,10 +2,12 @@ package dev.local.ghostterm.ui.workspace
 
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.selection.toggleable
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.*
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -15,6 +17,8 @@ import dev.local.ghostterm.ui.components.RowStatus
 import dev.local.ghostterm.ui.components.SectionLabel
 import dev.local.ghostterm.ui.components.StatusDot
 import dev.local.ghostterm.ui.components.edgeToEdgeScroll
+import dev.local.ghostterm.ui.theme.GlassRole
+import dev.local.ghostterm.ui.theme.glass
 
 @Composable
 internal fun AboutScreen(state: WorkspaceState, actions: Workspace, version: String) {
@@ -24,6 +28,7 @@ internal fun AboutScreen(state: WorkspaceState, actions: Workspace, version: Str
             .padding(16.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
+        AboutHero()
         AppSummaryCard(
             version = version,
             developerMode = state.developerMode,
@@ -34,7 +39,12 @@ internal fun AboutScreen(state: WorkspaceState, actions: Workspace, version: Str
             DeveloperModeCard(onDisable = actions::disableDeveloperMode)
         }
         SectionLabel("Licenses")
-        Surface(shape = MaterialTheme.shapes.large, color = MaterialTheme.colorScheme.surfaceContainerHigh) {
+        Surface(
+            modifier = Modifier.fillMaxWidth().glass(role = GlassRole.Panel, shape = MaterialTheme.shapes.large),
+            shape = MaterialTheme.shapes.large,
+            color = Color.Transparent,
+            contentColor = MaterialTheme.colorScheme.onSurface,
+        ) {
             Text(
                 "Licensed under Apache-2.0. Includes JetBrains Mono, Noto Sans Symbols 2, Ghostty, and PRoot.",
                 style = MaterialTheme.typography.bodySmall,
@@ -45,12 +55,31 @@ internal fun AboutScreen(state: WorkspaceState, actions: Workspace, version: Str
     }
 }
 
+/** Decorative app mark: a glass disc over the summary card. Carries no semantics or actions. */
+@Composable
+private fun AboutHero() {
+    Box(
+        Modifier.fillMaxWidth().padding(top = 6.dp, bottom = 2.dp),
+        contentAlignment = Alignment.Center,
+    ) {
+        Box(
+            Modifier.size(84.dp).glass(role = GlassRole.Panel, shape = CircleShape),
+            contentAlignment = Alignment.Center,
+        ) {
+            WorkspaceGlyph(WorkspaceIcon.Shell, Modifier.size(36.dp))
+        }
+    }
+}
+
 @Composable
 private fun AppSummaryCard(version: String, developerMode: DeveloperMode, onTap: () -> Unit) {
+    val shape = MaterialTheme.shapes.large
     Surface(
         onClick = onTap,
-        shape = MaterialTheme.shapes.large,
-        color = MaterialTheme.colorScheme.surfaceContainerHigh,
+        modifier = Modifier.glass(role = GlassRole.Raised, shape = shape),
+        shape = shape,
+        color = Color.Transparent,
+        contentColor = MaterialTheme.colorScheme.onSurface,
     ) {
         Column(
             Modifier.fillMaxWidth().heightIn(min = 48.dp).padding(horizontal = 14.dp, vertical = 14.dp),
@@ -104,7 +133,13 @@ private fun AppSummaryCard(version: String, developerMode: DeveloperMode, onTap:
 
 @Composable
 private fun DeveloperModeCard(onDisable: () -> Unit) {
-    Surface(shape = MaterialTheme.shapes.large, color = MaterialTheme.colorScheme.surfaceContainerHigh) {
+    val shape = MaterialTheme.shapes.large
+    Surface(
+        modifier = Modifier.fillMaxWidth().glass(role = GlassRole.Panel, shape = shape),
+        shape = shape,
+        color = Color.Transparent,
+        contentColor = MaterialTheme.colorScheme.onSurface,
+    ) {
         Row(
             Modifier.fillMaxWidth()
                 .toggleable(value = true, role = Role.Switch, onValueChange = { if (!it) onDisable() })
