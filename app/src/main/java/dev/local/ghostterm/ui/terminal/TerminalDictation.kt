@@ -49,6 +49,7 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
@@ -72,6 +73,7 @@ import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalLayoutDirection
@@ -84,6 +86,7 @@ import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.rememberTextMeasurer
+import androidx.compose.ui.text.style.ResolvedTextDirection
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.Dp
@@ -105,6 +108,7 @@ import dev.local.ghostterm.ui.theme.Champagne
 import dev.local.ghostterm.ui.theme.GlassRole
 import dev.local.ghostterm.ui.theme.RecordingInk
 import dev.local.ghostterm.ui.theme.glass
+import dev.local.ghostterm.ui.theme.glassMovesRim
 import java.text.BreakIterator
 import kotlinx.coroutines.delay
 
@@ -116,10 +120,11 @@ private const val DOT_TICK_MS = 160L
 internal const val DICTATION_MORPH_MS = 240
 internal const val DICTATION_OVERFLOW_MS = 160
 internal const val DICTATION_CIRCLE_DP = 50f
-internal const val DICTATION_CAPSULE_RADIUS_DP = 25f
 internal const val DICTATION_SHEET_RADIUS_DP = 22f
-private const val PREVIEW_SCAN_FACTOR = 4
 private const val PREVIEW_FADE_FRACTION = 0.12f
+private const val MAX_PREVIEW_CLUSTER_CODE_UNITS = 256
+internal const val DICTATION_DISABLED_FACE_ALPHA = 0.55f
+internal const val DICTATION_DISABLED_INK_ALPHA = 0.38f
 
 private val KeyCellWidth = 42.dp
 private val KeyCellHeight = 40.dp
@@ -133,36 +138,45 @@ private val PillVerticalPadding = 15.dp
 internal data class DictationMorphGeometry(val widthDp: Float, val cornerRadiusDp: Float)
 
 /** The circle diameter the dock opens from: 50 dp at normal text scale, growing with font metrics. */
-internal fun dictationCircleDiameterDp(fontScale: Float): Float =
-    DICTATION_CIRCLE_DP * fontScale.coerceAtLeast(1f)
+internal fun dictationCircleDiameterDp(fontScale: Float): Float {
+    val scale = if (fontScale.isFinite()) fontScale.coerceAtLeast(1f) else 1f
+    val diameter = DICTATION_CIRCLE_DP * scale
+    return if (diameter.isFinite()) diameter else DICTATION_CIRCLE_DP
+}
 
 /** Eases a linear 0..1 progress with a cubic ease-out, matching the reference capsule motion. */
 internal fun dictationMorphEase(progress: Float): Float {
-    val t = progress.coerceIn(0f, 1f)
+    val t = finiteUnitProgress(progress)
     val inverse = 1f - t
     return 1f - inverse * inverse * inverse
 }
 
-/** Eased morph progress after [elapsedMs] of the fixed 240 ms opening. */
-internal fun dictationMorphProgress(elapsedMs: Long, durationMs: Int = DICTATION_MORPH_MS): Float {
-    if (durationMs <= 0) return 1f
-    return dictationMorphEase(elapsedMs.toFloat() / durationMs.toFloat())
+private fun finiteUnitProgress(value: Float): Float = when {
+    value.isNaN() || value <= 0f -> 0f
+    value >= 1f -> 1f
+    else -> value
 }
 
+private fun finiteNonNegative(value: Float): Float =
+    if (value.isFinite()) value.coerceAtLeast(0f) else 0f
+
 /**
- * Interpolates the dock from a centered circle of [circleDiameterDp] to the full [maxWidthDp]
- * capsule with [capsuleRadiusDp] ends. Both start and end stay inside the available width.
+ * Interpolates the dock from a centered circle of [circleDiameterDp] (clamped to [maxWidthDp])
+ * to the full [maxWidthDp] capsule whose ends have radius half the resolved [heightDp]. A
+ * non-finite or smaller-than-start height falls back to the start diameter so the final shape
+ * stays a true capsule at every text scale.
  */
 internal fun dictationMorphGeometry(
     progress: Float,
     maxWidthDp: Float,
     circleDiameterDp: Float,
-    capsuleRadiusDp: Float = DICTATION_CAPSULE_RADIUS_DP,
+    heightDp: Float = circleDiameterDp,
 ): DictationMorphGeometry {
-    val width = maxWidthDp.coerceAtLeast(0f)
-    val start = circleDiameterDp.coerceIn(0f, width)
-    val endRadius = capsuleRadiusDp.coerceIn(0f, width / 2f)
-    val p = progress.coerceIn(0f, 1f)
+    val width = finiteNonNegative(maxWidthDp)
+    val start = finiteNonNegative(circleDiameterDp).coerceAtMost(width)
+    val height = finiteNonNegative(heightDp).coerceAtLeast(start)
+    val endRadius = (height / 2f).coerceAtMost(width / 2f)
+    val p = finiteUnitProgress(progress)
     return DictationMorphGeometry(
         widthDp = start + (width - start) * p,
         cornerRadiusDp = start / 2f + (endRadius - start / 2f) * p,
@@ -170,51 +184,99 @@ internal fun dictationMorphGeometry(
 }
 
 /**
- * The last [limit] grapheme clusters of [transcript], scanning a bounded suffix so a long
- * recording never re-reads the whole draft. When the preview cut into the transcript the
- * leading partial word is dropped, as before, without splitting a cluster.
+ * The last [limit] grapheme clusters of [transcript], scanned backwards once from the end with
+ * a grapheme [BreakIterator] so the work is bounded and never rescans a growing suffix. Any
+ * whitespace run becomes a single space (the preview stays single-line and trimmed), a
+ * truncated leading partial word is dropped without splitting a cluster, and clusters longer
+ * than [MAX_PREVIEW_CLUSTER_CODE_UNITS] are omitted so one pathological cluster cannot blow
+ * up the single-line preview.
  */
 internal fun dictationPreviewSnippet(transcript: String, limit: Int = LIVE_TRANSCRIPT_LIMIT): String {
     if (limit <= 0 || transcript.isEmpty()) return ""
-    if (transcript.length <= limit) return transcript
-    var windowStart = maxOf(0, transcript.length - limit * PREVIEW_SCAN_FACTOR)
-    var tail = transcript.substring(windowStart)
-    var starts = graphemeStarts(tail)
-    while (windowStart > 0 && starts.size <= limit) {
-        windowStart = maxOf(0, windowStart - limit * PREVIEW_SCAN_FACTOR)
-        tail = transcript.substring(windowStart)
-        starts = graphemeStarts(tail)
-    }
-    val truncated = windowStart > 0 || starts.size > limit
-    val startIndex = starts[maxOf(0, starts.size - limit)]
-    val bounded = tail.substring(startIndex)
-    return if (truncated) bounded.substringAfter(' ', bounded) else bounded
-}
-
-private fun graphemeStarts(text: String): IntArray {
+    val normalized = singleLinePreviewText(transcript)
+    if (normalized.isEmpty()) return ""
     val iterator = BreakIterator.getCharacterInstance()
-    iterator.setText(text)
+    iterator.setText(normalized)
+    var cursor = iterator.last()
     val starts = ArrayList<Int>()
-    var index = iterator.first()
-    while (index != BreakIterator.DONE) {
-        if (index < text.length) starts.add(index)
-        index = iterator.next()
+    var truncated = false
+    while (starts.size < limit && cursor != BreakIterator.DONE) {
+        val start = iterator.previous()
+        if (start == BreakIterator.DONE) break
+        if (cursor - start > MAX_PREVIEW_CLUSTER_CODE_UNITS) {
+            truncated = true
+            break
+        }
+        starts.add(start)
+        cursor = start
     }
-    return starts.toIntArray()
+    if (starts.isEmpty()) return ""
+    if (!truncated && cursor == 0) return normalized
+    return dropLeadingPreviewWord(normalized.substring(starts.last()))
 }
 
-/** Horizontal overflow of the single preview line beyond the space left for it. */
-internal fun dictationPreviewOverflowPx(textWidthPx: Float, availableWidthPx: Float): Float =
-    (textWidthPx - availableWidthPx).coerceAtLeast(0f)
+private fun singleLinePreviewText(transcript: String): String {
+    val builder = StringBuilder(transcript.length)
+    var pendingSpace = false
+    for (character in transcript) {
+        if (character.isWhitespace()) {
+            if (builder.isNotEmpty()) pendingSpace = true
+        } else {
+            if (pendingSpace) {
+                builder.append(' ')
+                pendingSpace = false
+            }
+            builder.append(character)
+        }
+    }
+    return builder.toString()
+}
+
+private fun dropLeadingPreviewWord(bounded: String): String {
+    val separator = bounded.indexOfFirst { it.isWhitespace() }
+    if (separator < 0) return bounded
+    return bounded.substring(separator + 1).trimStart()
+}
+
+/**
+ * Resolves the preview paragraph direction from the first strong character of the transcript,
+ * falling back to the app layout direction when the text has none (digits, punctuation, emoji).
+ */
+internal fun dictationTextIsRtl(text: String, fallbackRtl: Boolean): Boolean {
+    var index = 0
+    while (index < text.length) {
+        val codePoint = text.codePointAt(index)
+        when (Character.getDirectionality(codePoint).toInt()) {
+            Character.DIRECTIONALITY_LEFT_TO_RIGHT.toInt() -> return false
+            Character.DIRECTIONALITY_RIGHT_TO_LEFT.toInt(),
+            Character.DIRECTIONALITY_RIGHT_TO_LEFT_ARABIC.toInt(),
+            -> return true
+        }
+        index += Character.charCount(codePoint)
+    }
+    return fallbackRtl
+}
+
+/** Horizontal overflow of the single preview line beyond the space left for it. Non-finite widths yield no overflow. */
+internal fun dictationPreviewOverflowPx(textWidthPx: Float, availableWidthPx: Float): Float {
+    if (!textWidthPx.isFinite() || !availableWidthPx.isFinite()) return 0f
+    val text = textWidthPx.coerceAtLeast(0f)
+    val available = availableWidthPx.coerceAtLeast(0f)
+    return (text - available).coerceAtLeast(0f)
+}
 
 /** Signed translation that keeps the newest words on the trailing edge; RTL mirrors it. */
 internal fun dictationPreviewOffsetPx(overflowPx: Float, rtl: Boolean): Float {
-    val overflow = overflowPx.coerceAtLeast(0f)
+    val overflow = finiteNonNegative(overflowPx)
+    if (overflow == 0f) return 0f
     return if (rtl) overflow else -overflow
 }
 
 internal fun dictationPreviewTargetOffsetPx(textWidthPx: Float, availableWidthPx: Float, rtl: Boolean): Float =
     dictationPreviewOffsetPx(dictationPreviewOverflowPx(textWidthPx, availableWidthPx), rtl)
+
+/** True when [openKey] advanced past [seenOpenKey], so a new recording resets the slide offset. */
+internal fun dictationSlideResets(openKey: Int, seenOpenKey: Int): Boolean = openKey != seenOpenKey
 
 /** How the transcript preview should move toward a new overflow target. */
 internal enum class DictationSlideMode { Animate, Snap, Hold }
@@ -228,6 +290,14 @@ internal fun dictationSlideMode(active: Boolean, motionEnabled: Boolean): Dictat
     !motionEnabled -> DictationSlideMode.Snap
     else -> DictationSlideMode.Animate
 }
+
+/** The mic key dims its glass face when disabled, matching the shortcut upload key. */
+internal fun dictationButtonFaceAlpha(enabled: Boolean): Float =
+    if (enabled) 1f else DICTATION_DISABLED_FACE_ALPHA
+
+/** The mic key dims its label or icon ink when disabled, matching the shortcut upload key. */
+internal fun dictationButtonInkAlpha(enabled: Boolean): Float =
+    if (enabled) 1f else DICTATION_DISABLED_INK_ALPHA
 
 /**
  * The accessible name of the dictation button: the file's `description` when it set one, otherwise
@@ -353,7 +423,7 @@ internal fun dictationDockOpensCapsule(previous: DockSlot, next: DockSlot): Bool
 }
 
 internal fun dictationDockRole(state: DictationState): GlassRole = when {
-    state is DictationState.Recording -> GlassRole.Recording
+    state is DictationState.Recording -> GlassRole.RecordingCapsule
     isDictationDockError(state) -> GlassRole.Error
     state is DictationState.Review && state.tail == ReviewTail.ArmedInsert -> GlassRole.Raised
     else -> GlassRole.Panel
@@ -561,7 +631,10 @@ internal fun DictationButton(
 ) {
     val recording = state is DictationState.Recording
     val starting = state == DictationState.Starting
+    val enabled = isDictationButtonEnabled(state)
     val faceRole = if (recording) GlassRole.Recording else GlassRole.Panel
+    val faceAlpha = dictationButtonFaceAlpha(enabled)
+    val inkAlpha = dictationButtonInkAlpha(enabled)
     Box(
         modifier = Modifier.size(width = KeyCellWidth, height = KeyCellHeight),
         contentAlignment = Alignment.Center,
@@ -570,12 +643,13 @@ internal fun DictationButton(
             modifier = Modifier
                 .matchParentSize()
                 .padding(KeyFaceInset)
-                .glass(role = faceRole, shape = KeyFaceShape),
+                .graphicsLayer { alpha = faceAlpha }
+                .glass(role = faceRole, shape = KeyFaceShape, elevation = 0.dp),
         )
         IconButton(
             onClick = onClick,
             modifier = Modifier.matchParentSize(),
-            enabled = isDictationButtonEnabled(state),
+            enabled = enabled,
         ) {
             when {
                 starting -> CircularProgressIndicator(
@@ -593,12 +667,13 @@ internal fun DictationButton(
                     fontFamily = FontFamily.Monospace,
                     fontSize = 11.5.sp,
                     maxLines = 1,
-                    color = if (recording) RecordingInk else MaterialTheme.colorScheme.onSurface,
+                    color = (if (recording) RecordingInk else MaterialTheme.colorScheme.onSurface)
+                        .copy(alpha = inkAlpha),
                 )
                 else -> Icon(
                     painterResource(if (recording) R.drawable.ic_dictation_stop else R.drawable.ic_dictation_mic),
                     contentDescription = dictationDescription(description, recording),
-                    tint = if (recording) RecordingInk else Champagne,
+                    tint = (if (recording) RecordingInk else Champagne).copy(alpha = inkAlpha),
                 )
             }
         }
@@ -617,6 +692,9 @@ internal fun DictationDock(
     var openTicks by remember { mutableIntStateOf(0) }
     val resolved = advanceDockSlot(slot, state)
     val opensCapsule = dictationDockOpensCapsule(slot, resolved)
+    // Present the new trigger on the same composition that opens the card; the SideEffect only
+    // commits it afterwards, so the card never sees the trigger change a frame later and restart.
+    val pendingOpenTicks = openTicks + if (opensCapsule) 1 else 0
     SideEffect {
         if (slot != resolved) {
             if (opensCapsule) openTicks += 1
@@ -649,7 +727,7 @@ internal fun DictationDock(
             action = action,
             interactive = visible,
             active = visible,
-            morphTrigger = openTicks,
+            morphTrigger = pendingOpenTicks,
         )
     }
 }
@@ -672,22 +750,31 @@ private fun DictationDockCard(
     val recorded = state is DictationState.Recording
     val role = dictationDockRole(state)
     val motionEnabled = rememberAnimationsEnabled()
-    val fontScale = LocalDensity.current.fontScale
+    val density = LocalDensity.current
+    val fontScale = density.fontScale
     val circleDiameterDp = remember(fontScale) { dictationCircleDiameterDp(fontScale) }
     val morph = remember {
-        Animatable(if (recorded && active && motionEnabled) 0f else 1f)
+        Animatable(if (morphTrigger > 0 && recorded && active && motionEnabled) 0f else 1f)
     }
-    LaunchedEffect(morphTrigger, active, recorded, motionEnabled) {
-        if (!recorded || !active) {
-            if (!recorded) morph.snapTo(1f) else morph.stop()
-            return@LaunchedEffect
-        }
+    // The opening runs only for a new capsule-open transition token. Motion toggles never re-key
+    // it, so disabling motion snaps to the final geometry and re-enabling does not replay.
+    LaunchedEffect(morphTrigger) {
+        if (morphTrigger <= 0 || !recorded || !active) return@LaunchedEffect
         if (!motionEnabled) {
             morph.snapTo(1f)
             return@LaunchedEffect
         }
         morph.snapTo(0f)
         morph.animateTo(1f, tween(DICTATION_MORPH_MS, easing = LinearEasing))
+    }
+    LaunchedEffect(recorded, active) {
+        when {
+            !recorded -> morph.snapTo(1f)
+            !active -> morph.stop()
+        }
+    }
+    LaunchedEffect(motionEnabled) {
+        if (!motionEnabled && recorded && active) morph.snapTo(1f)
     }
     val borderColor by animateColorAsState(
         targetValue = dockBorderColor(state) ?: Color.Transparent,
@@ -707,27 +794,50 @@ private fun DictationDockCard(
         contentAlignment = Alignment.Center,
     ) {
         val maxWidthDp = maxWidth.value
+        val minHeightDp = if (recorded) minOf(circleDiameterDp, maxWidthDp) else 0f
+        val measuredHeight = remember(recorded) { mutableIntStateOf(0) }
+        val measuredHeightDp = with(density) { measuredHeight.intValue.toDp().value }
+        val dockHeightDp = if (recorded && measuredHeight.intValue > 0 && measuredHeightDp.isFinite()) {
+            maxOf(minHeightDp, measuredHeightDp)
+        } else {
+            minHeightDp
+        }
         val geometry = if (recorded) {
-            dictationMorphGeometry(dictationMorphEase(morph.value), maxWidthDp, circleDiameterDp)
+            dictationMorphGeometry(
+                progress = dictationMorphEase(morph.value),
+                maxWidthDp = maxWidthDp,
+                circleDiameterDp = circleDiameterDp,
+                heightDp = dockHeightDp,
+            )
         } else {
             DictationMorphGeometry(maxWidthDp, DICTATION_SHEET_RADIUS_DP)
         }
         val shape = RoundedCornerShape(geometry.cornerRadiusDp.dp)
         val borderModifier = if (borderWidth > 0.dp) Modifier.border(borderWidth, borderColor, shape) else Modifier
         val morphing = recorded && morph.value < 1f
+        val previewAvailableWidthDp = (maxWidthDp - (PillStartPadding + PillEndPadding).value).coerceAtLeast(0f)
         Box(
             modifier = Modifier
                 .width(geometry.widthDp.dp)
-                .heightIn(min = if (recorded) circleDiameterDp.dp else 0.dp)
+                .heightIn(min = minHeightDp.dp)
                 .then(if (morphing) Modifier else Modifier.animateContentSize(tween(110)))
-                .glass(role = role, shape = shape, enabled = active || role != GlassRole.Recording)
+                .glass(role = role, shape = shape, enabled = active || !glassMovesRim(role))
                 .clip(shape)
                 .then(borderModifier)
-                .consumeDockPointerEvents(),
+                .consumeDockPointerEvents()
+                .then(
+                    if (recorded) Modifier.onSizeChanged { measuredHeight.intValue = it.height }
+                    else Modifier,
+                ),
             contentAlignment = Alignment.Center,
         ) {
             when (state) {
-                is DictationState.Recording -> RecordingPill(state.transcript, active)
+                is DictationState.Recording -> RecordingPill(
+                    transcript = state.transcript,
+                    active = active,
+                    openKey = morphTrigger,
+                    availableWidthDp = previewAvailableWidthDp,
+                )
                 is DictationState.Review -> ReviewDockContent(dictation, state, engine.label, interactive)
                 is DictationState.Inserted -> InsertedDockContent(state.text)
                 is DictationState.Failure -> FailureDockContent(
@@ -781,85 +891,123 @@ private fun rememberAnimationsEnabled(): Boolean {
     return scale.floatValue > 0f
 }
 
+private data class DictationPreviewLayout(val textWidthPx: Float, val rtl: Boolean)
+
 @Composable
-private fun RecordingPill(transcript: String, active: Boolean) {
+private fun RecordingPill(
+    transcript: String,
+    active: Boolean,
+    openKey: Int,
+    availableWidthDp: Float,
+) {
     val snippet = remember(transcript) { dictationPreviewSnippet(transcript) }
     val style = MaterialTheme.typography.bodyMedium
     val measurer = rememberTextMeasurer()
     val density = LocalDensity.current
-    val layoutDirection = LocalLayoutDirection.current
-    val rtl = layoutDirection == LayoutDirection.Rtl
+    val appLayoutDirection = LocalLayoutDirection.current
+    val preview = remember(snippet, style, appLayoutDirection, measurer) {
+        val fallbackRtl = appLayoutDirection == LayoutDirection.Rtl
+        val initialRtl = dictationTextIsRtl(snippet, fallbackRtl = fallbackRtl)
+        val measured = measurer.measure(
+            text = AnnotatedString(snippet),
+            style = style,
+            overflow = TextOverflow.Clip,
+            softWrap = false,
+            maxLines = 1,
+            constraints = Constraints(),
+            layoutDirection = if (initialRtl) LayoutDirection.Rtl else LayoutDirection.Ltr,
+        )
+        DictationPreviewLayout(
+            textWidthPx = measured.size.width.toFloat(),
+            rtl = if (snippet.isEmpty()) {
+                initialRtl
+            } else {
+                measured.getParagraphDirection(0) == ResolvedTextDirection.Rtl
+            },
+        )
+    }
+    val rtl = preview.rtl
+    val textWidthPx = preview.textWidthPx
     val motionEnabled = rememberAnimationsEnabled()
     val offset = remember { Animatable(0f) }
-    BoxWithConstraints(
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(
-                start = PillStartPadding,
-                top = PillVerticalPadding,
-                end = PillEndPadding,
-                bottom = PillVerticalPadding,
-            )
-            .clipToBounds(),
-        contentAlignment = Alignment.CenterStart,
-    ) {
-        val availableWidthPx = with(density) { maxWidth.toPx() }
-        val textWidthPx = remember(snippet, style, layoutDirection, measurer) {
-            measurer.measure(
-                text = AnnotatedString(snippet),
-                style = style,
-                overflow = TextOverflow.Clip,
-                softWrap = false,
-                maxLines = 1,
-                constraints = Constraints(),
-                layoutDirection = layoutDirection,
-            ).size.width.toFloat()
-        }
-        val targetOffsetPx = dictationPreviewTargetOffsetPx(textWidthPx, availableWidthPx, rtl)
-        val slideMode = dictationSlideMode(active = active, motionEnabled = motionEnabled)
-        LaunchedEffect(targetOffsetPx, slideMode) {
-            when (slideMode) {
-                DictationSlideMode.Hold -> offset.stop()
-                DictationSlideMode.Snap -> offset.snapTo(targetOffsetPx)
-                DictationSlideMode.Animate -> offset.animateTo(
-                    targetValue = targetOffsetPx,
-                    animationSpec = tween(DICTATION_OVERFLOW_MS),
-                )
-            }
-        }
-        val fadeWidthPx = availableWidthPx.coerceAtLeast(0f) * PREVIEW_FADE_FRACTION
-        val fadeModifier = if (targetOffsetPx != 0f && fadeWidthPx > 0f) {
-            Modifier.leadingOverflowFade(rtl = rtl, fadeWidthPx = fadeWidthPx)
+    val availableWidthPx = remember(availableWidthDp, density) {
+        if (availableWidthDp.isFinite()) {
+            with(density) { availableWidthDp.coerceAtLeast(0f).dp.toPx() }
         } else {
-            Modifier
+            0f
         }
+    }
+    val targetOffsetPx = dictationPreviewTargetOffsetPx(textWidthPx, availableWidthPx, rtl)
+    val slideMode = dictationSlideMode(active = active, motionEnabled = motionEnabled)
+    var seenOpenKey by remember { mutableIntStateOf(openKey) }
+    LaunchedEffect(openKey, targetOffsetPx, slideMode) {
+        if (dictationSlideResets(openKey, seenOpenKey)) {
+            seenOpenKey = openKey
+            offset.snapTo(0f)
+        }
+        when (slideMode) {
+            DictationSlideMode.Hold -> offset.stop()
+            DictationSlideMode.Snap -> offset.snapTo(targetOffsetPx)
+            DictationSlideMode.Animate -> offset.animateTo(
+                targetValue = targetOffsetPx,
+                animationSpec = tween(DICTATION_OVERFLOW_MS),
+            )
+        }
+    }
+    val fadeWidthPx = availableWidthPx * PREVIEW_FADE_FRACTION
+    val fadeModifier = if (fadeWidthPx > 0f) {
+        Modifier.leadingOverflowFade(rtl = rtl, fadeWidthPx = fadeWidthPx) { offset.value }
+    } else {
+        Modifier
+    }
+    CompositionLocalProvider(LocalLayoutDirection provides if (rtl) LayoutDirection.Rtl else LayoutDirection.Ltr) {
         Box(
-            modifier = Modifier.fillMaxWidth().then(fadeModifier),
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(
+                    start = PillStartPadding,
+                    top = PillVerticalPadding,
+                    end = PillEndPadding,
+                    bottom = PillVerticalPadding,
+                )
+                .clipToBounds(),
             contentAlignment = Alignment.CenterStart,
         ) {
-            Text(
-                text = snippet,
-                modifier = Modifier
-                    .wrapContentWidth(align = Alignment.Start, unbounded = true)
-                    .graphicsLayer { translationX = offset.value }
-                    .semantics { liveRegion = LiveRegionMode.Polite },
-                style = style,
-                color = MaterialTheme.colorScheme.onSurface,
-                maxLines = 1,
-                softWrap = false,
-                overflow = TextOverflow.Clip,
-            )
+            Box(
+                modifier = Modifier.fillMaxWidth().then(fadeModifier),
+                contentAlignment = Alignment.CenterStart,
+            ) {
+                Text(
+                    text = snippet,
+                    modifier = Modifier
+                        .wrapContentWidth(align = Alignment.Start, unbounded = true)
+                        .graphicsLayer { translationX = offset.value }
+                        .semantics { liveRegion = LiveRegionMode.Polite },
+                    style = style,
+                    color = MaterialTheme.colorScheme.onSurface,
+                    maxLines = 1,
+                    softWrap = false,
+                    overflow = TextOverflow.Clip,
+                )
+            }
         }
     }
 }
 
-private fun Modifier.leadingOverflowFade(rtl: Boolean, fadeWidthPx: Float): Modifier =
-    graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }.drawWithContent {
-        drawContent()
-        val width = size.width.coerceAtLeast(1f)
+private class LeadingFadeBrushCache {
+    private var key: LeadingFadeKey? = null
+    private var cached: Brush? = null
+
+    fun brush(rtl: Boolean, fadeWidthPx: Float, widthPx: Float): Brush? {
+        if (!fadeWidthPx.isFinite() || fadeWidthPx <= 0f) return null
+        val width = widthPx.coerceAtLeast(1f)
         val fade = fadeWidthPx.coerceIn(0f, width)
-        if (fade <= 0f) return@drawWithContent
-        val brush = if (rtl) {
+        if (fade <= 0f) return null
+        // The fade mask depends on the container width only on the RTL edge.
+        val nextKey = LeadingFadeKey(rtl, if (rtl) width else 0f, fade)
+        val existing = cached
+        if (existing != null && key == nextKey) return existing
+        val created = if (rtl) {
             Brush.horizontalGradient(
                 colors = listOf(Color.Black, Color.Transparent),
                 startX = width - fade,
@@ -872,8 +1020,38 @@ private fun Modifier.leadingOverflowFade(rtl: Boolean, fadeWidthPx: Float): Modi
                 endX = fade,
             )
         }
-        drawRect(brush = brush, blendMode = BlendMode.DstIn)
+        key = nextKey
+        cached = created
+        return created
     }
+
+    private data class LeadingFadeKey(val rtl: Boolean, val widthPx: Float, val fadeWidthPx: Float)
+}
+
+@Composable
+private fun Modifier.leadingOverflowFade(
+    rtl: Boolean,
+    fadeWidthPx: Float,
+    currentOffsetPx: () -> Float,
+): Modifier {
+    val cache = remember { LeadingFadeBrushCache() }
+    return this
+        .graphicsLayer {
+            val moving = currentOffsetPx()
+            compositingStrategy = if (moving.isFinite() && moving != 0f) {
+                CompositingStrategy.Offscreen
+            } else {
+                CompositingStrategy.Auto
+            }
+        }
+        .drawWithContent {
+            drawContent()
+            val offsetPx = currentOffsetPx()
+            if (!offsetPx.isFinite() || offsetPx == 0f) return@drawWithContent
+            val brush = cache.brush(rtl, fadeWidthPx, size.width) ?: return@drawWithContent
+            drawRect(brush = brush, blendMode = BlendMode.DstIn)
+        }
+}
 
 @Composable
 private fun ReviewDockContent(
@@ -958,41 +1136,50 @@ private fun InsertActionButton(
     onConfirm: () -> Unit,
 ) {
     val ui = insertButtonUi(state, interactive)
+    AnimatedContent(
+        targetState = ui,
+        contentKey = { it::class },
+        transitionSpec = {
+            (fadeIn(tween(100)) + scaleIn(tween(100), initialScale = 0.92f)) togetherWith
+                (fadeOut(tween(90)) + scaleOut(tween(90), targetScale = 0.92f))
+        },
+        label = "dictation-insert-action",
+    ) { current ->
+        InsertActionButtonFace(ui = current, onConfirm = onConfirm)
+    }
+}
+
+/** Each crossfading action paints its own container and ink together, so contrast never pairs states. */
+@Composable
+private fun InsertActionButtonFace(ui: InsertButtonUi, onConfirm: () -> Unit) {
     val palette = MaterialTheme.colorScheme
-    val primary = ui is InsertButtonUi.Insert && ui.enabled
+    val insertEnabled = ui is InsertButtonUi.Insert && ui.enabled
+    val container = if (insertEnabled) palette.primary else Color.Transparent
+    val ink = when {
+        ui is InsertButtonUi.ArmedDots -> palette.primary
+        ui is InsertButtonUi.Retry -> if (ui.enabled) palette.error else palette.error.copy(alpha = 0.38f)
+        insertEnabled -> palette.onPrimary
+        else -> palette.onSurfaceVariant.copy(alpha = 0.4f)
+    }
     TextButton(
         onClick = onConfirm,
         enabled = ui.enabled,
         modifier = Modifier.sizeIn(minWidth = 68.dp, minHeight = 44.dp),
         shape = RoundedCornerShape(22.dp),
         colors = ButtonDefaults.textButtonColors(
-            containerColor = if (primary) palette.primary else Color.Transparent,
-            contentColor = if (primary) palette.onPrimary else palette.onSurfaceVariant,
-            disabledContainerColor = Color.Transparent,
-            disabledContentColor = palette.onSurfaceVariant,
+            containerColor = container,
+            contentColor = ink,
+            disabledContainerColor = container,
+            disabledContentColor = ink,
         ),
     ) {
-        AnimatedContent(
-            targetState = ui,
-            contentKey = { it::class },
-            transitionSpec = {
-                (fadeIn(tween(100)) + scaleIn(tween(100), initialScale = 0.92f)) togetherWith
-                    (fadeOut(tween(90)) + scaleOut(tween(90), targetScale = 0.92f))
-            },
-            label = "dictation-insert-action",
-        ) { current ->
-            when (current) {
-                InsertButtonUi.ArmedDots -> DottedWave(
-                    color = palette.primary,
-                    contentDescription = "Inserting transcript",
-                )
-                is InsertButtonUi.Retry -> Text("Retry", color = palette.error)
-                is InsertButtonUi.Insert -> Text(
-                    "Insert",
-                    color = if (current.enabled) palette.onPrimary
-                    else palette.onSurfaceVariant.copy(alpha = 0.4f),
-                )
-            }
+        when (ui) {
+            InsertButtonUi.ArmedDots -> DottedWave(
+                color = ink,
+                contentDescription = "Inserting transcript",
+            )
+            is InsertButtonUi.Retry -> Text("Retry", color = ink)
+            is InsertButtonUi.Insert -> Text("Insert", color = ink)
         }
     }
 }

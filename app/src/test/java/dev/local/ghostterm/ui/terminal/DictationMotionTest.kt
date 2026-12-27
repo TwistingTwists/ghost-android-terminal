@@ -30,9 +30,9 @@ class DictationMotionTest {
     fun longTranscriptIsBoundedAndDropsTheLeadingPartialWord() {
         val transcript = "start " + "word ".repeat(40)
         val snippet = dictationPreviewSnippet(transcript)
-        assertEquals("word ".repeat(27), snippet)
+        assertEquals("word ".repeat(28).trimEnd(), snippet)
         assertTrue(snippet.length <= 140)
-        assertTrue(transcript.endsWith(snippet))
+        assertTrue(transcript.trimEnd().endsWith(snippet))
 
         val unbroken = "alpha " + "b".repeat(200)
         assertEquals("b".repeat(140), dictationPreviewSnippet(unbroken))
@@ -61,7 +61,7 @@ class DictationMotionTest {
         assertEquals(command, dictationPreviewSnippet(command))
         val asciiSnippet = dictationPreviewSnippet(longAscii)
         assertTrue(asciiSnippet.length <= 140)
-        assertTrue(longAscii.endsWith(asciiSnippet))
+        assertTrue(longAscii.trimEnd().endsWith(asciiSnippet))
         val emojiSnippet = dictationPreviewSnippet(emojiTail)
         assertTrue(emojiSnippet.endsWith(family.repeat(30)))
         assertTrue(emojiSnippet.length < emojiTail.length)
@@ -108,14 +108,17 @@ class DictationMotionTest {
     }
 
     @Test
-    fun morphProgressEasesToFullOver240Milliseconds() {
-        assertEquals(0f, dictationMorphProgress(0), 0f)
-        assertEquals(0.875f, dictationMorphProgress(120), 0.0001f)
-        assertEquals(1f, dictationMorphProgress(240), 0f)
-        assertEquals(1f, dictationMorphProgress(1000), 0f)
-        assertEquals(1f, dictationMorphProgress(50, durationMs = 0), 0f)
+    fun morphEaseIsTheProductionEasingPathAndTotal() {
+        // Production drives the 240 ms LinearEasing Animatable and applies dictationMorphEase to
+        // its progress before geometry; halfway through is 1 - 0.5^3 = 0.875.
+        assertEquals(0f, dictationMorphEase(0f), 0f)
+        assertEquals(0.875f, dictationMorphEase(0.5f), 0.0001f)
+        assertEquals(1f, dictationMorphEase(1f), 0f)
         assertEquals(0f, dictationMorphEase(-1f), 0f)
         assertEquals(1f, dictationMorphEase(2f), 0f)
+        assertEquals(0f, dictationMorphEase(Float.NaN), 0f)
+        assertEquals(1f, dictationMorphEase(Float.POSITIVE_INFINITY), 0f)
+        assertEquals(0f, dictationMorphEase(Float.NEGATIVE_INFINITY), 0f)
         assertEquals(240, DICTATION_MORPH_MS)
     }
 
@@ -124,6 +127,9 @@ class DictationMotionTest {
         assertEquals(50f, dictationCircleDiameterDp(1f), 0.001f)
         assertEquals(100f, dictationCircleDiameterDp(2f), 0.001f)
         assertEquals(50f, dictationCircleDiameterDp(0.85f), 0.001f)
+        assertEquals(50f, dictationCircleDiameterDp(Float.NaN), 0.001f)
+        assertEquals(50f, dictationCircleDiameterDp(Float.POSITIVE_INFINITY), 0.001f)
+        assertEquals(50f, dictationCircleDiameterDp(Float.MAX_VALUE), 0.001f)
 
         val start = dictationMorphGeometry(progress = 0f, maxWidthDp = 300f, circleDiameterDp = 50f)
         assertEquals(50f, start.widthDp, 0.001f)
@@ -131,21 +137,65 @@ class DictationMotionTest {
 
         val full = dictationMorphGeometry(progress = 1f, maxWidthDp = 300f, circleDiameterDp = 50f)
         assertEquals(300f, full.widthDp, 0.001f)
-        assertEquals(DICTATION_CAPSULE_RADIUS_DP, full.cornerRadiusDp, 0.001f)
+        assertEquals(25f, full.cornerRadiusDp, 0.001f)
 
         val quarter = dictationMorphGeometry(progress = 0.25f, maxWidthDp = 300f, circleDiameterDp = 50f)
         assertEquals(112.5f, quarter.widthDp, 0.001f)
+        assertEquals(25f, quarter.cornerRadiusDp, 0.001f)
 
+        // At 2x text scale the dock is 100 dp tall, so the final capsule ends use a 50 dp radius
+        // instead of staying a 25 dp rounded rectangle.
         val largeStart = dictationMorphGeometry(0f, 300f, dictationCircleDiameterDp(2f))
         assertEquals(100f, largeStart.widthDp, 0.001f)
         assertEquals(50f, largeStart.cornerRadiusDp, 0.001f)
         val largeHalf = dictationMorphGeometry(0.5f, 300f, dictationCircleDiameterDp(2f))
         assertEquals(200f, largeHalf.widthDp, 0.001f)
-        assertEquals(37.5f, largeHalf.cornerRadiusDp, 0.001f)
+        assertEquals(50f, largeHalf.cornerRadiusDp, 0.001f)
+        val largeFull = dictationMorphGeometry(1f, 300f, dictationCircleDiameterDp(2f))
+        assertEquals(300f, largeFull.widthDp, 0.001f)
+        assertEquals(50f, largeFull.cornerRadiusDp, 0.001f)
 
+        // A content-driven height taller than the start circle scales the capsule radius to height/2.
+        val taller = dictationMorphGeometry(1f, 300f, 50f, heightDp = 90f)
+        assertEquals(45f, taller.cornerRadiusDp, 0.001f)
+        val tallerMid = dictationMorphGeometry(0.5f, 300f, 50f, heightDp = 90f)
+        assertEquals(35f, tallerMid.cornerRadiusDp, 0.001f)
+
+        // Narrow containers clamp the start shape to width x width, a real circle.
         val narrow = dictationMorphGeometry(0f, 40f, 50f)
         assertEquals(40f, narrow.widthDp, 0.001f)
         assertEquals(20f, narrow.cornerRadiusDp, 0.001f)
+        val narrowFull = dictationMorphGeometry(1f, 40f, 50f)
+        assertEquals(40f, narrowFull.widthDp, 0.001f)
+        assertEquals(20f, narrowFull.cornerRadiusDp, 0.001f)
+    }
+
+    @Test
+    fun morphGeometryIsTotalForNonFiniteInputs() {
+        val nanProgress = dictationMorphGeometry(Float.NaN, 300f, 50f)
+        assertEquals(50f, nanProgress.widthDp, 0.001f)
+        assertEquals(25f, nanProgress.cornerRadiusDp, 0.001f)
+
+        val infiniteProgress = dictationMorphGeometry(Float.POSITIVE_INFINITY, 300f, 50f)
+        assertEquals(300f, infiniteProgress.widthDp, 0.001f)
+        assertEquals(25f, infiniteProgress.cornerRadiusDp, 0.001f)
+        assertEquals(50f, dictationMorphGeometry(Float.NEGATIVE_INFINITY, 300f, 50f).widthDp, 0.001f)
+
+        val noWidth = dictationMorphGeometry(0.5f, Float.NaN, 50f)
+        assertEquals(0f, noWidth.widthDp, 0f)
+        assertEquals(0f, noWidth.cornerRadiusDp, 0f)
+
+        val infiniteWidth = dictationMorphGeometry(0.5f, Float.POSITIVE_INFINITY, 50f)
+        assertTrue(infiniteWidth.widthDp.isFinite())
+        assertTrue(infiniteWidth.cornerRadiusDp.isFinite())
+
+        val infiniteCircle = dictationMorphGeometry(0.5f, 300f, Float.POSITIVE_INFINITY)
+        assertTrue(infiniteCircle.widthDp.isFinite())
+        assertTrue(infiniteCircle.cornerRadiusDp.isFinite())
+
+        val infiniteHeight = dictationMorphGeometry(1f, 300f, 50f, heightDp = Float.POSITIVE_INFINITY)
+        assertEquals(25f, infiniteHeight.cornerRadiusDp, 0.001f)
+        assertEquals(25f, dictationMorphGeometry(1f, 300f, 50f, heightDp = Float.NaN).cornerRadiusDp, 0.001f)
     }
 
     @Test
@@ -161,6 +211,9 @@ class DictationMotionTest {
         assertFalse(dictationDockOpensCapsule(DockSlot.Active(recording), DockSlot.Exiting(recording)))
         assertFalse(dictationDockOpensCapsule(DockSlot.Hidden, DockSlot.Active(review)))
         assertFalse(dictationDockOpensCapsule(DockSlot.Hidden, DockSlot.Active(DictationState.Recording("   "))))
+        assertTrue(dictationDockOpensCapsule(DockSlot.Exiting(review), DockSlot.Active(recording)))
+        assertFalse(dictationDockOpensCapsule(DockSlot.Exiting(review), DockSlot.Active(review)))
+        assertFalse(dictationDockOpensCapsule(DockSlot.Exiting(DictationState.Recording("ls")), DockSlot.Active(DictationState.Recording("   "))))
 
         // Rapid stop then restart through the real slot transitions reopens the capsule.
         val active = advanceDockSlot(DockSlot.Hidden, recording)
@@ -177,12 +230,13 @@ class DictationMotionTest {
         val failure = InsertFailure("Terminal busy")
         val correction = DictationCorrection(draft, "ls")
 
-        assertEquals(GlassRole.Recording, dictationDockRole(DictationState.Recording("ls")))
+        assertEquals(GlassRole.RecordingCapsule, dictationDockRole(DictationState.Recording("ls")))
         assertEquals(GlassRole.Panel, dictationDockRole(DictationState.Inserted("rec-1", "ls")))
         assertEquals(GlassRole.Panel, dictationDockRole(DictationState.Review(draft, tail = ReviewTail.Decoding)))
         assertEquals(GlassRole.Panel, dictationDockRole(DictationState.Review(draft, tail = ReviewTail.Ready)))
         assertEquals(GlassRole.Raised, dictationDockRole(DictationState.Review(draft, tail = ReviewTail.ArmedInsert)))
         assertEquals(GlassRole.Error, dictationDockRole(DictationState.Review(draft, tail = ReviewTail.Ready, error = failure)))
+        assertEquals(GlassRole.Error, dictationDockRole(DictationState.Review(draft, tail = ReviewTail.ArmedInsert, error = failure)))
         assertEquals(GlassRole.Error, dictationDockRole(DictationState.Failure.NoSpeech()))
         assertEquals(GlassRole.Error, dictationDockRole(DictationState.Failure.Transcription("boom")))
         assertEquals(GlassRole.Error, dictationDockRole(DictationState.Saving(correction, failed = true)))
