@@ -19,6 +19,7 @@ import dev.local.ghostterm.core.DistroState
 import dev.local.ghostterm.core.Environment
 import dev.local.ghostterm.core.SessionId
 import dev.local.ghostterm.ui.components.RowStatus
+import dev.local.ghostterm.ui.components.SectionLabel
 import dev.local.ghostterm.ui.components.StatusDot
 import dev.local.ghostterm.ui.components.edgeToEdgeScroll
 import dev.local.ghostterm.ui.components.label

@@ -14,6 +14,7 @@ import dev.local.ghostterm.link.Attach
 import dev.local.ghostterm.link.Vault
 import dev.local.ghostterm.link.model.Host
 import dev.local.ghostterm.link.model.Remote
+import dev.local.ghostterm.ui.components.SectionLabel
 import dev.local.ghostterm.ui.components.edgeToEdgeScroll
 import dev.local.ghostterm.ui.terminal.SessionNavigation
 import dev.local.ghostterm.ui.workspace.*

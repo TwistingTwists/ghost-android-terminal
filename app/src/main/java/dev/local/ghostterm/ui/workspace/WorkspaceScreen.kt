@@ -7,7 +7,6 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import dev.local.ghostterm.core.DistroState
@@ -176,16 +175,5 @@ private fun RenameDialog(rename: RenameSession, actions: Workspace) {
         text = { OutlinedTextField(rename.name, actions::editName, singleLine = true, label = { Text("Name") }) },
         confirmButton = { TextButton(onClick = actions::saveName) { Text("Save") } },
         dismissButton = { TextButton(onClick = actions::dismissRename) { Text("Cancel") } },
-    )
-}
-
-@Composable
-internal fun SectionLabel(text: String) {
-    Text(
-        text,
-        style = MaterialTheme.typography.labelLarge,
-        color = MaterialTheme.colorScheme.onSurfaceVariant,
-        maxLines = 1,
-        overflow = TextOverflow.Ellipsis,
     )
 }

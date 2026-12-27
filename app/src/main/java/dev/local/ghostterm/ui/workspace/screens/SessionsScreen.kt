@@ -16,6 +16,7 @@ import androidx.compose.ui.unit.sp
 import dev.local.ghostterm.core.DistroState
 import dev.local.ghostterm.core.Environment
 import dev.local.ghostterm.core.GuestPorts
+import dev.local.ghostterm.ui.components.SectionLabel
 import dev.local.ghostterm.ui.components.edgeToEdgeScroll
 
 @Composable

@@ -16,6 +16,7 @@ import dev.local.ghostterm.core.GuestPorts
 import dev.local.ghostterm.runtime.PhoneStorage
 import dev.local.ghostterm.ui.components.DistroRow
 import dev.local.ghostterm.ui.components.RowStatus
+import dev.local.ghostterm.ui.components.SectionLabel
 import dev.local.ghostterm.ui.components.edgeToEdgeScroll
 import dev.local.ghostterm.ui.components.progressLabel
 import dev.local.ghostterm.ui.components.stageDetail

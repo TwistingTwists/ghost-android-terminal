@@ -27,6 +27,9 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import dev.local.ghostterm.ui.theme.GlassRole
+import dev.local.ghostterm.ui.theme.WarmAccent
+import dev.local.ghostterm.ui.theme.glass
 import java.util.Locale
 
 /**
@@ -60,6 +63,13 @@ internal fun RowStatus.isHealthy(): Boolean =
 internal fun RowStatus.isWarm(): Boolean =
     this == RowStatus.Installing || this == RowStatus.Failed || this == RowStatus.Reconnecting
 
+/** The glass material a row shows for its status. Failure keeps the distinct error face. */
+internal fun RowStatus.glassRole(): GlassRole = when (this) {
+    RowStatus.Failed -> GlassRole.Error
+    RowStatus.Installing, RowStatus.Reconnecting -> GlassRole.Raised
+    RowStatus.Ready, RowStatus.Running, RowStatus.Active, RowStatus.Stopped, RowStatus.Off, RowStatus.Exited -> GlassRole.Panel
+}
+
 private const val BYTES_PER_GB = 1_000_000_000.0
 
 /**
@@ -79,9 +89,6 @@ internal fun progressLabel(bytes: Long, total: Long?): String {
 private fun gigabyteLabel(bytes: Long): String =
     String.format(Locale.US, "%.1f GB", bytes.coerceAtLeast(0L) / BYTES_PER_GB)
 
-/** The amber of "in progress" and "failed". The theme has no warm slot, so the row owns it. */
-private val WarmDot = Color(0xffe0b062)
-
 private val DotSize = 8.dp
 private val DistroShape = RoundedCornerShape(16.dp)
 private const val MIN_TARGET_DP = 48
@@ -95,7 +102,7 @@ private const val MIN_TARGET_DP = 48
 internal fun StatusDot(status: RowStatus, modifier: Modifier = Modifier) {
     val tint = when {
         status.isHealthy() -> MaterialTheme.colorScheme.tertiary
-        status.isWarm() -> WarmDot
+        status.isWarm() -> WarmAccent
         else -> MaterialTheme.colorScheme.outline
     }
     if (status.isHealthy() || status.isWarm()) {
@@ -142,9 +149,11 @@ internal fun DistroRow(
     // No gap of its own: the distro list spaces its rows with the surrounding column.
     Surface(
         modifier = modifier.fillMaxWidth()
-            .heightIn(min = if (bar || footer != null) 92.dp else 76.dp),
+            .heightIn(min = if (bar || footer != null) 92.dp else 76.dp)
+            .glass(role = status.glassRole(), shape = DistroShape),
         shape = DistroShape,
-        color = MaterialTheme.colorScheme.surfaceContainerHigh,
+        color = Color.Transparent,
+        contentColor = MaterialTheme.colorScheme.onSurface,
     ) {
         Row(
             Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
@@ -255,4 +264,16 @@ internal fun progressFooter(progress: Float?, footerLabel: String?): String? {
     if (footerLabel != null) return footerLabel
     val fraction = progress?.coerceIn(0f, 1f) ?: return null
     return "${(fraction * 100).toInt()}%"
+}
+
+/** A section heading shared by the drawer and every settings screen. */
+@Composable
+internal fun SectionLabel(text: String) {
+    Text(
+        text,
+        style = MaterialTheme.typography.labelLarge,
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+        maxLines = 1,
+        overflow = TextOverflow.Ellipsis,
+    )
 }

@@ -4,7 +4,6 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.layout.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
-import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.ui.focus.focusProperties
@@ -18,16 +17,23 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.unit.dp
+import dev.local.ghostterm.ui.theme.GlassRole
+import dev.local.ghostterm.ui.theme.SelectedInk
+import dev.local.ghostterm.ui.theme.glass
 
 internal enum class WorkspaceIcon { Menu, Settings, Shell, Link, Mic, Distros, Control, About, Down }
 
 /** The label supplies the accessible name. Icons use the terminal header's rounded line style. */
 @Composable
-internal fun WorkspaceGlyph(icon: WorkspaceIcon, modifier: Modifier = Modifier) {
-    val tint = MaterialTheme.colorScheme.primary
+internal fun WorkspaceGlyph(
+    icon: WorkspaceIcon,
+    modifier: Modifier = Modifier,
+    tint: Color = MaterialTheme.colorScheme.primary,
+) {
     Canvas(modifier.size(22.dp)) {
         val u = size.width / 24f
         val stroke = Stroke(1.8f * u, cap = StrokeCap.Round)
@@ -101,21 +107,29 @@ internal fun WorkspaceAction(
     highlighted: Boolean = false,
     onClick: () -> Unit,
 ) {
+    val shape = MaterialTheme.shapes.medium
+    val role = if (highlighted) GlassRole.Selected else GlassRole.Panel
     Surface(
         onClick = onClick,
-        shape = MaterialTheme.shapes.medium,
-        color = if (highlighted) MaterialTheme.colorScheme.primaryContainer else androidx.compose.ui.graphics.Color.Transparent,
+        modifier = Modifier.glass(role = role, shape = shape),
+        shape = shape,
+        color = Color.Transparent,
+        contentColor = if (highlighted) SelectedInk else MaterialTheme.colorScheme.onSurface,
     ) {
         Row(
             Modifier.fillMaxWidth().heightIn(min = 54.dp).padding(horizontal = 12.dp, vertical = 10.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(14.dp),
         ) {
-            WorkspaceGlyph(icon)
+            WorkspaceGlyph(icon, tint = if (highlighted) SelectedInk else MaterialTheme.colorScheme.primary)
             Column(Modifier.weight(1f)) {
                 Text(label, style = MaterialTheme.typography.titleSmall)
                 if (detail != null) {
-                    Text(detail, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Text(
+                        detail,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = if (highlighted) SelectedInk.copy(alpha = 0.82f) else MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
                 }
             }
         }
@@ -136,7 +150,7 @@ internal fun LiveOutputOverlay(position: ReadingPosition, snapshot: Boolean, mod
             .semantics { if (!expanded) contentDescription = "Live output" }
             .clickable(role = Role.Button, onClick = position::live)
             .padding(8.dp)
-            .background(colors.surfaceContainerHigh, CircleShape)
+            .glass(role = GlassRole.Panel, shape = CircleShape)
             .heightIn(min = 32.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {

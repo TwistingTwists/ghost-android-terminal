@@ -12,7 +12,39 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 
 /** App chrome only. Terminal cells retain the foreground and background supplied by the PTY. */
-internal val Champagne = Color(0xfff3ce93)
+internal val Champagne = Color(0xfff5d6a6)
+
+/** Ink for text and glyphs on a warm selected glass surface. */
+internal val SelectedInk = Color(0xffffdda8)
+
+/** The mic stop face. Recording stays separate from colorScheme.error, which means failure. */
+internal val RecordingFace = Color(0xff3a2423)
+internal val RecordingFaceTop = Color(0xff522e2c)
+internal val RecordingRim = Color(0xff9e655e)
+internal val RecordingInk = Color(0xffffaea0)
+
+/** The warm amber shared by warning accents and in-progress row dots. */
+internal val WarmAccent = Color(0xffe0b062)
+
+/** Glass material fills, rims and reflections. ui/theme/Glass.kt caches the brushes. */
+internal val GlassFillTop = Color(0xf724282d)
+internal val GlassFillBottom = Color(0xfc111316)
+internal val GlassRaisedTop = Color(0xf72b3035)
+internal val GlassRaisedBottom = Color(0xfc16191c)
+internal val GlassRimTop = Color(0xff989da3)
+internal val GlassRimDeep = Color(0xff272a2e)
+internal val GlassRimMid = Color(0xff343639)
+internal val GlassRimBottom = Color(0xff74787e)
+internal val GlassReflection = Color(0x08ffffff)
+internal val GlassShadow = Color(0x33000000)
+internal val GlassGlint = Color(0xfff3f9ff)
+internal val SelectedFillTop = Color(0xff41372a)
+internal val SelectedFillBottom = Color(0xff25211d)
+internal val SelectedRing = Color(0x66f2d39c)
+internal val ErrorFillTop = Color(0xff341c1f)
+internal val ErrorFillBottom = Color(0xff1a0f11)
+internal val ErrorRim = Color(0xff8e4a44)
+
 private val Ink = Color(0xff111112)
 private val Ivory = Color(0xfffff7e9)
 private val ObsidianColors = darkColorScheme(

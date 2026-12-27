@@ -30,6 +30,7 @@ import dev.local.ghostterm.core.config.ConfigSeverity
 import dev.local.ghostterm.core.config.ScrollOnInput
 import dev.local.ghostterm.core.config.configName
 import dev.local.ghostterm.runtime.GuestTools
+import dev.local.ghostterm.ui.components.SectionLabel
 import dev.local.ghostterm.ui.components.edgeToEdgeScroll
 import dev.local.ghostterm.ui.components.settingsOperation
 import dev.local.ghostterm.ui.terminal.LocalTerminalServices

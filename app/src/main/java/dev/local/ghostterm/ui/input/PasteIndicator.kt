@@ -8,12 +8,15 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import dev.local.ghostterm.async.NoticeId
 import dev.local.ghostterm.async.PresentationToken
 import dev.local.ghostterm.core.input.*
+import dev.local.ghostterm.ui.theme.GlassRole
+import dev.local.ghostterm.ui.theme.glass
 import kotlinx.coroutines.delay
 
 /**
@@ -58,10 +61,17 @@ internal fun PasteIndicator(controller: PasteController, modifier: Modifier) {
 @Composable
 private fun PasteLine(status: PasteState, tick: Int, omitted: Int = 0) {
     val warning = status is PasteState.Finished && status != PasteState.PathSent
-    Surface(shape = RoundedCornerShape(6.dp), color = MaterialTheme.colorScheme.surfaceContainerHighest) {
+    val shape = RoundedCornerShape(6.dp)
+    val ink = if (warning) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary
+    Surface(
+        modifier = Modifier.glass(role = if (warning) GlassRole.Error else GlassRole.Raised, shape = shape),
+        shape = shape,
+        color = Color.Transparent,
+        contentColor = ink,
+    ) {
         Text(
             pasteLabel(status, tick, omitted), Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
-            color = if (warning) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary,
+            color = ink,
             style = MaterialTheme.typography.labelMedium, fontFamily = FontFamily.Monospace,
         )
     }

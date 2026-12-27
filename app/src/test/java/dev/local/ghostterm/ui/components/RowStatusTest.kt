@@ -1,5 +1,6 @@
 package dev.local.ghostterm.ui.components
 
+import dev.local.ghostterm.ui.theme.GlassRole
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -55,6 +56,16 @@ class RowStatusTest {
             listOf(RowStatus.Installing, RowStatus.Failed, RowStatus.Reconnecting),
             RowStatus.entries.filter { it.isWarm() },
         )
+    }
+
+    @Test
+    fun mapsFailureToTheErrorGlassAndWarmStatesToRaised() {
+        assertEquals(GlassRole.Error, RowStatus.Failed.glassRole())
+        assertEquals(GlassRole.Raised, RowStatus.Installing.glassRole())
+        assertEquals(GlassRole.Raised, RowStatus.Reconnecting.glassRole())
+        for (status in listOf(RowStatus.Ready, RowStatus.Running, RowStatus.Active, RowStatus.Stopped, RowStatus.Off, RowStatus.Exited)) {
+            assertEquals(GlassRole.Panel, status.glassRole())
+        }
     }
 
     @Test

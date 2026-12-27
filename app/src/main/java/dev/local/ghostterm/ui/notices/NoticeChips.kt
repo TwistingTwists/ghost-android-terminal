@@ -1,6 +1,5 @@
 package dev.local.ghostterm.ui.notices
 
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.ui.focus.focusProperties
 import androidx.compose.foundation.layout.Arrangement
@@ -50,18 +49,20 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.currentStateAsState
 import dev.local.ghostterm.async.NoticeId
+import dev.local.ghostterm.ui.theme.GlassRole
+import dev.local.ghostterm.ui.theme.SelectedInk
+import dev.local.ghostterm.ui.theme.WarmAccent
+import dev.local.ghostterm.ui.theme.glass
 
-private val WarningAccent = Color(0xffffcb83)
 private val ChipShape = RoundedCornerShape(8.dp)
 private val MinTouchTarget = 40.dp
 private val MaxChipWidth = 420.dp
 
 private data class TonePalette(
-    val container: Color,
+    val role: GlassRole,
     val content: Color,
     val secondary: Color,
     val accent: Color,
-    val border: Color,
 )
 
 @Composable
@@ -69,39 +70,34 @@ private fun tonePalette(tone: NoticeTone): TonePalette {
     val scheme = MaterialTheme.colorScheme
     return when (tone) {
         NoticeTone.Info -> TonePalette(
-            container = scheme.surfaceContainerHigh,
+            role = GlassRole.Panel,
             content = scheme.onSurface,
             secondary = scheme.onSurfaceVariant,
             accent = scheme.onSurfaceVariant,
-            border = scheme.surfaceVariant,
         )
         NoticeTone.Progress -> TonePalette(
-            container = scheme.surfaceContainerHigh,
+            role = GlassRole.Raised,
             content = scheme.onSurface,
             secondary = scheme.onSurfaceVariant,
             accent = scheme.primary,
-            border = scheme.surfaceVariant,
         )
         NoticeTone.Success -> TonePalette(
-            container = scheme.primaryContainer,
-            content = scheme.onPrimaryContainer,
-            secondary = scheme.onPrimaryContainer.copy(alpha = 0.8f),
-            accent = scheme.primary,
-            border = scheme.primary.copy(alpha = 0.35f),
+            role = GlassRole.Selected,
+            content = SelectedInk,
+            secondary = SelectedInk.copy(alpha = 0.82f),
+            accent = SelectedInk,
         )
         NoticeTone.Warning -> TonePalette(
-            container = scheme.surfaceContainerHigh,
+            role = GlassRole.Raised,
             content = scheme.onSurface,
             secondary = scheme.onSurfaceVariant,
-            accent = WarningAccent,
-            border = WarningAccent.copy(alpha = 0.4f),
+            accent = WarmAccent,
         )
         NoticeTone.Error -> TonePalette(
-            container = scheme.errorContainer,
-            content = scheme.onErrorContainer,
-            secondary = scheme.onErrorContainer.copy(alpha = 0.85f),
+            role = GlassRole.Error,
+            content = scheme.onSurface,
+            secondary = scheme.onSurfaceVariant,
             accent = scheme.error,
-            border = scheme.error.copy(alpha = 0.45f),
         )
     }
 }
@@ -127,13 +123,11 @@ internal fun NoticeReceiptChip(
         Surface(
             modifier = modifier
                 .widthIn(max = MaxChipWidth)
-                .focusProperties { canFocus = false },
+                .focusProperties { canFocus = false }
+                .glass(role = palette.role, shape = ChipShape),
             shape = ChipShape,
-            color = palette.container,
+            color = Color.Transparent,
             contentColor = palette.content,
-            tonalElevation = 2.dp,
-            shadowElevation = 2.dp,
-            border = BorderStroke(1.dp, palette.border),
         ) {
             Row(
                 modifier = Modifier.padding(start = 10.dp, end = 2.dp, top = 2.dp, bottom = 2.dp),
@@ -206,13 +200,11 @@ internal fun LiveStatusChip(
     Surface(
         modifier = modifier
             .widthIn(max = MaxChipWidth)
-            .focusProperties { canFocus = false },
+            .focusProperties { canFocus = false }
+            .glass(role = palette.role, shape = ChipShape),
         shape = ChipShape,
-        color = palette.container,
+        color = Color.Transparent,
         contentColor = palette.content,
-        tonalElevation = 2.dp,
-        shadowElevation = 2.dp,
-        border = BorderStroke(1.dp, palette.border),
     ) {
         Column(modifier = Modifier.padding(start = 10.dp, end = if (chip.action != null || chip.dismiss != null) 4.dp else 10.dp)) {
             Row(
@@ -224,6 +216,7 @@ internal fun LiveStatusChip(
                         modifier = Modifier.size(12.dp),
                         strokeWidth = 1.5.dp,
                         color = palette.accent,
+                        trackColor = palette.content.copy(alpha = 0.16f),
                     )
                 } else {
                     Box(

@@ -11,12 +11,22 @@ import dev.local.ghostterm.runtime.ModelInstallation
 @Composable
 internal fun ModelProgress(installation: ModelInstallation.Installing) {
     val total = installation.total
+    val colors = MaterialTheme.colorScheme
     if (total == null) {
-        LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+        LinearProgressIndicator(
+            modifier = Modifier.fillMaxWidth(),
+            color = colors.primary,
+            trackColor = colors.surfaceVariant,
+        )
         return
     }
     val bytes = installation.bytes
-    LinearProgressIndicator(progress = { bytes.toFloat() / total }, modifier = Modifier.fillMaxWidth())
+    LinearProgressIndicator(
+        progress = { bytes.toFloat() / total },
+        modifier = Modifier.fillMaxWidth(),
+        color = colors.primary,
+        trackColor = colors.surfaceVariant,
+    )
     Text(
         "%.1f of %.1f MB · %d%%".format(bytes / 1e6, total / 1e6, bytes * 100 / total),
         style = MaterialTheme.typography.bodySmall,
