@@ -14,6 +14,7 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontFamily
@@ -34,6 +35,9 @@ import dev.local.ghostterm.ui.components.SectionLabel
 import dev.local.ghostterm.ui.components.edgeToEdgeScroll
 import dev.local.ghostterm.ui.components.settingsOperation
 import dev.local.ghostterm.ui.terminal.LocalTerminalServices
+import dev.local.ghostterm.ui.theme.GlassRole
+import dev.local.ghostterm.ui.theme.SelectedInk
+import dev.local.ghostterm.ui.theme.glass
 import java.text.DateFormat
 import java.util.Date
 import kotlinx.coroutines.withContext
@@ -90,17 +94,19 @@ internal fun TerminalConfigScreen(
                 .padding(horizontal = 16.dp, vertical = 10.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                TextButton(onClick = onDismiss) { Text("‹ Back") }
-                Text(
-                    "Terminal config",
-                    style = MaterialTheme.typography.titleLarge,
-                    modifier = Modifier.weight(1f).padding(start = 8.dp),
+            ConfigHeader(onDismiss = onDismiss, busy = busy, onReload = { perform { config.reload() } })
+            if (busy) {
+                LinearProgressIndicator(
+                    Modifier.fillMaxWidth(),
+                    color = MaterialTheme.colorScheme.primary,
+                    trackColor = MaterialTheme.colorScheme.surfaceVariant,
                 )
-                TextButton(enabled = !busy, onClick = { perform { config.reload() } }) { Text("Reload") }
             }
-            if (busy) LinearProgressIndicator(Modifier.fillMaxWidth())
-            error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
+            error?.let { message ->
+                ConfigCard(role = GlassRole.Error) {
+                    Text(message, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodyMedium)
+                }
+            }
 
             ConfigLocation(state.path, busy, ::openInEditor)
             ScrollOnInputPicker(state.config.terminal.scrollOnInput, enabled = !busy && state.valid) { mode ->
@@ -108,41 +114,20 @@ internal fun TerminalConfigScreen(
             }
             ConfigDetails(state)
 
-            SectionLabel("File actions")
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                OutlinedButton(
-                    onClick = { export.launch("terminal.toml") },
-                    enabled = !busy,
-                    modifier = Modifier.weight(1f).heightIn(min = 48.dp),
-                ) { Text("Export") }
-                OutlinedButton(
-                    onClick = { import.launch(arrayOf("text/plain", "application/toml", "*/*")) },
-                    enabled = !busy,
-                    modifier = Modifier.weight(1f).heightIn(min = 48.dp),
-                ) { Text("Import") }
-            }
-            OutlinedButton(
-                onClick = { confirmReset = true },
-                enabled = !busy,
-                colors = ButtonDefaults.outlinedButtonColors(contentColor = MaterialTheme.colorScheme.error),
-                modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
-            ) { Text("Reset to defaults") }
-            Text(
-                "Reset and a restore both save the current file into the history first. " +
-                    "Export is the backup path: this file does not survive a factory reset.",
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            FileActions(
+                busy = busy,
+                onExport = { export.launch("terminal.toml") },
+                onImport = { import.launch(arrayOf("text/plain", "application/toml", "*/*")) },
+                onReset = { confirmReset = true },
             )
 
             SectionLabel("History · ${state.history.size} saved")
-            Surface(shape = MaterialTheme.shapes.large, color = MaterialTheme.colorScheme.surfaceContainerHigh) {
-                Column(Modifier.fillMaxWidth().padding(12.dp)) {
-                    if (state.history.isEmpty()) {
-                        Text("No saved versions yet.", color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    } else {
-                        state.history.forEach { version ->
-                            HistoryRow(version, enabled = !busy) { confirmRollback = version }
-                        }
+            ConfigCard {
+                if (state.history.isEmpty()) {
+                    Text("No saved versions yet.", color = MaterialTheme.colorScheme.onSurfaceVariant)
+                } else {
+                    state.history.forEach { version ->
+                        HistoryRow(version, enabled = !busy) { confirmRollback = version }
                     }
                 }
             }
@@ -150,31 +135,118 @@ internal fun TerminalConfigScreen(
     }
 
     if (confirmReset) {
-        AlertDialog(
-            onDismissRequest = { if (!busy) confirmReset = false },
-            title = { Text("Reset the config file?") },
-            text = { Text("The current file is saved in the history if it validates, then the defaults are written.") },
-            confirmButton = {
-                TextButton(enabled = !busy, onClick = {
-                    confirmReset = false
-                    perform { config.reset() }
-                }) { Text("Reset") }
-            },
-            dismissButton = { TextButton(enabled = !busy, onClick = { confirmReset = false }) { Text("Cancel") } },
-        )
+        ResetConfirmDialog(busy, onDismiss = { confirmReset = false }, onConfirm = {
+            confirmReset = false
+            perform { config.reset() }
+        })
     }
     confirmRollback?.let { version ->
-        AlertDialog(
-            onDismissRequest = { if (!busy) confirmRollback = null },
-            title = { Text("Restore this version?") },
-            text = { Text("Saved ${savedAt(version)}. The current file is kept in the history first when it validates.") },
-            confirmButton = {
-                TextButton(enabled = !busy, onClick = {
-                    confirmRollback = null
-                    perform { config.rollback(version) }
-                }) { Text("Restore") }
-            },
-            dismissButton = { TextButton(enabled = !busy, onClick = { confirmRollback = null }) { Text("Cancel") } },
+        RollbackConfirmDialog(version, busy, onDismiss = { confirmRollback = null }, onConfirm = {
+            confirmRollback = null
+            perform { config.rollback(version) }
+        })
+    }
+}
+
+@Composable
+private fun ConfigHeader(onDismiss: () -> Unit, busy: Boolean, onReload: () -> Unit) {
+    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+        TextButton(onClick = onDismiss, modifier = Modifier.heightIn(min = 48.dp)) { Text("‹ Back") }
+        Text(
+            "Terminal config",
+            style = MaterialTheme.typography.titleLarge,
+            modifier = Modifier.weight(1f).padding(start = 8.dp),
+        )
+        val reloadShape = MaterialTheme.shapes.medium
+        OutlinedButton(
+            enabled = !busy,
+            onClick = onReload,
+            modifier = Modifier.heightIn(min = 48.dp).glass(role = GlassRole.Raised, shape = reloadShape),
+            shape = reloadShape,
+            colors = ButtonDefaults.outlinedButtonColors(
+                containerColor = Color.Transparent,
+                contentColor = MaterialTheme.colorScheme.onSurface,
+            ),
+            border = null,
+        ) { Text("Reload") }
+    }
+}
+
+@Composable
+private fun FileActions(busy: Boolean, onExport: () -> Unit, onImport: () -> Unit, onReset: () -> Unit) {
+    SectionLabel("File actions")
+    ConfigCard(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            OutlinedButton(
+                onClick = onExport,
+                enabled = !busy,
+                modifier = Modifier.weight(1f).heightIn(min = 48.dp),
+            ) { Text("Export") }
+            OutlinedButton(
+                onClick = onImport,
+                enabled = !busy,
+                modifier = Modifier.weight(1f).heightIn(min = 48.dp),
+            ) { Text("Import") }
+        }
+        OutlinedButton(
+            onClick = onReset,
+            enabled = !busy,
+            colors = ButtonDefaults.outlinedButtonColors(contentColor = MaterialTheme.colorScheme.error),
+            modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
+        ) { Text("Reset to defaults") }
+        Text(
+            "Reset and a restore both save the current file into the history first. " +
+                "Export is the backup path: this file does not survive a factory reset.",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+    }
+}
+
+@Composable
+private fun ResetConfirmDialog(busy: Boolean, onDismiss: () -> Unit, onConfirm: () -> Unit) {
+    AlertDialog(
+        onDismissRequest = { if (!busy) onDismiss() },
+        title = { Text("Reset the config file?") },
+        text = { Text("The current file is saved in the history if it validates, then the defaults are written.") },
+        confirmButton = {
+            TextButton(enabled = !busy, onClick = onConfirm) { Text("Reset") }
+        },
+        dismissButton = { TextButton(enabled = !busy, onClick = onDismiss) { Text("Cancel") } },
+    )
+}
+
+@Composable
+private fun RollbackConfirmDialog(version: ConfigVersion, busy: Boolean, onDismiss: () -> Unit, onConfirm: () -> Unit) {
+    AlertDialog(
+        onDismissRequest = { if (!busy) onDismiss() },
+        title = { Text("Restore this version?") },
+        text = { Text("Saved ${savedAt(version)}. The current file is kept in the history first when it validates.") },
+        confirmButton = {
+            TextButton(enabled = !busy, onClick = onConfirm) { Text("Restore") }
+        },
+        dismissButton = { TextButton(enabled = !busy, onClick = onDismiss) { Text("Cancel") } },
+    )
+}
+
+/** One glass group card on this screen; [role] carries error state when the file is rejected. */
+@Composable
+private fun ConfigCard(
+    role: GlassRole = GlassRole.Panel,
+    verticalArrangement: Arrangement.Vertical = Arrangement.spacedBy(6.dp),
+    content: @Composable ColumnScope.() -> Unit,
+) {
+    val shape = MaterialTheme.shapes.large
+    Surface(
+        modifier = Modifier.fillMaxWidth().glass(role = role, shape = shape),
+        shape = shape,
+        color = Color.Transparent,
+        contentColor = MaterialTheme.colorScheme.onSurface,
+    ) {
+        Column(
+            Modifier.fillMaxWidth().padding(12.dp),
+            verticalArrangement = verticalArrangement,
+            content = content,
         )
     }
 }
@@ -182,10 +254,18 @@ internal fun TerminalConfigScreen(
 @Composable
 private fun ScrollOnInputPicker(current: ScrollOnInput, enabled: Boolean, choose: (ScrollOnInput) -> Unit) {
     SectionLabel("Typing or pasting in scrollback")
-    Surface(shape = MaterialTheme.shapes.large, color = MaterialTheme.colorScheme.surfaceContainerHigh) {
-        Column(Modifier.selectableGroup()) {
+    val shape = MaterialTheme.shapes.large
+    val rowShape = MaterialTheme.shapes.medium
+    Surface(
+        modifier = Modifier.fillMaxWidth().glass(role = GlassRole.Panel, shape = shape),
+        shape = shape,
+        color = Color.Transparent,
+        contentColor = MaterialTheme.colorScheme.onSurface,
+    ) {
+        Column(Modifier.fillMaxWidth().selectableGroup().padding(6.dp)) {
             ScrollOnInput.entries.forEach { mode ->
                 val selected = current == mode
+                val highlight = if (selected) Modifier.glass(role = GlassRole.Selected, shape = rowShape) else Modifier
                 val (label, detail) = when (mode) {
                     ScrollOnInput.Stay -> "Stay where I am" to "Keep reading while the terminal receives input."
                     ScrollOnInput.Follow -> "Follow input" to "Jump to live output."
@@ -193,15 +273,24 @@ private fun ScrollOnInputPicker(current: ScrollOnInput, enabled: Boolean, choose
                 }
                 Row(
                     Modifier.fillMaxWidth()
+                        .then(highlight)
                         .selectable(selected, enabled, Role.RadioButton) { if (!selected) choose(mode) }
-                        .heightIn(min = 48.dp).padding(12.dp),
+                        .heightIn(min = 48.dp).padding(horizontal = 8.dp, vertical = 10.dp),
                     horizontalArrangement = Arrangement.spacedBy(12.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     RadioButton(selected, onClick = null, enabled = enabled)
                     Column(Modifier.weight(1f)) {
-                        Text(label, style = MaterialTheme.typography.bodyLarge)
-                        Text(detail, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        Text(
+                            label,
+                            style = MaterialTheme.typography.bodyLarge,
+                            color = if (selected) SelectedInk else MaterialTheme.colorScheme.onSurface,
+                        )
+                        Text(
+                            detail,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = if (selected) SelectedInk.copy(alpha = 0.82f) else MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
                     }
                 }
             }
@@ -267,7 +356,7 @@ private fun HistoryRow(version: ConfigVersion, enabled: Boolean, onRestore: () -
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
-        TextButton(enabled = enabled, onClick = onRestore) { Text("Restore") }
+        TextButton(enabled = enabled, onClick = onRestore, modifier = Modifier.heightIn(min = 48.dp)) { Text("Restore") }
     }
 }
 
@@ -279,84 +368,83 @@ private fun savedAt(millis: Long): String =
 @Composable
 private fun ConfigDetails(state: ConfigState) {
     SectionLabel("Active settings")
-    Surface(shape = MaterialTheme.shapes.large, color = MaterialTheme.colorScheme.surfaceContainerHigh) {
-        Column(Modifier.fillMaxWidth().padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-            ActivationStatus(state.activation)
-            if (state.activation is ConfigActivation.Retained) {
-                Text(
-                    "terminal.toml was rejected, so the terminal keeps the settings it last accepted. " +
-                        "Fix the errors below and save; the file on disk is untouched until it validates.",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-            }
-            if (state.activation is ConfigActivation.Defaults) {
-                Text(
-                    "Nothing has been accepted yet, so the terminal is using the built-in defaults.",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-            }
+    val activationRole = when (state.activation) {
+        is ConfigActivation.Retained -> GlassRole.Error
+        else -> GlassRole.Panel
+    }
+    ConfigCard(role = activationRole) {
+        ActivationStatus(state.activation)
+        if (state.activation is ConfigActivation.Retained) {
+            Text(
+                "terminal.toml was rejected, so the terminal keeps the settings it last accepted. " +
+                    "Fix the errors below and save; the file on disk is untouched until it validates.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+        if (state.activation is ConfigActivation.Defaults) {
+            Text(
+                "Nothing has been accepted yet, so the terminal is using the built-in defaults.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
         }
     }
 
     SectionLabel("Resolved values")
-    Surface(shape = MaterialTheme.shapes.large, color = MaterialTheme.colorScheme.surfaceContainerHigh) {
-        Column(Modifier.fillMaxWidth().padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-            ResolvedValue("version", state.config.version.toString())
-            ResolvedValue("terminal.margin_top_dp", state.config.terminal.marginTopDp.toString())
-            ResolvedValue("terminal.margin_left_dp", state.config.terminal.marginLeftDp.toString())
-            ResolvedValue("terminal.scroll_on_input", state.config.terminal.scrollOnInput.configName)
-            ResolvedValue("bar.visible", state.config.bar.visible.name.lowercase())
-            ResolvedValue("bar.fullscreen", state.config.bar.fullscreen.name.lowercase())
-            ResolvedValue("bar.reveal_on_tap", state.config.bar.revealOnTap.toString())
-            ResolvedValue("bar.keys", state.config.bar.keys.joinToString(" ") { it.configName })
-            ResolvedValue("bar.expanded_row", state.config.bar.expandedRow.toString())
-            ResolvedValue(
-                "bar.expanded_keys",
-                state.config.bar.expandedKeys.joinToString(" ") { it.configName },
-            )
-            ResolvedValue("bar.pin_modifiers", state.config.bar.pinModifiers.name.lowercase())
-            ResolvedValue(
-                "bar.labels",
-                state.config.bar.labels.entries.joinToString(" ") { (key, label) ->
-                    "${key.configName}=$label"
-                }.ifEmpty { "none" },
-            )
-            ResolvedValue(
-                "bar.custom",
-                state.config.bar.custom.joinToString(" ") { custom ->
-                    val send = custom.send
-                    val key = custom.key
-                    when {
-                        send != null -> "${custom.label}→${send.replace("\n", "\\n")}"
-                        key != null -> "${custom.label}→${key.configName}"
-                        else -> custom.label
-                    }
-                }.ifEmpty { "none" },
-            )
-        }
+    ConfigCard {
+        ResolvedValue("version", state.config.version.toString())
+        ResolvedValue("terminal.margin_top_dp", state.config.terminal.marginTopDp.toString())
+        ResolvedValue("terminal.margin_left_dp", state.config.terminal.marginLeftDp.toString())
+        ResolvedValue("terminal.scroll_on_input", state.config.terminal.scrollOnInput.configName)
+        ResolvedValue("bar.visible", state.config.bar.visible.name.lowercase())
+        ResolvedValue("bar.fullscreen", state.config.bar.fullscreen.name.lowercase())
+        ResolvedValue("bar.reveal_on_tap", state.config.bar.revealOnTap.toString())
+        ResolvedValue("bar.keys", state.config.bar.keys.joinToString(" ") { it.configName })
+        ResolvedValue("bar.expanded_row", state.config.bar.expandedRow.toString())
+        ResolvedValue(
+            "bar.expanded_keys",
+            state.config.bar.expandedKeys.joinToString(" ") { it.configName },
+        )
+        ResolvedValue("bar.pin_modifiers", state.config.bar.pinModifiers.name.lowercase())
+        ResolvedValue(
+            "bar.labels",
+            state.config.bar.labels.entries.joinToString(" ") { (key, label) ->
+                "${key.configName}=$label"
+            }.ifEmpty { "none" },
+        )
+        ResolvedValue(
+            "bar.custom",
+            state.config.bar.custom.joinToString(" ") { custom ->
+                val send = custom.send
+                val key = custom.key
+                when {
+                    send != null -> "${custom.label}→${send.replace("\n", "\\n")}"
+                    key != null -> "${custom.label}→${key.configName}"
+                    else -> custom.label
+                }
+            }.ifEmpty { "none" },
+        )
     }
 
     SectionLabel("Problems")
-    Surface(shape = MaterialTheme.shapes.large, color = MaterialTheme.colorScheme.surfaceContainerHigh) {
-        Column(Modifier.fillMaxWidth().padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-            Text(
-                when {
-                    state.errors.isNotEmpty() ->
-                        "The file is rejected. Fix every error; warnings do not block the file."
-                    state.warnings.isNotEmpty() ->
-                        "The file is accepted with warnings. The settings this release knows still apply."
-                    else -> "The file is accepted with no problems."
-                },
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-            if (state.problems.isEmpty()) {
-                Text("No problems.", color = MaterialTheme.colorScheme.onSurfaceVariant)
-            } else {
-                state.problems.forEach { problem -> ProblemRow(problem) }
-            }
+    val problemsRole = if (state.errors.isNotEmpty()) GlassRole.Error else GlassRole.Panel
+    ConfigCard(role = problemsRole) {
+        Text(
+            when {
+                state.errors.isNotEmpty() ->
+                    "The file is rejected. Fix every error; warnings do not block the file."
+                state.warnings.isNotEmpty() ->
+                    "The file is accepted with warnings. The settings this release knows still apply."
+                else -> "The file is accepted with no problems."
+            },
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        if (state.problems.isEmpty()) {
+            Text("No problems.", color = MaterialTheme.colorScheme.onSurfaceVariant)
+        } else {
+            state.problems.forEach { problem -> ProblemRow(problem) }
         }
     }
 }
@@ -365,31 +453,29 @@ private fun ConfigDetails(state: ConfigState) {
 private fun ConfigLocation(path: String, busy: Boolean, openInEditor: () -> Unit) {
     val clipboard = LocalContext.current.getSystemService(ClipboardManager::class.java)
     SectionLabel("File on this phone")
-    Surface(shape = MaterialTheme.shapes.large, color = MaterialTheme.colorScheme.surfaceContainerHigh) {
-        Column(Modifier.fillMaxWidth().padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            SelectionContainer {
-                Text(
-                    path,
-                    fontFamily = FontFamily.Monospace,
-                    fontSize = 12.sp,
-                    style = MaterialTheme.typography.bodySmall,
-                )
-            }
-            Text("Shared by Alpine and Ubuntu", style = MaterialTheme.typography.bodySmall)
-            SelectionContainer {
-                Text("${GuestTools.CONFIG_DIRECTORY}/$TERMINAL_CONFIG_FILE", fontFamily = FontFamily.Monospace, fontSize = 12.sp)
-            }
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                OutlinedButton(
-                    onClick = { clipboard.setPrimaryClip(ClipData.newPlainText("Config path", path)) },
-                    modifier = Modifier.weight(1f).heightIn(min = 48.dp),
-                ) { Text("Copy path") }
-                OutlinedButton(
-                    onClick = openInEditor,
-                    enabled = !busy,
-                    modifier = Modifier.weight(1f).heightIn(min = 48.dp),
-                ) { Text("Open in editor") }
-            }
+    ConfigCard(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        SelectionContainer {
+            Text(
+                path,
+                fontFamily = FontFamily.Monospace,
+                fontSize = 12.sp,
+                style = MaterialTheme.typography.bodySmall,
+            )
+        }
+        Text("Shared by Alpine and Ubuntu", style = MaterialTheme.typography.bodySmall)
+        SelectionContainer {
+            Text("${GuestTools.CONFIG_DIRECTORY}/$TERMINAL_CONFIG_FILE", fontFamily = FontFamily.Monospace, fontSize = 12.sp)
+        }
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            OutlinedButton(
+                onClick = { clipboard.setPrimaryClip(ClipData.newPlainText("Config path", path)) },
+                modifier = Modifier.weight(1f).heightIn(min = 48.dp),
+            ) { Text("Copy path") }
+            OutlinedButton(
+                onClick = openInEditor,
+                enabled = !busy,
+                modifier = Modifier.weight(1f).heightIn(min = 48.dp),
+            ) { Text("Open in editor") }
         }
     }
 }

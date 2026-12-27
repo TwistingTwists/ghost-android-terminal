@@ -11,9 +11,9 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.HorizontalDivider
-import androidx.compose.material3.ListItem
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -25,6 +25,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import dev.local.ghostterm.core.config.describe
@@ -38,6 +39,8 @@ import dev.local.ghostterm.ui.notices.NoticeCandidate
 import dev.local.ghostterm.ui.notices.NoticeHostBar
 import dev.local.ghostterm.ui.notices.NoticeSourceOrder
 import dev.local.ghostterm.ui.notices.NoticeTone
+import dev.local.ghostterm.ui.theme.GlassRole
+import dev.local.ghostterm.ui.theme.glass
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.withContext
 
@@ -130,24 +133,16 @@ internal fun DictationSettings(
                 }
             })
         }
-        DictationDialog.ConfirmClear -> AlertDialog(
-            onDismissRequest = { if (!busy) dialog = DictationDialog.Overview },
-            title = { Text("Clear dictation history?") },
-            text = {
-                Column {
-                    Text("Delete saved dictations and their audio from this device.")
-                    error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
+        DictationDialog.ConfirmClear -> ClearDictationDialog(
+            busy = busy,
+            error = error,
+            onConfirm = {
+                runAction {
+                    store.clearCorrections()
+                    dialog = DictationDialog.Overview
                 }
             },
-            confirmButton = {
-                TextButton(enabled = !busy, onClick = {
-                    runAction {
-                        store.clearCorrections()
-                        dialog = DictationDialog.Overview
-                    }
-                }) { Text("Clear") }
-            },
-            dismissButton = { TextButton(enabled = !busy, onClick = { dialog = DictationDialog.Overview }) { Text("Cancel") } },
+            onDismiss = { dialog = DictationDialog.Overview },
         )
         DictationDialog.Overview -> AlertDialog(
             onDismissRequest = { if (!busy) dismissSettings() },
@@ -198,11 +193,48 @@ internal fun DictationSettings(
                             dialog = DictationDialog.ConfirmClear
                         },
                     )
-                    error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
+                    error?.let { message -> SettingsErrorCard(message) }
                     DictationExportNoticeBar(operation = operation, eligible = importing == null && !exporting)
                 }
             },
             confirmButton = { TextButton(enabled = !busy, onClick = ::dismissSettings) { Text("Done") } },
+        )
+    }
+}
+
+@Composable
+private fun ClearDictationDialog(busy: Boolean, error: String?, onConfirm: () -> Unit, onDismiss: () -> Unit) {
+    AlertDialog(
+        onDismissRequest = { if (!busy) onDismiss() },
+        title = { Text("Clear dictation history?") },
+        text = {
+            Column {
+                Text("Delete saved dictations and their audio from this device.")
+                error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
+            }
+        },
+        confirmButton = {
+            TextButton(enabled = !busy, onClick = onConfirm) { Text("Clear") }
+        },
+        dismissButton = { TextButton(enabled = !busy, onClick = onDismiss) { Text("Cancel") } },
+    )
+}
+
+/** An operation failure reads on the Error glass face, with the message still in error ink. */
+@Composable
+private fun SettingsErrorCard(message: String) {
+    val shape = MaterialTheme.shapes.medium
+    Surface(
+        modifier = Modifier.fillMaxWidth().padding(top = 6.dp).glass(role = GlassRole.Error, shape = shape),
+        shape = shape,
+        color = Color.Transparent,
+        contentColor = MaterialTheme.colorScheme.onSurface,
+    ) {
+        Text(
+            message,
+            color = MaterialTheme.colorScheme.error,
+            style = MaterialTheme.typography.bodySmall,
+            modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
         )
     }
 }
@@ -252,22 +284,49 @@ private fun PersonalAliasesSection(
         color = MaterialTheme.colorScheme.onSurfaceVariant,
     )
     if (configError != null) {
-        Text(
-            "Invalid dictation.toml ($configError). Keeping previous active settings.",
-            style = MaterialTheme.typography.bodySmall,
-            color = MaterialTheme.colorScheme.error,
-        )
+        val shape = MaterialTheme.shapes.medium
+        Surface(
+            modifier = Modifier.fillMaxWidth().padding(top = 4.dp).glass(role = GlassRole.Error, shape = shape),
+            shape = shape,
+            color = Color.Transparent,
+            contentColor = MaterialTheme.colorScheme.onSurface,
+        ) {
+            Text(
+                "Invalid dictation.toml ($configError). Keeping previous active settings.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.error,
+                modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+            )
+        }
     }
-    for (item in aliases) {
-        ListItem(
-            headlineContent = { Text(item.phrase) },
-            supportingContent = { Text(item.replacement) },
-            modifier = Modifier.clickable(enabled = !busy) { onEdit(item) },
-        )
+    val shape = MaterialTheme.shapes.large
+    Surface(
+        modifier = Modifier.fillMaxWidth().padding(top = 6.dp).glass(role = GlassRole.Panel, shape = shape),
+        shape = shape,
+        color = Color.Transparent,
+        contentColor = MaterialTheme.colorScheme.onSurface,
+    ) {
+        Column(Modifier.fillMaxWidth().padding(vertical = 4.dp)) {
+            for (item in aliases) {
+                Column(
+                    Modifier.fillMaxWidth()
+                        .clickable(enabled = !busy) { onEdit(item) }
+                        .heightIn(min = 48.dp)
+                        .padding(horizontal = 14.dp, vertical = 8.dp),
+                ) {
+                    Text(item.phrase, style = MaterialTheme.typography.bodyLarge)
+                    Text(
+                        item.replacement,
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            }
+            TextButton(enabled = !busy, onClick = onAdd, modifier = Modifier.heightIn(min = 48.dp)) { Text("Add alias") }
+            TextButton(enabled = !busy, onClick = onExport, modifier = Modifier.heightIn(min = 48.dp)) { Text("Export corpus") }
+            TextButton(enabled = !busy, onClick = onClear, modifier = Modifier.heightIn(min = 48.dp)) { Text("Clear dictation history") }
+        }
     }
-    TextButton(enabled = !busy, onClick = onAdd) { Text("Add alias") }
-    TextButton(enabled = !busy, onClick = onExport) { Text("Export corpus") }
-    TextButton(enabled = !busy, onClick = onClear) { Text("Clear dictation history") }
 }
 
 @Composable

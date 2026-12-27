@@ -29,6 +29,8 @@ import dev.local.ghostterm.ui.components.RowStatus
 import dev.local.ghostterm.ui.components.SectionLabel
 import dev.local.ghostterm.ui.components.StatusDot
 import dev.local.ghostterm.ui.components.edgeToEdgeScroll
+import dev.local.ghostterm.ui.theme.GlassRole
+import dev.local.ghostterm.ui.theme.glass
 
 @Composable
 internal fun ControlScreen(state: WorkspaceState, actions: Workspace, window: WorkspaceWindow) {
@@ -56,18 +58,26 @@ internal fun ControlScreen(state: WorkspaceState, actions: Workspace, window: Wo
                 onToggleReveal = actions::toggleTokenReveal,
                 onCopy = { window.copy("Terminal API token", token, true) },
             )
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Text("Allow dictation normalization", Modifier.weight(1f))
-                Switch(
-                    checked = state.allowNormalization,
-                    onCheckedChange = actions::setNormalization,
-                    modifier = Modifier.semantics { contentDescription = "Allow dictation normalization" },
-                )
+            ControlCard {
+                Column(
+                    Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 10.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    Row(Modifier.fillMaxWidth().heightIn(min = ActionHeight), verticalAlignment = Alignment.CenterVertically) {
+                        Text("Allow dictation normalization", Modifier.weight(1f))
+                        Switch(
+                            checked = state.allowNormalization,
+                            onCheckedChange = actions::setNormalization,
+                            modifier = Modifier.semantics { contentDescription = "Allow dictation normalization" },
+                        )
+                    }
+                    Text(
+                        "Token holders can apply your personal aliases to supplied text until you turn this off or disable control.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
             }
-            Text(
-                "Token holders can apply your personal aliases to supplied text until you turn this off or disable control.",
-                style = MaterialTheme.typography.bodySmall,
-            )
             SectionLabel("Connect over ADB")
             AdbForwardCard(
                 port = ControlServer.PORT,
@@ -77,34 +87,55 @@ internal fun ControlScreen(state: WorkspaceState, actions: Workspace, window: Wo
 
         val alpine = state.distro(Environment.Alpine)
         if (alpine.isReady) {
-            HorizontalDivider()
-            Text("Alpine", style = MaterialTheme.typography.headlineSmall)
-            if (alpine is DistroState.SettingUp) {
-                Text(alpine.stage)
-                LinearProgressIndicator()
-                TextButton(onClick = { actions.cancelSetup(Environment.Alpine) }) { Text("Cancel setup") }
-            } else {
-                if (alpine is DistroState.Failed) {
-                    Text(alpine.message, color = MaterialTheme.colorScheme.error)
-                }
-                OutlinedButton(onClick = { actions.setup(Environment.Alpine, rerun = true) }) {
-                    Text("Run Alpine setup again")
+            HorizontalDivider(color = MaterialTheme.colorScheme.surfaceVariant)
+            SectionLabel("Alpine")
+            val alpineRole = when (alpine) {
+                is DistroState.SettingUp -> GlassRole.Raised
+                is DistroState.Failed -> GlassRole.Error
+                else -> GlassRole.Panel
+            }
+            ControlCard(role = alpineRole) {
+                Column(
+                    Modifier.fillMaxWidth().padding(14.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    if (alpine is DistroState.SettingUp) {
+                        Text(alpine.stage)
+                        LinearProgressIndicator(
+                            Modifier.fillMaxWidth(),
+                            color = MaterialTheme.colorScheme.primary,
+                            trackColor = MaterialTheme.colorScheme.surfaceVariant,
+                        )
+                        TextButton(
+                            onClick = { actions.cancelSetup(Environment.Alpine) },
+                            modifier = Modifier.heightIn(min = ActionHeight),
+                        ) { Text("Cancel setup") }
+                    } else {
+                        if (alpine is DistroState.Failed) {
+                            Text(alpine.message, color = MaterialTheme.colorScheme.error)
+                        }
+                        WorkspaceGlassAction(
+                            label = "Run Alpine setup again",
+                            onClick = { actions.setup(Environment.Alpine, rerun = true) },
+                        )
+                    }
                 }
             }
         }
 
         if (token != null) {
-            HorizontalDivider()
+            HorizontalDivider(color = MaterialTheme.colorScheme.surfaceVariant)
             Text(
                 "Disabling control revokes the access token and closes the listener.",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
-            TextButton(
+            WorkspaceGlassAction(
+                label = "Disable control",
                 onClick = actions::disableControl,
-                modifier = Modifier.fillMaxWidth().heightIn(min = ActionHeight),
-                colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.error),
-            ) { Text("Disable control") }
+                modifier = Modifier.fillMaxWidth(),
+                contentColor = MaterialTheme.colorScheme.error,
+            )
         }
     }
 }
@@ -120,12 +151,39 @@ private fun monoStyle(size: TextUnit = 12.sp) = MaterialTheme.typography.bodySma
     lineHeight = size * 1.4f,
 )
 
-/** The tab's one container, so every card shares a radius and a fill. */
+/** The tab's one glass container, so every card shares a radius and a role. */
 @Composable
-private fun ControlCard(content: @Composable () -> Unit) {
-    Surface(shape = MaterialTheme.shapes.large, color = MaterialTheme.colorScheme.surfaceContainerHigh) {
+private fun ControlCard(role: GlassRole = GlassRole.Panel, content: @Composable () -> Unit) {
+    val shape = MaterialTheme.shapes.large
+    Surface(
+        modifier = Modifier.fillMaxWidth().glass(role = role, shape = shape),
+        shape = shape,
+        color = Color.Transparent,
+        contentColor = MaterialTheme.colorScheme.onSurface,
+    ) {
         content()
     }
+}
+
+/** A glass action button with the project's 48 dp primary-target floor, shared by Control and Distros. */
+@Composable
+internal fun WorkspaceGlassAction(
+    label: String,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    contentColor: Color = MaterialTheme.colorScheme.onSurface,
+) {
+    val shape = MaterialTheme.shapes.medium
+    OutlinedButton(
+        onClick = onClick,
+        modifier = modifier.heightIn(min = ActionHeight).glass(role = GlassRole.Raised, shape = shape),
+        shape = shape,
+        colors = ButtonDefaults.outlinedButtonColors(
+            containerColor = Color.Transparent,
+            contentColor = contentColor,
+        ),
+        border = null,
+    ) { Text(label) }
 }
 
 /**
