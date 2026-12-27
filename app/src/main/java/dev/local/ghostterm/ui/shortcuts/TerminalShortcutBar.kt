@@ -1,10 +1,15 @@
 package dev.local.ghostterm.ui.shortcuts
 
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.LocalMinimumInteractiveComponentSize
 import androidx.compose.material3.MaterialTheme
@@ -12,6 +17,8 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clipToBounds
@@ -25,6 +32,7 @@ import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -37,6 +45,9 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import dev.local.ghostterm.core.TerminalKey
 import dev.local.ghostterm.core.config.ModifierPinning
+import dev.local.ghostterm.ui.theme.GlassRole
+import dev.local.ghostterm.ui.theme.SelectedInk
+import dev.local.ghostterm.ui.theme.glass
 
 internal sealed interface TerminalShortcut {
     data class Key(val key: TerminalKey) : TerminalShortcut
@@ -54,8 +65,27 @@ private val KEY_HEIGHT = 40.dp
 private val KEY_MIN_WIDTH = 42.dp
 private val KEY_INSET = 1.5.dp
 private val KEY_CORNER = 8.dp
+private val KeyShape = RoundedCornerShape(KEY_CORNER)
+
+private const val KEY_PRESS_SCALE = 0.95f
+private const val KEY_PRESS_MS = 100
+private const val KEY_DISABLED_FACE_ALPHA = 0.55f
+private const val EDGE_FADE_ALPHA = 0.18f
 
 private fun shortcutKeyWidth(fontScale: Float): Dp = maxOf(KEY_MIN_WIDTH, 30.dp * fontScale)
+
+/** The glass role of a shortcut key. Latched Ctrl wins over the emphasized Exit action. */
+internal fun shortcutKeyRole(latched: Boolean, emphasized: Boolean): GlassRole = when {
+    latched -> GlassRole.Selected
+    emphasized -> GlassRole.Raised
+    else -> GlassRole.Panel
+}
+
+/** Press feedback scales only the painted face, never the cell or the layout. */
+internal fun keyPressScale(pressed: Boolean): Float = if (pressed) KEY_PRESS_SCALE else 1f
+
+/** The disabled upload key dims its face; the glyph dims separately through its ink. */
+internal fun uploadFaceAlpha(enabled: Boolean): Float = if (enabled) 1f else KEY_DISABLED_FACE_ALPHA
 
 /** Where the configured modifier keys render: outside the scrolling rail or inside it. */
 internal enum class RailLayout { Pinned, Scrolling }
@@ -127,7 +157,12 @@ internal fun TerminalShortcutBar(
                             BarEntries(model.pinned, keyWidth, ctrlLatched, false, dictation, onShortcut)
                         }
                     }
-                    Box(Modifier.weight(1f).clipToBounds().scrollEdgeFades(scroll)) {
+                    Box(
+                        Modifier.weight(1f).clipToBounds().scrollEdgeFades(
+                            scroll,
+                            MaterialTheme.colorScheme.onSurface.copy(alpha = EDGE_FADE_ALPHA),
+                        ),
+                    ) {
                         Row(
                             Modifier.horizontalScroll(scroll)
                                 .semantics { contentDescription = "Scrollable terminal keys" },
@@ -167,19 +202,17 @@ internal fun UploadImageKey(
 ) {
     val palette = MaterialTheme.colorScheme
     val keyWidth = shortcutKeyWidth(LocalDensity.current.fontScale)
-    val face = if (enabled) palette.surfaceContainerHigh else palette.surfaceContainerHigh.copy(alpha = 0.55f)
     val ink = if (enabled) palette.onSurface else palette.onSurface.copy(alpha = 0.38f)
-    TextButton(
+    GlassKeyButton(
         onClick = onClick,
+        role = GlassRole.Panel,
+        modifier = modifier,
         enabled = enabled,
-        modifier = modifier
-            .widthIn(min = keyWidth)
-            .heightIn(min = KEY_HEIGHT)
-            .drawKeyFace(face)
-            .semantics { contentDescription = "Upload image" },
-        colors = ButtonDefaults.textButtonColors(contentColor = ink, disabledContentColor = ink),
-        shape = MaterialTheme.shapes.small,
+        minWidth = keyWidth,
+        contentColor = ink,
         contentPadding = PaddingValues(0.dp),
+        buttonModifier = Modifier.semantics { contentDescription = "Upload image" },
+        faceAlpha = uploadFaceAlpha(enabled),
     ) {
         UploadImageGlyph(ink)
     }
@@ -226,7 +259,6 @@ private fun RowScope.BarEntries(
     onShortcut: (TerminalShortcut) -> Unit,
 ) {
     entries.forEach { entry ->
-        val modifier = if (weightEach) Modifier.weight(1f) else Modifier.widthIn(min = keyWidth)
         when (entry) {
             is BarEntry.Dictation -> Box(
                 modifier = if (weightEach) Modifier.weight(1f) else Modifier,
@@ -235,7 +267,9 @@ private fun RowScope.BarEntries(
             is BarEntry.Key -> ShortcutKey(
                 label = entry.label,
                 description = entry.description,
-                modifier = modifier,
+                modifier = if (weightEach) Modifier.weight(1f) else Modifier,
+                fillWidth = weightEach,
+                minWidth = keyWidth,
                 latched = ctrlLatched.takeIf { entry.shortcut == TerminalShortcut.ToggleCtrl },
                 emphasized = entry.emphasized,
                 labelSize = entry.labelSizeSp.sp,
@@ -244,11 +278,10 @@ private fun RowScope.BarEntries(
     }
 }
 
-private fun Modifier.scrollEdgeFades(scroll: ScrollState): Modifier = drawWithContent {
+private fun Modifier.scrollEdgeFades(scroll: ScrollState, shade: Color): Modifier = drawWithContent {
     drawContent()
     val edgeWidth = 12.dp.toPx().coerceAtMost(size.width / 2f)
     if (edgeWidth <= 0f) return@drawWithContent
-    val shade = Color.White.copy(alpha = 0.18f)
     if (scroll.canScrollBackward) {
         drawRect(
             brush = Brush.horizontalGradient(listOf(shade, Color.Transparent), endX = edgeWidth),
@@ -267,16 +300,60 @@ private fun Modifier.scrollEdgeFades(scroll: ScrollState): Modifier = drawWithCo
     }
 }
 
-private fun Modifier.drawKeyFace(face: Color): Modifier = drawWithContent {
-    // The inset belongs to the painted key face. The full cell remains tappable.
-    val gap = KEY_INSET.toPx()
-    drawRoundRect(
-        face,
-        Offset(gap, gap),
-        Size(size.width - 2 * gap, size.height - 2 * gap),
-        CornerRadius(KEY_CORNER.toPx()),
+/**
+ * A shortcut cell: the full cell stays the tap target and keeps its measured size, while the
+ * glass face is painted inset by [KEY_INSET] and scales alone on press. The label or glyph is
+ * drawn by the text button above the face, outside the glass effect.
+ */
+@Composable
+private fun GlassKeyButton(
+    onClick: () -> Unit,
+    role: GlassRole,
+    contentColor: Color,
+    contentPadding: PaddingValues,
+    modifier: Modifier = Modifier,
+    enabled: Boolean = true,
+    fillWidth: Boolean = false,
+    minWidth: Dp = 0.dp,
+    buttonModifier: Modifier = Modifier,
+    faceAlpha: Float = 1f,
+    content: @Composable RowScope.() -> Unit,
+) {
+    val interaction = remember { MutableInteractionSource() }
+    val pressed by interaction.collectIsPressedAsState()
+    val pressScale by animateFloatAsState(
+        targetValue = keyPressScale(pressed),
+        animationSpec = tween(KEY_PRESS_MS),
+        label = "shortcutKeyPressScale",
     )
-    drawContent()
+    Box(modifier) {
+        Box(
+            Modifier
+                .matchParentSize()
+                .padding(KEY_INSET)
+                .graphicsLayer {
+                    scaleX = pressScale
+                    scaleY = pressScale
+                    alpha = faceAlpha
+                }
+                .glass(role = role, shape = KeyShape),
+        )
+        TextButton(
+            onClick = onClick,
+            enabled = enabled,
+            modifier = buttonModifier
+                .then(if (fillWidth) Modifier.fillMaxWidth() else Modifier.widthIn(min = minWidth))
+                .heightIn(min = KEY_HEIGHT),
+            interactionSource = interaction,
+            colors = ButtonDefaults.textButtonColors(
+                contentColor = contentColor,
+                disabledContentColor = contentColor,
+            ),
+            shape = MaterialTheme.shapes.small,
+            contentPadding = contentPadding,
+            content = content,
+        )
+    }
 }
 
 @Composable
@@ -284,6 +361,8 @@ private fun ShortcutKey(
     label: String,
     description: String,
     modifier: Modifier = Modifier,
+    fillWidth: Boolean = false,
+    minWidth: Dp = 0.dp,
     latched: Boolean? = null,
     emphasized: Boolean = false,
     labelSize: TextUnit = 11.5.sp,
@@ -291,25 +370,23 @@ private fun ShortcutKey(
 ) {
     val highlighted = emphasized || latched == true
     val palette = MaterialTheme.colorScheme
-    val face = when {
-        latched == true -> palette.primary
-        emphasized -> palette.primaryContainer
-        else -> palette.surfaceContainerHigh
-    }
     val ink = when {
-        latched == true -> palette.onPrimary
-        emphasized -> palette.onPrimaryContainer
+        latched == true -> SelectedInk
+        emphasized -> palette.primary
         else -> palette.onSurface
     }
-    TextButton(
+    GlassKeyButton(
         onClick = onClick,
-        modifier = modifier.heightIn(min = KEY_HEIGHT).drawKeyFace(face).semantics {
+        role = shortcutKeyRole(latched = latched == true, emphasized = emphasized),
+        contentColor = ink,
+        contentPadding = PaddingValues(horizontal = 3.dp),
+        modifier = modifier,
+        fillWidth = fillWidth,
+        minWidth = minWidth,
+        buttonModifier = Modifier.semantics {
             contentDescription = description
             if (latched != null) stateDescription = if (latched) "On" else "Off"
         },
-        colors = ButtonDefaults.textButtonColors(contentColor = ink),
-        shape = MaterialTheme.shapes.small,
-        contentPadding = PaddingValues(horizontal = 3.dp),
     ) {
         Text(
             label,
