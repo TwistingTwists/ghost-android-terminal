@@ -1,7 +1,6 @@
 package dev.local.ghostterm.ui.workspace
 
 import androidx.activity.compose.BackHandler
-import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.systemGestureExclusion
@@ -10,6 +9,8 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
@@ -20,6 +21,8 @@ import dev.local.ghostterm.ui.dictation.DictationSettings
 import dev.local.ghostterm.ui.notices.NoticeHostBar
 import dev.local.ghostterm.ui.terminal.LocalTerminalServices
 import dev.local.ghostterm.ui.terminal.feedbackNoticeCandidate
+import dev.local.ghostterm.ui.theme.GlassRole
+import dev.local.ghostterm.ui.theme.glass
 import kotlinx.coroutines.launch
 
 private val DrawerColumnWidth = 300.dp
@@ -81,7 +84,10 @@ internal fun WorkspaceScaffold(
         // Keep content at one composition site across resizes and fullscreen transitions.
         Row(Modifier.fillMaxSize()) {
             if (permanent) {
-                Box(Modifier.width(DrawerColumnWidth).fillMaxHeight().background(MaterialTheme.colorScheme.surfaceContainerLow)) {
+                Box(
+                    Modifier.width(DrawerColumnWidth).fillMaxHeight()
+                        .glass(role = GlassRole.Panel, shape = RectangleShape),
+                ) {
                     SessionDrawer(title, create, rows, null, show, dismissible = false, onDismiss = {}, developerMode = developerMode)
                 }
                 VerticalDivider(color = MaterialTheme.colorScheme.surfaceVariant)
@@ -91,11 +97,15 @@ internal fun WorkspaceScaffold(
                     .then(if (permanent) Modifier.consumeWindowInsets(WindowInsets.safeDrawing.only(WindowInsetsSides.Start)) else Modifier),
                 drawerState = drawer,
                 gesturesEnabled = visible,
+                scrimColor = SessionDrawerScrim,
                 drawerContent = {
                     ModalDrawerSheet(
                         drawerState = drawer,
-                        modifier = Modifier.width(width),
-                        drawerContainerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+                        modifier = Modifier.width(width).glass(role = GlassRole.Panel, shape = SessionDrawerShape),
+                        drawerShape = SessionDrawerShape,
+                        drawerContainerColor = Color.Transparent,
+                        drawerContentColor = MaterialTheme.colorScheme.onSurface,
+                        drawerTonalElevation = 0.dp,
                         windowInsets = WindowInsets.safeDrawing,
                     ) {
                         if (visible) SessionDrawer(

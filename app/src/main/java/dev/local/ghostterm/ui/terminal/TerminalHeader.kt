@@ -6,11 +6,13 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
@@ -28,6 +30,9 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import dev.local.ghostterm.core.SessionId
 import dev.local.ghostterm.core.SessionInfo
+import dev.local.ghostterm.ui.theme.GlassRole
+import dev.local.ghostterm.ui.theme.WarmAccent
+import dev.local.ghostterm.ui.theme.glass
 
 /** Attached shells have a display identity but no local environment or child process. */
 internal data class TerminalPane(val id: SessionId, val title: String, val local: SessionInfo? = null, val destination: String = title) {
@@ -57,6 +62,9 @@ internal data class TerminalSelectionActions(val onCopy: () -> Unit, val onCance
 
 /** Last non-null subtitle, kept for a selection overlay that measures the identity slot. */
 private class HeaderSubtitleMemory { var value: String? = null }
+
+/** Pill shape for the quiet glass header surface. Draw-only: header bounds stay unchanged. */
+private val HeaderShape = RoundedCornerShape(25.dp)
 
 @Composable
 internal fun TerminalSessionHeader(
@@ -167,10 +175,31 @@ private fun RowScope.SessionIdentity(
         onLongClickLabel = if (onRename != null) "Rename session" else null,
     )
         .heightIn(min = 48.dp).padding(horizontal = 8.dp), verticalArrangement = Arrangement.Center) {
-        Text(session.title, style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            HeaderStatusDot(session)
+            Text(
+                session.title, style = MaterialTheme.typography.titleMedium, maxLines = 1,
+                overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f).padding(start = 8.dp),
+            )
+        }
         if (subtitle != null) Text(subtitle, style = MaterialTheme.typography.labelSmall, maxLines = 1,
             overflow = TextOverflow.Ellipsis, color = MaterialTheme.colorScheme.onSurfaceVariant)
     }
+}
+
+/** Session state as a dot, always beside the session title text so color is never the only cue. */
+@Composable
+private fun HeaderStatusDot(session: TerminalPane) {
+    val local = session.local
+    val tint: Color
+    val filled: Boolean
+    when {
+        local?.disconnected == true -> { tint = WarmAccent; filled = true }
+        local?.exitCode != null -> { tint = MaterialTheme.colorScheme.outline; filled = false }
+        else -> { tint = MaterialTheme.colorScheme.tertiary; filled = true }
+    }
+    val dot = Modifier.size(7.dp)
+    if (filled) Box(dot.background(tint, CircleShape)) else Box(dot.border(1.5.dp, tint, CircleShape))
 }
 
 /**
@@ -204,7 +233,7 @@ internal fun TerminalReaderHeader(
 
 @Composable
 private fun TerminalSelectionOverlay(selection: TerminalSelectionActions, modifier: Modifier = Modifier) {
-    Box(modifier.background(MaterialTheme.colorScheme.surface)) {
+    Box(modifier.clip(HeaderShape).background(MaterialTheme.colorScheme.surface)) {
         // Block touches over the hidden title and buttons without disturbing the action buttons above.
         Box(Modifier.matchParentSize().consumeTouches())
         Row(
@@ -242,7 +271,9 @@ private fun HeaderRow(modifier: Modifier = Modifier, content: @Composable RowSco
 @Composable
 private fun HeaderSurface(modifier: Modifier = Modifier, content: @Composable RowScope.() -> Unit) {
     Row(
-        modifier.fillMaxWidth().background(MaterialTheme.colorScheme.surface).padding(horizontal = 4.dp),
+        modifier.fillMaxWidth()
+            .glass(role = GlassRole.Panel, shape = HeaderShape)
+            .padding(horizontal = 4.dp),
         verticalAlignment = Alignment.CenterVertically,
         content = content,
     )
