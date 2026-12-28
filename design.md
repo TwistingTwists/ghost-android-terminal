@@ -25,6 +25,11 @@ The palette lives once in `ui/theme/Obsidian.kt`. `res/values/obsidian.xml` keep
 | Sage | `#93D9BC` | Healthy status dots, always paired with a label |
 | Error face | `#341C1F` → `#1A0F11` | Failure surfaces; `colorScheme.error` stays failure text |
 
+## App icon
+
+- The mark is the launch screen's ring sculpture: the same sweep (-50° to 77°), drift direction and wire gradient (`#FFFFFF` → `#96BDCB` → `#404D54` → `#F7CE95`), cut from 32 hairlines to 11 rings of 1.7 units so it reads at 48 px. It sits on graphite (`#1D2227` → `#0C0E10`).
+- `tools/launcher-icon` is the only source. It writes the three adaptive icon layers and the website's SVG, keeps the mark inside the 33 unit circle every launcher mask shows, and `just check` fails when a drawable was edited by hand. The themed layer is the same rings in one colour.
+
 ## Glass material
 
 - `Modifier.glass(role, shape, enabled, elevation)` in `ui/theme/Glass.kt` draws every shared surface. The role enum is `Panel`, `Raised`, `Selected`, `Recording`, `RecordingCapsule` and `Error`; call sites map their own state to a role (rows map `RowStatus`, notices map `NoticeTone`, the dictation mic key maps `Recording`, the recording dock capsule maps `RecordingCapsule`, the drawer maps `Selected`).

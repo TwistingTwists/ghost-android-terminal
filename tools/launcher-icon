@@ -1,0 +1,323 @@
+#!/usr/bin/env python3
+"""Generate the Ghost Terminal mark: the launch screen's ring sculpture, cut down for an icon.
+
+SessionsScreen.kt draws 32 ellipses of 128 x 90, each turned 4.1 degrees further than the last
+and moved a little along a line, in a wire gradient that turns with its ellipse. At icon size 32
+hairlines blur into a smudge, so the mark keeps the same sweep, the same drift direction and the
+same wire, with fewer and heavier rings. One description produces the adaptive icon layers and the
+SVG the website uses, so the three can never drift apart.
+
+    tools/launcher-icon --write          rewrite the three launcher drawables
+    tools/launcher-icon --check          fail if the drawables are not what this script produces
+    tools/launcher-icon --svg FILE       write the full icon (background and rings) as SVG
+    tools/launcher-icon --mark FILE      write the rings alone as SVG, cropped to the mark
+"""
+
+from __future__ import annotations
+
+import argparse
+import math
+import sys
+from dataclasses import dataclass
+from pathlib import Path
+from xml.etree import ElementTree
+
+REPO = Path(__file__).resolve().parent.parent
+DRAWABLES = REPO / "app/src/main/res/drawable"
+
+# The sculpture, as SessionsScreen.kt draws it.
+RADIUS_X = 64.0
+RADIUS_Y = 45.0
+FIRST_TURN = -50.0
+SWEEP = 4.1 * 31
+DRIFT = (2.7 * 31, -0.7 * 31)
+WIRE = ((0.0, "FFFFFF"), (0.33, "96BDCB"), (0.65, "404D54"), (1.0, "F7CE95"))
+# The gradient runs from the top left of an ellipse's box to 70% across its bottom edge.
+WIRE_END = (0.7, 1.0)
+
+# The icon. An adaptive icon is 108 units square and a launcher may crop it to a 66 unit circle.
+CANVAS = 108.0
+CENTRE = CANVAS / 2
+SAFE_RADIUS = 33.0
+BACKGROUND = ("1D2227", "0C0E10")
+KAPPA = 0.5522847498307936
+
+
+@dataclass(frozen=True)
+class Mark:
+    """How the sculpture is cut down. The defaults are the shipped icon."""
+
+    rings: int = 11
+    stroke: float = 1.7
+    # How much of the sculpture's sideways travel the icon keeps. All of it makes a wide ribbon
+    # that leaves a square icon mostly empty; none of it makes a rosette that is not the artwork.
+    drift: float = 0.42
+    fit_radius: float = 30.5
+    quiet: float = 0.5
+    loud: float = 1.0
+
+
+@dataclass(frozen=True)
+class Ring:
+    centre: tuple[float, float]
+    radius_x: float
+    radius_y: float
+    turn: float
+    alpha: float
+
+    def point(self, x: float, y: float) -> tuple[float, float]:
+        """A point given in the ring's own axes, in icon coordinates."""
+        cos, sin = math.cos(math.radians(self.turn)), math.sin(math.radians(self.turn))
+        return (self.centre[0] + x * cos - y * sin, self.centre[1] + x * sin + y * cos)
+
+    def path(self) -> str:
+        rx, ry = self.radius_x, self.radius_y
+        kx, ky = rx * KAPPA, ry * KAPPA
+        start = self.point(rx, 0)
+        curves = (
+            ((rx, ky), (kx, ry), (0, ry)),
+            ((-kx, ry), (-rx, ky), (-rx, 0)),
+            ((-rx, -ky), (-kx, -ry), (0, -ry)),
+            ((kx, -ry), (rx, -ky), (rx, 0)),
+        )
+        parts = [f"M{number(start[0])},{number(start[1])}"]
+        for curve in curves:
+            parts.append("C" + " ".join(f"{number(px)},{number(py)}" for px, py in (self.point(*p) for p in curve)))
+        return " ".join(parts) + " Z"
+
+    def wire(self) -> tuple[tuple[float, float], tuple[float, float]]:
+        rx, ry = self.radius_x, self.radius_y
+        return (
+            self.point(-rx, -ry),
+            self.point(-rx + 2 * rx * WIRE_END[0], -ry + 2 * ry * WIRE_END[1]),
+        )
+
+    def reach(self, stroke: float, centre: tuple[float, float]) -> float:
+        """The furthest painted distance from [centre]."""
+        furthest = 0.0
+        for step in range(360):
+            angle = math.radians(step)
+            x, y = self.point(self.radius_x * math.cos(angle), self.radius_y * math.sin(angle))
+            furthest = max(furthest, math.hypot(x - centre[0], y - centre[1]))
+        return furthest + stroke / 2
+
+
+def number(value: float) -> str:
+    text = f"{value:.2f}".rstrip("0").rstrip(".")
+    return "0" if text in ("-0", "") else text
+
+
+def rings(mark: Mark) -> list[Ring]:
+    """The sculpture's rings, scaled and centred so the whole mark sits inside [Mark.fit_radius]."""
+    last = max(mark.rings - 1, 1)
+    raw = [
+        Ring(
+            centre=(DRIFT[0] * mark.drift * i / last, DRIFT[1] * mark.drift * i / last),
+            radius_x=RADIUS_X,
+            radius_y=RADIUS_Y,
+            turn=FIRST_TURN + SWEEP * i / last,
+            # The sculpture is brightest at both ends of the sweep and quietest in the middle.
+            alpha=mark.quiet + (mark.loud - mark.quiet) * abs(i - last / 2) / (last / 2),
+        )
+        for i in range(mark.rings)
+    ]
+    points = [
+        ring.point(ring.radius_x * math.cos(math.radians(a)), ring.radius_y * math.sin(math.radians(a)))
+        for ring in raw
+        for a in range(0, 360, 3)
+    ]
+    middle = (
+        (min(x for x, _ in points) + max(x for x, _ in points)) / 2,
+        (min(y for _, y in points) + max(y for _, y in points)) / 2,
+    )
+    reach = max(ring.reach(0.0, middle) for ring in raw)
+    scale = (mark.fit_radius - mark.stroke / 2) / reach
+    return [
+        Ring(
+            centre=(CENTRE + (ring.centre[0] - middle[0]) * scale, CENTRE + (ring.centre[1] - middle[1]) * scale),
+            radius_x=ring.radius_x * scale,
+            radius_y=ring.radius_y * scale,
+            turn=ring.turn,
+            alpha=ring.alpha,
+        )
+        for ring in raw
+    ]
+
+
+def reach(mark: Mark) -> float:
+    return max(ring.reach(mark.stroke, (CENTRE, CENTRE)) for ring in rings(mark))
+
+
+HEADER = """<?xml version="1.0" encoding="utf-8"?>
+<!-- Generated by tools/launcher-icon. Change the mark there and regenerate; do not edit this file. -->
+"""
+
+
+def vector(body: str, gradients: bool) -> str:
+    aapt = '\n    xmlns:aapt="http://schemas.android.com/aapt"' if gradients else ""
+    return (
+        HEADER
+        + f'<vector xmlns:android="http://schemas.android.com/apk/res/android"{aapt}\n'
+        + '    android:width="108dp"\n    android:height="108dp"\n'
+        + '    android:viewportWidth="108"\n    android:viewportHeight="108">\n'
+        + body
+        + "</vector>\n"
+    )
+
+
+def foreground(mark: Mark) -> str:
+    body = (
+        "\n    <!-- The launch screen's ring sculpture: the same sweep and wire, with fewer and heavier\n"
+        f"         rings. Its furthest painted point is {number(reach(mark))} units from the centre, inside the\n"
+        "         33 unit circle every launcher mask keeps. -->\n"
+    )
+    for ring in rings(mark):
+        start, end = ring.wire()
+        stops = "\n".join(
+            f'                    <item android:offset="{number(offset)}" android:color="#FF{colour}" />'
+            for offset, colour in WIRE
+        )
+        body += (
+            "    <path\n"
+            f'        android:pathData="{ring.path()}"\n'
+            f'        android:strokeWidth="{number(mark.stroke)}"\n'
+            f'        android:strokeAlpha="{number(ring.alpha)}">\n'
+            '        <aapt:attr name="android:strokeColor">\n'
+            "            <gradient\n"
+            '                android:type="linear"\n'
+            f'                android:startX="{number(start[0])}"\n'
+            f'                android:startY="{number(start[1])}"\n'
+            f'                android:endX="{number(end[0])}"\n'
+            f'                android:endY="{number(end[1])}">\n'
+            f"{stops}\n"
+            "            </gradient>\n"
+            "        </aapt:attr>\n"
+            "    </path>\n"
+        )
+    return vector(body, gradients=True)
+
+
+def monochrome(mark: Mark) -> str:
+    body = (
+        "\n    <!-- The foreground's rings in one colour: the system tints this layer for themed icons,\n"
+        "         and the rings keep their quiet middle through alpha alone. -->\n"
+    )
+    for ring in rings(mark):
+        body += (
+            "    <path\n"
+            f'        android:pathData="{ring.path()}"\n'
+            f'        android:strokeWidth="{number(mark.stroke)}"\n'
+            f'        android:strokeAlpha="{number(ring.alpha)}"\n'
+            '        android:strokeColor="#FFFFFFFF" />\n'
+        )
+    return vector(body, gradients=False)
+
+
+def background() -> str:
+    top, bottom = BACKGROUND
+    body = (
+        "\n    <!-- Full bleed graphite, so every launcher mask is covered edge to edge. -->\n"
+        "    <path android:pathData=\"M0,0 L108,0 L108,108 L0,108 Z\">\n"
+        '        <aapt:attr name="android:fillColor">\n'
+        "            <gradient\n"
+        '                android:type="linear"\n'
+        '                android:startX="54"\n                android:startY="0"\n'
+        '                android:endX="54"\n                android:endY="108">\n'
+        f'                <item android:offset="0" android:color="#FF{top}" />\n'
+        f'                <item android:offset="1" android:color="#FF{bottom}" />\n'
+        "            </gradient>\n"
+        "        </aapt:attr>\n"
+        "    </path>\n"
+    )
+    return vector(body, gradients=True)
+
+
+def svg_rings(mark: Mark, prefix: str = "w") -> tuple[str, str]:
+    """The gradient definitions and the stroked rings."""
+    definitions, paths = [], []
+    for index, ring in enumerate(rings(mark)):
+        start, end = ring.wire()
+        stops = "".join(f'<stop offset="{number(offset)}" stop-color="#{colour.lower()}"/>' for offset, colour in WIRE)
+        definitions.append(
+            f'<linearGradient id="{prefix}{index}" gradientUnits="userSpaceOnUse" '
+            f'x1="{number(start[0])}" y1="{number(start[1])}" x2="{number(end[0])}" y2="{number(end[1])}">{stops}</linearGradient>'
+        )
+        paths.append(
+            f'<path d="{ring.path()}" stroke="url(#{prefix}{index})" stroke-width="{number(mark.stroke)}" '
+            f'stroke-opacity="{number(ring.alpha)}"/>'
+        )
+    return "".join(definitions), "".join(paths)
+
+
+def svg_icon(mark: Mark, corner: float = 24.0) -> str:
+    """The whole icon. The rings are enlarged to fill a plain square the way a launcher's zoom does."""
+    definitions, paths = svg_rings(mark)
+    top, bottom = BACKGROUND
+    zoom = 1.32
+    return (
+        '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 108 108">'
+        f'<defs><linearGradient id="g" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#{top.lower()}"/>'
+        f'<stop offset="1" stop-color="#{bottom.lower()}"/></linearGradient>{definitions}</defs>'
+        f'<rect width="108" height="108" rx="{number(corner)}" fill="url(#g)"/>'
+        f'<g fill="none" transform="translate(54 54) scale({zoom}) translate(-54 -54)">{paths}</g>'
+        "</svg>\n"
+    )
+
+
+def svg_mark(mark: Mark) -> str:
+    """The rings alone, on no background, cropped to the circle they fit in."""
+    definitions, paths = svg_rings(mark)
+    edge = mark.fit_radius + 0.5
+    box = f"{number(CENTRE - edge)} {number(CENTRE - edge)} {number(2 * edge)} {number(2 * edge)}"
+    return f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="{box}" fill="none"><defs>{definitions}</defs>{paths}</svg>\n'
+
+
+def outputs(mark: Mark) -> dict[Path, str]:
+    files = {
+        DRAWABLES / "ic_launcher_foreground.xml": foreground(mark),
+        DRAWABLES / "ic_launcher_monochrome.xml": monochrome(mark),
+        DRAWABLES / "ic_launcher_background.xml": background(),
+    }
+    for text in files.values():
+        # A drawable that is not well-formed XML only fails later, inside the resource compiler.
+        ElementTree.fromstring(text.encode())
+    return files
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("--write", action="store_true")
+    parser.add_argument("--check", action="store_true")
+    parser.add_argument("--svg", type=Path)
+    parser.add_argument("--mark", type=Path)
+    defaults = Mark()
+    parser.add_argument("--rings", type=int, default=defaults.rings)
+    parser.add_argument("--stroke", type=float, default=defaults.stroke)
+    parser.add_argument("--drift", type=float, default=defaults.drift)
+    args = parser.parse_args()
+    mark = Mark(rings=args.rings, stroke=args.stroke, drift=args.drift)
+    if mark != defaults and (args.write or args.check):
+        parser.error("--rings, --stroke and --drift are for trying a mark with --svg or --mark; change Mark to ship one")
+    if reach(mark) > SAFE_RADIUS:
+        print(f"the mark reaches {reach(mark):.2f} units from the centre; a launcher keeps {SAFE_RADIUS}", file=sys.stderr)
+        return 1
+    if args.svg:
+        args.svg.write_text(svg_icon(mark))
+    if args.mark:
+        args.mark.write_text(svg_mark(mark))
+    if args.write:
+        for path, text in outputs(mark).items():
+            path.write_text(text)
+            print(path.relative_to(REPO))
+    if args.check:
+        stale = [path for path, text in outputs(mark).items() if not path.is_file() or path.read_text() != text]
+        for path in stale:
+            print(f"{path.relative_to(REPO)} is not what tools/launcher-icon produces; run it with --write", file=sys.stderr)
+        return 1 if stale else 0
+    if not (args.write or args.check or args.svg or args.mark):
+        parser.print_help()
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

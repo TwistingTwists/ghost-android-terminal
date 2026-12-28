@@ -140,6 +140,7 @@ guard:
 # have run. The instrumentation suite itself needs a device and is `just check-device`.
 check: _require
     ./tools/check-release
+    ./tools/launcher-icon --check
     python3 tools/test_terminal_config_helper.py
     python3 tools/test_benchmark_scroll.py
     python3 tools/test_scroll_trace.py
