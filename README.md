@@ -89,7 +89,7 @@ See the [Ghost Link setup & CLI guide](ghost-link/README.md) and [QUIC & P2P arc
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/assets/svg/story-mobile-input-dark.svg" />
   <source media="(prefers-color-scheme: light)" srcset="docs/assets/svg/story-mobile-input-light.svg" />
-  <img src="docs/assets/svg/story-mobile-input-dark.svg" width="100%" alt="Offline on-device speech dictation with personal aliases and review-before-insert, plus Share-to-Ghost-Terminal 64 MiB BLAKE3 screenshot upload to a remote agent." />
+  <img src="docs/assets/svg/story-mobile-input-dark.svg" width="100%" alt="Offline on-device speech dictation with personal aliases and review on demand, plus Share-to-Ghost-Terminal 64 MiB BLAKE3 screenshot upload to a remote agent." />
 </picture>
 
 <br />
@@ -104,7 +104,7 @@ See the [Ghost Link setup & CLI guide](ghost-link/README.md) and [QUIC & P2P arc
 Typing flags on glass is slow, and getting a phone screenshot into a remote CLI agent shouldn't require AirDrop, `scp`, and a temporary filename.
 
 - **On-device offline dictation**: tap the microphone in the shortcut bar to transcribe locally—audio never leaves RAM. **Phonon 2.5** (183 MB) ships as the default across 25 languages, with **Whistle** (7 European languages) and experimental **Cohere Nano Redux** (175 MB, ARM64 dot-product devices) selectable in settings.
-- **Personal aliases and review-before-insert**: map spoken phrases like `"cube control"` to `kubectl`. Every transcript opens in a review draft before tapping **Insert**; Ghost Terminal never presses Enter for you. Your latest 500 edits stay in a local database with JSONL export.
+- **Personal aliases and review on demand**: map spoken phrases like `"cube control"` to `kubectl`. Tap the microphone again and the transcript lands at the cursor, or tap the live transcript to review and edit it first; Ghost Terminal never presses Enter for you. Your latest 500 edits stay in a local database with JSONL export.
 - **Screenshot straight to the cursor**: use **Share → Ghost Terminal** from Photos (or keyboard image paste) to stage an image up to 64 MiB. Switch to the target shell and tap **Paste image**—Ghost uploads the bytes over a separate paced QUIC connection with BLAKE3 verification and inserts the host file path right at the cursor so Codex or Claude can read it immediately.
 - **Live-reloading shortcut bar**: customize keys, labels, custom command buttons, and fullscreen visibility in `~/.config/ghost-terminal/app/terminal.toml`. Valid edits apply immediately; invalid edits keep the last accepted config.
 
