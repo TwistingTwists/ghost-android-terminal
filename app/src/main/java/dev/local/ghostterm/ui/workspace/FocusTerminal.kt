@@ -12,7 +12,6 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.keepScreenOn
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -27,6 +26,7 @@ import dev.local.ghostterm.core.TerminalKey
 import dev.local.ghostterm.core.config.ScrollOnInput
 import dev.local.ghostterm.core.config.effectiveBar
 import dev.local.ghostterm.core.dictation.DictationState
+import dev.local.ghostterm.ui.dictation.DictationButton
 import dev.local.ghostterm.ui.terminal.TerminalReaderHeader
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import dev.local.ghostterm.core.input.PasteController
@@ -53,7 +53,6 @@ import dev.local.ghostterm.ui.shortcuts.TerminalShortcut
 import dev.local.ghostterm.ui.shortcuts.TerminalShortcutBar
 import dev.local.ghostterm.ui.shortcuts.UploadImageKey
 import dev.local.ghostterm.ui.shortcuts.barModel
-import dev.local.ghostterm.ui.terminal.DictationButton
 import dev.local.ghostterm.ui.terminal.DictationDock
 import dev.local.ghostterm.ui.terminal.isDictationDockVisible
 import dev.local.ghostterm.ui.terminal.LocalTerminalServices
@@ -109,7 +108,8 @@ internal fun FocusTerminal(
         binding.focus()
         onStopOrDispose { binding.blur() }
     }
-    val dictationState by dictation.state.collectAsStateWithLifecycle()
+    // Held, never read here: only the mic key, the dock and the gates below follow each state.
+    val dictationState = dictation.state.collectAsStateWithLifecycle()
     val configState by services.config.observe().collectAsStateWithLifecycle()
     val scope = rememberCoroutineScope()
     val history = rememberHistory(binding, pane, configState.config.terminal.scrollOnInput)
@@ -138,8 +138,7 @@ internal fun FocusTerminal(
     val dictationAction = if (!pane.reading) {
         terminalDictationAction(dictation, services.dictationEngines, dictationState)
     } else null
-    val keepScreen = if (dictationState is DictationState.Recording) Modifier.keepScreenOn() else Modifier
-    Box(Modifier.fillMaxSize().then(keepScreen)) {
+    Box(Modifier.fillMaxSize()) {
         Column(
             Modifier.fillMaxSize()
                 .background(MaterialTheme.colorScheme.surface)
@@ -191,8 +190,8 @@ internal fun FocusTerminal(
                     },
                 )
                 val showReading = interactive && !pane.selecting && notice == null && !navigation.inputPaused &&
-                    !library && !noticeCovered && dictationState !is DictationState.Recording && !isDictationDockVisible(dictationState)
-                if (showReading && liveFrame != null) ReadingAction(binding.reading, liveFrame, scope)
+                    !library && !noticeCovered
+                if (showReading && liveFrame != null) ReadingAction(binding.reading, liveFrame, dictationState, scope)
                 if (!pane.reading && dictationAction != null) {
                     DictationDock(dictation, dictationState, dictationAction, !workspace.covered, Modifier.align(Alignment.BottomCenter))
                 }
@@ -238,7 +237,11 @@ private fun rememberHistory(binding: InputBinding, pane: TerminalViewport, polic
 }
 
 @Composable
-private fun BoxScope.ReadingAction(position: ReadingPosition, frame: State<Frame>, scope: CoroutineScope) {
+private fun BoxScope.ReadingAction(
+    position: ReadingPosition, frame: State<Frame>, dictationState: State<DictationState>, scope: CoroutineScope,
+) {
+    val dictating by remember(dictationState) { derivedStateOf { isDictationDockVisible(dictationState.value) } }
+    if (dictating) return
     val current by remember(position, frame) { derivedStateOf { position.action(frame.value) } }
     val action = current ?: return
     if (action != ReadingPosition.Action.Back) {
@@ -271,7 +274,7 @@ private fun terminalInsets(immersive: Boolean, imeOpen: Boolean): WindowInsets {
 private fun ShortcutRail(
     barRows: BarModel, immersive: Boolean, workspace: WorkspaceNavigation, input: TerminalInput,
     feedback: Feedback, keyboardVisible: Boolean, ctrl: Boolean, pane: TerminalViewport,
-    dictationState: DictationState, onDictation: (() -> Unit)?,
+    dictationState: State<DictationState>, onDictation: (() -> Unit)?,
     paste: TerminalPaste, imagesSupported: Boolean, inputBlocked: Boolean,
 ) {
     val interactive = !workspace.covered && !pane.reading
@@ -318,7 +321,7 @@ private fun ShortcutRail(
 
 @Composable
 private fun TerminalNotices(
-    dictationState: DictationState,
+    dictationState: State<DictationState>,
     dictationDialogOpen: Boolean,
     noticeCovered: Boolean,
     immersive: Boolean,
@@ -366,7 +369,9 @@ private fun TerminalNotices(
             shares?.noticeCandidate(sharedReceipt)?.let(::add)
         }
     }
-    val dictationOverlayVisible = isDictationDockVisible(dictationState)
+    val dictationOverlayVisible by remember(dictationState) {
+        derivedStateOf { isDictationDockVisible(dictationState.value) }
+    }
     val reserveEdge = immersive && !barVisible
     TerminalNoticeOverlay(
         liveChips = combinedLiveChips,

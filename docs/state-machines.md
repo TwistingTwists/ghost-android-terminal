@@ -18,7 +18,8 @@ Application / ViewModel owners (survive Activity & Compose recreation)
 |   +-- ParserState           (core) escape sequence boundary scanner
 |   +-- DictationController   (core)
 |   |   +-- DictationState    Idle / Inserted -> Starting -> Recording -> Review(Decoding | ArmedInsert | Ready) -> Inserted -> Idle | Saving(failed) | Failure
-|   |   +-- ControllerPhase   Idle / Inserted -> Latching -> Starting -> Recording -> ReviewDecoding -> ReviewReady <-> Pasting -> Inserted -> SaveFailed <-> RetryingSave -> Idle | Failed
+|   |   |                     Recording -- confirm --> Review(ArmedInsert) -> Inserted  (direct insert, no review sheet)
+|   |   +-- ControllerPhase   Idle / Inserted -> Latching -> Starting -> Recording -> ReviewDecoding(Decoding | ArmedInsert) -> ReviewReady <-> Pasting -> Inserted -> SaveFailed <-> RetryingSave -> Idle | Failed
 |   |   +-- TakeArchive       Unopened -> Open(sink) -> Closed(capture?) | Failed -> Closed(null)
 |   +-- ChunkPhase            BeforeCut -> CutAtPause -> ResumedAfterCut -> CutAtPause | BeforeCut
 |   +-- DistroState           (core) Linux guest installation
@@ -72,7 +73,7 @@ Application / ViewModel owners (survive Activity & Compose recreation)
     +-- DictationDialog       Overview <-> EditAlias | ConfirmClear
     +-- SetupPromptState      Closed -> Offered(id) -> PickingArchive(id) -> Offered(id) | Closed
     +-- DockSlot              Hidden -> Active(state) -> Exiting(frozen) -> Hidden | Active(state)
-    +-- DecodingCuePhase      Hidden <-> GraceWaiting -> Visible -> Hidden
+    +-- DecodingCuePhase      Hidden <-> GraceWaiting -> Visible -> Hidden  (review header dots on Decoding; mic key arc on ArmedInsert)
     +-- LibraryState          Browsing(deleteFailed) <-> ConfirmDelete(file)
     +-- StorageAccess         Off -> Requesting -> Active | Off
     |                         Active <-> MissingPermission -> Off | Requesting
@@ -111,7 +112,8 @@ Application / ViewModel owners (survive Activity & Compose recreation)
 | `TakeArchive` | `DictationController` | `core/src/main/kotlin/dev/local/ghostterm/core/dictation/TakeArchive.kt` |
 | `DictationState`, `ControllerPhase` | `DictationController` | `core/src/main/kotlin/dev/local/ghostterm/core/dictation/DictationController.kt` |
 | `ChunkPhase` | `DictationChunks` | `app/src/main/java/dev/local/ghostterm/runtime/dictation/DictationChunks.kt` |
-| `SetupPromptState`, `DockSlot`, `DecodingCuePhase` | `TerminalDictation` | `app/src/main/java/dev/local/ghostterm/ui/terminal/TerminalDictation.kt` |
+| `SetupPromptState`, `DockSlot` | `TerminalDictation` | `app/src/main/java/dev/local/ghostterm/ui/terminal/TerminalDictation.kt` |
+| `DecodingCuePhase` | Review dock header and `DictationButton`, one instance each | `app/src/main/java/dev/local/ghostterm/ui/dictation/DecodingCue.kt` |
 | `KeyboardGate.Phase`, `ImeGridGate`, `TerminalFocus.Phase` | `TerminalViewport` | `app/src/main/java/dev/local/ghostterm/ui/workspace/{KeyboardGate,TerminalViewport}.kt` |
 | `ReadingPosition` | One per `InputBinding` | `app/src/main/java/dev/local/ghostterm/ui/terminal/scroll/ReadingPosition.kt` |
 | `HistoryMotion` | `TouchScroll` in `TerminalView` | `app/src/main/java/dev/local/ghostterm/ui/terminal/scroll/HistoryMotion.kt` |
@@ -188,6 +190,7 @@ Offers    Stopped(mode) -> Streaming(StreamAll) -- Unsupported --> Streaming(Str
           Streaming(mode) / Polling / Backoff(mode) -- background --> Stopped(mode)
 Recording Starting -- background --> Idle
           Recording -- stop / EOF / background --> Review(Decoding) -- confirm --> Review(ArmedInsert)
+          Recording -- confirm (mic key) --> Review(ArmedInsert)  (stops capture; one transition, never Review(Decoding))
           Review(ArmedInsert) -- edit / background --> Review(Decoding)
           Review(Ready | ArmedInsert finished) -- paste --> Inserted -- hold + save --> Idle | Saving(failed)
           Inserted -- background --> Idle (save continues in NonCancellable)
@@ -223,7 +226,16 @@ and pausing immediately on `ON_STOP`.
 Backgrounding during recorder startup cancels the attempt. Active recording
 enters docked `Review(Decoding)` immediately while the last chunk finishes;
 backgrounding also disarms a pending `ArmedInsert` back to `Decoding` and
-dismisses `Inserted` to `Idle` while the correction save finishes. Hiding setup
+dismisses `Inserted` to `Idle` while the correction save finishes.
+
+The mic key calls `confirm()` while recording, which stops capture and arms the
+insert in one transition. Tapping the listening capsule calls `stop()` and opens
+the review sheet instead. The dock shows the capsule for `Starting` and
+`Recording`, a sheet for an unarmed `Review` and for failures, and nothing for
+`Review(ArmedInsert)` or `Inserted`: those two report on the mic key, as an arc
+after a 180 ms grace and a green rim. So a take that leaves the app during the
+armed tail, or whose paste fails, returns as the review sheet, and a recorder
+that ends on its own at the two-minute limit also opens review, not an insert. Hiding setup
 leaves installation running. Only incomplete HTTPS downloads retain a prefix.
 Retries validate the range and verify the whole file before activation.
 

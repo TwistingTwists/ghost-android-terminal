@@ -164,14 +164,6 @@ class DictationPreviewTest {
         assertTrue(dictationSlideResets(openKey = 3, seenOpenKey = 2))
     }
 
-    @Test
-    fun disabledDictationKeyDimsItsFaceAndInk() {
-        assertEquals(1f, dictationButtonFaceAlpha(enabled = true), 0.0001f)
-        assertEquals(0.55f, dictationButtonFaceAlpha(enabled = false), 0.0001f)
-        assertEquals(1f, dictationButtonInkAlpha(enabled = true), 0.0001f)
-        assertEquals(0.38f, dictationButtonInkAlpha(enabled = false), 0.0001f)
-    }
-
     private companion object {
         const val LIVE_PREVIEW_LIMIT_FOR_TEST = 140
     }

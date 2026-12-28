@@ -20,6 +20,7 @@ The palette lives once in `ui/theme/Obsidian.kt`. `res/values/obsidian.xml` keep
 | Recording face | `#522E2C` → `#3A2423` | `GlassRole.Recording`: mic stop key face only; recording is distinct from error |
 | Recording capsule | `#1E2226` → `#0E1013` (alpha `#F5` → `#FC`) | `GlassRole.RecordingCapsule`: dark glass fill for the recording dock capsule |
 | Recording ink | `#FFAEA0` | Mic stop icon |
+| Done green | `#5FC987` | Mic key rim and wash for about half a second after dictated text lands; never a persistent state |
 | Warm accent | `#E0B062` | Warning accents and in-progress row dots |
 | Sage | `#93D9BC` | Healthy status dots, always paired with a label |
 | Error face | `#341C1F` → `#1A0F11` | Failure surfaces; `colorScheme.error` stays failure text |
@@ -36,6 +37,9 @@ The palette lives once in `ui/theme/Obsidian.kt`. `res/values/obsidian.xml` keep
 
 ## Motion and fallback
 
+- Dictation reports on the mic key, not on a card. The key turns red on the tap that starts a take, with no spinner. After the stop tap it returns to the mic glyph; if the last words take longer than 180 ms to decode, a champagne arc travels the key rim. A done-green rim and a confirm haptic mark the insert and fade in about 420 ms. Ring values are read in the draw phase, so they cause no recomposition.
+- The recording dock opens at once as a 50 dp listening circle and widens into the capsule when the first words arrive. Collapsing back to the circle snaps; only the widening animates. Tapping the capsule stops into the review sheet. The capsule and the sheet leave as soon as an insert is pending.
+- A dictation state change recomposes the mic key, the dock and their dialogs only. The terminal screen reads derived booleans that flip at most twice per take.
 - During live transcription, reserve 22 dp for six decorative bars and 12 dp for the gap before measuring overflow. Mirror placement with text direction. The bars indicate recording activity, not microphone volume. Hold them still when motion is disabled.
 
 - The cached static gradient is the default and the fallback. It stays legible when effects are disabled, unsupported by the renderer, in preview or too costly, with identical geometry and contrast.
