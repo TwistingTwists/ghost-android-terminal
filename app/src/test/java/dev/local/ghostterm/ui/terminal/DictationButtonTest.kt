@@ -12,54 +12,30 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 /**
- * Pure Kotlin checks for dictation UI state machines, button state, and dock visibility.
+ * Pure Kotlin checks for the dictation dock: visibility, slot freezing, setup prompt and review actions.
  */
 class DictationButtonTest {
-    @Test
-    fun theShippedButtonKeepsItsWords() {
-        assertEquals("Dictate", dictationDescription(description = null, recording = false))
-        assertEquals("Stop dictation", dictationDescription(description = null, recording = true))
-    }
-
-    @Test
-    fun theFilesDescriptionWins() {
-        assertEquals("Hold to talk", dictationDescription("Hold to talk", recording = false))
-        assertEquals("Hold to talk", dictationDescription("Hold to talk", recording = true))
-    }
-
     @Test
     fun dockVisibilityCoversDockedDictationStatesOnly() {
         val draft = DictationDraft("ls", "ls", "rec-1")
         val correction = DictationCorrection(draft, "ls")
 
         assertFalse(isDictationDockVisible(DictationState.Idle))
-        assertFalse(isDictationDockVisible(DictationState.Starting))
         assertFalse(isDictationDockVisible(DictationState.PermissionDenied))
-        assertFalse(isDictationDockVisible(DictationState.Recording("")))
-        assertFalse(isDictationDockVisible(DictationState.Recording("   ")))
+        // The capsule is there from the tap, before the microphone opens or a word is decoded.
+        assertTrue(isDictationDockVisible(DictationState.Starting))
+        assertTrue(isDictationDockVisible(DictationState.Recording("")))
+        assertTrue(isDictationDockVisible(DictationState.Recording("   ")))
         assertTrue(isDictationDockVisible(DictationState.Recording("ls")))
         assertTrue(isDictationDockVisible(DictationState.Review(draft, tail = ReviewTail.Decoding)))
-        assertTrue(isDictationDockVisible(DictationState.Review(draft, tail = ReviewTail.ArmedInsert)))
         assertTrue(isDictationDockVisible(DictationState.Review(draft, tail = ReviewTail.Ready)))
-        assertTrue(isDictationDockVisible(DictationState.Inserted("rec-1", "ls")))
+        // An armed insert and a finished one report on the mic key and leave the terminal clear.
+        assertFalse(isDictationDockVisible(DictationState.Review(draft, tail = ReviewTail.ArmedInsert)))
+        assertFalse(isDictationDockVisible(DictationState.Inserted("rec-1", "ls")))
         assertTrue(isDictationDockVisible(DictationState.Failure.NoSpeech()))
         assertTrue(isDictationDockVisible(DictationState.Failure.Transcription("boom")))
         assertFalse(isDictationDockVisible(DictationState.Saving(correction, failed = false)))
         assertTrue(isDictationDockVisible(DictationState.Saving(correction, failed = true)))
-    }
-
-    @Test
-    fun buttonIsEnabledInIdleInsertedAndRecordingOnly() {
-        val draft = DictationDraft("ls", "ls", "rec-1")
-        assertTrue(isDictationButtonEnabled(DictationState.Idle))
-        assertTrue(isDictationButtonEnabled(DictationState.Inserted("rec-1", "ls")))
-        assertTrue(isDictationButtonEnabled(DictationState.Recording("")))
-        assertFalse(isDictationButtonEnabled(DictationState.Starting))
-        assertFalse(isDictationButtonEnabled(DictationState.PermissionDenied))
-        assertFalse(isDictationButtonEnabled(DictationState.Review(draft, tail = ReviewTail.Decoding)))
-        assertFalse(isDictationButtonEnabled(DictationState.Review(draft, tail = ReviewTail.Ready)))
-        assertFalse(isDictationButtonEnabled(DictationState.Failure.NoSpeech()))
-        assertFalse(isDictationButtonEnabled(DictationState.Saving(DictationCorrection(draft, "ls"), failed = true)))
     }
 
     @Test
@@ -130,14 +106,15 @@ class DictationButtonTest {
         slot = advanceDockSlot(slot, review)
         assertEquals(DockSlot.Active(review), slot)
 
+        // Inserting from the sheet makes it leave at once; no card reports the insert.
         slot = advanceDockSlot(slot, inserted)
-        assertEquals(DockSlot.Active(inserted), slot)
+        assertEquals(DockSlot.Exiting(review), slot)
 
         // Multiple consecutive invisible states preserve the frozen card without flickering.
         slot = advanceDockSlot(slot, savingSilent)
-        assertEquals(DockSlot.Exiting(inserted), slot)
+        assertEquals(DockSlot.Exiting(review), slot)
         slot = advanceDockSlot(slot, DictationState.Idle)
-        assertEquals(DockSlot.Exiting(inserted), slot)
+        assertEquals(DockSlot.Exiting(review), slot)
 
         // Exit completes cleanly.
         assertEquals(DockSlot.Hidden, finishDockExit(slot))
@@ -150,14 +127,54 @@ class DictationButtonTest {
     }
 
     @Test
-    fun decodingCuePhaseTransitionsAcrossTailsAndGraceTimer() {
-        assertEquals(DecodingCuePhase.GraceWaiting, decodingCueOnTail(ReviewTail.Decoding))
-        assertEquals(DecodingCuePhase.Hidden, decodingCueOnTail(ReviewTail.ArmedInsert))
-        assertEquals(DecodingCuePhase.Hidden, decodingCueOnTail(ReviewTail.Ready))
+    fun directInsertShowsTheCapsuleThenLeavesTheTerminalClear() {
+        val draft = DictationDraft("ls", "ls", "rec-1")
+        val listening = DictationState.Recording("")
+        val heard = DictationState.Recording("ls")
+        val armed = DictationState.Review(draft, tail = ReviewTail.ArmedInsert)
+        val inserted = DictationState.Inserted("rec-1", "ls")
 
-        assertEquals(DecodingCuePhase.Visible, decodingCueOnGraceElapsed(DecodingCuePhase.GraceWaiting))
-        assertEquals(DecodingCuePhase.Hidden, decodingCueOnGraceElapsed(DecodingCuePhase.Hidden))
-        assertEquals(DecodingCuePhase.Visible, decodingCueOnGraceElapsed(DecodingCuePhase.Visible))
+        var slot = advanceDockSlot(DockSlot.Hidden, DictationState.Starting)
+        assertEquals(DockSlot.Active(DictationState.Starting), slot)
+        slot = advanceDockSlot(slot, listening)
+        assertEquals(DockSlot.Active(listening), slot)
+        slot = advanceDockSlot(slot, heard)
+        assertEquals(DockSlot.Active(heard), slot)
+
+        // The mic tap arms the insert: the capsule leaves frozen on its last words.
+        slot = advanceDockSlot(slot, armed)
+        assertEquals(DockSlot.Exiting(heard), slot)
+        slot = advanceDockSlot(slot, inserted)
+        assertEquals(DockSlot.Exiting(heard), slot)
+        slot = advanceDockSlot(slot, DictationState.Idle)
+        assertEquals(DockSlot.Exiting(heard), slot)
+        assertEquals(DockSlot.Hidden, finishDockExit(slot))
+
+        // A paste that fails brings the take back as a sheet, even mid exit.
+        val failed = DictationState.Review(draft, tail = ReviewTail.Ready, error = InsertFailure("Terminal busy"))
+        assertEquals(DockSlot.Active(failed), advanceDockSlot(DockSlot.Exiting(heard), failed))
+        assertEquals(DockSlot.Active(failed), advanceDockSlot(DockSlot.Hidden, failed))
+
+        // So does leaving the app during the armed tail, which disarms it.
+        val disarmed = DictationState.Review(draft, tail = ReviewTail.Decoding)
+        assertEquals(DockSlot.Active(disarmed), advanceDockSlot(DockSlot.Exiting(heard), disarmed))
+
+        // A new take inside the exit reuses the card as the listening capsule.
+        assertEquals(
+            DockSlot.Active(DictationState.Starting),
+            advanceDockSlot(DockSlot.Exiting(heard), DictationState.Starting),
+        )
+    }
+
+    @Test
+    fun armingFromTheReviewSheetClosesTheSheet() {
+        val draft = DictationDraft("ls", "ls", "rec-1")
+        val decoding = DictationState.Review(draft, tail = ReviewTail.Decoding)
+        val armed = DictationState.Review(draft, tail = ReviewTail.ArmedInsert)
+
+        val sheet = advanceDockSlot(DockSlot.Hidden, decoding)
+        assertEquals(DockSlot.Active(decoding), sheet)
+        assertEquals(DockSlot.Exiting(decoding), advanceDockSlot(sheet, armed))
     }
 
     @Test
@@ -180,15 +197,14 @@ class DictationButtonTest {
             insertButtonUi(DictationState.Review(textDraft, text = "ls", tail = ReviewTail.Decoding)),
         )
 
-        // ArmedInsert always renders ArmedDots (disabled).
+        // An armed take has left the sheet, so a leaving sheet never offers the insert again.
         assertEquals(
-            InsertButtonUi.ArmedDots,
+            InsertButtonUi.Insert(enabled = false),
             insertButtonUi(DictationState.Review(textDraft, text = "ls", tail = ReviewTail.ArmedInsert)),
         )
-        assertFalse(InsertButtonUi.ArmedDots.enabled)
         assertEquals(
-            InsertButtonUi.ArmedDots,
-            insertButtonUi(DictationState.Review(textDraft, text = "ls", tail = ReviewTail.ArmedInsert, error = failure)),
+            InsertButtonUi.Insert(enabled = false),
+            insertButtonUi(DictationState.Review(blankDraft, text = "", tail = ReviewTail.ArmedInsert)),
         )
 
         // Ready without error requires non-blank text and interactivity.

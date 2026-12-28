@@ -210,29 +210,102 @@ class DictationMotionTest {
     }
 
     @Test
-    fun capsuleOpeningReplaysOnlyOnNonblankRecordingFromHiddenOrExiting() {
+    fun capsuleOpensOnlyOnTheUpdateThatBringsItsFirstWords() {
         val draft = DictationDraft("ls", "ls", "rec-1")
+        val listening = DictationState.Recording("")
         val recording = DictationState.Recording("ls")
         val more = DictationState.Recording("ls -la")
         val review = DictationState.Review(draft, tail = ReviewTail.Ready)
 
+        // The usual path: the listening circle is already on screen when the first words arrive.
+        assertTrue(dictationDockOpensCapsule(DockSlot.Active(DictationState.Starting), DockSlot.Active(recording)))
+        assertTrue(dictationDockOpensCapsule(DockSlot.Active(listening), DockSlot.Active(recording)))
         assertTrue(dictationDockOpensCapsule(DockSlot.Hidden, DockSlot.Active(recording)))
         assertTrue(dictationDockOpensCapsule(DockSlot.Exiting(more), DockSlot.Active(recording)))
+        assertTrue(dictationDockOpensCapsule(DockSlot.Exiting(review), DockSlot.Active(recording)))
+
+        // Later words, the circle itself, sheets and exits never open it again.
         assertFalse(dictationDockOpensCapsule(DockSlot.Active(recording), DockSlot.Active(more)))
         assertFalse(dictationDockOpensCapsule(DockSlot.Active(recording), DockSlot.Exiting(recording)))
-        assertFalse(dictationDockOpensCapsule(DockSlot.Hidden, DockSlot.Active(review)))
+        assertFalse(dictationDockOpensCapsule(DockSlot.Hidden, DockSlot.Active(DictationState.Starting)))
+        assertFalse(dictationDockOpensCapsule(DockSlot.Hidden, DockSlot.Active(listening)))
         assertFalse(dictationDockOpensCapsule(DockSlot.Hidden, DockSlot.Active(DictationState.Recording("   "))))
-        assertTrue(dictationDockOpensCapsule(DockSlot.Exiting(review), DockSlot.Active(recording)))
+        assertFalse(dictationDockOpensCapsule(DockSlot.Hidden, DockSlot.Active(review)))
         assertFalse(dictationDockOpensCapsule(DockSlot.Exiting(review), DockSlot.Active(review)))
-        assertFalse(dictationDockOpensCapsule(DockSlot.Exiting(DictationState.Recording("ls")), DockSlot.Active(DictationState.Recording("   "))))
+        assertFalse(dictationDockOpensCapsule(DockSlot.Exiting(recording), DockSlot.Active(DictationState.Recording("   "))))
 
-        // Rapid stop then restart through the real slot transitions reopens the capsule.
+        // Stop then restart through the real slot transitions: circle first, then a fresh opening.
         val active = advanceDockSlot(DockSlot.Hidden, recording)
-        assertTrue(dictationDockOpensCapsule(DockSlot.Hidden, active))
         val exiting = advanceDockSlot(active, DictationState.Idle)
         assertTrue(exiting is DockSlot.Exiting)
-        val reopened = advanceDockSlot(exiting, more)
-        assertTrue(dictationDockOpensCapsule(exiting, reopened))
+        val restarted = advanceDockSlot(exiting, DictationState.Starting)
+        assertFalse(dictationDockOpensCapsule(exiting, restarted))
+        val reopened = advanceDockSlot(restarted, more)
+        assertTrue(dictationDockOpensCapsule(restarted, reopened))
+    }
+
+    @Test
+    fun listeningCoversStartingAndRecordingAndOnlyWordsExpandTheCapsule() {
+        val draft = DictationDraft("ls", "ls", "rec-1")
+
+        assertTrue(isDictationListening(DictationState.Starting))
+        assertTrue(isDictationListening(DictationState.Recording("")))
+        assertTrue(isDictationListening(DictationState.Recording("ls")))
+        assertFalse(isDictationListening(DictationState.Idle))
+        assertFalse(isDictationListening(DictationState.Review(draft, tail = ReviewTail.ArmedInsert)))
+        assertFalse(isDictationListening(DictationState.Inserted("rec-1", "ls")))
+        assertFalse(isDictationListening(DictationState.Failure.NoSpeech()))
+
+        assertFalse(isDictationCapsuleExpanded(DictationState.Starting))
+        assertFalse(isDictationCapsuleExpanded(DictationState.Recording("")))
+        assertFalse(isDictationCapsuleExpanded(DictationState.Recording("  ")))
+        assertTrue(isDictationCapsuleExpanded(DictationState.Recording("ls")))
+        assertFalse(isDictationCapsuleExpanded(DictationState.Review(draft, tail = ReviewTail.Ready)))
+    }
+
+    @Test
+    fun onlyTheFirstWordsAnimateTheCapsuleOpen() {
+        fun step(listening: Boolean, expanded: Boolean, active: Boolean = true, motion: Boolean = true) =
+            dictationMorphStep(listening, expanded, active, motion)
+
+        assertEquals(DictationMorphStep.AnimateOpen, step(listening = true, expanded = true))
+        assertEquals(DictationMorphStep.SnapOpen, step(listening = true, expanded = true, motion = false))
+        // A capsule without words is the circle, reached without an animation in either motion mode.
+        assertEquals(DictationMorphStep.SnapClosed, step(listening = true, expanded = false))
+        assertEquals(DictationMorphStep.SnapClosed, step(listening = true, expanded = false, motion = false))
+        // A leaving capsule keeps the shape it had.
+        assertEquals(DictationMorphStep.Hold, step(listening = true, expanded = true, active = false))
+        assertEquals(DictationMorphStep.Hold, step(listening = true, expanded = false, active = false))
+        // Sheets and failures are full width whether or not they are leaving.
+        assertEquals(DictationMorphStep.SnapOpen, step(listening = false, expanded = false))
+        assertEquals(DictationMorphStep.SnapOpen, step(listening = false, expanded = false, active = false))
+        assertEquals(DictationMorphStep.SnapOpen, step(listening = false, expanded = false, motion = false))
+    }
+
+    @Test
+    fun waveformIsCentredInTheListeningCircleAndRestsAtTheCapsulePadding() {
+        // 50 dp circle, 22 dp waveform: 14 dp on each side.
+        assertEquals(14f, dictationPillStartPaddingDp(progress = 0f, circleDiameterDp = 50f), 0.001f)
+        assertEquals(18f, dictationPillStartPaddingDp(progress = 1f, circleDiameterDp = 50f), 0.001f)
+        assertEquals(16f, dictationPillStartPaddingDp(progress = 0.5f, circleDiameterDp = 50f), 0.001f)
+        // A larger text scale grows the circle; the waveform stays centred in it.
+        assertEquals(21.5f, dictationPillStartPaddingDp(progress = 0f, circleDiameterDp = 65f), 0.001f)
+        assertEquals(18f, dictationPillStartPaddingDp(progress = 1f, circleDiameterDp = 65f), 0.001f)
+        // Total for hostile inputs.
+        assertEquals(0f, dictationPillStartPaddingDp(progress = 0f, circleDiameterDp = 10f), 0.001f)
+        assertEquals(0f, dictationPillStartPaddingDp(progress = Float.NaN, circleDiameterDp = Float.NaN), 0.001f)
+        assertEquals(18f, dictationPillStartPaddingDp(progress = 7f, circleDiameterDp = Float.POSITIVE_INFINITY), 0.001f)
+    }
+
+    @Test
+    fun aTapThatWobblesIsNotADragButTravelPastTheSlopIs() {
+        assertFalse(dockPressIsDrag(travelPx = 0f, touchSlopPx = 16f))
+        assertFalse(dockPressIsDrag(travelPx = 1.4f, touchSlopPx = 16f))
+        assertFalse(dockPressIsDrag(travelPx = 16f, touchSlopPx = 16f))
+        assertTrue(dockPressIsDrag(travelPx = 16.5f, touchSlopPx = 16f))
+        // A move from a pointer the dock never saw land is treated as a drag and kept from the terminal.
+        assertTrue(dockPressIsDrag(travelPx = Float.POSITIVE_INFINITY, touchSlopPx = 16f))
+        assertTrue(dockPressIsDrag(travelPx = Float.NaN, touchSlopPx = 16f))
     }
 
     @Test
@@ -242,10 +315,12 @@ class DictationMotionTest {
         val correction = DictationCorrection(draft, "ls")
 
         assertEquals(GlassRole.RecordingCapsule, dictationDockRole(DictationState.Recording("ls")))
+        assertEquals(GlassRole.RecordingCapsule, dictationDockRole(DictationState.Recording("")))
+        assertEquals(GlassRole.RecordingCapsule, dictationDockRole(DictationState.Starting))
         assertEquals(GlassRole.Panel, dictationDockRole(DictationState.Inserted("rec-1", "ls")))
         assertEquals(GlassRole.Panel, dictationDockRole(DictationState.Review(draft, tail = ReviewTail.Decoding)))
         assertEquals(GlassRole.Panel, dictationDockRole(DictationState.Review(draft, tail = ReviewTail.Ready)))
-        assertEquals(GlassRole.Raised, dictationDockRole(DictationState.Review(draft, tail = ReviewTail.ArmedInsert)))
+        assertEquals(GlassRole.Panel, dictationDockRole(DictationState.Review(draft, tail = ReviewTail.ArmedInsert)))
         assertEquals(GlassRole.Error, dictationDockRole(DictationState.Review(draft, tail = ReviewTail.Ready, error = failure)))
         assertEquals(GlassRole.Error, dictationDockRole(DictationState.Review(draft, tail = ReviewTail.ArmedInsert, error = failure)))
         assertEquals(GlassRole.Error, dictationDockRole(DictationState.Failure.NoSpeech()))

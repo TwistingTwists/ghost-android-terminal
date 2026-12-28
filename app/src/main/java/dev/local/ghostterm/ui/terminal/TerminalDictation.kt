@@ -1,6 +1,7 @@
 package dev.local.ghostterm.ui.terminal
 
-import android.animation.ValueAnimator
+import android.os.SystemClock
+import android.view.HapticFeedbackConstants
 import android.content.ActivityNotFoundException
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -27,6 +28,7 @@ import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -45,9 +47,6 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
@@ -57,8 +56,9 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.State
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -78,19 +78,22 @@ import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.PointerId
+import androidx.compose.ui.input.pointer.changedToDownIgnoreConsumed
+import androidx.compose.ui.input.pointer.changedToUpIgnoreConsumed
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.keepScreenOn
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalLayoutDirection
-import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.AnnotatedString
-import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.ResolvedTextDirection
 import androidx.compose.ui.text.style.TextOverflow
@@ -101,7 +104,6 @@ import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import dev.local.ghostterm.R
 import dev.local.ghostterm.core.dictation.Dictation
 import dev.local.ghostterm.core.dictation.DictationState
 import dev.local.ghostterm.core.dictation.ReviewTail
@@ -110,19 +112,24 @@ import dev.local.ghostterm.runtime.PermissionGrant
 import dev.local.ghostterm.runtime.appPermissionSettings
 import dev.local.ghostterm.runtime.dictation.DictationEngine
 import dev.local.ghostterm.runtime.dictation.DictationEngines
+import dev.local.ghostterm.ui.dictation.DECODING_CUE_GRACE_MS
+import dev.local.ghostterm.ui.dictation.DecodingCuePhase
 import dev.local.ghostterm.ui.dictation.ModelProgress
+import dev.local.ghostterm.ui.dictation.decodingCueOnGraceElapsed
+import dev.local.ghostterm.ui.dictation.decodingCueOnTail
+import dev.local.ghostterm.ui.dictation.DictationTap
+import dev.local.ghostterm.ui.dictation.dictationStartAllowed
+import dev.local.ghostterm.ui.dictation.dictationTap
 import dev.local.ghostterm.ui.theme.Champagne
 import dev.local.ghostterm.ui.theme.GlassRole
-import dev.local.ghostterm.ui.theme.RecordingInk
 import dev.local.ghostterm.ui.theme.glass
 import dev.local.ghostterm.ui.theme.glassMovesRim
+import dev.local.ghostterm.ui.theme.rememberAnimationsEnabled
 import java.text.BreakIterator
 import kotlin.math.cos
 import kotlinx.coroutines.delay
 
-private val DictationDoneGreen = Color(0xff5fc987)
 private const val LIVE_TRANSCRIPT_LIMIT = 140
-private const val DECODING_CUE_GRACE_MS = 180L
 private const val DOT_TICK_MS = 160L
 
 internal const val DICTATION_MORPH_MS = 240
@@ -131,13 +138,7 @@ internal const val DICTATION_CIRCLE_DP = 50f
 internal const val DICTATION_SHEET_RADIUS_DP = 22f
 private const val PREVIEW_FADE_FRACTION = 0.09f
 private const val MAX_PREVIEW_CLUSTER_CODE_UNITS = 256
-internal const val DICTATION_DISABLED_FACE_ALPHA = 0.55f
-internal const val DICTATION_DISABLED_INK_ALPHA = 0.38f
 
-private val KeyCellWidth = 42.dp
-private val KeyCellHeight = 40.dp
-private val KeyFaceInset = 1.5.dp
-private val KeyFaceShape = RoundedCornerShape(8.dp)
 private val PillStartPadding = 18.dp
 private val PillEndPadding = 22.dp
 private val PillVerticalPadding = 15.dp
@@ -307,21 +308,6 @@ internal fun dictationSlideMode(active: Boolean, motionEnabled: Boolean): Dictat
     else -> DictationSlideMode.Animate
 }
 
-/** The mic key dims its glass face when disabled, matching the shortcut upload key. */
-internal fun dictationButtonFaceAlpha(enabled: Boolean): Float =
-    if (enabled) 1f else DICTATION_DISABLED_FACE_ALPHA
-
-/** The mic key dims its label or icon ink when disabled, matching the shortcut upload key. */
-internal fun dictationButtonInkAlpha(enabled: Boolean): Float =
-    if (enabled) 1f else DICTATION_DISABLED_INK_ALPHA
-
-/**
- * The accessible name of the dictation button: the file's `description` when it set one, otherwise
- * the shipped words for what the next tap does.
- */
-internal fun dictationDescription(description: String?, recording: Boolean): String =
-    description ?: if (recording) "Stop dictation" else "Dictate"
-
 /**
  * Explicit lifecycle for the model setup modal and archive picker.
  *
@@ -426,22 +412,58 @@ internal fun finishDockExit(current: DockSlot): DockSlot = when (current) {
     DockSlot.Hidden, is DockSlot.Active -> current
 }
 
+/** The dock is the listening capsule from the tap that starts a take until capture stops. */
+internal fun isDictationListening(state: DictationState): Boolean =
+    state == DictationState.Starting || state is DictationState.Recording
+
+/** The capsule is a circle until it has words to show, then it is wide. */
+internal fun isDictationCapsuleExpanded(state: DictationState): Boolean =
+    state is DictationState.Recording && state.transcript.isNotBlank()
+
 /**
- * True only when the dock opens for the first nonblank live transcript from a hidden or
- * interrupted-exit slot, so the capsule morphs from the circle instead of replaying on updates
- * or on a review sheet that never showed a recording capsule.
+ * True only on the update that gives the capsule its first words: the next slot shows a wide
+ * capsule and the previous one did not. Later transcript updates, the listening circle and
+ * review sheets never open it again.
  */
 internal fun dictationDockOpensCapsule(previous: DockSlot, next: DockSlot): Boolean {
-    if (previous is DockSlot.Active) return false
     val active = next as? DockSlot.Active ?: return false
-    val recording = active.state as? DictationState.Recording ?: return false
-    return recording.transcript.isNotBlank()
+    if (!isDictationCapsuleExpanded(active.state)) return false
+    val before = previous as? DockSlot.Active ?: return true
+    return !isDictationCapsuleExpanded(before.state)
+}
+
+/** How the capsule width should move for one combination of dock inputs. */
+internal enum class DictationMorphStep { Hold, SnapOpen, SnapClosed, AnimateOpen }
+
+/**
+ * Only the first words animate the capsule open. A sheet is always full width, a leaving card
+ * holds its shape, a capsule without words snaps back to the circle, and reduced motion snaps.
+ */
+internal fun dictationMorphStep(
+    listening: Boolean,
+    expanded: Boolean,
+    active: Boolean,
+    motionEnabled: Boolean,
+): DictationMorphStep = when {
+    !listening -> DictationMorphStep.SnapOpen
+    !active -> DictationMorphStep.Hold
+    !expanded -> DictationMorphStep.SnapClosed
+    !motionEnabled -> DictationMorphStep.SnapOpen
+    else -> DictationMorphStep.AnimateOpen
+}
+
+/**
+ * Start padding that centres the waveform in the listening circle and reaches the capsule's
+ * resting padding once it is fully open.
+ */
+internal fun dictationPillStartPaddingDp(progress: Float, circleDiameterDp: Float): Float {
+    val centred = ((finiteNonNegative(circleDiameterDp) - WaveWidth.value) / 2f).coerceAtLeast(0f)
+    return centred + (PillStartPadding.value - centred) * finiteUnitProgress(progress)
 }
 
 internal fun dictationDockRole(state: DictationState): GlassRole = when {
-    state is DictationState.Recording -> GlassRole.RecordingCapsule
+    isDictationListening(state) -> GlassRole.RecordingCapsule
     isDictationDockError(state) -> GlassRole.Error
-    state is DictationState.Review && state.tail == ReviewTail.ArmedInsert -> GlassRole.Raised
     else -> GlassRole.Panel
 }
 
@@ -452,29 +474,8 @@ private fun isDictationDockError(state: DictationState): Boolean = when (state) 
     else -> false
 }
 
-/**
- * Grace timer phase for the subtle decoding dots in the review dock header.
- *
- * ```text
- * Hidden <--[tail != Decoding]-- GraceWaiting --[180ms elapsed]--> Visible
- *    |                                                                |
- *    +------------------[tail == Decoding]---> GraceWaiting           +--[tail != Decoding]--> Hidden
- * ```
- */
-internal enum class DecodingCuePhase { Hidden, GraceWaiting, Visible }
-
-internal fun decodingCueOnTail(tail: ReviewTail): DecodingCuePhase =
-    if (tail == ReviewTail.Decoding) DecodingCuePhase.GraceWaiting else DecodingCuePhase.Hidden
-
-internal fun decodingCueOnGraceElapsed(phase: DecodingCuePhase): DecodingCuePhase =
-    if (phase == DecodingCuePhase.GraceWaiting) DecodingCuePhase.Visible else phase
-
 internal sealed interface InsertButtonUi {
     val enabled: Boolean
-
-    data object ArmedDots : InsertButtonUi {
-        override val enabled = false
-    }
 
     data class Retry(override val enabled: Boolean) : InsertButtonUi
     data class Insert(override val enabled: Boolean) : InsertButtonUi
@@ -484,8 +485,9 @@ internal fun insertButtonUi(
     state: DictationState.Review,
     interactive: Boolean = true,
 ): InsertButtonUi = when {
-    state.tail == ReviewTail.ArmedInsert -> InsertButtonUi.ArmedDots
     state.error != null -> InsertButtonUi.Retry(interactive && state.text.isNotBlank())
+    // An armed take has left the sheet; a leaving sheet must not offer the insert a second time.
+    state.tail == ReviewTail.ArmedInsert -> InsertButtonUi.Insert(enabled = false)
     else -> InsertButtonUi.Insert(interactive && (state.text.isNotBlank() || state.tail == ReviewTail.Decoding))
 }
 
@@ -530,27 +532,32 @@ internal fun isDictationModalOpen(
     else -> false
 }
 
+/**
+ * The dock shows a take that still needs the user: the listening capsule, a review sheet, and
+ * failures. An armed insert and a finished one leave the terminal clear and report on the mic key.
+ */
 internal fun isDictationDockVisible(state: DictationState): Boolean = when (state) {
-    is DictationState.Recording -> state.transcript.isNotBlank()
-    is DictationState.Review,
-    is DictationState.Inserted,
+    DictationState.Starting,
+    is DictationState.Recording,
     is DictationState.Failure,
     -> true
+    is DictationState.Review -> state.tail != ReviewTail.ArmedInsert
     is DictationState.Saving -> state.failed
     DictationState.Idle,
-    DictationState.Starting,
     DictationState.PermissionDenied,
+    is DictationState.Inserted,
     -> false
 }
 
-internal fun isDictationButtonEnabled(state: DictationState): Boolean =
-    state == DictationState.Idle || state is DictationState.Inserted || state is DictationState.Recording
-
+/**
+ * The mic key's tap and the setup dialogs. [state] is only read inside the dialogs and a derived
+ * boolean, so the caller is redrawn when a dialog opens or closes and not on every transcript.
+ */
 @Composable
 internal fun terminalDictationAction(
     dictation: Dictation,
     engines: DictationEngines,
-    state: DictationState,
+    state: State<DictationState>,
 ): DictationAction {
     val context = LocalContext.current
     val permission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission(), dictation::start)
@@ -574,8 +581,8 @@ internal fun terminalDictationAction(
         }
     }
 
-    when (state) {
-        DictationState.Idle, is DictationState.Inserted -> ModelSetupDialog(
+    DictationDialogs(state, dictation) {
+        ModelSetupDialog(
             engine = active,
             installation = installation,
             offerSetup = (setupPrompt as? SetupPromptState.Offered)?.engineId == active.info.id,
@@ -601,6 +608,59 @@ internal fun terminalDictationAction(
                 engines.useDefault()
             },
         )
+    }
+    val covered by remember(state) {
+        derivedStateOf { isDictationModalOpen(state.value, installation, setupPrompt, active.info.id) }
+    }
+    val lastInsertTap = remember { arrayOfNulls<Long>(1) }
+
+    return DictationAction(
+        trigger = {
+            // Read at the tap, so a tap never acts on the state of an earlier frame.
+            val current = dictation.state.value
+            val now = SystemClock.uptimeMillis()
+            val tap = dictationTap(
+                state = current,
+                startAllowed = dictationStartAllowed(now, lastInsertTap[0]),
+                installed = installation == ModelInstallation.Installed,
+            )
+            when (tap) {
+                DictationTap.Insert -> {
+                    lastInsertTap[0] = now
+                    dictation.confirm()
+                }
+                DictationTap.Ignore -> Unit
+                DictationTap.OfferSetup ->
+                    setupPrompt = reduceSetupPrompt(setupPrompt, SetupPromptEvent.Open(active.info.id))
+                DictationTap.Start ->
+                    if (PermissionGrant.Microphone.granted(context)) {
+                        dictation.start(granted = true)
+                    } else {
+                        PermissionGrant.Microphone.launch({ permission.launch(it.single()) }, context::startActivity)
+                    }
+            }
+        },
+        covered = covered,
+        fallbackEngineLabel = active.info.shortLabel,
+        fallbackEngineOptional = active.info.optional,
+        phononInstalled = phononInstallation is ModelInstallation.Installed,
+        onUsePhonon = {
+            dictation.cancel()
+            engines.useDefault()
+        },
+    )
+}
+
+/** The dialogs that a tap on the mic key can open, in their own scope so only they follow [state]. */
+@Composable
+private fun DictationDialogs(
+    state: State<DictationState>,
+    dictation: Dictation,
+    modelSetup: @Composable () -> Unit,
+) {
+    val context = LocalContext.current
+    when (state.value) {
+        DictationState.Idle, is DictationState.Inserted -> modelSetup()
         DictationState.PermissionDenied -> AlertDialog(
             onDismissRequest = dictation::cancel,
             title = { Text("Microphone access") },
@@ -615,101 +675,18 @@ internal fun terminalDictationAction(
         )
         else -> Unit
     }
-
-    return DictationAction(
-        trigger = {
-            when {
-                state is DictationState.Recording -> dictation.stop()
-                state != DictationState.Idle && state !is DictationState.Inserted -> Unit
-                installation != ModelInstallation.Installed ->
-                    setupPrompt = reduceSetupPrompt(setupPrompt, SetupPromptEvent.Open(active.info.id))
-                PermissionGrant.Microphone.granted(context) -> dictation.start(granted = true)
-                else -> PermissionGrant.Microphone.launch({ permission.launch(it.single()) }, context::startActivity)
-            }
-        },
-        covered = isDictationModalOpen(state, installation, setupPrompt, active.info.id),
-        fallbackEngineLabel = active.info.shortLabel,
-        fallbackEngineOptional = active.info.optional,
-        phononInstalled = phononInstallation is ModelInstallation.Installed,
-        onUsePhonon = {
-            dictation.cancel()
-            engines.useDefault()
-        },
-    )
-}
-
-@Composable
-internal fun DictationButton(
-    state: DictationState,
-    label: String?,
-    description: String?,
-    onClick: () -> Unit,
-) {
-    val recording = state is DictationState.Recording
-    val starting = state == DictationState.Starting
-    val enabled = isDictationButtonEnabled(state)
-    val faceRole = if (recording) GlassRole.Recording else GlassRole.Panel
-    val faceAlpha = dictationButtonFaceAlpha(enabled)
-    val inkAlpha = dictationButtonInkAlpha(enabled)
-    Box(
-        modifier = Modifier.size(width = KeyCellWidth, height = KeyCellHeight),
-        contentAlignment = Alignment.Center,
-    ) {
-        Box(
-            modifier = Modifier
-                .matchParentSize()
-                .padding(KeyFaceInset)
-                .graphicsLayer { alpha = faceAlpha }
-                .glass(role = faceRole, shape = KeyFaceShape, elevation = 0.dp),
-        )
-        IconButton(
-            onClick = onClick,
-            modifier = Modifier.matchParentSize(),
-            enabled = enabled,
-        ) {
-            when {
-                starting -> CircularProgressIndicator(
-                    modifier = Modifier.size(18.dp),
-                    color = Champagne,
-                    strokeWidth = 2.dp,
-                )
-                label != null -> Text(
-                    // The file gave this key a label, so it is the key; the shipped icon is the default.
-                    label,
-                    modifier = Modifier.semantics {
-                        if (description != null) contentDescription = description
-                        if (recording) stateDescription = "Recording"
-                    },
-                    fontFamily = FontFamily.Monospace,
-                    fontSize = 11.5.sp,
-                    maxLines = 1,
-                    color = (if (recording) RecordingInk else MaterialTheme.colorScheme.onSurface)
-                        .copy(alpha = inkAlpha),
-                )
-                recording -> Box(
-                    Modifier.size(10.dp)
-                        .background(RecordingInk.copy(alpha = inkAlpha), RoundedCornerShape(3.dp))
-                        .semantics { contentDescription = dictationDescription(description, recording = true) },
-                )
-                else -> Icon(
-                    painterResource(R.drawable.ic_dictation_mic),
-                    contentDescription = dictationDescription(description, recording = false),
-                    modifier = Modifier.size(18.dp),
-                    tint = Champagne.copy(alpha = inkAlpha),
-                )
-            }
-        }
-    }
 }
 
 @Composable
 internal fun DictationDock(
     dictation: Dictation,
-    state: DictationState,
+    dictationState: State<DictationState>,
     action: DictationAction,
     backEnabled: Boolean,
     modifier: Modifier = Modifier,
 ) {
+    val state = dictationState.value
+    DictationSideEffects(state)
     var slot by remember { mutableStateOf<DockSlot>(DockSlot.Hidden) }
     var openTicks by remember { mutableIntStateOf(0) }
     val resolved = advanceDockSlot(slot, state)
@@ -749,9 +726,29 @@ internal fun DictationDock(
             action = action,
             interactive = visible,
             active = visible,
-            morphTrigger = pendingOpenTicks,
+            openKey = pendingOpenTicks,
         )
     }
+}
+
+/**
+ * What a take does outside the card, hosted once beside the dock so it runs exactly once however
+ * many mic keys the bar draws: the screen stays on while recording, and a finished insert is
+ * confirmed by touch and announced, because no card reports it any more.
+ */
+@Composable
+private fun DictationSideEffects(state: DictationState) {
+    if (state is DictationState.Recording) Spacer(Modifier.keepScreenOn())
+    val insertedId = (state as? DictationState.Inserted)?.recordingId ?: return
+    val view = LocalView.current
+    LaunchedEffect(insertedId) { view.performHapticFeedback(HapticFeedbackConstants.CONFIRM) }
+    // One dp, not zero: Compose drops nodes with empty bounds from the accessibility tree.
+    Box(
+        Modifier.size(1.dp).semantics {
+            liveRegion = LiveRegionMode.Polite
+            contentDescription = "Transcript inserted"
+        },
+    )
 }
 
 @Composable
@@ -761,7 +758,7 @@ private fun DictationDockCard(
     action: DictationAction,
     interactive: Boolean,
     active: Boolean,
-    morphTrigger: Int,
+    openKey: Int,
 ) {
     val engine = resolveDockEngine(
         state = state,
@@ -769,34 +766,24 @@ private fun DictationDockCard(
         fallbackOptional = action.fallbackEngineOptional,
         phononInstalled = action.phononInstalled,
     )
-    val recorded = state is DictationState.Recording
+    val listening = isDictationListening(state)
+    val expanded = isDictationCapsuleExpanded(state)
     val role = dictationDockRole(state)
     val motionEnabled = rememberAnimationsEnabled()
     val density = LocalDensity.current
     val fontScale = density.fontScale
     val circleDiameterDp = remember(fontScale) { dictationCircleDiameterDp(fontScale) }
-    val morph = remember {
-        Animatable(if (morphTrigger > 0 && recorded && active && motionEnabled) 0f else 1f)
-    }
-    // The opening runs only for a new capsule-open transition token. Motion toggles never re-key
-    // it, so disabling motion snaps to the final geometry and re-enabling does not replay.
-    LaunchedEffect(morphTrigger) {
-        if (morphTrigger <= 0 || !recorded || !active) return@LaunchedEffect
-        if (!motionEnabled) {
-            morph.snapTo(1f)
-            return@LaunchedEffect
+    val morph = remember { Animatable(if (listening && !expanded) 0f else 1f) }
+    // The step is a function of the inputs alone, so a motion toggle or a transcript update that
+    // leaves the capsule open settles on the value it already has and never replays the opening.
+    val morphStep = dictationMorphStep(listening, expanded, active, motionEnabled)
+    LaunchedEffect(morphStep) {
+        when (morphStep) {
+            DictationMorphStep.Hold -> morph.stop()
+            DictationMorphStep.SnapOpen -> morph.snapTo(1f)
+            DictationMorphStep.SnapClosed -> morph.snapTo(0f)
+            DictationMorphStep.AnimateOpen -> morph.animateTo(1f, tween(DICTATION_MORPH_MS, easing = LinearEasing))
         }
-        morph.snapTo(0f)
-        morph.animateTo(1f, tween(DICTATION_MORPH_MS, easing = LinearEasing))
-    }
-    LaunchedEffect(recorded, active) {
-        when {
-            !recorded -> morph.snapTo(1f)
-            !active -> morph.stop()
-        }
-    }
-    LaunchedEffect(motionEnabled) {
-        if (!motionEnabled && recorded && active) morph.snapTo(1f)
     }
     val borderColor by animateColorAsState(
         targetValue = dockBorderColor(state) ?: Color.Transparent,
@@ -816,17 +803,18 @@ private fun DictationDockCard(
         contentAlignment = Alignment.Center,
     ) {
         val maxWidthDp = maxWidth.value
-        val minHeightDp = if (recorded) minOf(circleDiameterDp, maxWidthDp) else 0f
-        val measuredHeight = remember(recorded) { mutableIntStateOf(0) }
+        val minHeightDp = if (listening) minOf(circleDiameterDp, maxWidthDp) else 0f
+        val measuredHeight = remember(listening) { mutableIntStateOf(0) }
         val measuredHeightDp = with(density) { measuredHeight.intValue.toDp().value }
-        val dockHeightDp = if (recorded && measuredHeight.intValue > 0 && measuredHeightDp.isFinite()) {
+        val dockHeightDp = if (listening && measuredHeight.intValue > 0 && measuredHeightDp.isFinite()) {
             maxOf(minHeightDp, measuredHeightDp)
         } else {
             minHeightDp
         }
-        val geometry = if (recorded) {
+        val eased = dictationMorphEase(morph.value)
+        val geometry = if (listening) {
             dictationMorphGeometry(
-                progress = dictationMorphEase(morph.value),
+                progress = eased,
                 maxWidthDp = maxWidthDp,
                 circleDiameterDp = circleDiameterDp,
                 heightDp = dockHeightDp,
@@ -836,7 +824,8 @@ private fun DictationDockCard(
         }
         val shape = RoundedCornerShape(geometry.cornerRadiusDp.dp)
         val borderModifier = if (borderWidth > 0.dp) Modifier.border(borderWidth, borderColor, shape) else Modifier
-        val morphing = recorded && morph.value < 1f
+        val morphing = listening && morph.value < 1f
+        val reviewable = interactive && state is DictationState.Recording
         val previewWidthPx = density.transcriptViewportPx(constraints.maxWidth)
         Box(
             modifier = Modifier
@@ -848,21 +837,35 @@ private fun DictationDockCard(
                 .then(borderModifier)
                 .consumeDockPointerEvents()
                 .then(
-                    if (recorded) Modifier.onSizeChanged { measuredHeight.intValue = it.height }
+                    // After the consumer, so the tap reaches this node first. The mic key inserts;
+                    // the capsule is the way to stop and read the take before it reaches the shell.
+                    if (reviewable) {
+                        Modifier.clickable(
+                            onClickLabel = "Review before inserting",
+                            role = Role.Button,
+                            onClick = dictation::stop,
+                        )
+                    } else {
+                        Modifier
+                    },
+                )
+                .then(
+                    if (listening) Modifier.onSizeChanged { measuredHeight.intValue = it.height }
                     else Modifier,
                 ),
             contentAlignment = Alignment.Center,
         ) {
             when (state) {
-                is DictationState.Recording -> RecordingPill(
-                    transcript = state.transcript,
+                DictationState.Starting, is DictationState.Recording -> RecordingPill(
+                    transcript = (state as? DictationState.Recording)?.transcript.orEmpty(),
                     active = active,
-                    openKey = morphTrigger,
+                    openKey = openKey,
+                    fullWidth = maxWidthDp.dp,
+                    startPadding = dictationPillStartPaddingDp(eased, minHeightDp).dp,
                     availableWidthPx = previewWidthPx,
                     motionEnabled = motionEnabled,
                 )
                 is DictationState.Review -> ReviewDockContent(dictation, state, engine.label, interactive)
-                is DictationState.Inserted -> InsertedDockContent(state.text)
                 is DictationState.Failure -> FailureDockContent(
                     dictation = dictation,
                     state = state,
@@ -878,40 +881,45 @@ private fun DictationDockCard(
 }
 
 @Composable
-private fun dockBorderColor(state: DictationState): Color? = when {
-    state is DictationState.Inserted -> DictationDoneGreen
-    isDictationDockError(state) -> MaterialTheme.colorScheme.error
-    state is DictationState.Review && state.tail == ReviewTail.ArmedInsert -> MaterialTheme.colorScheme.primary
-    else -> null
-}
+private fun dockBorderColor(state: DictationState): Color? =
+    if (isDictationDockError(state)) MaterialTheme.colorScheme.error else null
 
-private fun dockBorderWidth(state: DictationState): Dp = when {
-    state is DictationState.Inserted -> 1.5.dp
-    isDictationDockError(state) -> 1.5.dp
-    state is DictationState.Review && state.tail == ReviewTail.ArmedInsert -> 1.25.dp
-    else -> 0.dp
-}
+private fun dockBorderWidth(state: DictationState): Dp =
+    if (isDictationDockError(state)) 1.5.dp else 0.dp
 
+/** A press that has travelled this far from where it landed is a drag, not a tap. */
+internal fun dockPressIsDrag(travelPx: Float, touchSlopPx: Float): Boolean =
+    !travelPx.isFinite() || travelPx > touchSlopPx
+
+/**
+ * Keeps touches on the dock away from the terminal behind it. Presses, releases and drags are
+ * consumed; the small moves of a finger that is only tapping are left alone, because a consumed
+ * move cancels the tap of every button inside the dock and of the capsule itself.
+ */
 private fun Modifier.consumeDockPointerEvents(): Modifier = pointerInput(Unit) {
     awaitPointerEventScope {
+        val landed = HashMap<PointerId, Offset>()
         while (true) {
             val event = awaitPointerEvent(PointerEventPass.Main)
-            event.changes.forEach { it.consume() }
+            event.changes.forEach { change ->
+                when {
+                    change.changedToDownIgnoreConsumed() -> {
+                        landed[change.id] = change.position
+                        change.consume()
+                    }
+                    change.changedToUpIgnoreConsumed() -> {
+                        landed.remove(change.id)
+                        change.consume()
+                    }
+                    else -> {
+                        val origin = landed[change.id]
+                        val travel = if (origin == null) Float.POSITIVE_INFINITY else (change.position - origin).getDistance()
+                        if (dockPressIsDrag(travel, viewConfiguration.touchSlop)) change.consume()
+                    }
+                }
+            }
         }
     }
-}
-
-@Composable
-private fun rememberAnimationsEnabled(): Boolean {
-    val scale = remember { mutableFloatStateOf(if (ValueAnimator.getDurationScale() > 0f) 1f else 0f) }
-    DisposableEffect(Unit) {
-        val listener = ValueAnimator.DurationScaleChangeListener { value ->
-            scale.floatValue = if (value > 0f) 1f else 0f
-        }
-        val registered = ValueAnimator.registerDurationScaleChangeListener(listener)
-        onDispose { if (registered) ValueAnimator.unregisterDurationScaleChangeListener(listener) }
-    }
-    return scale.floatValue > 0f
 }
 
 private data class DictationPreviewLayout(val textWidthPx: Float, val rtl: Boolean)
@@ -944,6 +952,8 @@ private fun RecordingPill(
     transcript: String,
     active: Boolean,
     openKey: Int,
+    fullWidth: Dp,
+    startPadding: Dp,
     availableWidthPx: Float,
     motionEnabled: Boolean,
 ) {
@@ -999,16 +1009,22 @@ private fun RecordingPill(
         Modifier
     }
     CompositionLocalProvider(LocalLayoutDirection provides if (rtl) LayoutDirection.Rtl else LayoutDirection.Ltr) {
+        // Laid out at the open capsule's width from the first frame and pinned to the start edge,
+        // so the opening capsule uncovers the words instead of squeezing them into the circle.
         Row(
             modifier = Modifier
-                .fillMaxWidth()
+                .wrapContentWidth(align = Alignment.Start, unbounded = true)
+                .width(fullWidth)
                 .padding(
-                    start = PillStartPadding,
+                    start = startPadding,
                     top = PillVerticalPadding,
                     end = PillEndPadding,
                     bottom = PillVerticalPadding,
                 )
-                .clipToBounds(),
+                .clipToBounds()
+                // The circle has no words yet; without a name the capsule is a silent button. The
+                // name sits on the row because an empty text has no bounds for a screen reader.
+                .semantics { if (snippet.isEmpty()) contentDescription = "Listening" },
             verticalAlignment = Alignment.CenterVertically,
         ) {
             RecordingWave(animate = active && motionEnabled)
@@ -1126,7 +1142,7 @@ private fun ReviewDockContent(
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
             if (cuePhase == DecodingCuePhase.Visible) {
-                DottedWave(color = MaterialTheme.colorScheme.onSurfaceVariant, contentDescription = null)
+                DottedWave(color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
         }
         OutlinedTextField(
@@ -1196,7 +1212,6 @@ private fun InsertActionButtonFace(ui: InsertButtonUi, onConfirm: () -> Unit) {
     val insertEnabled = ui is InsertButtonUi.Insert && ui.enabled
     val container = if (insertEnabled) palette.primary else Color.Transparent
     val ink = when {
-        ui is InsertButtonUi.ArmedDots -> palette.primary
         ui is InsertButtonUi.Retry -> if (ui.enabled) palette.error else palette.error.copy(alpha = 0.38f)
         insertEnabled -> palette.onPrimary
         else -> palette.onSurfaceVariant.copy(alpha = 0.4f)
@@ -1214,10 +1229,6 @@ private fun InsertActionButtonFace(ui: InsertButtonUi, onConfirm: () -> Unit) {
         ),
     ) {
         when (ui) {
-            InsertButtonUi.ArmedDots -> DottedWave(
-                color = ink,
-                contentDescription = "Inserting transcript",
-            )
             is InsertButtonUi.Retry -> Text("Retry", color = ink)
             is InsertButtonUi.Insert -> Text("Insert", color = ink)
         }
@@ -1225,7 +1236,7 @@ private fun InsertActionButtonFace(ui: InsertButtonUi, onConfirm: () -> Unit) {
 }
 
 @Composable
-private fun DottedWave(color: Color, contentDescription: String?) {
+private fun DottedWave(color: Color) {
     var step by remember { mutableIntStateOf(0) }
     LaunchedEffect(Unit) {
         while (true) {
@@ -1233,11 +1244,8 @@ private fun DottedWave(color: Color, contentDescription: String?) {
             step = (step + 1) % 3
         }
     }
-    val semanticsModifier = if (contentDescription != null) {
-        Modifier.semantics { this.contentDescription = contentDescription }
-    } else Modifier
     Row(
-        modifier = semanticsModifier.widthIn(min = 36.dp),
+        modifier = Modifier.widthIn(min = 36.dp),
         horizontalArrangement = Arrangement.spacedBy(4.dp, Alignment.CenterHorizontally),
         verticalAlignment = Alignment.CenterVertically,
     ) {
@@ -1254,33 +1262,6 @@ private fun DottedWave(color: Color, contentDescription: String?) {
                     .background(color.copy(alpha = alpha)),
             )
         }
-    }
-}
-
-@Composable
-private fun InsertedDockContent(text: String) {
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(horizontal = 14.dp, vertical = 12.dp)
-            .semantics { liveRegion = LiveRegionMode.Polite },
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(12.dp),
-    ) {
-        Text(
-            text = text,
-            modifier = Modifier.weight(1f),
-            style = MaterialTheme.typography.bodyMedium,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-            maxLines = 2,
-            overflow = TextOverflow.Ellipsis,
-        )
-        Text(
-            text = "✓ Done",
-            style = MaterialTheme.typography.labelLarge,
-            color = DictationDoneGreen,
-            maxLines = 1,
-        )
     }
 }
 
