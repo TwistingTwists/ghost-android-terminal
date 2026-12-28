@@ -2,11 +2,9 @@ package dev.local.ghostterm.core.dictation
 
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
-import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.filterIsInstance
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
-import kotlinx.coroutines.withTimeout
 import java.io.IOException
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
@@ -979,22 +977,6 @@ class DictationControllerTest {
                 capture = kept
                 return kept
             }
-        }
-    }
-
-    private class TestCorrections(private val aliases: List<DictationAlias> = emptyList()) : Corrections {
-        var failSave = false
-        val saved = mutableListOf<DictationCorrection>()
-        private val pending = Channel<DictationCorrection>(Channel.UNLIMITED)
-
-        suspend fun next(): DictationCorrection = withTimeout(2_000) { pending.receive() }
-
-        override suspend fun aliases() = aliases
-
-        override suspend fun saveCorrection(correction: DictationCorrection) {
-            check(!failSave) { "Database unavailable." }
-            saved += correction
-            pending.trySend(correction)
         }
     }
 }

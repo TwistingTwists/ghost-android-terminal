@@ -99,8 +99,16 @@ data class InsertFailure(val message: String?)
 interface Dictation {
     val state: StateFlow<DictationState>
     fun start(granted: Boolean)
+    /** Stops capture and opens the take for review. Nothing is inserted until [confirm]. */
     fun stop()
     fun edit(text: String)
+
+    /**
+     * Accepts the current take. While recording it stops capture and inserts the transcript as
+     * soon as the last audio is decoded, in one step and with no review. In review it inserts the
+     * draft, or arms the insert when the tail is still decoding. After a failed save it retries the
+     * save. It does nothing in any other state.
+     */
     fun confirm()
     fun cancel()
 
@@ -158,8 +166,9 @@ private class RunningTake(
  *                                 +--[latch fails]--> Failed(null)   +--[onStarted]--> Recording(take)
  *                                                                                          |
  *                                                    [stop / EOF / leaveForeground] <------+
- *                                                                   |
- *                                                                   v
+ *                                                                   |                      |
+ *                                                                   | (Decoding)           | [confirm]
+ *                                                                   v                      v (ArmedInsert)
  *                                        ReviewDecoding(take, Synced|Edited, Decoding|ArmedInsert)
  *                                                   |                           |
  *                                [tail done, armed] |                           | [tail done]
@@ -231,6 +240,7 @@ private sealed interface CancelCleanup {
 
 private sealed interface ConfirmAction {
     data object None : ConfirmAction
+    class StopCapture(val signal: CompletableDeferred<Unit>) : ConfirmAction
     class Paste(val pasting: ControllerPhase.Pasting) : ConfirmAction
     class Retry(val retrying: ControllerPhase.RetryingSave) : ConfirmAction
 }
@@ -244,7 +254,9 @@ private sealed interface ConfirmAction {
  * Idle / Inserted --[start(granted)]--> Starting --[onStarted]--> Recording(transcript, engine)
  *   |                                     |                         |
  *   +--[start(!granted)]--> PermissionDenied   +--[leaveForeground]--> Idle  +--[stop / EOF / leaveForeground]--> Review(Decoding)
- *                                                                                                          |        ^
+ *                                                                              |                           |        ^
+ *                                                                              +--[confirm]----------------|--+     |
+ *                                                                                                          |  v     |
  *                                                                                 +--[confirm]--> Review(ArmedInsert)
  *                                                                                 |                 | (edit / leaveForeground disarms)
  *                                                                                 v                 v
@@ -401,12 +413,17 @@ class DictationController(
     override fun confirm() {
         when (val action = synchronized(lock) { confirmActionLocked() }) {
             ConfirmAction.None -> Unit
+            is ConfirmAction.StopCapture -> action.signal.complete(Unit)
             is ConfirmAction.Paste -> performPaste(action.pasting)
             is ConfirmAction.Retry -> launchRetrySave(action.retrying)
         }
     }
 
     private fun confirmActionLocked(): ConfirmAction = when (val currentPhase = phase) {
+        is ControllerPhase.Recording -> {
+            enterReviewDecodingLocked(currentPhase.take, DecodingTail.ArmedInsert)
+            ConfirmAction.StopCapture(currentPhase.take.stopRecording)
+        }
         is ControllerPhase.ReviewDecoding -> {
             if (currentPhase.tail == DecodingTail.Decoding) {
                 phase = currentPhase.copy(tail = DecodingTail.ArmedInsert)
@@ -699,7 +716,7 @@ class DictationController(
         pasting?.let(::performPaste)
     }
 
-    private fun enterReviewDecodingLocked(take: RunningTake) {
+    private fun enterReviewDecodingLocked(take: RunningTake, tail: DecodingTail = DecodingTail.Decoding) {
         val rawHeard = take.heard.toString()
         val shown = normalizeDictation(rawHeard, take.aliases)
         val draft = DictationDraft(rawHeard, shown, take.handle.id)
@@ -708,9 +725,9 @@ class DictationController(
             editMode = DraftEditMode.Synced,
             draft = draft,
             text = shown,
-            tail = DecodingTail.Decoding,
+            tail = tail,
         )
-        current.value = reviewState(take.handle.engine, draft, shown, ReviewTail.Decoding)
+        current.value = reviewState(take.handle.engine, draft, shown, tail.toReviewTail())
     }
 
     private fun performPaste(pasting: ControllerPhase.Pasting) {
