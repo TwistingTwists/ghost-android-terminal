@@ -79,6 +79,7 @@ internal fun SessionDrawer(
     show: (WorkspaceTab) -> Unit,
     dismissible: Boolean,
     onDismiss: () -> Unit,
+    onHide: () -> Unit,
     developerMode: Boolean = false,
 ) {
     Column(
@@ -99,12 +100,10 @@ internal fun SessionDrawer(
                 modifier = Modifier.weight(1f).padding(start = 6.dp),
             )
             TextButton(enabled = create != null, onClick = { onDismiss(); create?.invoke() }) { Text("+ New") }
-            if (dismissible) {
-                IconButton(onClick = onDismiss, modifier = Modifier.size(MIN_TARGET_DP.dp).semantics {
-                    contentDescription = "Dismiss switcher"
-                }) {
-                    Text("✕", style = MaterialTheme.typography.titleMedium)
-                }
+            IconButton(onClick = onHide, modifier = Modifier.size(MIN_TARGET_DP.dp).semantics {
+                contentDescription = if (dismissible) "Dismiss switcher" else "Hide sidebar"
+            }) {
+                Text("✕", style = MaterialTheme.typography.titleMedium)
             }
         }
 

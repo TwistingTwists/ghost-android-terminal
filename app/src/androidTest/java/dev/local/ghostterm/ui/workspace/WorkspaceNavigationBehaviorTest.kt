@@ -481,6 +481,53 @@ internal class WorkspaceNavigationBehaviorTest : WorkspaceNavigationFixture() {
         assertEquals(0, exits)
     }
 
+    @Test fun sidebarChoiceSurvivesRotationAndFullscreenWithoutRemountingContent() {
+        width.value = 640.dp
+        var fullscreen by mutableStateOf(false)
+        var mounts = 0
+        ui.setContent {
+            Box(Modifier.wrapContentWidth(androidx.compose.ui.Alignment.Start, unbounded = true).requiredWidth(width.value)) {
+                WorkspaceScaffold(
+                    title = "Sessions", create = null,
+                    rows = { dismiss -> TextButton(onClick = dismiss) { Text("Select session") } },
+                    management = {}, fullscreen = fullscreen, setFullscreen = { fullscreen = it },
+                    tab = WorkspaceTab.Sessions, show = {},
+                ) { navigation ->
+                    DisposableEffect(Unit) {
+                        mounts++
+                        onDispose {}
+                    }
+                    navigation.drawerButton?.let { open -> TextButton(onClick = open) { Text("Show sidebar") } }
+                }
+            }
+        }
+        val hide = button("Hide sidebar")
+        val open = text("Show sidebar")
+        text("Select session").performClick()
+        hide.assertIsDisplayed().performClick()
+        open.assertIsDisplayed()
+        ui.runOnIdle { width.value = 360.dp }
+        open.performClick()
+        drawer().assertIsDisplayed()
+        ui.runOnIdle { width.value = 640.dp }
+        drawer().assertDoesNotExist()
+        hide.assertDoesNotExist()
+        open.performClick()
+        hide.assertIsDisplayed()
+        ui.runOnIdle { fullscreen = true }
+        open.performClick()
+        drawer().performClick()
+        ui.runOnIdle { fullscreen = false }
+        hide.assertIsDisplayed()
+        ui.runOnIdle { width.value = 360.dp }
+        open.performClick()
+        drawer().performClick()
+        ui.runOnIdle { width.value = 640.dp }
+        open.assertIsDisplayed().performClick()
+        hide.assertIsDisplayed()
+        ui.runOnIdle { assertEquals(1, mounts) }
+    }
+
     @Test fun permanentSidebarIsVisibleAndClickableAtWideWidth() {
         var opened = false
         ui.setContent {

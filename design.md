@@ -63,7 +63,7 @@ The palette lives once in `ui/theme/Obsidian.kt`. `res/values/obsidian.xml` keep
 ## Sessions drawer
 
 - Keep the session list, new shell action and Terminal config reachable from the drawer.
-- Below 600 dp the drawer overlays the screen. From 600 dp it takes a permanent 300 dp column outside fullscreen. In fullscreen, Open sidebar or an edge swipe reveals the drawer and Exit fullscreen.
+- Below 600 dp and in fullscreen, the sidebar overlays the screen. At 600 dp and wider it starts as a 300 dp column. Tap the × in the sidebar header to hide it. Tap the menu button or swipe in from the middle of the left edge to reopen it. Hiding the column leaves the terminal mounted through rotation.
 - Only show the close button on a dismissible drawer.
 
 ## Acceptance checks

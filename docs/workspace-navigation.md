@@ -34,7 +34,7 @@ without access to pairing keys, the host list or remote shell management.
 
 | Owner | Decisions and boundaries |
 | --- | --- |
-| WorkspaceScaffold | One layout for a sliding sidebar on phones and in fullscreen, and a permanent 300 dp column at widths of 600 dp or more outside fullscreen. A 14 dp wide, 192 dp high strip centered on the left edge opens the drawer. The rest of the edge stays available to Android Back. Interior drags stay with the terminal. |
+| WorkspaceScaffold | One layout for a sliding sidebar on phones and in fullscreen, and a collapsible 300 dp column at widths of 600 dp or more outside fullscreen. A 14 dp wide, 192 dp high strip centered on the left edge opens the drawer. The rest of the edge stays available to Android Back. Interior drags stay with the terminal. |
 | WorkspaceNavigation | One destination at a time. The drawer owns its animation. Its actual visibility and the active destination determine keyboard suppression. |
 | SessionDrawer | Shared appearance, settings and management actions. Each session provider supplies its rows and creation actions. |
 | WorkspaceScreen and TerminalScreen | Local session list, pin, close, duplicate, guest readiness and launcher behavior. |
@@ -74,7 +74,7 @@ Verify the critical path with an isolated paired Iroh shell as well as UI tests.
 8. Exit fullscreen restores the header without changing sessions.
 9. Offline, reconnect and pinned reading views keep navigation and reader position.
 10. Opening settings hides terminal input. Closing restores the previous keyboard state.
-11. Widths immediately below and at 600 dp select the correct layout without a second drawer.
+11. At 600 dp and wider, hide the column with ×. Rotate to a narrow layout and back. The column stays hidden until the menu button or edge swipe restores it. Changing layouts keeps a single terminal mounted.
 12. A restored linked session works even when there are no local shells.
 13. With no default network, confirming a new shell dispatches one create.
     A disconnected background session retries on foreground and keeps its PID.
