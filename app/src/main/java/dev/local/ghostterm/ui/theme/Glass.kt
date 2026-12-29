@@ -1,10 +1,10 @@
 package dev.local.ghostterm.ui.theme
 
-import android.animation.ValueAnimator
 import android.graphics.RuntimeShader
+import android.os.Build
+import androidx.annotation.RequiresApi
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.State
 import androidx.compose.runtime.getValue
@@ -305,18 +305,11 @@ private class GlassMaterialNode(
 
 @Composable
 private fun Modifier.glassRimReflection(role: GlassRole, shape: Shape): Modifier {
+    if (Build.VERSION.SDK_INT < 33) return this
     val inspection = LocalInspectionMode.current
     val hardware = LocalView.current.isHardwareAccelerated
     val supported = glassEffectSupported(role, enabled = true, inspection = inspection, hardwareAccelerated = hardware)
-    val scale = remember { mutableFloatStateOf(if (ValueAnimator.getDurationScale() > 0f) 1f else 0f) }
     if (!supported) return this
-    DisposableEffect(Unit) {
-        val listener = ValueAnimator.DurationScaleChangeListener { value ->
-            scale.floatValue = if (value > 0f) 1f else 0f
-        }
-        val registered = ValueAnimator.registerDurationScaleChangeListener(listener)
-        onDispose { if (registered) ValueAnimator.unregisterDurationScaleChangeListener(listener) }
-    }
     val state by LocalLifecycleOwner.current.lifecycle.currentStateAsState()
     val started = state.isAtLeast(Lifecycle.State.STARTED)
     val effect = remember(supported) { GlassRimEffect.create() }
@@ -326,7 +319,7 @@ private fun Modifier.glassRimReflection(role: GlassRole, shape: Shape): Modifier
         enabled = true,
         inspection = inspection,
         started = started,
-        animationsEnabled = scale.floatValue > 0f,
+        animationsEnabled = rememberAnimationsEnabled(),
         hardwareAccelerated = hardware,
     )
     val phase = remember { mutableFloatStateOf(0f) }
@@ -403,6 +396,7 @@ private class GlassRimDrawNode(
     }
 
     override fun ContentDrawScope.draw() {
+        if (Build.VERSION.SDK_INT < 33) return drawContent()
         val rim = ensureCache()
         effect.position(size.width, size.height, rim.radius, phase.value, minimumGlowPx)
         clipPath(rim.path) {
@@ -427,6 +421,7 @@ private class GlassRimDrawNode(
     }
 }
 
+@RequiresApi(33)
 private class GlassRimEffect private constructor(private val shader: RuntimeShader) {
     val brush: ShaderBrush = RimShaderBrush(shader)
     private val light = FloatArray(2)

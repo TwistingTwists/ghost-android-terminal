@@ -48,7 +48,7 @@ The palette lives once in `ui/theme/Obsidian.kt`. `res/values/obsidian.xml` keep
 - During live transcription, reserve 22 dp for six decorative bars and 12 dp for the gap before measuring overflow. Mirror placement with text direction. The bars indicate recording activity, not microphone volume. Hold them still when motion is disabled.
 
 - The cached static gradient is the default and the fallback. It stays legible when effects are disabled, unsupported by the renderer, in preview or too costly, with identical geometry and contrast.
-- An API 33 AGSL `RuntimeShader` draws only the moving rim reflection on an active `Recording` or `RecordingCapsule` surface, clipped to the rim. Shaders, brushes, paths and uniform arrays are cached outside the draw lambda and scalar uniforms update in the draw phase.
+- On Android 11 and 12, the rim stays static. On Android 13 and newer, an AGSL `RuntimeShader` draws only the moving rim reflection on an active `Recording` or `RecordingCapsule` surface, clipped to the rim. Shaders, brushes, paths and uniform arrays are cached outside the draw lambda and scalar uniforms update in the draw phase.
 - The frame loop runs only while the recording rim is active, the lifecycle is at least `STARTED`, animators are enabled and the view is hardware accelerated and not a preview. It stops on background, dispose or reduced motion; stationary roles and rows run no frame loop and cause no redraws.
 - Reduced motion (`ValueAnimator` scale 0) shows the static reflection with no frame loop.
 
