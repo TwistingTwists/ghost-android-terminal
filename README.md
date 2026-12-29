@@ -30,7 +30,7 @@
 
 ### Get Started
 
-1. **Install the Android app** — download `Ghost-Terminal-0.24.17-arm64-release.apk` from the [latest release](https://github.com/TwistingTwists/ghost-android-terminal/releases/latest) (ARM64, Android 13 or newer).
+1. **Install the Android app** — download the Ghost Terminal APK from the [latest release](https://github.com/TwistingTwists/ghost-android-terminal/releases/latest) (ARM64, Android 11 or newer).
 2. **Pair your Mac or Linux host** — install `ghostd` and `ghostctl` ([Ghost Link setup](ghost-link/README.md#install-on-linux)), run `ghostctl pair --code`, enter the two-word code in **Sessions → Ghost Link → Pair host**, verify both full Ed25519 IDs, and approve with `yes`.
 3. **Or start offline right away** — open the sessions drawer (`≡`) and tap **Set up Alpine** or **Set up Ubuntu LTS** for a full on-device Linux environment.
 

@@ -35,7 +35,7 @@ Use the `GT-` ID when referring to a feature in a plan, changelog entry, or comm
 | GT-27 | Package the client, daemon and administration commands in one `ghost` binary per platform. | Nice to have |
 | GT-28 | Keep your place in terminal scrollback during input and return to live output. | Implemented |
 | GT-29 | Glass controls and a sliding transcript keep the latest words visible. | Implemented |
-| GT-30 | Run on Android 13 and newer. | Implemented |
+| GT-30 | Run on Android 11 and newer. | Implemented |
 | GT-31 | Show the newest dictated words in any script and keep the recording capsule dark glass. | Implemented |
 | GT-32 | Insert dictation when recording stops and confirm it on the microphone key. | Implemented |
 | GT-33 | Show the launch screen's ring sculpture as the app icon, including the themed icon. | Implemented |

@@ -30,7 +30,7 @@ android {
 
     defaultConfig {
         applicationId = "dev.local.ghostterm"
-        minSdk = 33
+        minSdk = 30
         targetSdk = 36
         versionCode = 102
         versionName = "0.29.6"

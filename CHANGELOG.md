@@ -6,6 +6,7 @@ IDs, and notes. This file is only the index; write the entry before you release 
 <!-- changelog:index:start -->
 | Version | Released | Code | Notes |
 | --- | --- | --- | --- |
+| [0.29.7](changelog/0.29.7.md) | 2026-12-29 | 103 | Ghost Terminal runs on Android 11 and 12 again. |
 | [0.29.6](changelog/0.29.6.md) | 2026-12-28 | 102 | The app icon is now the ring sculpture from the launch screen. |
 | [0.29.5](changelog/0.29.5.md) | 2026-12-28 | 101 | Dictation inserts as soon as you stop: tap the mic, speak, tap again. |
 | [0.29.4](changelog/0.29.4.md) | 2026-12-27 | 100 | Hardware keyboard focus returns reliably after closing the sessions drawer. |
