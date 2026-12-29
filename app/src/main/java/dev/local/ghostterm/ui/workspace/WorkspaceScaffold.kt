@@ -8,6 +8,7 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.systemGestureExclusion
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clipToBounds
@@ -63,6 +64,12 @@ internal class WorkspaceNavigation(
     val drawerButton get() = openDrawer.takeUnless { permanent }
 }
 
+/**
+ * Wide layout: pinned --Hide sidebar--> collapsed --menu/edge swipe--> pinned
+ * Compact and fullscreen: closed --menu/edge swipe--> modal --dismiss--> closed
+ * Explicitly hiding the compact drawer also collapses the next wide layout.
+ * Fullscreen and row actions leave the saved wide layout choice alone.
+ */
 @Composable
 internal fun WorkspaceScaffold(
     title: String,
@@ -79,17 +86,25 @@ internal fun WorkspaceScaffold(
     content: @Composable (WorkspaceNavigation) -> Unit,
 ) {
     BoxWithConstraints(Modifier.fillMaxSize()) {
-        val permanent = maxWidth >= PermanentDrawerWidth && !fullscreen
+        var collapsed by rememberSaveable { mutableStateOf(false) }
+        val wide = maxWidth >= PermanentDrawerWidth && !fullscreen
+        val permanent = wide && !collapsed
         val selectionActive = remember { mutableStateOf(false) }
         val drawer = rememberDrawerState(DrawerValue.Closed)
         val scope = rememberCoroutineScope()
-        val visible = !permanent && (drawer.isOpen || drawer.targetValue == DrawerValue.Open)
+        val visible = !wide && (drawer.isOpen || drawer.targetValue == DrawerValue.Open)
         val keyFocus = remember { FocusRequester() }
         LaunchedEffect(visible) { if (visible) keyFocus.requestFocus() }
-        val open: () -> Unit = { if (!permanent) scope.launch { drawer.open() } }
+        val open: () -> Unit = {
+            if (wide) collapsed = false else scope.launch { drawer.open() }
+        }
         val close: () -> Unit = { scope.launch { drawer.close() } }
+        val hide: () -> Unit = {
+            if (!fullscreen) collapsed = true
+            if (!wide) close()
+        }
         val width = minOf(DrawerColumnWidth, maxWidth - 40.dp).coerceAtLeast(0.dp)
-        LaunchedEffect(permanent) { if (permanent) drawer.snapTo(DrawerValue.Closed) }
+        LaunchedEffect(wide) { if (wide) drawer.snapTo(DrawerValue.Closed) }
 
         // Keep content at one composition site across resizes and fullscreen transitions.
         Row(Modifier.fillMaxSize().then(
@@ -104,7 +119,10 @@ internal fun WorkspaceScaffold(
                     Modifier.width(DrawerColumnWidth).fillMaxHeight()
                         .background(DrawerBackground),
                 ) {
-                    SessionDrawer(title, create, rows, null, show, dismissible = false, onDismiss = {}, developerMode = developerMode)
+                    SessionDrawer(
+                        title, create, rows, null, show, dismissible = false,
+                        onDismiss = {}, onHide = hide, developerMode = developerMode,
+                    )
                 }
                 VerticalDivider(color = MaterialTheme.colorScheme.outlineVariant)
             }
@@ -127,7 +145,7 @@ internal fun WorkspaceScaffold(
                         if (visible) SessionDrawer(
                             title, create, rows,
                             if (fullscreen) ({ setFullscreen(false) }) else null,
-                            show, dismissible = true, onDismiss = close, developerMode = developerMode,
+                            show, dismissible = true, onDismiss = close, onHide = hide, developerMode = developerMode,
                         )
                     }
                 },
