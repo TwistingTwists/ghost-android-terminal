@@ -37,6 +37,7 @@ internal fun LinkedWorkspace(
     fullscreen: MutableState<Boolean>, hosts: List<Host>, remotes: List<Remote>,
     onError: (String) -> Unit,
     detach: () -> Unit, local: (WorkspaceTab) -> Unit, readHistory: (Boolean) -> Unit, show: (Attach) -> Unit,
+    onRenameHost: (Host, String?) -> Unit = { _, _ -> },
     about: @Composable () -> Unit = {},
     content: @Composable (WorkspaceNavigation, SessionNavigation) -> Unit,
 ) {
@@ -48,6 +49,10 @@ internal fun LinkedWorkspace(
     }
     var editing by remember { mutableStateOf(false) }
     var creating by remember { mutableStateOf<Host?>(null) }
+    var renamingHostId by rememberSaveable { mutableStateOf<String?>(null) }
+    LaunchedEffect(renamingHostId, hosts) {
+        if (renamingHostId != null && hosts.none { it.id == renamingHostId }) renamingHostId = null
+    }
     val shells = remotes.filter { it.host == host.id }.ifEmpty { listOf(remote) }
     fun change(block: () -> Attach) {
         scope.launch {
@@ -83,7 +88,8 @@ internal fun LinkedWorkspace(
         rows = { dismiss ->
             RemoteRows(hosts, remotes, remote,
                 select = { target, shell -> dismiss(); switch(target, shell) },
-                create = { dismiss(); creating = it })
+                create = { dismiss(); creating = it },
+                renameHost = { dismiss(); renamingHostId = it.id })
             TextButton(onClick = detach) { Text("Detach") }
             WorkspaceAction(WorkspaceIcon.Shell, "Local sessions", "Detach and return to this phone", onClick = { local(WorkspaceTab.Sessions) })
         },
@@ -100,7 +106,7 @@ internal fun LinkedWorkspace(
             open = navigation.openDrawer,
             context = "Ghost Link · ${host.label}",
             readHistory = readHistory,
-            modalCovered = editing || creating != null,
+            modalCovered = editing || creating != null || renamingHostId != null,
         ))
     }
     if (editing) RenameRemote(remote, { editing = false }) { renamed ->
@@ -118,6 +124,20 @@ internal fun LinkedWorkspace(
                 Attach(target, shell, true, null)
             }
         }
+    }
+    renamingHostId?.let { id -> hosts.find { it.id == id } }?.let { target ->
+        RenameDeviceDialog(
+            host = target,
+            dismiss = { renamingHostId = null },
+            save = { renamed ->
+                renamingHostId = null
+                onRenameHost(target, renamed)
+            },
+            clear = {
+                renamingHostId = null
+                onRenameHost(target, null)
+            },
+        )
     }
 }
 
@@ -144,7 +164,7 @@ private fun PhoneStatus(state: WorkspaceState, destination: WorkspaceTab, manage
 @Composable
 private fun RemoteRows(
     hosts: List<Host>, remotes: List<Remote>, current: Remote,
-    select: (Host, Remote) -> Unit, create: (Host) -> Unit,
+    select: (Host, Remote) -> Unit, create: (Host) -> Unit, renameHost: (Host) -> Unit,
 ) {
     hosts.sortedBy { it.id != current.host }.forEach { host ->
         HorizontalDivider()
@@ -160,6 +180,7 @@ private fun RemoteRows(
             ) {
                 Text(host.label, Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis,
                     style = MaterialTheme.typography.titleMedium)
+                TextButton(onClick = { renameHost(host) }) { Text("Rename") }
                 if (host.id != current.host) TextButton(onClick = { create(host) }) { Text("+ New") }
             }
         }

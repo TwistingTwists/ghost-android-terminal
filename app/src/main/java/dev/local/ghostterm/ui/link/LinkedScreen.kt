@@ -71,6 +71,7 @@ internal fun LinkedScreen(
     onOpenFiles: ((String) -> Unit)? = null,
     onOpenTransfers: (() -> Unit)? = null,
     hubFeedback: Feedback? = null,
+    onRenameHost: (Host, String?) -> Unit = { _, _ -> },
     show: (Attach?) -> Unit,
 ) {
     // Fullscreen belongs to the linked workspace. Only the connection subtree follows the shell ID.
@@ -79,7 +80,7 @@ internal fun LinkedScreen(
         LinkedAttachment(
             connection, window, workspace, vault, fullscreen, hosts, remotes, local, onPruned,
             transfers, hiddenFilesHostId, filesCovered, isHostActive, onOpenFiles, onOpenTransfers,
-            hubFeedback, show,
+            hubFeedback, onRenameHost, show,
         )
     }
 }
@@ -95,6 +96,7 @@ private fun LinkedAttachment(
     onOpenFiles: ((String) -> Unit)?,
     onOpenTransfers: (() -> Unit)?,
     hubFeedback: Feedback?,
+    onRenameHost: (Host, String?) -> Unit,
     show: (Attach?) -> Unit,
 ) {
     val attachment = connection.attachment
@@ -162,6 +164,7 @@ private fun LinkedAttachment(
             }
         },
         show = { next -> if (next.remote.id == remote.id) show(next) else leave { show(next) } },
+        onRenameHost = onRenameHost,
         about = { AboutScreen(state, workspace, window.appVersion) },
     ) { navigation, sessions ->
         if (navigation.sessionsVisible(reading = view is LinkedView.Reading)) {

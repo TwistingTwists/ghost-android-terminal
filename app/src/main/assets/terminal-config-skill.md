@@ -87,6 +87,9 @@ interrupt = "Kill"
 [[bar.custom]]              # extra keys, appended after the built-in ones
 label = "Clr"
 send = "clear\n"
+
+[devices.names]             # local-only display names keyed by device ID (max 48 chars)
+a1b2c3d4e5f6 = "Work Mac"
 ```
 
 - When typing or pasting in terminal scrollback, `scroll_on_input` keeps your place by

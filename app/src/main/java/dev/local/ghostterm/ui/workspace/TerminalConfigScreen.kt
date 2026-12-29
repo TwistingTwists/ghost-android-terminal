@@ -438,6 +438,12 @@ private fun ConfigDetails(state: ConfigState) {
                 }
             }.ifEmpty { "none" },
         )
+        ResolvedValue(
+            "devices.names",
+            state.config.devices.names.entries.joinToString(" ") { (id, name) ->
+                "${id.take(12)}=$name"
+            }.ifEmpty { "none" },
+        )
     }
 
     SectionLabel("Problems")

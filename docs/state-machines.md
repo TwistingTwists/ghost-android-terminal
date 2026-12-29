@@ -149,7 +149,7 @@ Stopped -- retry --> new Connecting attempt
 Any entry -- stop / forget host / lock --> Closed
 ```
 
-Closing the panel or changing shells leaves the entries alone. A host disconnect closes its transport. A phone port conflict fails only the new attempt. The native listener reserves IPv4 and IPv6 together. On updated hosts Android reports the actual port and waits for confirmation before showing the browser address.
+Closing the panel or changing shells leaves the entries alone. Renaming a device updates the open panel draft and active tunnel headers in place without interrupting running tunnels. A host disconnect closes its transport. A phone port conflict fails only the new attempt. The native listener reserves IPv4 and IPv6 together. On updated hosts Android reports the actual port and waits for confirmation before showing the browser address.
 
 ## Pane selection
 
@@ -175,8 +175,9 @@ scope at detach and creates a fresh camera and scope on reattachment.
 Pairing   Requesting -> Approved -> Saving -> Complete
           Requesting -- cancel or Back --> Closed
 Hub       Reading -> Ready -> Changing -> Reading
+          Ready -- deviceNames changed --> Ready (in-memory host re-projection)
           Reading -- refresh --> discard old result -> Reading
-          Any -- lock --> Closed
+          Any -- lock --> Closed (cancels reads, writes and deviceNames observer)
 Files     Offered(outgoing) or Paused or Verified -> Discarding -> Idle
           incomingOffers (orthogonal queue) <-- onRemoteOffers(list) - suppressedOffers
           acceptIncoming(f)          -> Copying(f) -> Exporting(f) -> Idle (or Verified on API < 29 / export error)

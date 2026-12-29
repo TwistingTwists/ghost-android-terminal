@@ -150,4 +150,27 @@ class PreviewNoticeTest {
             assertEquals(2, closed)
         }
     }
+
+    @Test fun updateHostsUpdatesCurrentDraftAndActiveTunnelsWithoutRestartingOrMutatingClosed() = runBlocking {
+        LinkAccess(ByteArray(32)).use { access ->
+            controller.request(mac, "6078", "/app")
+            controller.start(this, access, "6078")
+            val active = controller.tunnels.single()
+            transports.single().ready(0, "code", "http://127.0.0.1:6078/")
+
+            val renamed = mac.copy(label = "Work Mac", defaultLabel = "Mac", hasLocalName = true)
+            controller.updateHosts(listOf(renamed))
+            assertEquals("Work Mac", controller.current?.host?.label)
+            assertEquals("Work Mac", active.request.host.label)
+            assertEquals("Mac", active.request.host.defaultLabel)
+            assertTrue(active.request.host.hasLocalName)
+            assertEquals(1, transports.size)
+            assertEquals(0, transports.single().closes)
+
+            controller.stop(active)
+            active.updateHost(mac)
+            assertEquals("Work Mac", active.request.host.label)
+            controller.close()
+        }
+    }
 }

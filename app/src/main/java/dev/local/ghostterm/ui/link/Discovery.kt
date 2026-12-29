@@ -31,16 +31,16 @@ internal fun CheckShortcuts(hosts: List<Host>, remotes: List<Remote>, vault: Vau
     val latestOnPruned by rememberUpdatedState(onPruned)
     LaunchedEffect(owner, access) {
         owner.lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
-            val checked = mutableSetOf<Host>()
+            val checked = mutableSetOf<Pair<String, String>>()
             snapshotFlow {
                 val currentRemotes = latestRemotes
                 val currentHosts = latestHosts
                 val withRemotes = currentRemotes.mapTo(mutableSetOf()) { it.host }
-                val pending = currentHosts.filter { it.id in withRemotes && it !in checked }
+                val pending = currentHosts.filter { it.id in withRemotes && (it.id to it.ticket) !in checked }
                 pending to currentRemotes
             }.collect { (pending, snapshotRemotes) ->
                 if (pending.isEmpty()) return@collect
-                checked.addAll(pending)
+                pending.forEach { checked.add(it.id to it.ticket) }
                 launch {
                     pruneShortcutsBatch(vault, access, pending, snapshotRemotes) { latestOnPruned() }
                 }

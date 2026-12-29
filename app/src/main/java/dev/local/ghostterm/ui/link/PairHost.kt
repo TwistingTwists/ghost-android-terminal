@@ -14,11 +14,13 @@ import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.google.zxing.DecodeHintType
 import com.google.zxing.client.android.Intents
 import com.journeyapps.barcodescanner.ScanOptions
 import dev.local.ghostterm.link.Pairing
 import dev.local.ghostterm.ui.components.edgeToEdgeScroll
+import dev.local.ghostterm.ui.terminal.LocalTerminalServices
 import dev.local.ghostterm.ui.theme.GlassRole
 import dev.local.ghostterm.ui.theme.glass
 
@@ -34,6 +36,7 @@ internal fun invitationScanOptions() = ScanOptions()
 @Composable
 internal fun PairHost(invitation: String?, consumed: () -> Unit, scan: () -> Unit, done: () -> Unit) {
     val request = CurrentLinks.current.pairing()
+    val devices by LocalTerminalServices.current.config.observeDeviceNames().collectAsStateWithLifecycle()
     var name by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf("") }
     LaunchedEffect(request.complete) { if (request.complete) done() }
     LaunchedEffect(invitation) {
@@ -60,6 +63,7 @@ internal fun PairHost(invitation: String?, consumed: () -> Unit, scan: () -> Uni
         else request.resolved?.let { resolved ->
             PairHostApproval(
                 hostId = resolved.hostId,
+                existingLocalName = devices.localName(resolved.hostId),
                 deviceId = request.deviceId,
                 waiting = request.waiting,
                 onPair = { request.pair(name) },
@@ -131,10 +135,24 @@ private fun PairCodeProgress(onCancel: () -> Unit) {
 }
 
 @Composable
-private fun PairHostApproval(hostId: String, deviceId: String, waiting: Boolean, onPair: () -> Unit, cancel: () -> Unit) {
+private fun PairHostApproval(
+    hostId: String,
+    existingLocalName: String?,
+    deviceId: String,
+    waiting: Boolean,
+    onPair: () -> Unit,
+    cancel: () -> Unit,
+) {
     PairCard(role = GlassRole.Panel, spacing = 8.dp) {
         Text("Check the host ID against ghostd")
         Text(hostId, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.primary)
+        existingLocalName?.let { localName ->
+            Text(
+                "Local name in config: $localName",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
         Text("This phone")
         Text(deviceId, style = MaterialTheme.typography.bodySmall)
         if (waiting) {

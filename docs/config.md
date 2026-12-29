@@ -268,6 +268,20 @@ debug = true
 
 Tap the strip to expand sync and recovery details. Set `debug = false` or choose **Hide connection details** to remove it. Fullscreen hides the header and its strip.
 
+## Local device names
+
+Give any paired device a local display name from Ghost Link (**Rename** on a host card or in the Ghost Link sessions sidebar) or under `[devices.names]` in `terminal.toml`.
+
+```toml
+[devices.names]
+a1b2c3d4e5f6 = "Work MacBook"
+```
+
+- Keys are device IDs (quote IDs containing dots or special characters); values are single-line names up to 48 characters.
+- Overrides apply across Ghost Link host lists, the sessions sidebar, shell headers, file transfers, tunnels, and `ghost-rsh` host lookup.
+- Clearing a local name removes its entry from `[devices.names]` and falls back to the device's default paired or derived name.
+- Local names stay on this phone only; they are never synced and never alter the remote host's advertised name.
+
 ## Dictation configuration
 
 `dictation.toml` lives beside `terminal.toml` in the same bound config directory (`<filesDir>/config/dictation.toml`, mounted in Alpine and Ubuntu at `~/.config/ghost-terminal/app/dictation.toml`). Existing SQLite aliases migrate once on upgrade.

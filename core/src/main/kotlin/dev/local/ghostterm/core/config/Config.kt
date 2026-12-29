@@ -12,6 +12,53 @@ const val MIN_TERMINAL_MARGIN_DP: Int = 0
 /** The largest terminal margin, in dp, so a typo cannot push the terminal off screen. */
 const val MAX_TERMINAL_MARGIN_DP: Int = 64
 
+/** The largest local display name accepted for a device, matching host and session fields. */
+const val MAX_DEVICE_NAME_LENGTH: Int = 48
+
+/** The TOML section holding per-device local display name overrides. */
+val DEVICE_NAMES_SECTION: List<String> = listOf("devices", "names")
+
+/** Result of validating a user-chosen local device display name. */
+sealed interface DeviceNameValidation {
+    data class Valid(val normalized: String) : DeviceNameValidation
+    data class Invalid(val reason: String) : DeviceNameValidation
+}
+
+/**
+ * Validates and normalizes a local device name. Checks for control characters before trimming so
+ * embedded or trailing newlines are rejected instead of silently stripped.
+ */
+fun validateDeviceName(raw: String): DeviceNameValidation {
+    if (raw.any { it.isISOControl() }) {
+        return DeviceNameValidation.Invalid("must be a single line without control characters")
+    }
+    val trimmed = raw.trim()
+    if (trimmed.isEmpty()) {
+        return DeviceNameValidation.Invalid("must not be blank; remove the entry to clear it")
+    }
+    if (trimmed.length > MAX_DEVICE_NAME_LENGTH) {
+        return DeviceNameValidation.Invalid("must be at most $MAX_DEVICE_NAME_LENGTH characters")
+    }
+    return DeviceNameValidation.Valid(trimmed)
+}
+
+/** Validates and normalizes a device identifier key for `[devices.names]`, or null if invalid. */
+fun validateDeviceId(raw: String): String? {
+    if (raw.any { it.isISOControl() }) return null
+    return raw.trim().takeIf { it.isNotEmpty() }
+}
+
+/** Per-device local configuration, under `[devices]` / `[devices.names]`. */
+data class DevicesConfig(
+    val names: Map<String, String> = emptyMap(),
+) {
+    /** Returns the local override for [deviceId], or null when none is set. */
+    fun localName(deviceId: String): String? = names[deviceId]?.takeIf { it.isNotBlank() }
+
+    /** Resolves the display name for [deviceId], preferring a local override over [fallback]. */
+    fun displayName(deviceId: String, fallback: String): String = localName(deviceId) ?: fallback
+}
+
 /** Which keys the bar holds and how it behaves. */
 data class BarConfig(
     val visible: BarVisibility = BarVisibility.Always,
@@ -72,6 +119,7 @@ data class TerminalConfig(
     val bar: BarConfig = BarConfig(),
     val terminal: TerminalLayoutConfig = TerminalLayoutConfig(),
     val linkDebug: Boolean = false,
+    val devices: DevicesConfig = DevicesConfig(),
 )
 
 /**

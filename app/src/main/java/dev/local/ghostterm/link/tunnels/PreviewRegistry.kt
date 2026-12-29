@@ -74,6 +74,19 @@ internal class PreviewRegistry<U : Any>(private val open: PreviewTransportOpener
         if (entries.remove(entry)) entry.close()
     }
 
+    fun updateHosts(hosts: List<Host>) {
+        val byId = hosts.associateBy { it.id }
+        current?.let { draft ->
+            val updated = byId[draft.host.id]
+            if (updated != null && updated != draft.host) {
+                current = draft.copy(host = updated)
+            }
+        }
+        entries.forEach { entry ->
+            byId[entry.request.host.id]?.let(entry::updateHost)
+        }
+    }
+
     fun forget(hostId: String) {
         if (current?.host?.id == hostId) hide()
         entries.filter { it.request.host.id == hostId }.forEach(::stop)
@@ -95,7 +108,9 @@ private sealed interface PreviewState<out U> {
 }
 
 /** Each entry is also the identity of its one attempt. A closed entry never runs again. */
-internal class PreviewMachine<U : Any>(val request: PreviewRequest) {
+internal class PreviewMachine<U : Any>(initialRequest: PreviewRequest) {
+    var request by mutableStateOf(initialRequest)
+        private set
     private var state by mutableStateOf<PreviewState<U>>(PreviewState.Connecting)
     private var transport: AutoCloseable? = null
     private val serving get() = state as? PreviewState.Serving<U>
@@ -104,9 +119,15 @@ internal class PreviewMachine<U : Any>(val request: PreviewRequest) {
     val code get() = serving?.code
     val until get() = serving?.until
     val failure get() = (state as? PreviewState.Stopped)?.message
-    var path by mutableStateOf(request.path)
+    var path by mutableStateOf(initialRequest.path)
         private set
     val browserError get() = serving?.browserError
+
+    fun updateHost(host: Host) {
+        if (state == PreviewState.Closed) return
+        require(host.id == request.host.id)
+        if (request.host != host) request = request.copy(host = host)
+    }
 
     fun retryRequest() = request.copy(path = path)
 

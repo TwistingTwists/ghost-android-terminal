@@ -3,7 +3,13 @@ package dev.local.ghostterm.config
 import dev.local.ghostterm.core.config.ConfigProblem
 import dev.local.ghostterm.core.config.ConfigResult
 import dev.local.ghostterm.core.config.ConfigSeverity
+import dev.local.ghostterm.core.config.DEVICE_NAMES_SECTION
+import dev.local.ghostterm.core.config.DeviceNameValidation
+import dev.local.ghostterm.core.config.DevicesConfig
 import dev.local.ghostterm.core.config.describe
+import dev.local.ghostterm.core.config.quoteTomlStringLiteral
+import dev.local.ghostterm.core.config.validateDeviceId
+import dev.local.ghostterm.core.config.validateDeviceName
 import java.io.File
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -40,7 +46,12 @@ internal class ConfigEngine(
         ),
     )
 
+    private val mutableDeviceNames = MutableStateFlow(DevicesConfig())
+
     fun observe(): StateFlow<ConfigState> = mutableState.asStateFlow()
+
+    /** Synchronously updated beside [observe] so device-name reads never lag behind writes. */
+    fun observeDeviceNames(): StateFlow<DevicesConfig> = mutableDeviceNames.asStateFlow()
 
     fun state(): ConfigState = mutableState.value
 
@@ -81,7 +92,47 @@ internal class ConfigEngine(
     fun set(key: String, valueLiteral: String): ConfigState {
         require(isSettableKey(key)) { "config.set cannot write \"$key\"." }
         val current = readCurrent()
-        val updated = codec.update(current, key, valueLiteral)
+        val updated = if (key.startsWith(DEVICE_NAMES_KEY_PREFIX)) {
+            val deviceId = requireNotNull(validateDeviceId(key.removePrefix(DEVICE_NAMES_KEY_PREFIX))) {
+                "config.set cannot write \"$key\"."
+            }
+            val trimmedLiteral = valueLiteral.trim()
+            if (trimmedLiteral.isEmpty() || trimmedLiteral == "\"\"" || trimmedLiteral == "''") {
+                codec.removeEntry(current, DEVICE_NAMES_SECTION, deviceId)
+            } else {
+                codec.updateEntry(current, DEVICE_NAMES_SECTION, deviceId, valueLiteral)
+            }
+        } else {
+            codec.update(current, key, valueLiteral)
+        }
+        return commitPatched(current, updated)
+    }
+
+    /**
+     * Sets or clears a local display name for [deviceId] under `[devices.names]`.
+     * Passing null or a blank string removes the override so the device falls back to its default
+     * name. Any malformed `terminal.toml` on disk is preserved and rejected before writing.
+     */
+    @Synchronized
+    fun setDeviceName(deviceId: String, name: String?): ConfigState {
+        val id = validateDeviceId(deviceId)
+            ?: throw IllegalArgumentException("Device ID must not be blank or contain control characters.")
+        val current = readCurrent()
+        val clearing = name == null || (name.none { it.isISOControl() } && name.trim().isEmpty())
+        val updated = if (clearing) {
+            codec.removeEntry(current, DEVICE_NAMES_SECTION, id)
+        } else {
+            val normalized = when (val check = validateDeviceName(name)) {
+                is DeviceNameValidation.Valid -> check.normalized
+                is DeviceNameValidation.Invalid ->
+                    throw IllegalArgumentException("Device name ${check.reason}.")
+            }
+            codec.updateEntry(current, DEVICE_NAMES_SECTION, id, quoteTomlStringLiteral(normalized))
+        }
+        return commitPatched(current, updated)
+    }
+
+    private fun commitPatched(current: String, updated: String): ConfigState {
         val result = codec.validate(updated)
         if (!result.valid) throw result.rejection("The change was rejected")
         if (updated != current) {
@@ -273,6 +324,7 @@ internal class ConfigEngine(
             history = history,
         )
         mutableState.value = next
+        mutableDeviceNames.value = activation.config.devices
         return next
     }
 
@@ -295,9 +347,12 @@ internal class ConfigEngine(
         key == "version" || key == "link.debug" ||
             key in SETTABLE_BAR_KEYS ||
             key in SETTABLE_TERMINAL_KEYS ||
-            key.startsWith("bar.labels.")
+            key.startsWith("bar.labels.") ||
+            (key.startsWith(DEVICE_NAMES_KEY_PREFIX) &&
+                validateDeviceId(key.removePrefix(DEVICE_NAMES_KEY_PREFIX)) != null)
 
     companion object {
+        private const val DEVICE_NAMES_KEY_PREFIX = "devices.names."
         private val SETTABLE_BAR_KEYS = setOf(
             "bar.visible",
             "bar.fullscreen",

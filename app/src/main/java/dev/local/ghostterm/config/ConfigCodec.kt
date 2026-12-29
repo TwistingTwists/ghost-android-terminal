@@ -3,6 +3,8 @@ package dev.local.ghostterm.config
 import dev.local.ghostterm.core.config.ConfigResult
 import dev.local.ghostterm.core.config.defaultConfigText
 import dev.local.ghostterm.core.config.loadConfig
+import dev.local.ghostterm.core.config.removeConfigEntry
+import dev.local.ghostterm.core.config.updateConfigEntry
 import dev.local.ghostterm.core.config.updateConfigSetting
 
 /**
@@ -21,6 +23,12 @@ internal interface ConfigCodec {
 
     /** Rewrites one dotted key with a TOML value literal, returning the new file text. */
     fun update(text: String, key: String, valueLiteral: String): String
+
+    /** Rewrites one entry by explicit section path and exact key name. */
+    fun updateEntry(text: String, section: List<String>, name: String, valueLiteral: String): String
+
+    /** Removes all entries matching the section path and exact key name. */
+    fun removeEntry(text: String, section: List<String>, name: String): String
 }
 
 internal object CoreConfigCodec : ConfigCodec {
@@ -28,4 +36,8 @@ internal object CoreConfigCodec : ConfigCodec {
     override fun defaultText(): String = defaultConfigText()
     override fun update(text: String, key: String, valueLiteral: String): String =
         updateConfigSetting(text, key, valueLiteral)
+    override fun updateEntry(text: String, section: List<String>, name: String, valueLiteral: String): String =
+        updateConfigEntry(text, section, name, valueLiteral)
+    override fun removeEntry(text: String, section: List<String>, name: String): String =
+        removeConfigEntry(text, section, name)
 }

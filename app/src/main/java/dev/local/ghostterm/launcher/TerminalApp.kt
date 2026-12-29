@@ -22,6 +22,7 @@ import dev.local.ghostterm.core.PresenceSummary
 import dev.local.ghostterm.core.SessionStore
 import dev.local.ghostterm.core.Sessions
 import dev.local.ghostterm.core.distroRoot
+import dev.local.ghostterm.link.DeviceNameStore
 import dev.local.ghostterm.link.LinkLibrary
 import dev.local.ghostterm.link.LinkLibraryOwner
 import dev.local.ghostterm.io.AppDispatchers
@@ -79,7 +80,13 @@ internal class TerminalGraph(context: Context, override val dispatchers: AppDisp
     private val shells = LocalShells(context, { distroRoot(distroDirectory, it) }, phoneStorage)
     private val localDistros = DistroStore(distroDirectory, scope, guestBootstrap(shells), Os::chmod)
     val distros: Distros = localDistros
-    val library = LinkLibrary(context, dispatchers.io)
+    private val deviceNames = object : DeviceNameStore {
+        override val current get() = config.observeDeviceNames()
+        override fun set(deviceId: String, name: String?) {
+            config.setDeviceName(deviceId, name)
+        }
+    }
+    val library = LinkLibrary(context, dispatchers.io, deviceNames)
     val sessions: Sessions = SessionStore(
         shells,
         scope = CoroutineScope(SupervisorJob() + dispatchers.io),

@@ -25,6 +25,7 @@ fun parseConfig(text: String): ConfigResult {
     if (problems.hasError) return ConfigResult(TerminalConfig(), problems.all())
     val bar = readBar(document, problems)
     val terminal = readTerminal(document, problems)
+    val devices = readDevices(document, problems)
     var debug = false
     for (entry in document.entries) {
         val table = entry.table ?: continue
@@ -34,7 +35,7 @@ fun parseConfig(text: String): ConfigResult {
     }
     // A known setting with an unusable value rejects the file as a whole.
     if (problems.hasError) return ConfigResult(TerminalConfig(), problems.all())
-    return ConfigResult(TerminalConfig(version, bar, terminal, debug), problems.all())
+    return ConfigResult(TerminalConfig(version, bar, terminal, debug, devices), problems.all())
 }
 
 /**
@@ -148,6 +149,8 @@ private val barPath = listOf("bar")
 private val labelPath = listOf("bar", "labels")
 private val customPath = listOf("bar", "custom")
 private val terminalPath = listOf("terminal")
+private val devicesPath = listOf("devices")
+private val deviceNamesPath = DEVICE_NAMES_SECTION
 private val barSettings = setOf(
     "visible", "fullscreen", "reveal_on_tap", "keys",
     "expanded_row", "expanded_keys", "pin_modifiers",
@@ -198,7 +201,10 @@ private fun readBar(document: TomlDocument, problems: Problems): BarConfig {
 
             table.path == labelPath -> readLabel(entry, labels, problems)
 
-            table.path == terminalPath || table.path == linkPath -> {}
+            table.path == terminalPath ||
+                table.path == linkPath ||
+                table.path == devicesPath ||
+                table.path == deviceNamesPath -> {}
 
             else -> problems.unknownSection(table)
         }
@@ -245,6 +251,60 @@ private fun readTerminal(document: TomlDocument, problems: Problems): TerminalLa
     }
 
     return TerminalLayoutConfig(marginTopDp, marginLeftDp, scrollOnInput)
+}
+
+private fun readDevices(document: TomlDocument, problems: Problems): DevicesConfig {
+    val names = LinkedHashMap<String, String>()
+    val seenLines = HashMap<String, Int>()
+
+    for (entry in document.entries) {
+        val table = entry.table ?: continue
+        if (table.array) continue
+        when (table.path) {
+            devicesPath -> problems.warn(entry.line, "unknown setting `devices.${entry.key}`")
+            deviceNamesPath -> readDeviceName(entry, names, seenLines, problems)
+        }
+    }
+
+    return DevicesConfig(names = names.toMap())
+}
+
+private fun readDeviceName(
+    entry: TomlEntry,
+    names: MutableMap<String, String>,
+    seenLines: MutableMap<String, Int>,
+    problems: Problems,
+) {
+    val deviceId = validateDeviceId(entry.key)
+    if (deviceId == null) {
+        problems.error(
+            entry.line,
+            "device ID in `devices.names` must not be blank or contain control characters",
+        )
+        return
+    }
+    val previousLine = seenLines[deviceId]
+    if (previousLine != null) {
+        problems.error(
+            entry.line,
+            "duplicate device name for `$deviceId` (already defined on line $previousLine)",
+        )
+        return
+    }
+    seenLines[deviceId] = entry.line
+    val raw = (entry.value as? TomlValue.Text)?.value
+    if (raw == null) {
+        problems.error(
+            entry.line,
+            "`devices.names.$deviceId` must be a string, not ${entry.value.describe()}",
+        )
+        return
+    }
+    when (val check = validateDeviceName(raw)) {
+        is DeviceNameValidation.Invalid ->
+            problems.error(entry.line, "`devices.names.$deviceId` ${check.reason}")
+        is DeviceNameValidation.Valid -> names[deviceId] = check.normalized
+    }
 }
 
 /** Reads a dp margin, which must be a whole number inside the accepted range. */

@@ -1,5 +1,6 @@
 package dev.local.ghostterm.link
 
+import dev.local.ghostterm.core.config.DevicesConfig
 import dev.local.ghostterm.link.model.Host
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
@@ -46,6 +47,17 @@ class LinkExecSocketTest {
     fun resolvesByCaseInsensitiveLabelOrIdPrefix() {
         assertEquals("MacBook", resolveHost(hosts, "macbook").label)
         assertEquals("Devbox", resolveHost(hosts, "cccc3333").label)
+    }
+
+    @Test
+    fun resolvesByLocalDeviceNameOverrideAndFallsBackWhenCleared() {
+        val overridden = DevicesConfig(mapOf("aaaa1111bbbb2222" to "Studio Mac"))
+        val projected = hosts.map { it.withLocalNames(overridden) }
+        assertEquals("aaaa1111bbbb2222", resolveHost(projected, "studio mac").id)
+        assertThrows(IllegalArgumentException::class.java) { resolveHost(projected, "MacBook") }
+
+        val cleared = projected.map { it.withLocalNames(DevicesConfig()) }
+        assertEquals("MacBook", resolveHost(cleared, "macbook").label)
     }
 
     @Test
