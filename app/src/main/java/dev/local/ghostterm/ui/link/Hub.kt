@@ -93,6 +93,7 @@ internal fun Hub(
             onOpenFiles = openHostFiles,
             onOpenTransfers = openTransfers,
             hubFeedback = links.hubFeedback,
+            onRenameHost = { host, name -> links.renameHost(host, name, onError = a::reportFeedback) },
             show = links::showAttachment,
         )
         return
@@ -201,24 +202,51 @@ private fun ColumnScope.HubMainContent(
     }
     Text("Ghost Link", style = MaterialTheme.typography.headlineMedium)
     var newShellHost by remember { mutableStateOf<Host?>(null) }
+    var renamingHostId by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf<String?>(null) }
+    LaunchedEffect(renamingHostId, hosts) {
+        if (renamingHostId != null && hosts.none { it.id == renamingHostId }) renamingHostId = null
+    }
     HubNoticeBar(
         transferEntries = transferEntries,
         transferReceipts = transferReceipts,
         selectedFilesHostId = links.filePicker.selectedFilesHostId,
         hubFeedback = links.hubFeedback,
-        eligible = !filesCovered && !recordingDialog && !confirmOpen && newShellHost == null,
+        eligible = !filesCovered && !recordingDialog && !confirmOpen && newShellHost == null && renamingHostId == null,
         isHostActive = isHostActive,
         openHostFiles = openHostFiles,
         openTransfers = openTransfers,
     )
     if (hosts.isEmpty()) Text("Pair your Mac or Linux machine to keep a shell running there while you’re away.",
         color = MaterialTheme.colorScheme.onSurfaceVariant)
-    HubHostList(state, links, transferEntries, openHostFiles, { newShellHost = it }, onConfirm, onAttach)
+    HubHostList(
+        state = state,
+        links = links,
+        transferEntries = transferEntries,
+        openHostFiles = openHostFiles,
+        onNewShell = { newShellHost = it },
+        onRenameHost = { renamingHostId = it.id },
+        onConfirm = onConfirm,
+        onAttach = onAttach,
+    )
     newShellHost?.let { target ->
         NewShellDialog(target, remotes.count { it.host == target.id }, { newShellHost = null }) { remote ->
             newShellHost = null
             links.createShell(target, remote)
         }
+    }
+    renamingHostId?.let { id -> hosts.find { it.id == id } }?.let { target ->
+        RenameDeviceDialog(
+            host = target,
+            dismiss = { renamingHostId = null },
+            save = { renamed ->
+                renamingHostId = null
+                links.renameHost(target, renamed)
+            },
+            clear = {
+                renamingHostId = null
+                links.renameHost(target, null)
+            },
+        )
     }
     HorizontalDivider()
     Surface(
@@ -284,6 +312,7 @@ private fun HubHostList(
     transferEntries: List<HostTransferEntry>,
     openHostFiles: (String) -> Unit,
     onNewShell: (Host) -> Unit,
+    onRenameHost: (Host) -> Unit,
     onConfirm: (String, () -> Unit) -> Unit,
     onAttach: (Host, Remote) -> Unit,
 ) {
@@ -296,6 +325,7 @@ private fun HubHostList(
             incomingCount = incomingCount,
             openFiles = { openHostFiles(host.id) },
             onNewShell = { onNewShell(host) },
+            onRename = { onRenameHost(host) },
             connect = { remote -> onAttach(host, remote) },
             recover = links::recoverShell,
             forget = {
@@ -343,10 +373,15 @@ private fun SavedHistorySection(pages: List<PageSummary>, onClear: () -> Unit, o
 }
 
 @Composable
-private fun HostCard(host: Host, sessions: List<Remote>, incomingCount: Int, openFiles: () -> Unit, onNewShell: () -> Unit, connect: (Remote) -> Unit,
+private fun HostCard(host: Host, sessions: List<Remote>, incomingCount: Int, openFiles: () -> Unit, onNewShell: () -> Unit, onRename: () -> Unit, connect: (Remote) -> Unit,
     recover: (Remote) -> Unit, forget: () -> Unit, end: (Remote) -> Unit, remove: (Remote) -> Unit) {
     val discovery = rememberDiscovery(host, sessions)
     val preview = CurrentPreview.current
+    val subtitle = if (host.hasLocalName && host.defaultLabel != host.label && !host.id.startsWith(host.defaultLabel)) {
+        "${host.defaultLabel} · ${host.id.take(16)}"
+    } else {
+        host.id.take(16)
+    }
     Surface(
         modifier = Modifier.fillMaxWidth().glass(role = GlassRole.Panel, shape = HubPanelShape),
         shape = HubPanelShape,
@@ -355,7 +390,7 @@ private fun HostCard(host: Host, sessions: List<Remote>, incomingCount: Int, ope
     ) {
         Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
             Text(host.label, style = MaterialTheme.typography.titleLarge)
-            Text(host.id.take(16), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Text(subtitle, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             sessions.forEach { remote ->
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Text(remote.label, Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
@@ -381,6 +416,7 @@ private fun HostCard(host: Host, sessions: List<Remote>, incomingCount: Int, ope
                     Text(if (discovery.loading) "Checking…" else "Find running shells")
                 }
                 if (discovery.hasResults) TextButton(onClick = discovery.hide) { Text("Hide") }
+                TextButton(onClick = onRename) { Text("Rename") }
                 TextButton(onClick = forget) { Text("Forget host") }
             }
             DiscoveryResults(host, sessions, discovery, recover)

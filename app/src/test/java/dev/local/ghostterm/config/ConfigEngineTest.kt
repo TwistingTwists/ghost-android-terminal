@@ -398,6 +398,70 @@ class ConfigEngineTest {
         assertTrue(state.warnings.single().message.contains("could not be saved for the next start"))
     }
 
+    @Test
+    fun setDeviceNamePersistsQuotesKeywordsClearsAndUpdatesSynchronously() {
+        val file = File(temporary.newFolder("config"), "terminal.toml").apply { writeText(custom) }
+        val history = ConfigHistory(temporary.newFolder("history"))
+        val engine = engine(file, history)
+        engine.start()
+
+        engine.setDeviceName("abcdef012345", "1234")
+        assertEquals("1234", engine.observeDeviceNames().value.localName("abcdef012345"))
+        engine.setDeviceName("node.ts.net", "true")
+        assertEquals("true", engine.observeDeviceNames().value.localName("node.ts.net"))
+
+        // Clearing removes the entry and falls back without disturbing other devices.
+        engine.setDeviceName("abcdef012345", null)
+        assertNull(engine.observeDeviceNames().value.localName("abcdef012345"))
+        assertEquals("true", engine.observeDeviceNames().value.localName("node.ts.net"))
+
+        // Clearing an already-absent device is a no-op that does not churn history.
+        val historySize = engine.state().history.size
+        engine.setDeviceName("abcdef012345", "   ")
+        assertEquals(historySize, engine.state().history.size)
+
+        // Blank, control-character, or overly long names are rejected without changing the file.
+        val beforeText = file.readText()
+        assertThrows(IllegalArgumentException::class.java) { engine.setDeviceName("node.ts.net", "bad\n") }
+        assertThrows(IllegalArgumentException::class.java) { engine.setDeviceName("   ", "Mac") }
+        assertThrows(IllegalArgumentException::class.java) { engine.setDeviceName("node.ts.net", "x".repeat(49)) }
+        assertEquals(beforeText, file.readText())
+    }
+
+    @Test
+    fun setDeviceNameRejectsMalformedFileOnBothSetAndClearWithoutOverwriting() {
+        val file = File(temporary.newFolder("config"), "terminal.toml").apply { writeText(custom) }
+        val history = ConfigHistory(temporary.newFolder("history"))
+        val engine = engine(file, history)
+        engine.start()
+        engine.setDeviceName("h1", "Work Mac")
+
+        file.writeText(malformed)
+        engine.reload()
+        assertTrue(engine.state().activation is ConfigActivation.Retained)
+
+        assertThrows(IllegalArgumentException::class.java) { engine.setDeviceName("h1", "New Name") }
+        assertThrows(IllegalArgumentException::class.java) { engine.setDeviceName("h1", null) }
+        assertEquals(malformed, file.readText())
+        assertEquals("Work Mac", engine.observeDeviceNames().value.localName("h1"))
+    }
+
+    @Test
+    fun configSetSupportsDottedDeviceIdsAndClearingWithEmptyString() {
+        val file = File(temporary.newFolder("config"), "terminal.toml").apply { writeText(custom) }
+        val history = ConfigHistory(temporary.newFolder("history"))
+        val engine = engine(file, history)
+        engine.start()
+
+        engine.set("devices.names.node.ts.net", "\"Office Box\"")
+        assertEquals("Office Box", engine.observeDeviceNames().value.localName("node.ts.net"))
+        assertThrows(IllegalArgumentException::class.java) { engine.set("devices.names.node.ts.net", "123") }
+        assertThrows(IllegalArgumentException::class.java) { engine.set("devices.names.", "\"Bad\"") }
+
+        engine.set("devices.names.node.ts.net", "\"\"")
+        assertNull(engine.observeDeviceNames().value.localName("node.ts.net"))
+    }
+
     /** A ConfigFiles that can fail a read or a write, so the fallback paths are exercised. */
     private class FlakyFiles(file: File) : ConfigFiles(file) {
         private val delegate = ConfigFiles(file)

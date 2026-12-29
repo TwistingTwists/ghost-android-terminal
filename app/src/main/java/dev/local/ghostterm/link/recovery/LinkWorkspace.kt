@@ -238,6 +238,7 @@ internal class HubFeedbackState(
 internal class LinkWorkspace(app: Application) : AndroidViewModel(app) {
     private val library = (app as? LinkLibraryOwner)?.library ?: error("Missing Link library")
     private val socket = library.socket
+    private val deviceNames = library.deviceNames
     val vault = library.vault
     fun clearPlainAccess() = socket.clearPlainAccess()
     private val cache = app.cacheDir
@@ -279,6 +280,10 @@ internal class LinkWorkspace(app: Application) : AndroidViewModel(app) {
 
     fun removeShortcut(remote: Remote) { hub?.change { vault.forget(remote.id) } }
     fun clearHistory() { hub?.change { vault.clear() } }
+
+    fun renameHost(host: Host, localName: String?, onError: ((String) -> Unit)? = null) {
+        hub?.change(onError = onError) { deviceNames.set(host.id, localName) }
+    }
 
     fun showAttachment(next: Attach?) {
         if (next == null) viewModelScope.launch(vault.io) { hubFeedback.perform { vault.resume(null) } }
@@ -334,10 +339,27 @@ internal class LinkWorkspace(app: Application) : AndroidViewModel(app) {
         filePicker.onUnlock()
         hubFeedbackState.onUnlock()
         transfers.onUnlock(next)
-        hub = HubController(viewModelScope, vault.io, hubFeedback, vault::loadHub, transfers::setHosts) {
+        hub = HubController(
+            viewModelScope,
+            vault.io,
+            hubFeedback,
+            vault::loadHub,
+            ::onHostsUpdated,
+            deviceNames.current,
+        ) {
             if (connection == null) select(it)
         }
         hub?.refresh()
+    }
+
+    private fun onHostsUpdated(hosts: List<Host>) {
+        transfers.setHosts(hosts)
+        preview.updateHosts(hosts)
+        val active = connection ?: return
+        val updated = hosts.find { it.id == active.attachment.host.id } ?: return
+        if (updated != active.attachment.host) {
+            active.update(active.attachment.copy(host = updated))
+        }
     }
 
     fun select(next: Attach?) {

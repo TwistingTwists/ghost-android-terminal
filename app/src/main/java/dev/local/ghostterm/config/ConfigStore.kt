@@ -3,6 +3,7 @@ package dev.local.ghostterm.config
 import android.content.Context
 import android.net.Uri
 import androidx.core.content.FileProvider
+import dev.local.ghostterm.core.config.DevicesConfig
 import java.io.File
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.flow.StateFlow
@@ -48,6 +49,8 @@ internal class ConfigStore(
 
     fun observe(): StateFlow<ConfigState> = engine.observe()
 
+    fun observeDeviceNames(): StateFlow<DevicesConfig> = engine.observeDeviceNames()
+
     fun state(): ConfigState = engine.state()
 
     /** Reads the file again. Called by the watcher and by the screen's Reload action. */
@@ -57,6 +60,8 @@ internal class ConfigStore(
     fun validate(text: String? = null): ConfigValidation = engine.validate(text)
 
     fun set(key: String, valueLiteral: String): ConfigState = engine.set(key, valueLiteral)
+
+    fun setDeviceName(deviceId: String, name: String?): ConfigState = engine.setDeviceName(deviceId, name)
 
     fun reset(): ConfigState = engine.reset()
 

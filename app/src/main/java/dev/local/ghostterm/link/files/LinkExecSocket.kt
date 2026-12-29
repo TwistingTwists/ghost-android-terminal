@@ -9,6 +9,7 @@ import android.system.ErrnoException
 import android.system.Os
 import android.system.OsConstants
 import dev.local.ghostterm.core.GuestPorts
+import dev.local.ghostterm.core.config.DevicesConfig
 import dev.local.ghostterm.link.model.Host
 import dev.local.ghostterm.link.transport.LinkAccess
 import dev.local.ghostterm.link.transport.LinkOp
@@ -25,6 +26,8 @@ import java.security.SecureRandom
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicReference
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -49,6 +52,7 @@ private const val FRAME_ERR: Byte = 6
 internal class LinkExecSocket(
     private val context: Context,
     private val vault: Vault,
+    private val deviceNames: StateFlow<DevicesConfig> = MutableStateFlow(DevicesConfig()),
 ) {
     private val execDirectory = File(context.filesDir, GuestPorts.EXEC_DIR_NAME)
     private val socketFile = File(execDirectory, "socket")
@@ -143,7 +147,7 @@ internal class LinkExecSocket(
             }
 
             if (request.optBoolean("list", false)) {
-                val hosts = runCatching { vault.hosts() }.getOrElse {
+                val hosts = runCatching { effectiveHosts() }.getOrElse {
                     writeReply(socket, JSONObject().put("ok", false).put("error", "Could not read paired hosts."))
                     return
                 }
@@ -162,7 +166,7 @@ internal class LinkExecSocket(
             }
 
             val host = try {
-                resolveHost(vault.hosts(), hostQuery)
+                resolveHost(effectiveHosts(), hostQuery)
             } catch (failure: Exception) {
                 writeReply(socket, JSONObject().put("ok", false).put("error", failure.message ?: "Unknown host."))
                 return
@@ -186,6 +190,11 @@ internal class LinkExecSocket(
                 runCatching { dup.close() }
             }
         }
+    }
+
+    private fun effectiveHosts(): List<Host> {
+        val names = deviceNames.value
+        return vault.hosts().map { it.withLocalNames(names) }
     }
 
     @Synchronized

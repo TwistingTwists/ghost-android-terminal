@@ -54,7 +54,7 @@ internal fun TerminalScreen(
                     choose = { actions.sessionActions().choose(true) },
                     step = { delta -> state.neighbor(delta)?.let(actions::select) },
                     rename = { actions.rename(current) },
-                    open = navigation.openDrawer,
+                    open = navigation.toggleDrawer,
                     context = null,
                     readHistory = { privateMode ->
                         scope.launch(services.dispatchers.io) {

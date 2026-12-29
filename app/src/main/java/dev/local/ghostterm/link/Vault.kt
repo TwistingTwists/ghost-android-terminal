@@ -2,6 +2,7 @@ package dev.local.ghostterm.link
 
 import android.content.Context
 import dev.local.ghostterm.core.ReadingPage
+import dev.local.ghostterm.core.config.DevicesConfig
 import dev.local.ghostterm.io.AppDispatchers
 import dev.local.ghostterm.link.model.Host
 import dev.local.ghostterm.link.model.Remote
@@ -21,6 +22,8 @@ import dev.local.ghostterm.storage.SecretBlob
 import java.io.File
 import java.lang.ref.WeakReference
 import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -576,11 +579,25 @@ internal class Vault(
     @Synchronized fun pages(): List<SavedPage> = archive.pages()
 }
 
+internal interface DeviceNameStore {
+    val current: StateFlow<DevicesConfig>
+    fun set(deviceId: String, name: String?)
+}
+
+internal object EmptyDeviceNameStore : DeviceNameStore {
+    override val current: StateFlow<DevicesConfig> = MutableStateFlow(DevicesConfig())
+    override fun set(deviceId: String, name: String?) = Unit
+}
+
 internal interface LinkLibraryOwner {
     val library: LinkLibrary
 }
 
-internal class LinkLibrary(context: Context, io: CoroutineDispatcher) {
+internal class LinkLibrary(
+    context: Context,
+    io: CoroutineDispatcher,
+    val deviceNames: DeviceNameStore = EmptyDeviceNameStore,
+) {
     val vault = Vault(context, io)
-    val socket = LinkExecSocket(context, vault).apply { start() }
+    val socket = LinkExecSocket(context, vault, deviceNames.current).apply { start() }
 }

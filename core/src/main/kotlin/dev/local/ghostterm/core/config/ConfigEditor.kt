@@ -24,6 +24,21 @@ package dev.local.ghostterm.core.config
 fun updateConfigSetting(text: String, key: String, valueLiteral: String): String {
     val segments = key.split('.').map { it.trim() }.filter { it.isNotEmpty() }
     if (segments.isEmpty()) return text
+    return updateConfigEntry(text, segments.dropLast(1), segments.last(), valueLiteral)
+}
+
+/**
+ * Patches one entry identified by explicit [section] path and exact [name] (without splitting
+ * [name] on `.`, so device IDs containing dots stay intact). Quotes non-bare TOML keys and
+ * deduplicates any pre-existing duplicate entries for the same key.
+ */
+fun updateConfigEntry(
+    text: String,
+    section: List<String>,
+    name: String,
+    valueLiteral: String,
+): String {
+    if (name.isEmpty()) return text
     val literal = tomlLiteral(valueLiteral) ?: return text
     val document = try {
         Toml.parse(text)
@@ -31,21 +46,25 @@ fun updateConfigSetting(text: String, key: String, valueLiteral: String): String
         return text
     }
 
-    val section = segments.dropLast(1)
-    val name = segments.last()
+    val segments = section + name
     val newline = if (text.contains("\r\n")) "\r\n" else "\n"
-    val line = "$name = $literal"
+    val line = "${encodeTomlKey(name)} = $literal"
 
     // A section is a section, not a value: refuse to write `custom = ...` over `[[bar.custom]]`,
     // and refuse to reach inside an array-of-tables, where one element has no name of its own.
     if (document.tables.any { it.path == segments }) return text
     if (document.tables.any { it.array && it.path == section }) return text
 
-    val existing = document.entries.firstOrNull { entry ->
+    val matches = document.entries.filter { entry ->
         entry.key == name && (entry.table?.path ?: emptyList()) == section
     }
-    if (existing != null) {
-        return text.substring(0, existing.valueStart) + literal + text.substring(existing.valueEnd)
+    if (matches.isNotEmpty()) {
+        val last = matches.last()
+        var patched = text.substring(0, last.valueStart) + literal + text.substring(last.valueEnd)
+        for (duplicate in matches.dropLast(1).asReversed()) {
+            patched = removeEntryLine(patched, duplicate)
+        }
+        return patched
     }
 
     if (section.isEmpty()) {
@@ -58,13 +77,59 @@ fun updateConfigSetting(text: String, key: String, valueLiteral: String): String
         return appendAtEnd(text, line, newline)
     }
 
-    val table = document.tables.firstOrNull { !it.array && it.path == section }
+    val table = document.tables.lastOrNull { !it.array && it.path == section }
     if (table != null) {
         val lastEntry = document.entries.lastOrNull { it.table?.id == table.id }
         val offset = if (lastEntry != null) afterLine(lastEntry.lineEnd, text) else table.end
         return insertLine(text, offset, line, newline)
     }
     return appendSection(text, section, line, newline)
+}
+
+/**
+ * Removes all entries matching [section] and exact [name] from the file's text, preserving
+ * surrounding comments, blank lines, and unrelated sections. Returns [text] unchanged when the
+ * file has a syntax error or [section] names an array-of-tables.
+ */
+fun removeConfigEntry(text: String, section: List<String>, name: String): String {
+    if (name.isEmpty()) return text
+    val document = try {
+        Toml.parse(text)
+    } catch (error: TomlParseException) {
+        return text
+    }
+    if (document.tables.any { it.array && it.path == section }) return text
+    val matches = document.entries.filter { entry ->
+        entry.key == name && (entry.table?.path ?: emptyList()) == section
+    }
+    if (matches.isEmpty()) return text
+    var patched = text
+    for (entry in matches.asReversed()) {
+        patched = removeEntryLine(patched, entry)
+    }
+    return patched
+}
+
+/** Encodes a plain string as a TOML basic string literal so it never parses as a bool/number. */
+fun quoteTomlStringLiteral(value: String): String = quoteLiteral(value)
+
+private fun encodeTomlKey(name: String): String =
+    if (name.isNotEmpty() && name.all { it in 'a'..'z' || it in 'A'..'Z' || it in '0'..'9' || it == '_' || it == '-' }) {
+        name
+    } else {
+        quoteLiteral(name)
+    }
+
+private fun removeEntryLine(text: String, entry: TomlEntry): String {
+    val lineStart = lineStartFor(text, entry.keyStart)
+    val lineEnd = afterLine(entry.lineEnd, text)
+    return text.substring(0, lineStart) + text.substring(lineEnd)
+}
+
+private fun lineStartFor(text: String, offset: Int): Int {
+    val previousNewline = text.lastIndexOf('\n', (offset - 1).coerceAtLeast(0))
+    if (previousNewline >= 0) return previousNewline + 1
+    return if (text.startsWith('\uFEFF') && offset > 0) 1 else 0
 }
 
 /** The offset of the line after [lineEnd], which points at the newline or at the end of the file. */

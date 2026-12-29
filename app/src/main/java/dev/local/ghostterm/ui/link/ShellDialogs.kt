@@ -3,10 +3,12 @@ package dev.local.ghostterm.ui.link
 import androidx.compose.foundation.layout.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.dp
+import dev.local.ghostterm.core.config.MAX_DEVICE_NAME_LENGTH
 import dev.local.ghostterm.link.model.Host
 import dev.local.ghostterm.link.model.Remote
 import dev.local.ghostterm.ui.theme.GlassRole
@@ -63,4 +65,72 @@ internal fun NewShellDialog(host: Host, count: Int, dismiss: () -> Unit, start: 
             start(Remote(UUID.randomUUID().toString(), name.trim(), host.id, privateHistory))
         }) { Text("Start shell") } },
         dismissButton = { TextButton(onClick = dismiss) { Text("Cancel") } })
+}
+
+@Composable
+internal fun RenameDeviceDialog(
+    host: Host,
+    dismiss: () -> Unit,
+    save: (String) -> Unit,
+    clear: () -> Unit,
+) {
+    var name by rememberSaveable(host.id) { mutableStateOf(host.label) }
+    val dialogShape = MaterialTheme.shapes.extraLarge
+    AlertDialog(
+        onDismissRequest = dismiss,
+        modifier = Modifier.glass(role = GlassRole.Panel, shape = dialogShape),
+        shape = dialogShape,
+        containerColor = Color.Transparent,
+        tonalElevation = 0.dp,
+        title = { Text("Rename device") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(
+                    text = "Default name: ${host.defaultLabel}",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                Text(
+                    text = host.id.take(16),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                OutlinedTextField(
+                    value = name,
+                    onValueChange = { next ->
+                        name = next.filterNot(Char::isISOControl).take(MAX_DEVICE_NAME_LENGTH)
+                    },
+                    singleLine = true,
+                    label = { Text("Local name") },
+                    placeholder = { Text(host.defaultLabel) },
+                    supportingText = { Text("Stored in local config on this phone only.") },
+                )
+                if (host.hasLocalName) {
+                    TextButton(
+                        onClick = clear,
+                        modifier = Modifier.heightIn(min = 48.dp),
+                    ) {
+                        Text("Clear local name")
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(
+                enabled = name.trim().isNotEmpty(),
+                onClick = { save(name.trim()) },
+                modifier = Modifier.heightIn(min = 48.dp),
+            ) {
+                Text("Save")
+            }
+        },
+        dismissButton = {
+            TextButton(
+                onClick = dismiss,
+                modifier = Modifier.heightIn(min = 48.dp),
+            ) {
+                Text("Cancel")
+            }
+        },
+    )
 }

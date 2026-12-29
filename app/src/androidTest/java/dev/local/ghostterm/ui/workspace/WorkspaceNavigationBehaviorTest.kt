@@ -497,34 +497,46 @@ internal class WorkspaceNavigationBehaviorTest : WorkspaceNavigationFixture() {
                         mounts++
                         onDispose {}
                     }
-                    navigation.drawerButton?.let { open -> TextButton(onClick = open) { Text("Show sidebar") } }
+                    TextButton(onClick = navigation.drawerButton) {
+                        Text(if (navigation.drawerVisible) "Hide sidebar" else "Show sidebar")
+                    }
                 }
             }
         }
-        val hide = button("Hide sidebar")
-        val open = text("Show sidebar")
-        text("Select session").performClick()
+        val row = text("Select session")
+        val hide = text("Hide sidebar")
+        val show = text("Show sidebar")
+        // Pinned sidebar has no separate close cross; top-bar toggle collapses it.
+        button("Dismiss switcher").assertDoesNotExist()
+        text("✕").assertDoesNotExist()
+        row.assertIsDisplayed().performClick()
         hide.assertIsDisplayed().performClick()
-        open.assertIsDisplayed()
+        row.assertDoesNotExist()
+        show.assertIsDisplayed()
         ui.runOnIdle { width.value = 360.dp }
-        open.performClick()
+        show.performClick()
         drawer().assertIsDisplayed()
         ui.runOnIdle { width.value = 640.dp }
         drawer().assertDoesNotExist()
-        hide.assertDoesNotExist()
-        open.performClick()
+        row.assertDoesNotExist()
+        show.assertIsDisplayed().performClick()
+        row.assertIsDisplayed()
         hide.assertIsDisplayed()
         ui.runOnIdle { fullscreen = true }
-        open.performClick()
+        show.performClick()
         drawer().performClick()
         ui.runOnIdle { fullscreen = false }
+        row.assertIsDisplayed()
         hide.assertIsDisplayed()
         ui.runOnIdle { width.value = 360.dp }
-        open.performClick()
+        show.performClick()
         drawer().performClick()
         ui.runOnIdle { width.value = 640.dp }
-        open.assertIsDisplayed().performClick()
-        hide.assertIsDisplayed()
+        row.assertIsDisplayed()
+        hide.assertIsDisplayed().performClick()
+        row.assertDoesNotExist()
+        show.assertIsDisplayed().performClick()
+        row.assertIsDisplayed()
         ui.runOnIdle { assertEquals(1, mounts) }
     }
 
