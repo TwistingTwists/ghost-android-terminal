@@ -259,14 +259,14 @@ raises the keyboard.
 
 ## Ghost Link diagnostics
 
-The remote terminal header hides connection details by default. Change the setting from **Terminal options → Show connection details** or add this section to `terminal.toml`.
+The remote terminal header shows connection details by default. Change the setting from **Terminal options → Hide connection details** or add this section to `terminal.toml`.
 
 ```toml
 [link]
-debug = true
+debug = false
 ```
 
-Tap the strip to expand sync and recovery details. Set `debug = false` or choose **Hide connection details** to remove it. Fullscreen hides the header and its strip.
+Tap the strip to expand sync and recovery details. Set `debug = true` or choose **Show connection details** to restore it after hiding. Fullscreen hides the header and its strip.
 
 ## Local device names
 

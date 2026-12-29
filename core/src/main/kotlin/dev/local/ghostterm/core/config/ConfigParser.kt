@@ -26,7 +26,7 @@ fun parseConfig(text: String): ConfigResult {
     val bar = readBar(document, problems)
     val terminal = readTerminal(document, problems)
     val devices = readDevices(document, problems)
-    var debug = false
+    var debug = true
     for (entry in document.entries) {
         val table = entry.table ?: continue
         if (table.array || table.path != linkPath) continue

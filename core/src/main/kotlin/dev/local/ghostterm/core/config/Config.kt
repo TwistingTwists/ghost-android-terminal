@@ -118,7 +118,7 @@ data class TerminalConfig(
     val version: Int = CURRENT_CONFIG_VERSION,
     val bar: BarConfig = BarConfig(),
     val terminal: TerminalLayoutConfig = TerminalLayoutConfig(),
-    val linkDebug: Boolean = false,
+    val linkDebug: Boolean = true,
     val devices: DevicesConfig = DevicesConfig(),
 )
 

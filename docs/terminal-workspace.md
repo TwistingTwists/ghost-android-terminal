@@ -2,7 +2,7 @@
 
 When a shell exits or is killed, Ghost Terminal removes it from the drawer and frees its slot, even if it was pinned. Reconnecting sessions keep their place. Any saved reading copies remain in **Saved history**.
 
-Tap the session name, or swipe in from the left edge, to open the sessions drawer. It switches between running shells, starts a new one, opens SSH, and reaches distro management (plus programmatic control once Developer Mode is unlocked from **About**). At 600 dp and wider the drawer opens beside the terminal. Tap × to give the terminal the full width, even after rotation. The menu button or an edge swipe brings the drawer back. In fullscreen the same drawer is the way to switch sessions or exit fullscreen without leaving the terminal.
+Tap the leftmost sidebar button, the session name, or swipe in from the left edge to open the sessions drawer. It switches between running shells, starts a new one, opens SSH, and reaches distro management (plus programmatic control once Developer Mode is unlocked from **About**). At 600 dp and wider the drawer opens beside the terminal; tap the leftmost top-bar button again to hide it or bring it back, even after rotation (or swipe in from the left edge). In fullscreen the same drawer is the way to switch sessions or exit fullscreen without leaving the terminal.
 
 Tap a web link to open it in your phone’s browser. Ctrl-click still works with a mouse. Other taps go to terminal apps such as Herdr when they enable mouse input. Long-press a printed URL to select it across wrapped rows and copy it as one string.
 

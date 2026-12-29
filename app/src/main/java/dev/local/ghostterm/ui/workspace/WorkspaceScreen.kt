@@ -83,7 +83,7 @@ internal fun WorkspaceScreen(
                     onOpenTransfers = ambient.onOpenTransfers,
                     modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp),
                 )
-                SessionsScreen(state, actions, navigation.drawerButton)
+                SessionsScreen(state, actions, navigation.drawerButton, navigation.drawerVisible)
             }
         }
     }

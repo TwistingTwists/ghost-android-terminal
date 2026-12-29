@@ -74,7 +74,7 @@ Verify the critical path with an isolated paired Iroh shell as well as UI tests.
 8. Exit fullscreen restores the header without changing sessions.
 9. Offline, reconnect and pinned reading views keep navigation and reader position.
 10. Opening settings hides terminal input. Closing restores the previous keyboard state.
-11. At 600 dp and wider, hide the column with ×. Rotate to a narrow layout and back. The column stays hidden until the menu button or edge swipe restores it. Changing layouts keeps a single terminal mounted.
+11. At 600 dp and wider, toggle the column with the leftmost top-bar button (with no separate × in the pinned sidebar). Rotate to a narrow layout and back. The column stays hidden until the top-bar button or edge swipe restores it. Changing layouts keeps a single terminal mounted.
 12. A restored linked session works even when there are no local shells.
 13. With no default network, confirming a new shell dispatches one create.
     A disconnected background session retries on foreground and keeps its PID.

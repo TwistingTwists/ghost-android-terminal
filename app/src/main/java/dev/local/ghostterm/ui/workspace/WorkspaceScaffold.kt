@@ -46,6 +46,7 @@ internal class WorkspaceNavigation(
     val openDrawer: () -> Unit,
     private val navigate: (WorkspaceTab) -> Unit,
     private val selectionActive: MutableState<Boolean> = mutableStateOf(false),
+    val toggleDrawer: () -> Unit = openDrawer,
 ) {
     @Composable
     fun ReserveSelectionEdge() {
@@ -61,13 +62,13 @@ internal class WorkspaceNavigation(
         tab == WorkspaceTab.Sessions && (drawerOpen || (permanent && !reading))
 
     val covered get() = drawerOpen || tab != WorkspaceTab.Sessions
-    val drawerButton get() = openDrawer.takeUnless { permanent }
+    val drawerVisible get() = permanent || drawerOpen
+    val drawerButton: (() -> Unit) get() = toggleDrawer
 }
 
 /**
- * Wide layout: pinned --Hide sidebar--> collapsed --menu/edge swipe--> pinned
- * Compact and fullscreen: closed --menu/edge swipe--> modal --dismiss--> closed
- * Explicitly hiding the compact drawer also collapses the next wide layout.
+ * Wide layout: pinned <--top-bar toggle--> collapsed --edge swipe--> pinned
+ * Compact and fullscreen: closed --top-bar toggle / edge swipe--> modal --dismiss / Back--> closed
  * Fullscreen and row actions leave the saved wide layout choice alone.
  */
 @Composable
@@ -99,9 +100,9 @@ internal fun WorkspaceScaffold(
             if (wide) collapsed = false else scope.launch { drawer.open() }
         }
         val close: () -> Unit = { scope.launch { drawer.close() } }
-        val hide: () -> Unit = {
-            if (!fullscreen) collapsed = true
-            if (!wide) close()
+        val toggle: () -> Unit = {
+            if (wide) collapsed = !collapsed
+            else scope.launch { if (drawer.isOpen) drawer.close() else drawer.open() }
         }
         val width = minOf(DrawerColumnWidth, maxWidth - 40.dp).coerceAtLeast(0.dp)
         LaunchedEffect(wide) { if (wide) drawer.snapTo(DrawerValue.Closed) }
@@ -121,7 +122,7 @@ internal fun WorkspaceScaffold(
                 ) {
                     SessionDrawer(
                         title, create, rows, null, show, dismissible = false,
-                        onDismiss = {}, onHide = hide, developerMode = developerMode,
+                        onDismiss = {}, developerMode = developerMode,
                     )
                 }
                 VerticalDivider(color = MaterialTheme.colorScheme.outlineVariant)
@@ -145,14 +146,14 @@ internal fun WorkspaceScaffold(
                         if (visible) SessionDrawer(
                             title, create, rows,
                             if (fullscreen) ({ setFullscreen(false) }) else null,
-                            show, dismissible = true, onDismiss = close, onHide = hide, developerMode = developerMode,
+                            show, dismissible = true, onDismiss = close, developerMode = developerMode,
                         )
                     }
                 },
             ) {
                 Box(Modifier.fillMaxSize()) {
                     content(WorkspaceNavigation(
-                        fullscreen, setFullscreen, permanent, visible, tab, open, show, selectionActive,
+                        fullscreen, setFullscreen, permanent, visible, tab, open, show, selectionActive, toggle,
                     ))
                     if (!permanent && !visible && !selectionActive.value) EdgeSwipe(open)
                 }

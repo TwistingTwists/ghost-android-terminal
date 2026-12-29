@@ -103,7 +103,7 @@ internal fun LinkedWorkspace(
                 if (index >= 0) shells.getOrNull(index + delta)?.let { switch(host, it) }
             },
             rename = { editing = true },
-            open = navigation.openDrawer,
+            open = navigation.toggleDrawer,
             context = "Ghost Link · ${host.label}",
             readHistory = readHistory,
             modalCovered = editing || creating != null || renamingHostId != null,

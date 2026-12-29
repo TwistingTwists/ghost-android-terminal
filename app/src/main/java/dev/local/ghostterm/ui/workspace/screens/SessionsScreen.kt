@@ -35,7 +35,12 @@ import dev.local.ghostterm.ui.theme.glass
 import kotlin.math.abs
 
 @Composable
-internal fun SessionsScreen(state: WorkspaceState, actions: Workspace, openDrawer: (() -> Unit)?) {
+internal fun SessionsScreen(
+    state: WorkspaceState,
+    actions: Workspace,
+    openDrawer: (() -> Unit)?,
+    sidebarVisible: Boolean = false,
+) {
     val colors = MaterialTheme.colorScheme
     Column(Modifier.fillMaxSize().drawWithCache {
         val glow = Brush.radialGradient(
@@ -50,7 +55,12 @@ internal fun SessionsScreen(state: WorkspaceState, actions: Workspace, openDrawe
             verticalAlignment = Alignment.CenterVertically,
         ) {
             if (openDrawer != null) {
-                IconButton(onClick = openDrawer, modifier = Modifier.semantics { contentDescription = "Open sidebar" }) {
+                IconButton(
+                    onClick = openDrawer,
+                    modifier = Modifier.semantics {
+                        contentDescription = if (sidebarVisible) "Hide sidebar" else "Open sidebar"
+                    },
+                ) {
                     WorkspaceGlyph(WorkspaceIcon.Menu, tint = colors.onSurfaceVariant)
                 }
             }
