@@ -6,6 +6,7 @@ IDs, and notes. This file is only the index; write the entry before you release 
 <!-- changelog:index:start -->
 | Version | Released | Code | Notes |
 | --- | --- | --- | --- |
+| [0.29.11](changelog/0.29.11.md) | 2026-12-30 | 107 | Yellow, green and other pale text is now readable in Light. |
 | [0.29.10](changelog/0.29.10.md) | 2026-12-30 | 106 | Choose light or dark terminal colours, or follow Android. |
 | [0.29.9](changelog/0.29.9.md) | 2026-12-30 | 105 | Rename devices locally, default connection details on, and toggle the sidebar. |
 | [0.29.8](changelog/0.29.8.md) | 2026-12-29 | 104 | Hide the sidebar in portrait or landscape to give the terminal more room. |

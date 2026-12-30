@@ -118,6 +118,11 @@ under `[terminal]`. Open sessions change immediately.
 Programs that ask the terminal whether it is light or dark, such as Herdr with
 `auto_switch = true`, get this choice and are told when it changes. The rest of the app stays dark.
 
+Many programs pick colours for a dark screen, such as pale yellow. In Light, text that would be hard
+to read on the background behind it gets darker or lighter until its contrast is at least 4.5:1 (3.5:1
+for dim text, 3:1 for box lines). The hue stays the same, so yellow turns gold. Text that already
+reads well, block shapes and Powerline separators keep the colour the program chose.
+
 ### Typing or pasting in scrollback
 
 Open **Terminal options → Terminal config** and choose a mode, or set
