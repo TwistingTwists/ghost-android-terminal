@@ -41,6 +41,13 @@ internal sealed interface PickerState<out T : Any> {
     ) : PickerState<T>
 }
 
+/** Mutually exclusive files dialog overlay owned by [FilePickerController]. */
+internal sealed interface FilesDialog {
+    data object Closed : FilesDialog
+    data class Host(val hostId: String) : FilesDialog
+    data object AllTransfers : FilesDialog
+}
+
 /**
  * Retains picker requests and Files dialog selection across configuration changes.
  * Parameterized on [T] so lifecycle rules are testable on the JVM without Android [Uri] stubs.
@@ -54,11 +61,11 @@ internal class FilePickerController<T : Any> {
         private set
     var state by mutableStateOf<PickerState<T>>(PickerState.Idle)
         private set
-    var selectedFilesHostId by mutableStateOf<String?>(null)
-        private set
-    var filesListOpen by mutableStateOf(false)
+    var dialog by mutableStateOf<FilesDialog>(FilesDialog.Closed)
         private set
 
+    val selectedFilesHostId: String? get() = (dialog as? FilesDialog.Host)?.hostId
+    val filesListOpen: Boolean get() = dialog is FilesDialog.AllTransfers
     val pickerActive: Boolean get() = state is PickerState.Picking
 
     fun onUnlock() {
@@ -66,8 +73,7 @@ internal class FilePickerController<T : Any> {
         accessToken += 1L
         activeHostGeneration = 0L
         state = PickerState.Idle
-        selectedFilesHostId = null
-        filesListOpen = false
+        dialog = FilesDialog.Closed
     }
 
     fun onLock() {
@@ -75,8 +81,7 @@ internal class FilePickerController<T : Any> {
         accessToken += 1L
         activeHostGeneration = 0L
         state = PickerState.Idle
-        selectedFilesHostId = null
-        filesListOpen = false
+        dialog = FilesDialog.Closed
     }
 
     /** Enforces one outstanding request per launcher and discards any stale Ready target. */
@@ -136,38 +141,36 @@ internal class FilePickerController<T : Any> {
     fun onHostForgotten(hostId: String) {
         hostGenerations[hostId] = (hostGenerations[hostId] ?: 0L) + 1L
         invalidateHost(hostId)
-        if (selectedFilesHostId == hostId) selectedFilesHostId = null
+        if ((dialog as? FilesDialog.Host)?.hostId == hostId) dialog = FilesDialog.Closed
     }
 
     fun openFiles(hostId: String, hostsLoaded: Boolean = false, knownHostIds: Set<String> = emptySet()): Boolean {
         if (!unlocked || hostId.isBlank()) return false
         if (hostsLoaded && hostId !in knownHostIds) return false
-        filesListOpen = false
-        selectedFilesHostId = hostId
+        dialog = FilesDialog.Host(hostId)
         return true
     }
 
     fun openFilesList(): Boolean {
         if (!unlocked) return false
-        selectedFilesHostId = null
-        filesListOpen = true
+        dialog = FilesDialog.AllTransfers
         return true
     }
 
     fun closeFiles() {
-        selectedFilesHostId = null
+        if (dialog is FilesDialog.Host) dialog = FilesDialog.Closed
     }
 
     fun closeFilesList() {
-        filesListOpen = false
+        if (dialog is FilesDialog.AllTransfers) dialog = FilesDialog.Closed
     }
 
     /** Prunes missing hosts only once the vault has finished loading so rotation preserves state. */
     fun pruneMissingHosts(hostsLoaded: Boolean, knownHostIds: Set<String>) {
         if (!hostsLoaded) return
-        val selected = selectedFilesHostId
+        val selected = (dialog as? FilesDialog.Host)?.hostId
         if (selected != null && selected !in knownHostIds) {
-            selectedFilesHostId = null
+            dialog = FilesDialog.Closed
         }
         val requestHost = when (val current = state) {
             is PickerState.Picking -> current.hostId

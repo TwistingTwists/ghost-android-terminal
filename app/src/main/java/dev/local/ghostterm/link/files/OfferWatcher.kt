@@ -14,6 +14,7 @@ import java.io.BufferedInputStream
 import java.io.DataInputStream
 import java.io.EOFException
 import java.io.IOException
+import java.io.InputStream
 import java.util.concurrent.atomic.AtomicLong
 import kotlin.coroutines.coroutineContext
 import kotlinx.coroutines.CancellationException
@@ -34,21 +35,39 @@ internal interface HostOfferSource {
     suspend fun list(host: Host): List<FileOffer>
 }
 
+/** Narrow blocking stream/control pipe abstraction so [LinkHostOfferSource] is JVM-testable. */
+internal interface WatchChannel : AutoCloseable {
+    fun inputStream(): InputStream
+    fun <T> withRemoteFd(block: (Int) -> T): T
+    fun shutdown()
+}
+
+private class SocketWatchChannel(private val pair: SocketPair) : WatchChannel {
+    override fun inputStream(): InputStream = pair.inputStream()
+    override fun <T> withRemoteFd(block: (Int) -> T): T =
+        checkNotNull(pair.claimRemote()).use { block(it.fd) }
+    override fun shutdown() = pair.shutdown()
+    override fun close() = pair.close()
+}
+
 /**
- * Live [HostOfferSource] using dedicated bounded watch dispatchers derived from [LinkAccess.io].
- * Keeps long-lived watch streams isolated from file transfer workers without hardcoding `Dispatchers.IO`.
+ * Live [HostOfferSource] backed by [LinkAccess.io].
+ * Uses elastic I/O dispatchers (without a low fixed parallelism cap) and separates [listDispatcher]
+ * from [watchDispatcher] so long-lived watch streams across >8 paired hosts never starve additional
+ * hosts or deadlock [list] polls.
  */
 internal class LinkHostOfferSource(
     private val access: LinkAccess,
-    private val watchDispatcher: CoroutineDispatcher = access.io.limitedParallelism(MAX_CONCURRENT_WATCHES),
-    private val workerDispatcher: CoroutineDispatcher = access.io.limitedParallelism(MAX_CONCURRENT_WATCHES),
-    private val openPair: () -> SocketPair = ::SocketPair,
+    private val watchDispatcher: CoroutineDispatcher = access.io,
+    private val workerDispatcher: CoroutineDispatcher = access.io,
+    private val listDispatcher: CoroutineDispatcher = access.io,
+    private val openChannel: () -> WatchChannel = { SocketWatchChannel(SocketPair()) },
 ) : HostOfferSource {
     override suspend fun watch(host: Host, all: Boolean, onOffers: (List<FileOffer>) -> Unit) {
         val op = if (all) LinkOp.FileWatchAll else LinkOp.FileWatch
         withContext(watchDispatcher) {
-            openPair().use { data ->
-                openPair().use { stop ->
+            openChannel().use { data ->
+                openChannel().use { stop ->
                     coroutineScope {
                         val owner = coroutineContext.job
                         val abort = Job(owner)
@@ -59,10 +78,10 @@ internal class LinkHostOfferSource(
                         try {
                             ensureActive()
                             val reply = async(workerDispatcher) {
-                                checkNotNull(data.claimRemote()).use { stream ->
-                                    checkNotNull(stop.claimRemote()).use { signal ->
+                                data.withRemoteFd { streamFd ->
+                                    stop.withRemoteFd { signalFd ->
                                         try {
-                                            access.call(host.ticket, op, "", stream.fd, signal.fd)
+                                            access.call(host.ticket, op, "", streamFd, signalFd)
                                         } catch (failure: IOException) {
                                             owner.ensureActive()
                                             throw failure
@@ -84,11 +103,11 @@ internal class LinkHostOfferSource(
         }
     }
 
-    override suspend fun list(host: Host): List<FileOffer> = withContext(watchDispatcher) {
+    override suspend fun list(host: Host): List<FileOffer> = withContext(listDispatcher) {
         parseFileOffers(access.call(host.ticket, LinkOp.FileList, ""))
     }
 
-    private suspend fun readOfferFrames(data: SocketPair, onOffers: (List<FileOffer>) -> Unit) {
+    private suspend fun readOfferFrames(data: WatchChannel, onOffers: (List<FileOffer>) -> Unit) {
         DataInputStream(BufferedInputStream(data.inputStream(), WATCH_BUFFER_BYTES)).use { input ->
             while (true) {
                 coroutineContext.ensureActive()
@@ -112,7 +131,6 @@ internal class LinkHostOfferSource(
     }
 
     companion object {
-        internal const val MAX_CONCURRENT_WATCHES = 8
         internal const val MAX_OFFER_FRAME_BYTES = 512 * 1024
         private const val WATCH_BUFFER_BYTES = 8 * 1024
     }

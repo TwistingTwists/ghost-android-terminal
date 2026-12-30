@@ -20,6 +20,31 @@ import dev.local.ghostterm.vt.LiveVt
 import java.nio.ByteBuffer
 import kotlinx.coroutines.flow.StateFlow
 
+private sealed interface Lifecycle {
+    val activeSockets: ScreenTransport?
+        get() = when (this) {
+            is Connecting -> sockets
+            is Live -> sockets
+            is New, is Dropped, is Closed -> null
+        }
+
+    data object New : Lifecycle
+    data class Connecting(val sockets: ScreenTransport) : Lifecycle
+    data class Live(
+        val sockets: ScreenTransport,
+        val vt: LiveVt,
+        val refreshing: Boolean = false,
+        val scrolled: Boolean = false,
+    ) : Lifecycle
+    data class Dropped(
+        val reason: LinkStatus,
+        val keepReading: Boolean,
+        val sockets: ScreenTransport? = null,
+        val vt: LiveVt? = null,
+    ) : Lifecycle
+    data class Closed(val keepReading: Boolean = false) : Lifecycle
+}
+
 internal class RemoteTerminal(
     private val resume: ResumeScreen? = null,
     previous: Frame? = null,
@@ -31,28 +56,26 @@ internal class RemoteTerminal(
         DetachedVt.create(columns, rows, NativeVtBackend)
     },
 ) : RemoteDisplay(resume, previous, clockNanos, scheduler, createEngine), AutoCloseable {
-    private var sockets: ScreenTransport? = null
+    @Volatile private var lifecycle: Lifecycle = Lifecycle.New
     private val images = kotlinx.coroutines.flow.MutableStateFlow<GhostLinkImageStore?>(null)
     fun observeImages(): StateFlow<GhostLinkImageStore?> = images
     private var recorder: LinkRecorder? = null
-    private var vt: LiveVt? = null
     @Volatile private var grid = Grid(80, 24)
-    private var closed = false
-    private var refreshing = false
     override val history = LocalHistory(::capture, ::refresh)
     override val selection = GuardedSelection(
         lock = this,
         onScreen = {
-            if (live()) {
-                flushPendingLocked()
+            val state = liveState()
+            if (state != null) {
+                flushPendingLocked(state.vt)
                 latest.value
             } else null
         },
-        apply = { column, row, edit -> vt?.isOpen == true && vt?.selectCell(column, row, edit) == true },
-        applyRange = { range -> vt?.isOpen == true && vt?.selectRange(range) == true },
-        readText = { vt?.takeIf { it.isOpen }?.selectionText() },
-        publish = { vt?.let { publish(it, observeSelection = false) } },
-        adjustBounds = { left, right -> vt?.isOpen == true && vt?.adjustBounds(left, right) == true },
+        apply = { column, row, edit -> liveState()?.vt?.let { it.isOpen && it.selectCell(column, row, edit) } == true },
+        applyRange = { range -> liveState()?.vt?.let { it.isOpen && it.selectRange(range) } == true },
+        readText = { liveState()?.vt?.takeIf { it.isOpen }?.selectionText() },
+        publish = { liveState()?.vt?.let { publish(it, observeSelection = false) } },
+        adjustBounds = { left, right -> liveState()?.vt?.let { it.isOpen && it.adjustBounds(left, right) } == true },
     )
     fun freezeHistory() = history.freeze()
     fun start(
@@ -62,10 +85,33 @@ internal class RemoteTerminal(
         create: Boolean,
         transport: ScreenTransport? = null,
     ) {
-        val activeSockets = synchronized(this) {
-            if (closed) return
-            (transport ?: LinkSockets()).also { sockets = it }
+        val (activeSockets, previousSockets, previousVt) = synchronized(this) {
+            when (val current = lifecycle) {
+                is Lifecycle.Dropped, is Lifecycle.Closed -> return
+                is Lifecycle.New -> {
+                    val next = transport ?: LinkSockets()
+                    lifecycle = Lifecycle.Connecting(next)
+                    Triple(next, null, null)
+                }
+                is Lifecycle.Connecting -> {
+                    val next = transport ?: LinkSockets()
+                    lifecycle = Lifecycle.Connecting(next)
+                    Triple(next, current.sockets, null)
+                }
+                is Lifecycle.Live -> {
+                    val next = transport ?: LinkSockets()
+                    coalescer.reset()
+                    selection.invalidate()
+                    preview.clear()
+                    images.value = null
+                    status.value = LinkStatus.Connecting
+                    lifecycle = Lifecycle.Connecting(next)
+                    Triple(next, current.sockets, current.vt)
+                }
+            }
         }
+        previousVt?.close()
+        if (previousSockets !== activeSockets) previousSockets?.close()
         recorder = access.recorder
         recorder?.event(if (create) LinkEvent.Creating else LinkEvent.Attaching)
         val request = if (create) remote.id else resume?.request(remote.id) ?: remote.id
@@ -74,21 +120,29 @@ internal class RemoteTerminal(
             host,
             request,
             create,
-            ::dropped,
-            onStreamEnd = { synchronized(this) { if (!closed) flushPendingLocked() } },
+            { reason, cause -> dropped(reason, cause, expectedSockets = activeSockets) },
+            onStreamEnd = {
+                synchronized(this) {
+                    val state = liveState()
+                    if (state != null && state.sockets === activeSockets) flushPendingLocked(state.vt)
+                }
+            },
         ) { tag, bytes ->
             when (tag) {
-                2 -> output(bytes)
-                4, 11, 12 -> snapshot(tag, bytes, access, host, remote)
+                2 -> output(activeSockets, bytes)
+                4, 11, 12 -> snapshot(activeSockets, tag, bytes, access, host, remote)
                 13, 14 -> {
-                    synchronized(this) {
+                    val accepted = synchronized(this) {
+                        if (lifecycle.activeSockets !== activeSockets) return@synchronized false
                         flushPendingLocked()
                         progress.sample(tag, bytes)
+                        true
                     }
-                    if (tag == 13) recorder?.path(progress.observeMetrics().value)
+                    if (accepted && tag == 13) recorder?.path(progress.observeMetrics().value)
                 }
                 15 -> {
                     synchronized(this) {
+                        if (lifecycle.activeSockets !== activeSockets) return@synchronized
                         flushPendingLocked()
                         val delayed = bytes.single().toInt() != 0
                         if (slow.value != delayed) recorder?.event(if (delayed) LinkEvent.HeartbeatLate else LinkEvent.HeartbeatBack)
@@ -97,34 +151,52 @@ internal class RemoteTerminal(
                     }
                 }
                 else -> {
-                    synchronized(this) { if (!closed) flushPendingLocked() }
-                    error("Unknown screen frame")
+                    val matches = synchronized(this) {
+                        if (lifecycle.activeSockets !== activeSockets) return@synchronized false
+                        flushPendingLocked()
+                        true
+                    }
+                    if (matches) error("Unknown screen frame")
                 }
             }
         }
     }
 
     // A drop while scrolled up or in the reader must never move the visible line.
-    @Volatile var keepReading = false
-        private set
+    val keepReading: Boolean
+        get() = when (val state = lifecycle) {
+            is Lifecycle.Dropped -> state.keepReading
+            is Lifecycle.Closed -> state.keepReading
+            is Lifecycle.New, is Lifecycle.Connecting, is Lifecycle.Live -> false
+        }
 
-    @Synchronized private fun dropped(reason: LinkStatus, cause: FailureKind? = null) {
-        if (closed || (status.value != LinkStatus.Live && status.value != LinkStatus.Connecting)) return
-        val live = vt
-        if (live != null) {
+    @Synchronized private fun dropped(
+        reason: LinkStatus,
+        cause: FailureKind? = null,
+        expectedSockets: ScreenTransport? = null,
+    ) {
+        val current = lifecycle
+        if (current is Lifecycle.Dropped || current is Lifecycle.Closed) return
+        if (expectedSockets != null && current.activeSockets !== expectedSockets) return
+        var remainingVt: LiveVt? = null
+        var shouldKeepReading = false
+        if (current is Lifecycle.Live) {
+            val live = current.vt
             val alreadyReading = history.observe().value != null
             history.freeze()
-            keepReading = alreadyReading || scrolled || latest.value.hasSelection ||
+            val scrolledNow = (lifecycle as? Lifecycle.Live)?.scrolled ?: current.scrolled
+            shouldKeepReading = alreadyReading || scrolledNow || latest.value.hasSelection ||
                 latest.value.selectionStart != null || latest.value.selectionEnd != null
             // Freeze the reading page before invalidating live edits. Never park a highlighted VT.
             selection.invalidate()
             coalescer.drainPending()?.let(progress::advance)
             if (live.isOpen) publish(live)
+            remainingVt = live
             if (reason.retry) {
                 try {
-                    if (progress.park(live, grid)) vt = null
+                    if (progress.park(live, grid)) remainingVt = null
                 } finally {
-                    if (!live.isOpen) vt = null
+                    if (!live.isOpen) remainingVt = null
                 }
             }
         } else {
@@ -133,15 +205,30 @@ internal class RemoteTerminal(
         preview.clear()
         if (reason != LinkStatus.Offline) recorder?.failed(reason, cause)
         images.value = null
+        lifecycle = Lifecycle.Dropped(reason, shouldKeepReading, current.activeSockets, remainingVt)
         status.value = reason
     }
 
-    private fun snapshot(tag: Int, bytes: ByteArray, access: LinkAccess, host: Host, remote: Remote) {
+    private fun snapshot(
+        expectedSockets: ScreenTransport,
+        tag: Int,
+        bytes: ByteArray,
+        access: LinkAccess,
+        host: Host,
+        remote: Remote,
+    ) {
         val committedSync = synchronized(this) {
-            if (closed || (status.value != LinkStatus.Live && status.value != LinkStatus.Connecting)) return
-            val activeSockets = sockets ?: return
-            flushPendingLocked()
-            val reusable = vt?.takeIf { it.isOpen && status.value == LinkStatus.Live }
+            val current = lifecycle
+            val activeSockets = when (current) {
+                is Lifecycle.Connecting -> current.sockets
+                is Lifecycle.Live -> current.sockets
+                is Lifecycle.New, is Lifecycle.Dropped, is Lifecycle.Closed -> return
+            }
+            if (activeSockets !== expectedSockets) return
+            val currentLive = current as? Lifecycle.Live
+            val existingVt = currentLive?.vt
+            flushPendingLocked(existingVt)
+            val reusable = existingVt?.takeIf { it.isOpen && status.value == LinkStatus.Live }
             val inPlace = reusable?.let { progress.prepareInPlace(tag, bytes, grid) }
             val incoming = if (inPlace == null) progress.prepare(tag, bytes) else null
             var attached: LiveVt? = null
@@ -150,32 +237,37 @@ internal class RemoteTerminal(
             try {
                 val first: Frame
                 val previous: LiveVt?
-                val nextLive: LiveVt?
+                val nextLive: LiveVt
                 val initialGrid: Grid?
                 if (inPlace != null) {
                     mutatedInPlace = true
                     first = checkNotNull(reusable.resetForSnapshot(activeSockets.inputFd(), inPlace))
                     previous = null
-                    nextLive = null
+                    nextLive = reusable
                     initialGrid = null
                 } else {
                     val (next, initial, payload) = checkNotNull(incoming)
                     // DetachedVt has no fd: terminal queries in a replay cannot generate input on the new connection.
                     next.feed(payload)
                     next.scroll(0)
-                    if (vt != null && initial != grid) next.resize(grid)
+                    if (existingVt != null && initial != grid) next.resize(grid)
                     first = checkNotNull(next.frame())
                     val live = next.attach(activeSockets.inputFd())
                     attached = live
-                    previous = vt
+                    previous = existingVt
                     nextLive = live
                     initialGrid = initial
                 }
                 val sync = progress.replayed()
-                if (nextLive != null) {
-                    if (previous == null && initialGrid != null) grid = initialGrid
-                    vt = nextLive
-                }
+                if (inPlace == null && previous == null && initialGrid != null) grid = initialGrid
+                val wasRefreshing = currentLive?.refreshing == true
+                val nextRefreshing = if (inPlace == null) false else wasRefreshing
+                lifecycle = Lifecycle.Live(
+                    sockets = activeSockets,
+                    vt = nextLive,
+                    refreshing = nextRefreshing,
+                    scrolled = currentLive?.scrolled == true,
+                )
                 committed = true
                 previous?.close()
                 preview.clear()
@@ -189,20 +281,17 @@ internal class RemoteTerminal(
                     images.value = progress.imageGeneration()?.let { GhostLinkImageStore(access, host, remote.id, it, cache?.takeIf { progress.resumableImages() }) }
                 }
                 status.value = LinkStatus.Live
-                if (inPlace == null) {
-                    if (refreshing) history.dismiss()
-                    refreshing = false
-                }
+                if (inPlace == null && wasRefreshing) history.dismiss()
                 sync
             } finally {
                 if (!committed) {
                     progress.abortReplay()
                     if (mutatedInPlace) {
-                        vt = null
+                        lifecycle = Lifecycle.Connecting(activeSockets)
                         selection.invalidate()
                         reusable?.close()
                     }
-                    if (attached != null && vt !== attached) attached.close()
+                    if (attached != null && (lifecycle as? Lifecycle.Live)?.vt !== attached) attached.close()
                     incoming?.engine?.close()
                 }
             }
@@ -211,25 +300,26 @@ internal class RemoteTerminal(
         committedSync?.let { onCommittedSync(this, it) }
     }
 
-    @Synchronized private fun output(bytes: ByteArray) {
-        val live = vt ?: return
-        if (closed) return
+    @Synchronized private fun output(expectedSockets: ScreenTransport, bytes: ByteArray) {
+        val state = liveState() ?: return
+        if (state.sockets !== expectedSockets) return
+        val live = state.vt
         live.feed(bytes)
         if (recorder?.recording == true) recorder?.output()
         val readyBytes = coalescer.record(bytes.size) { token ->
             synchronized(this) {
-                val active = vt ?: return@synchronized
-                if (!live()) return@synchronized
+                val active = liveState() ?: return@synchronized
+                if (active.sockets !== expectedSockets) return@synchronized
                 val flushed = coalescer.onTimer(token) ?: return@synchronized
                 progress.advance(flushed)
-                if (active.isOpen) publish(active, recordPublish = false)
+                if (active.vt.isOpen) publish(active.vt, recordPublish = false)
             }
         } ?: return
         progress.advance(readyBytes)
         if (live.isOpen) publish(live, recordPublish = false)
     }
 
-    private fun flushPendingLocked(live: LiveVt? = vt) {
+    private fun flushPendingLocked(live: LiveVt? = liveState()?.vt) {
         val bytes = coalescer.drainPending() ?: return
         progress.advance(bytes)
         if (live != null && live.isOpen) publish(live)
@@ -251,23 +341,22 @@ internal class RemoteTerminal(
     }
 
     @Synchronized fun detachCopy(): ReadingPage? =
-        if (live() && history.observe().value == null) capture() else null
+        if (liveState() != null && history.observe().value == null) capture() else null
 
-    private var scrolled = false
     @Synchronized private fun capture(): ReadingPage? {
-        flushPendingLocked()
+        val state = liveState() ?: return null
+        flushPendingLocked(state.vt)
         progress.markRead()
-        val live = vt ?: return null
-        val captured = live.captureHistory(latest.value)
-        scrolled = captured.scrolled
+        val captured = state.vt.captureHistory(latest.value)
+        lifecycle = state.copy(scrolled = captured.scrolled)
         return captured.page
     }
 
     @Synchronized private fun refresh(): Boolean {
-        val activeSockets = sockets
-        if (live() && !refreshing && activeSockets != null) {
-            refreshing = true
-            deliver { activeSockets.send(byteArrayOf(8, 0, 0, 0, 0)) }
+        val state = liveState()
+        if (state != null && !state.refreshing) {
+            lifecycle = state.copy(refreshing = true)
+            deliver { state.sockets.send(byteArrayOf(8, 0, 0, 0, 0)) }
         }
         // The reader remains visible until snapshot() commits a complete replacement.
         return false
@@ -282,61 +371,58 @@ internal class RemoteTerminal(
         }
     }
 
-    private fun live() = !closed && vt != null && status.value == LinkStatus.Live
+    private fun liveState(): Lifecycle.Live? = lifecycle as? Lifecycle.Live
 
     @Synchronized fun insertDraft(text: String): Boolean {
-        if (!live() || !validDraft(text)) return false
+        if (liveState() == null || !validDraft(text)) return false
         return paste(text)
     }
     override fun resize(grid: Grid) {
         if (grid == this.grid) return
         synchronized(this) {
-            val live = vt ?: return
-            val activeSockets = sockets ?: return
-            if (!live() || grid == this.grid) return
+            val state = liveState() ?: return
+            if (grid == this.grid) return
             if (grid.columns !in 2..300 || grid.rows !in 2..150) return
             coalescer.drainPending()?.let(progress::advance)
             this.grid = grid
             selection.invalidate()
-            live.resize(grid)
+            state.vt.resize(grid)
             deliver {
-                publish(live)
-                activeSockets.send(ByteBuffer.allocate(9).put(3).putInt(4).putShort(grid.columns.toShort()).putShort(grid.rows.toShort()).array())
+                publish(state.vt)
+                state.sockets.send(ByteBuffer.allocate(9).put(3).putInt(4).putShort(grid.columns.toShort()).putShort(grid.rows.toShort()).array())
             }
         }
     }
 
     @Synchronized override fun send(bytes: ByteArray) {
-        val live = vt ?: return
-        if (!live()) return
+        val state = liveState() ?: return
         if (preview.observeEnabled().value && !slow.value) {
-            flushPendingLocked()
-            if (live.primary()) preview.input(latest.value, bytes)
+            flushPendingLocked(state.vt)
+            if (state.vt.primary()) preview.input(latest.value, bytes)
         }
         if (recorder?.recording == true) recorder?.input()
-        deliver { live.send(bytes) }
+        deliver { state.vt.send(bytes) }
     }
     @Synchronized override fun key(key: TerminalKey, modifiers: KeyModifiers) {
         preview.clear()
-        val live = vt ?: return
-        if (!live()) return
+        val state = liveState() ?: return
         if (recorder?.recording == true) recorder?.input()
-        live.key(key, modifiers)
+        deliver { state.vt.key(key, modifiers) }
     }
     override fun captureEdit(write: () -> Unit): () -> Boolean = {
         synchronized(this) {
-            if (!live()) false else {
+            if (liveState() == null) false else {
                 write()
-                live()
+                liveState() != null
             }
         }
     }
 
     @Synchronized override fun capturePaste(): PasteTarget? {
-        if (!live()) return null
+        if (liveState() == null) return null
         return PasteTarget { text ->
             synchronized(this) {
-                if (!live()) return@synchronized false
+                if (liveState() == null) return@synchronized false
                 // A write that dropped the link may have sent a prefix. Never report a clean refusal.
                 check(paste(text)) { "Paste delivery unconfirmed." }
                 true
@@ -346,44 +432,43 @@ internal class RemoteTerminal(
 
     @Synchronized override fun paste(text: String): Boolean {
         preview.clear()
-        val live = vt ?: return false
-        if (!live()) return false
-        deliver { live.send(PtyShell.pastePayload(text, live.bracketedPaste())) }
-        return live()
+        val state = liveState() ?: return false
+        deliver { state.vt.send(PtyShell.pastePayload(text, state.vt.bracketedPaste())) }
+        return liveState() != null
     }
     @Synchronized override fun scroll(lines: Int) {
-        val live = vt
-        if (!live() || live == null) {
+        val state = liveState()
+        if (state == null) {
             if (lines != 0) offlineScroll.value = true
             return
         }
         coalescer.drainPending()?.let(progress::advance)
         preview.clear()
-        live.scroll(lines)
-        publish(live)
+        state.vt.scroll(lines)
+        publish(state.vt)
     }
     @Synchronized override fun repaint() {
-        val live = vt
-        if (live == null || !live()) return
+        val state = liveState() ?: return
         coalescer.drainPending()?.let(progress::advance)
-        publish(live)
+        publish(state.vt)
     }
     @Synchronized override fun previewHistory(expected: Frame, lines: Int): Frame? {
-        if (!live()) return null
-        flushPendingLocked()
+        val state = liveState() ?: return null
+        flushPendingLocked(state.vt)
         if (latest.value !== expected) return null
-        return vt?.moveHistory(expected, lines, commit = false)
+        return state.vt.moveHistory(expected, lines, commit = false)
     }
 
     @Synchronized override fun moveHistory(expected: Frame, lines: Int, allowed: () -> Boolean): Frame? {
         if (latest.value !== expected || !allowed()) return null
-        if (!live()) {
+        val state = liveState()
+        if (state == null) {
             if (lines != 0) offlineScroll.value = true
             return null
         }
-        flushPendingLocked()
+        flushPendingLocked(state.vt)
         if (latest.value !== expected) return null
-        val moved = vt?.moveHistory(expected, lines) ?: return null
+        val moved = state.vt.moveHistory(expected, lines) ?: return null
         if (moved !== expected) {
             preview.clear()
             frames++
@@ -393,11 +478,11 @@ internal class RemoteTerminal(
         return latest.value
     }
     @Synchronized override fun scrollAt(lines: Int, x: Float, y: Float) {
-        val live = vt
-        if (live == null || !live() || !live.scrollInput(lines, x, y)) scroll(lines)
+        val state = liveState()
+        if (state == null || !state.vt.scrollInput(lines, x, y)) scroll(lines)
     }
     @Synchronized override fun tap(x: Float, y: Float, modifiers: KeyModifiers) =
-        live() && vt?.tapInput(x, y, modifiers) == true
+        liveState()?.vt?.tapInput(x, y, modifiers) == true
 
     override fun resync() = Resync()
 
@@ -407,13 +492,23 @@ internal class RemoteTerminal(
     }
 
     @Synchronized override fun close() {
-        if (closed) return
-        closed = true
+        val current = lifecycle
+        if (current is Lifecycle.Closed) return
+        val keep = (current as? Lifecycle.Dropped)?.keepReading == true
+        lifecycle = Lifecycle.Closed(keep)
         coalescer.close()
         selection.invalidate()
-        vt?.close()
-        vt = null
-        sockets?.close()
-        sockets = null
+        when (current) {
+            is Lifecycle.Live -> {
+                current.vt.close()
+                current.sockets.close()
+            }
+            is Lifecycle.Connecting -> current.sockets.close()
+            is Lifecycle.Dropped -> {
+                current.vt?.close()
+                current.sockets?.close()
+            }
+            is Lifecycle.New, is Lifecycle.Closed -> Unit
+        }
     }
 }

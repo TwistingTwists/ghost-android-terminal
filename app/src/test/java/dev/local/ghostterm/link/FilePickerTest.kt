@@ -209,12 +209,25 @@ class FilePickerTest {
         assertFalse(controller.openFiles("", hostsLoaded = false, knownHostIds = emptySet()))
         assertFalse(controller.openFiles("missing", hostsLoaded = true, knownHostIds = setOf("host-a")))
         assertTrue(controller.openFiles("host-a", hostsLoaded = true, knownHostIds = setOf("host-a")))
+        assertEquals(FilesDialog.Host("host-a"), controller.dialog)
         assertEquals("host-a", controller.selectedFilesHostId)
         assertFalse(controller.filesListOpen)
 
+        // Stale closeFilesList() must not dismiss an open host dialog.
+        controller.closeFilesList()
+        assertEquals(FilesDialog.Host("host-a"), controller.dialog)
+
         assertTrue(controller.openFilesList())
+        assertEquals(FilesDialog.AllTransfers, controller.dialog)
         assertTrue(controller.filesListOpen)
         assertNull(controller.selectedFilesHostId)
+
+        // Stale closeFiles() must not dismiss the all-transfers dialog.
+        controller.closeFiles()
+        assertEquals(FilesDialog.AllTransfers, controller.dialog)
+
+        controller.closeFilesList()
+        assertEquals(FilesDialog.Closed, controller.dialog)
     }
 
     @Test

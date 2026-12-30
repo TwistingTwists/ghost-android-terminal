@@ -21,130 +21,149 @@ internal enum class FailureKind {
     }
 }
 
+private data class PendingEcho(
+    val sentAt: Long,
+    val duringTransfer: Boolean,
+)
+
+private sealed interface RecorderPhase {
+    data object Idle : RecorderPhase
+    data class Recording(
+        val startedAt: Long,
+        val outageSince: Long? = null,
+        val pending: PendingEcho? = null,
+    ) : RecorderPhase
+    data object Stopped : RecorderPhase
+}
+
 /** Only fixed labels, relative times and numeric counters cross this boundary.
  * One unlocked Ghost Link view owns the buffer, including across reattachments.
  */
 internal class LinkRecorder(private val clock: () -> Long = { SystemClock.elapsedRealtime() }) {
-    @Volatile var recording = false
-        private set
-    private var startedAt = 0L
+    @Volatile private var phase: RecorderPhase = RecorderPhase.Idle
+    val recording: Boolean get() = phase is RecorderPhase.Recording
     private val events = ArrayDeque<String>()
     private var omitted = 0
-    private var droppedAt: Long? = null
     private var network = NetworkKind.Unknown
     private var drops = 0
     private var retries = 0
-    private var pendingInput: Long? = null
     private val delays = LongArray(256)
     private var samples = 0
     private var transfers = 0
-    private var duringTransfer = false
     private val transferDelays = LongArray(256)
     private var transferSamples = 0
 
     @Synchronized fun transfer(active: Boolean) {
         transfers = (transfers + if (active) 1 else -1).coerceAtLeast(0)
-        if (recording) append("Active transfers $transfers")
+        val current = phase as? RecorderPhase.Recording ?: return
+        append(current, "Active transfers $transfers")
     }
 
     @Synchronized fun battery(charge: Int, charging: Boolean) {
-        if (recording && charge > 0) append("Device charge $charge µAh · charging=$charging")
+        val current = phase as? RecorderPhase.Recording ?: return
+        if (charge > 0) append(current, "Device charge $charge µAh · charging=$charging")
     }
 
     @Synchronized fun start() {
         clear()
-        startedAt = clock()
-        recording = true
-        append("Started · $network")
+        val started = RecorderPhase.Recording(startedAt = clock())
+        phase = started
+        append(started, "Started · $network", started.startedAt)
     }
 
     @Synchronized fun stop() {
-        if (recording) append("Stopped")
-        recording = false
-        pendingInput = null
+        val current = phase as? RecorderPhase.Recording ?: return
+        append(current, "Stopped")
+        phase = RecorderPhase.Stopped
     }
 
     @Synchronized fun clear() {
-        recording = false
+        phase = RecorderPhase.Idle
         events.clear()
         omitted = 0
-        droppedAt = null
         drops = 0
         retries = 0
-        pendingInput = null
         delays.fill(0)
         samples = 0
         transferSamples = 0
         transferDelays.fill(0)
     }
 
-    private fun append(line: String, now: Long = clock()) {
+    private fun append(current: RecorderPhase.Recording, line: String, now: Long = clock()) {
         if (events.size == 256) {
             events.removeFirst()
             omitted++
         }
-        events.addLast("+${now - startedAt}ms $line")
+        events.addLast("+${now - current.startedAt}ms $line")
     }
 
     @Synchronized fun network(kind: NetworkKind) {
         if (network == kind) return
         network = kind
-        if (recording) append("Network $kind")
+        val current = phase as? RecorderPhase.Recording ?: return
+        append(current, "Network $kind")
     }
 
     @Synchronized fun event(event: LinkEvent) {
-        if (!recording) return
+        var current = phase as? RecorderPhase.Recording ?: return
         val now = clock()
         if (event == LinkEvent.Live) {
-            droppedAt?.let { append("Recovered in ${now - it}ms", now) }
-            droppedAt = null
+            current.outageSince?.let { append(current, "Recovered in ${now - it}ms", now) }
+            current = current.copy(outageSince = null)
         }
-        if (event == LinkEvent.ManualRetry || event == LinkEvent.Detached) pendingInput = null
+        if (event == LinkEvent.ManualRetry || event == LinkEvent.Detached) {
+            current = current.copy(pending = null)
+        }
         if (event == LinkEvent.Detached) {
-            droppedAt = null
+            current = current.copy(outageSince = null)
         }
-        append(event.name, now)
+        phase = current
+        append(current, event.name, now)
     }
 
     @Synchronized fun failed(status: LinkStatus, cause: FailureKind?) {
-        if (!recording) return
-        pendingInput = null
+        val current = phase as? RecorderPhase.Recording ?: return
         val now = clock()
-        if (status.retry && droppedAt == null) {
-            droppedAt = now
+        val nextOutage = if (status.retry && current.outageSince == null) {
             drops++
+            now
+        } else {
+            current.outageSince
         }
+        phase = current.copy(outageSince = nextOutage, pending = null)
         val detail = cause?.let { " · $it" }.orEmpty()
-        append("${status.name}$detail", now)
+        append(current, "${status.name}$detail", now)
     }
 
     @Synchronized fun retry(delayMs: Long) {
-        if (!recording) return
+        val current = phase as? RecorderPhase.Recording ?: return
         retries++
-        append("Retry scheduled after ${delayMs}ms")
+        append(current, "Retry scheduled after ${delayMs}ms")
     }
 
     @Synchronized fun path(metrics: LinkMetrics) {
-        if (!recording) return
+        val current = phase as? RecorderPhase.Recording ?: return
         val path = metrics.route.name
         val rtt = metrics.ms?.let { "${it}ms" } ?: "unknown"
-        append("$path rtt=$rtt direct=${metrics.direct} relay=${metrics.relays} " +
+        append(current, "$path rtt=$rtt direct=${metrics.direct} relay=${metrics.relays} " +
             "sent=${metrics.packets} lost=${metrics.lost}")
     }
 
     // Aggregate response times only. Background output may arrive before a real echo.
     @Synchronized fun input() {
-        if (recording && pendingInput == null) {
-            pendingInput = clock()
-            duringTransfer = transfers > 0
+        val current = phase as? RecorderPhase.Recording ?: return
+        if (current.pending == null) {
+            phase = current.copy(pending = PendingEcho(sentAt = clock(), duringTransfer = transfers > 0))
         }
     }
 
     @Synchronized fun output() {
-        val sent = pendingInput ?: return
-        pendingInput = null
-        if (duringTransfer) transferDelays[transferSamples++ % transferDelays.size] = clock() - sent
-        else delays[samples++ % delays.size] = clock() - sent
+        val current = phase as? RecorderPhase.Recording ?: return
+        val pending = current.pending ?: return
+        phase = current.copy(pending = null)
+        val elapsed = clock() - pending.sentAt
+        if (pending.duringTransfer) transferDelays[transferSamples++ % transferDelays.size] = elapsed
+        else delays[samples++ % delays.size] = elapsed
     }
 
     @Synchronized fun report(): String {

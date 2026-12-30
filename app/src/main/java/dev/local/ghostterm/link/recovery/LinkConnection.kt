@@ -60,7 +60,7 @@ internal data class LinkGapNotice(
  *        Ended / Closed]----------------------> returns false (active terminal untouched)
  *     --[retry(T) / auto-retry(T)]------------> swap activeTerminal = T' atomically under syncLock;
  *                                               close T outside syncLock; preserve lastCommitted & gapQueue
- *     --[close()]-----------------------------> Closed (isClosed = true, shell = Closed, activeTerminal = null,
+ *     --[close()]-----------------------------> Closed (shell = Closed, activeTerminal = null,
  *                                               lastCommitted = null) under syncLock;
  *                                               close gapQueue, feedback & active terminal outside syncLock
  * ```
@@ -94,7 +94,6 @@ internal class LinkConnection(
     private val foreground = MutableStateFlow(false)
     private val syncLock = Any()
     private var activeTerminal: RemoteTerminal? = null
-    private var isClosed = false
     private var lastCommitted: CommittedSync? = null
     private val readingStamp = ReadingStamp(wallClock)
     private val gapQueue = NoticeQueue<LinkGapNotice>(
@@ -109,7 +108,7 @@ internal class LinkConnection(
     )
     private var monitor: Job? = null
     private var shell: ShellPhase = if (initial.create) ShellPhase.New else ShellPhase.AttachOnly
-    private val closed get() = synchronized(syncLock) { isClosed || shell == ShellPhase.Closed }
+    private val closed get() = synchronized(syncLock) { shell == ShellPhase.Closed }
     var attempt by mutableIntStateOf(0)
         private set
     var recovery by mutableLongStateOf(0L)
@@ -143,7 +142,7 @@ internal class LinkConnection(
      */
     fun acceptCommittedSync(terminal: RemoteTerminal, sync: CommittedSync) {
         synchronized(syncLock) {
-            if (isClosed || activeTerminal !== terminal) return
+            if (shell == ShellPhase.Closed || activeTerminal !== terminal) return
             val emit = shouldEmitLinkGap(lastCommitted, sync)
             lastCommitted = sync
             if (emit) {
@@ -189,7 +188,7 @@ internal class LinkConnection(
 
     private fun start() {
         val (terminal, create) = synchronized(syncLock) {
-            if (isClosed || shell == ShellPhase.Ended || shell == ShellPhase.Closed) return
+            if (shell == ShellPhase.Ended || shell == ShellPhase.Closed) return
             val current = activeTerminal ?: return
             // A lost acknowledgement can mean the host already created the shell.
             shell = shell.dispatch()
@@ -207,7 +206,7 @@ internal class LinkConnection(
             }
             terminal.observe().collectLatest { status ->
                 val stillActive = synchronized(syncLock) {
-                    if (isClosed || activeTerminal !== terminal) return@synchronized false
+                    if (shell == ShellPhase.Closed || activeTerminal !== terminal) return@synchronized false
                     shell = shell.observe(status)
                     true
                 }
@@ -229,7 +228,7 @@ internal class LinkConnection(
                         }
                         foreground.first { schedule.claim(it) }
                         val swapped = synchronized(syncLock) {
-                            if (isClosed || activeTerminal !== terminal ||
+                            if (activeTerminal !== terminal ||
                                 shell == ShellPhase.Ended || shell == ShellPhase.Closed
                             ) {
                                 null
@@ -258,8 +257,7 @@ internal class LinkConnection(
     fun retry(expected: RemoteTerminal, resumeLive: Boolean = false): Boolean {
         val swapped = synchronized(syncLock) {
             val expectedStatus = expected.observe().value
-            if (isClosed ||
-                activeTerminal !== expected ||
+            if (activeTerminal !== expected ||
                 shell == ShellPhase.Ended ||
                 shell == ShellPhase.Closed ||
                 expectedStatus == LinkStatus.Connecting ||
@@ -276,7 +274,7 @@ internal class LinkConnection(
     }
 
     private fun swapTerminalLocked(): Pair<RemoteTerminal?, RemoteTerminal>? {
-        if (isClosed) return null
+        if (shell == ShellPhase.Closed) return null
         val previous = activeTerminal
         val frame = previous?.frame?.value?.takeIf { it.rows.isNotEmpty() }
         val next = createTerminal(resume, frame, cache, ::acceptCommittedSync)
@@ -293,7 +291,7 @@ internal class LinkConnection(
         }
         work.resetInput()
         old?.close()
-        if (synchronized(syncLock) { isClosed }) {
+        if (closed) {
             replacement.close()
             return
         }
@@ -305,8 +303,7 @@ internal class LinkConnection(
 
     override fun close() {
         val old = synchronized(syncLock) {
-            if (isClosed) return
-            isClosed = true
+            if (shell == ShellPhase.Closed) return
             shell = ShellPhase.Closed
             val current = activeTerminal
             activeTerminal = null

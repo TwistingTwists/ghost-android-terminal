@@ -99,4 +99,41 @@ class LinkRecorderTest {
         recorder.start()
         assertFalse(recorder.report().contains("Input to next output"))
     }
+
+    @Test fun stopAndClearDropPendingEchoTransferFlagAndOutageState() {
+        recorder.start()
+        recorder.transfer(true)
+        recorder.input()
+        now += 15
+        recorder.failed(LinkStatus.Interrupted, FailureKind.Reset)
+        recorder.stop()
+
+        // Late callbacks while Stopped cannot mutate report or leave stale state.
+        now += 50
+        recorder.output()
+        recorder.event(LinkEvent.Live)
+        val stopped = recorder.report()
+        assertFalse(stopped.contains("Recovered"))
+        assertFalse(stopped.contains("During transfer"))
+
+        // After transfer ends and a new recording starts, neither outageSince nor duringTransfer leaks.
+        recorder.transfer(false)
+        recorder.start()
+        recorder.event(LinkEvent.Live)
+        recorder.input()
+        now += 12
+        recorder.output()
+        val fresh = recorder.report()
+        assertFalse(fresh.contains("Recovered"))
+        assertTrue(fresh.contains("Input to next output (approx, n=1) p50=12ms"))
+        assertFalse(fresh.contains("During transfer"))
+
+        // clear() resets active phase to Idle and drops pending echo & outage.
+        recorder.failed(LinkStatus.Interrupted, FailureKind.Timeout)
+        recorder.clear()
+        assertFalse(recorder.recording)
+        assertEquals("", recorder.report())
+        recorder.output()
+        assertEquals("", recorder.report())
+    }
 }

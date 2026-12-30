@@ -2,16 +2,34 @@ package dev.local.ghostterm.link
 
 import dev.local.ghostterm.async.NoticeScheduler
 import dev.local.ghostterm.link.model.Host
+import dev.local.ghostterm.link.transport.LinkAccess
 import dev.local.ghostterm.link.transport.LinkError
 import dev.local.ghostterm.link.transport.LinkFailure
+import dev.local.ghostterm.link.transport.LinkOp
+import java.io.ByteArrayOutputStream
+import java.io.DataOutputStream
 import java.io.IOException
+import java.io.InputStream
+import java.io.PipedInputStream
+import java.io.PipedOutputStream
 import java.util.ArrayDeque
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicInteger
 import kotlin.coroutines.CoroutineContext
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.asCoroutineDispatcher
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
@@ -445,6 +463,125 @@ class OfferWatcherTest {
             assertEquals(0, h.scheduler.pendingCount())
         } finally {
             h.close()
+        }
+    }
+
+    @Test
+    fun linkHostOfferSourceSupportsTwelveConcurrentWatchesAndListWithoutStarvation() {
+        val hostCount = 12
+        val hosts = List(hostCount) { idx ->
+            val hex = idx.toString(16).padStart(2, '0')
+            host(id = hex.repeat(32), label = "Host-$idx", ticket = "ticket-$idx")
+        }
+        val pollHost = host(id = "ff".repeat(32), label = "PollHost", ticket = "ticket-poll")
+        val pollJson = """[{"name":"polled.bin","size":42,"hash":"${"c".repeat(64)}"}]"""
+        val ioExecutor = Executors.newCachedThreadPool()
+        val ioDispatcher = ioExecutor.asCoroutineDispatcher()
+        val nextFd = AtomicInteger(100)
+        val pipesByFd = ConcurrentHashMap<Int, PipedOutputStream>()
+        val allWatchesEntered = CountDownLatch(hostCount)
+        val allFramesDelivered = CountDownLatch(hostCount)
+        val releaseWatches = CountDownLatch(1)
+
+        fun createPipedChannel(): WatchChannel {
+            val fd = nextFd.incrementAndGet()
+            val input = PipedInputStream(4096)
+            val output = PipedOutputStream(input)
+            pipesByFd[fd] = output
+            return object : WatchChannel {
+                override fun inputStream(): InputStream = input
+                override fun <T> withRemoteFd(block: (Int) -> T): T =
+                    try {
+                        block(fd)
+                    } finally {
+                        pipesByFd.remove(fd)
+                        runCatching { output.close() }
+                    }
+                override fun shutdown() {
+                    runCatching { output.close() }
+                    runCatching { input.close() }
+                }
+                override fun close() = shutdown()
+            }
+        }
+
+        val access = LinkAccess(
+            seed = ByteArray(32) { 9 },
+            io = ioDispatcher,
+            invokeNative = { _, ticket, op, _, dataFd, _, _ ->
+                when (op) {
+                    LinkOp.Open -> "1"
+                    LinkOp.Close -> ""
+                    LinkOp.FileWatchAll -> {
+                        // Write one framed offer list so the reader thread also actively receives data,
+                        // then hold the blocking native watch open across all 12 hosts simultaneously.
+                        val payload = """[{"name":"from-$ticket.txt","size":16,"hash":"${"a".repeat(64)}"}]"""
+                            .encodeToByteArray()
+                        val frame = ByteArrayOutputStream().apply {
+                            DataOutputStream(this).use { out ->
+                                out.writeInt(payload.size)
+                                out.write(payload)
+                            }
+                        }.toByteArray()
+                        pipesByFd[dataFd]?.let { out ->
+                            out.write(frame)
+                            out.flush()
+                        }
+                        allWatchesEntered.countDown()
+                        releaseWatches.await(10, TimeUnit.SECONDS)
+                        ""
+                    }
+                    LinkOp.FileList -> pollJson
+                    else -> ""
+                }
+            },
+        )
+        val source = LinkHostOfferSource(access, openChannel = ::createPipedChannel)
+        val scope = CoroutineScope(SupervisorJob() + ioDispatcher)
+        val delivered = ConcurrentHashMap<String, List<FileOffer>>()
+        val watchJobs = hosts.map { h ->
+            scope.launch {
+                runCatching {
+                    source.watch(h, all = true) { offers ->
+                        if (delivered.putIfAbsent(h.id, offers) == null) {
+                            allFramesDelivered.countDown()
+                        }
+                    }
+                }
+            }
+        }
+
+        try {
+            assertTrue(
+                "All $hostCount concurrent watches must enter native watch without >8-host starvation",
+                allWatchesEntered.await(5, TimeUnit.SECONDS),
+            )
+            assertTrue(
+                "All $hostCount concurrent watches must deliver frames while active",
+                allFramesDelivered.await(5, TimeUnit.SECONDS),
+            )
+
+            // While all 12 watches remain blocked on watchDispatcher & workerDispatcher,
+            // concurrent list() polls must still complete promptly without deadlocking.
+            val listed = runBlocking {
+                withTimeout(5_000L) {
+                    List(4) { async(ioDispatcher) { source.list(pollHost) } }.awaitAll()
+                }
+            }
+            assertEquals(4, listed.size)
+            listed.forEach { offers ->
+                assertEquals(1, offers.size)
+                assertEquals("polled.bin", offers.single().name)
+            }
+            assertEquals(hostCount, delivered.size)
+        } finally {
+            // Close access first so LinkLifetime transitions to Closed before watch calls unwind.
+            access.close()
+            releaseWatches.countDown()
+            watchJobs.forEach { it.cancel() }
+            scope.cancel()
+            ioDispatcher.close()
+            ioExecutor.shutdownNow()
         }
     }
 }

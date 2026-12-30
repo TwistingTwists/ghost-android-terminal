@@ -77,6 +77,7 @@ class RemoteTerminalBurstTest {
         val scrollCalls = AtomicInteger(0)
         val historyCalls = AtomicInteger(0)
         val sentBytes = mutableListOf<ByteArray>()
+        @Volatile var failNextKey = false
         private var frameSeq = 0L
 
         override fun create(fd: Int, columns: Int, rows: Int): Long {
@@ -105,7 +106,12 @@ class RemoteTerminalBurstTest {
         override fun send(handle: Long, bytes: ByteArray) {
             synchronized(sentBytes) { sentBytes += bytes.copyOf() }
         }
-        override fun key(handle: Long, key: TerminalKey, modifiers: KeyModifiers) {}
+        override fun key(handle: Long, key: TerminalKey, modifiers: KeyModifiers) {
+            if (failNextKey) {
+                failNextKey = false
+                throw java.io.IOException("broken pipe")
+            }
+        }
         override fun bracketedPaste(handle: Long): Boolean = false
         override fun resize(handle: Long, grid: Grid) { resizeCalls.incrementAndGet() }
         override fun scroll(handle: Long, lines: Int) { scrollCalls.incrementAndGet() }
@@ -1110,6 +1116,83 @@ class RemoteTerminalBurstTest {
                 resume.close()
                 failAccess.close()
             }
+        }
+    }
+
+    @Test fun doubleStartClosesPriorTransportAndIgnoresStaleCallbacks() {
+        val nowNanos = AtomicLong(1_000_000_000L)
+        val scheduler = FakeScheduler(nowNanos)
+        val backend = RecordingVtBackend()
+        val access = LinkAccess(ByteArray(32) { 7 }, recorder = LinkRecorder { 0L })
+        val terminal = RemoteTerminal(
+            clockNanos = { nowNanos.get() },
+            scheduler = scheduler,
+            createEngine = { cols, rows -> DetachedVt.create(cols, rows, backend) },
+        )
+        val firstTransport = FakeTransport()
+        val secondTransport = FakeTransport()
+        val thirdTransport = FakeTransport()
+        try {
+            // Double start while Connecting closes the first transport and ignores its late drop.
+            terminal.start(access, host, remote, create = false, transport = firstTransport)
+            assertFalse(firstTransport.closed)
+            terminal.start(access, host, remote, create = false, transport = secondTransport)
+            assertTrue("Second start() must close prior connecting transport", firstTransport.closed)
+            assertFalse(secondTransport.closed)
+
+            firstTransport.droppedCb(LinkStatus.Interrupted, FailureKind.Closed)
+            assertEquals(LinkStatus.Connecting, terminal.observe().value)
+
+            secondTransport.deliver(11, syncFrame(offset = 10L, payload = "live-2".encodeToByteArray()))
+            assertEquals(LinkStatus.Live, terminal.observe().value)
+            assertEquals("live-2", terminal.frame.value.text().trimEnd())
+            assertEquals(1, backend.trace.createCalls.get())
+            assertEquals(0, backend.trace.destroyCalls.get())
+
+            // Double start while Live closes both prior transport and prior LiveVt cleanly.
+            terminal.start(access, host, remote, create = false, transport = thirdTransport)
+            assertTrue("start() while Live must close prior transport", secondTransport.closed)
+            assertEquals(1, backend.trace.destroyCalls.get())
+            assertEquals(LinkStatus.Connecting, terminal.observe().value)
+
+            secondTransport.droppedCb(LinkStatus.Interrupted, FailureKind.Reset)
+            secondTransport.deliver(2, "stale-bytes".encodeToByteArray())
+            assertEquals(LinkStatus.Connecting, terminal.observe().value)
+
+            thirdTransport.deliver(11, syncFrame(offset = 20L, payload = "live-3".encodeToByteArray()))
+            assertEquals(LinkStatus.Live, terminal.observe().value)
+            assertEquals("live-3", terminal.frame.value.text().trimEnd())
+        } finally {
+            terminal.close()
+            access.close()
+        }
+    }
+
+    @Test fun keyWriteFailureTransitionsToInterruptedAndClosesCleanly() {
+        val nowNanos = AtomicLong(1_000_000_000L)
+        val scheduler = FakeScheduler(nowNanos)
+        val recorder = LinkRecorder { 1_000L }
+        recorder.start()
+        val backend = RecordingVtBackend()
+        val transport = FakeTransport()
+        val (terminal, access) = openLiveTerminal(backend, transport, nowNanos, scheduler, recorder = recorder)
+        try {
+            backend.failNextKey = true
+            terminal.key(TerminalKey.Enter, KeyModifiers())
+
+            assertEquals(LinkStatus.Interrupted, terminal.observe().value)
+            assertTrue("Transport must be closed after key() write failure", transport.closed)
+            assertTrue(
+                "Recorder must log Interrupted · Write, got:\n${recorder.report()}",
+                recorder.report().contains("Interrupted · Write"),
+            )
+            // Subsequent input on the closed terminal is a safe no-op.
+            terminal.send("ignored".encodeToByteArray())
+            terminal.key(TerminalKey.Enter, KeyModifiers())
+            assertTrue(backend.sentBytes.isEmpty())
+        } finally {
+            terminal.close()
+            access.close()
         }
     }
 }

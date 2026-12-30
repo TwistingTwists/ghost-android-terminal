@@ -49,6 +49,41 @@ class TravelTest {
         assertNull(preview.observePaint().value)
     }
 
+    @Test fun clearDropsAllTrackingStateIncludingRowAndStartColumn() {
+        fun multiRowFrame(lines: List<String>, cursor: Pair<Int, Int>) = Frame(
+            lines.map { line -> line.padEnd(40).map { Cell(it.toString(), 0, 0, 0) } },
+            0,
+            cursor,
+        )
+
+        val preview = TypingPreview()
+        preview.toggle()
+        val row1Prompt = multiRowFrame(listOf("header", "user$ "), 6 to 1)
+        val row1Echo = multiRowFrame(listOf("header", "user$ a"), 7 to 1)
+        preview.input(row1Prompt, "a".toByteArray())
+        preview.reconcile(row1Echo)
+        preview.input(row1Echo, "b".toByteArray())
+        assertTrue(preview.hasPending())
+        assertNotNull(preview.observePaint().value)
+
+        // clear() resets TrackState to Idle; reconciling old row-1 frames does not resurrect paint.
+        preview.clear()
+        assertFalse(preview.hasPending())
+        assertNull(preview.observePaint().value)
+        preview.reconcile(row1Echo)
+        assertFalse(preview.hasPending())
+        assertNull(preview.observePaint().value)
+
+        // Tracking starts cleanly at a new row and column after clear().
+        val row0Prompt = multiRowFrame(listOf("$ ", "user$ a"), 2 to 0)
+        val row0Echo = multiRowFrame(listOf("$ x", "user$ a"), 3 to 0)
+        preview.input(row0Prompt, "x".toByteArray())
+        preview.reconcile(row0Echo)
+        preview.input(row0Echo, "y".toByteArray())
+        val projected = requireNotNull(preview.observePaint().value)
+        assertEquals("$ xy", projected.display.text().lines().first())
+    }
+
     @Test fun insertingADraftCannotIncludeEnterOrEscape() {
         assertTrue(validDraft("git log --oneline"))
         for (s in listOf("", "a\r", "a\nb", "\u001bc", "\u0085", "x\u2028y", "a".repeat(4097))) {

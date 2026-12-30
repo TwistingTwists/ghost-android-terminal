@@ -20,20 +20,21 @@ import kotlinx.coroutines.withContext
  * Host pairing approval lifecycle (one in-memory invitation or code per unlock).
  *
  * ```
- *   Editing(code) --[resolveCode()]--> Resolving(code) --[claimed]--> Resolved(code, hostId,
- *     ^    |                            |       |                       ticket, token, fromCode)
- *     |    +<--[cancel / edit()]--------+       |                           |    ^
- *     |                                     [failure]                       |    |
- *     |                                         v                           v    |
- *     +<---[edit()]------------------ Failed(code, error, resolved?) <------+    |
- *     |                                 |                                        |
- *     |                                 +-----[pair() if !fromCode]------------->+
- *     |                                                                          |
- *     +<---[cancel if fromCode]------ Requesting(resolved) <---------------------+
+ *   Editing(code) --[resolveCode()]--> Resolving(code, attemptId) --[claimed]--> Resolved(code, hostId,
+ *     ^    |                            |       |                                  ticket, token, fromCode)
+ *     |    +<--[cancel / edit()]--------+       |                                      |    ^
+ *     |                                     [failure]                                  |    |
+ *     |                                         v                                      v    |
+ *     +<---[edit()]------------------ Failed(code, error, resolved?) <-----------------+    |
+ *     |                                 |                                                   |
+ *     |                                 +-----[pair() if !fromCode]------------------------>+
+ *     |                                                                                     |
+ *     +<---[cancel if fromCode]------ Requesting(resolved, attemptId) <---------------------+
  *                                       |
  *                                   [approved]
  *                                       v
- *                            Requesting(approved = true)
+ *                               Saving(resolved, attemptId)
+ *                                       |
  *                                    [saved]
  *                                       v
  *                                    Complete
@@ -46,7 +47,7 @@ internal sealed interface PairingState {
     val error: String get() = ""
 
     data class Editing(override val code: String = "") : PairingState
-    data class Resolving(override val code: String) : PairingState
+    data class Resolving(override val code: String, val attemptId: Long = 0L) : PairingState
     data class Resolved(
         override val code: String,
         val hostId: String,
@@ -55,7 +56,11 @@ internal sealed interface PairingState {
         val fromCode: Boolean,
     ) : PairingState
 
-    data class Requesting(val resolved: Resolved, val approved: Boolean = false) : PairingState {
+    data class Requesting(val resolved: Resolved, val attemptId: Long = 0L) : PairingState {
+        override val code: String get() = resolved.code
+    }
+
+    data class Saving(val resolved: Resolved, val attemptId: Long = 0L) : PairingState {
         override val code: String get() = resolved.code
     }
 
@@ -76,19 +81,19 @@ internal sealed interface PairingState {
 
     fun edit(value: String): PairingState = when (this) {
         is Editing, is Resolving, is Resolved, is Failed -> Editing(value.take(4500))
-        is Requesting, Complete, Closed -> this
+        is Requesting, is Saving, Complete, Closed -> this
     }
 
-    fun startResolve(normalizedCode: String): Resolving? = when (this) {
-        is Editing -> Resolving(normalizedCode)
-        is Failed -> if (resolved == null) Resolving(normalizedCode) else null
-        is Resolving, is Resolved, is Requesting, Complete, Closed -> null
+    fun startResolve(normalizedCode: String, attemptId: Long = 0L): Resolving? = when (this) {
+        is Editing -> Resolving(normalizedCode, attemptId)
+        is Failed -> if (resolved == null) Resolving(normalizedCode, attemptId) else null
+        is Resolving, is Resolved, is Requesting, is Saving, Complete, Closed -> null
     }
 
-    fun startPair(): Requesting? = when (this) {
-        is Resolved -> Requesting(this)
-        is Failed -> resolved?.let { Requesting(it) }
-        is Editing, is Resolving, is Requesting, Complete, Closed -> null
+    fun startPair(attemptId: Long = 0L): Requesting? = when (this) {
+        is Resolved -> Requesting(this, attemptId)
+        is Failed -> resolved?.let { Requesting(it, attemptId) }
+        is Editing, is Resolving, is Requesting, is Saving, Complete, Closed -> null
     }
 }
 
@@ -160,7 +165,7 @@ internal class Pairing(
     private var state by mutableStateOf<PairingState>(PairingState.Editing())
     private var deviceJob: Job? = null
     private var activeJob: Job? = null
-    private var generation = 0L
+    private var nextAttemptId = 0L
 
     var deviceId by mutableStateOf("")
         private set
@@ -168,13 +173,14 @@ internal class Pairing(
     val code: String get() = state.code
     val error: String get() = state.error
     val complete: Boolean get() = state == PairingState.Complete
-    val waiting: Boolean get() = state is PairingState.Requesting
-    val saving: Boolean get() = (state as? PairingState.Requesting)?.approved == true
+    val waiting: Boolean get() = state is PairingState.Requesting || state is PairingState.Saving
+    val saving: Boolean get() = state is PairingState.Saving
     val resolving: Boolean get() = state is PairingState.Resolving
     val resolved: PairingState.Resolved?
         get() = when (val current = state) {
             is PairingState.Resolved -> current
             is PairingState.Requesting -> current.resolved
+            is PairingState.Saving -> current.resolved
             is PairingState.Failed -> current.resolved
             is PairingState.Editing, is PairingState.Resolving, PairingState.Complete, PairingState.Closed -> null
         }
@@ -183,7 +189,7 @@ internal class Pairing(
             is PairingState.Editing -> normalizedCode(current.code) != null
             is PairingState.Failed -> current.resolved == null && normalizedCode(current.code) != null
             is PairingState.Resolving, is PairingState.Resolved, is PairingState.Requesting,
-            PairingState.Complete, PairingState.Closed -> false
+            is PairingState.Saving, PairingState.Complete, PairingState.Closed -> false
         }
     val invalidInvitation: Boolean
         get() = state is PairingState.Editing && state.code.trim().startsWith("ghost1.", ignoreCase = true)
@@ -227,27 +233,27 @@ internal class Pairing(
             state = PairingState.Failed(current.code, "Invalid pairing code")
             return
         }
-        val next = current.startResolve(normalized) ?: return
+        val attempt = ++nextAttemptId
+        val next = current.startResolve(normalized, attempt) ?: return
         cancelActiveWork()
-        val attempt = ++generation
         state = next
         activeJob = scope.launch {
             try {
                 val claimed = port.claimCode(normalized)
                 currentCoroutineContext().ensureActive()
                 val nextResolved = parseInvitation(claimed, normalized, fromCode = true)
-                if (isCurrentAttempt(attempt) && state is PairingState.Resolving) {
+                if (isActiveResolve(attempt)) {
                     activeJob = null
                     state = nextResolved
                 }
             } catch (cancelled: CancellationException) {
-                if (isCurrentAttempt(attempt) && state is PairingState.Resolving) {
+                if (isActiveResolve(attempt)) {
                     activeJob = null
                     state = PairingState.Editing(normalized)
                 }
                 throw cancelled
             } catch (failure: Exception) {
-                if (isCurrentAttempt(attempt) && state is PairingState.Resolving) {
+                if (isActiveResolve(attempt)) {
                     activeJob = null
                     state = PairingState.Failed(normalized, failure.message ?: "Could not claim pairing code")
                 }
@@ -256,7 +262,8 @@ internal class Pairing(
     }
 
     fun pair(hostLabel: String) {
-        val request = state.startPair() ?: return
+        val attempt = ++nextAttemptId
+        val request = state.startPair(attempt) ?: return
         val target = request.resolved
         val host = Host(
             id = target.hostId,
@@ -264,27 +271,27 @@ internal class Pairing(
             ticket = target.ticket,
         )
         cancelActiveWork()
-        val attempt = ++generation
         state = request
         activeJob = scope.launch {
             try {
                 port.pairHost(target.ticket, target.token)
                 currentCoroutineContext().ensureActive()
-                if (!isCurrentAttempt(attempt) || state !== request) return@launch
-                state = request.copy(approved = true)
+                if (state != request) return@launch
+                val savingState = PairingState.Saving(target, attempt)
+                state = savingState
                 port.rememberHost(host)
-                if (isCurrentAttempt(attempt) && state is PairingState.Requesting) {
+                if (state == savingState) {
                     activeJob = null
                     state = PairingState.Complete
                 }
             } catch (cancelled: CancellationException) {
-                if (isCurrentAttempt(attempt) && state is PairingState.Requesting) {
+                if (isActivePair(attempt)) {
                     activeJob = null
                     state = if (target.fromCode) PairingState.Editing(target.code) else target
                 }
                 throw cancelled
             } catch (failure: Exception) {
-                if (isCurrentAttempt(attempt) && state is PairingState.Requesting) {
+                if (isActivePair(attempt)) {
                     activeJob = null
                     state = PairingState.Failed(
                         code = target.code,
@@ -304,13 +311,18 @@ internal class Pairing(
     }
 
     private fun cancelActiveWork() {
-        generation++
         activeJob?.cancel()
         activeJob = null
     }
 
-    private fun isCurrentAttempt(attempt: Long): Boolean =
-        generation == attempt && state != PairingState.Closed
+    private fun isActiveResolve(attempt: Long): Boolean =
+        (state as? PairingState.Resolving)?.attemptId == attempt
+
+    private fun isActivePair(attempt: Long): Boolean = when (val current = state) {
+        is PairingState.Requesting -> current.attemptId == attempt
+        is PairingState.Saving -> current.attemptId == attempt
+        else -> false
+    }
 
     private fun normalizedCode(raw: String): String? {
         val trimmed = raw.trim()

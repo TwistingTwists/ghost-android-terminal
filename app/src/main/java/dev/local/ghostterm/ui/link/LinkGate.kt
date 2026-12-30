@@ -23,6 +23,7 @@ import dev.local.ghostterm.async.NoticeReceipt
 import dev.local.ghostterm.link.AccessDenied
 import dev.local.ghostterm.link.AccessState
 import dev.local.ghostterm.link.CurrentPreview
+import dev.local.ghostterm.link.FilesDialog
 import dev.local.ghostterm.link.HostTransferEntry
 import dev.local.ghostterm.link.LinkWorkspace
 import dev.local.ghostterm.link.LockAction
@@ -262,7 +263,7 @@ private fun rememberUnlockedLinkSession(
         }
     }
     val selectedFilesHostId = links.filePicker.selectedFilesHostId
-    val filesCovered = selectedFilesHostId != null || links.filePicker.filesListOpen || links.filePicker.pickerActive
+    val filesCovered = links.filePicker.dialog != FilesDialog.Closed || links.filePicker.pickerActive
 
     key(active) {
         CompositionLocalProvider(CurrentPicker provides picker) {
@@ -314,30 +315,34 @@ private fun LinkFilesOverlay(
     transferReceipts: List<Pair<HostTransferEntry, NoticeReceipt<TransferNotice>>>,
     openHostFiles: (String) -> Unit,
 ) {
-    val selectedHostId = links.filePicker.selectedFilesHostId
-    if (selectedHostId != null) {
-        if (hostsLoaded && selectedHostId !in knownHostIds) return
-        val selectedHost = hosts.find { it.id == selectedHostId }
-            ?: transferEntries.find { it.host.id == selectedHostId }?.host
-            ?: return
-        val task = remember(links, selectedHost.id) {
-            links.transfers.existing(selectedHost.id)?.takeUnless { it.isClosed } ?: links.transfers.forHost(selectedHost)
+    when (val dialog = links.filePicker.dialog) {
+        FilesDialog.Closed -> Unit
+        is FilesDialog.Host -> {
+            val selectedHostId = dialog.hostId
+            if (hostsLoaded && selectedHostId !in knownHostIds) return
+            val selectedHost = hosts.find { it.id == selectedHostId }
+                ?: transferEntries.find { it.host.id == selectedHostId }?.host
+                ?: return
+            val task = remember(links, selectedHost.id) {
+                links.transfers.existing(selectedHost.id)?.takeUnless { it.isClosed } ?: links.transfers.forHost(selectedHost)
+            }
+            if (!task.isClosed) {
+                HostFilesDialog(
+                    host = selectedHost,
+                    task = task,
+                    picker = CurrentPicker.current,
+                    onClose = links.filePicker::closeFiles,
+                )
+            }
         }
-        if (!task.isClosed) {
-            HostFilesDialog(
-                host = selectedHost,
-                task = task,
-                picker = CurrentPicker.current,
-                onClose = links.filePicker::closeFiles,
+        FilesDialog.AllTransfers -> {
+            TransfersListDialog(
+                entries = transferEntries,
+                receipts = transferReceipts,
+                onOpenHost = openHostFiles,
+                onClose = links.filePicker::closeFilesList,
             )
         }
-    } else if (links.filePicker.filesListOpen) {
-        TransfersListDialog(
-            entries = transferEntries,
-            receipts = transferReceipts,
-            onOpenHost = openHostFiles,
-            onClose = links.filePicker::closeFilesList,
-        )
     }
 }
 

@@ -15,13 +15,33 @@ import kotlinx.coroutines.launch
  */
 internal class TransferHub(
     private val scope: CoroutineScope,
-    private val app: Application,
+    private val createTransfer: (LinkAccess, Host) -> HostTransfer,
+    private val createWatcher: (LinkAccess, (Host, List<FileOffer>) -> Unit) -> OfferWatcher = { access, onOffers ->
+        OfferWatcher(
+            scope = scope,
+            source = LinkHostOfferSource(access),
+            ioDispatcher = access.io,
+            onOffers = onOffers,
+        )
+    },
 ) : AutoCloseable {
-    private val owners = mutableMapOf<String, HostTransferEntry>()
+    constructor(scope: CoroutineScope, app: Application) : this(
+        scope = scope,
+        createTransfer = { access, host -> HostTransfer(scope, app, access, host) },
+    )
+
+    private sealed interface HubState {
+        data object Locked : HubState
+        data class Unlocked(
+            val access: LinkAccess,
+            val watcher: OfferWatcher,
+            var hosts: List<Host> = emptyList(),
+            val owners: MutableMap<String, HostTransferEntry> = mutableMapOf(),
+        ) : HubState
+    }
+
     private val entries = MutableStateFlow<List<HostTransferEntry>>(emptyList())
-    private var access: LinkAccess? = null
-    private var watcher: OfferWatcher? = null
-    private var hosts: List<Host> = emptyList()
+    private var state: HubState = HubState.Locked
     private var visible = false
 
     /** Read-only snapshot of existing host transfer owners, including idle owners holding receipts. */
@@ -29,68 +49,66 @@ internal class TransferHub(
 
     fun onUnlock(next: LinkAccess) {
         onLock()
-        access = next
         lateinit var created: OfferWatcher
-        created = OfferWatcher(
-            scope = scope,
-            source = LinkHostOfferSource(next),
-            ioDispatcher = next.io,
-            onOffers = { host, offers -> onRemoteOffers(created, host, offers) },
-        )
-        watcher = created
+        created = createWatcher(next) { host, offers -> onRemoteOffers(created, host, offers) }
+        state = HubState.Unlocked(next, created)
         created.setVisible(visible)
     }
 
     fun onLock() {
-        watcher?.close()
-        watcher = null
-        access = null
-        hosts = emptyList()
-        val existingTransfers = owners.values.toList()
-        owners.clear()
-        if (existingTransfers.isNotEmpty()) publish()
+        val previous = state as? HubState.Unlocked ?: return
+        state = HubState.Locked
+        previous.watcher.close()
+        val existingTransfers = previous.owners.values.toList()
+        previous.owners.clear()
+        if (existingTransfers.isNotEmpty()) entries.value = emptyList()
         existingTransfers.forEach { it.transfer.close() }
     }
 
     fun setHosts(next: List<Host>) {
-        hosts = next
+        val unlocked = state as? HubState.Unlocked ?: return
+        unlocked.hosts = next
         val byId = next.associateBy { it.id }
         var changed = false
-        for (id in owners.keys.toList()) {
-            val entry = owners[id] ?: continue
+        for (id in unlocked.owners.keys.toList()) {
+            val entry = unlocked.owners[id] ?: continue
             val updated = byId[id] ?: continue
             if (updated != entry.host) {
-                owners[id] = entry.copy(host = updated)
+                unlocked.owners[id] = entry.copy(host = updated)
                 changed = true
             }
         }
-        if (changed) publish()
-        watcher?.setHosts(next)
+        if (changed) publish(unlocked)
+        unlocked.watcher.setHosts(next)
     }
 
     fun setVisible(next: Boolean) {
         visible = next
-        watcher?.setVisible(next)
+        (state as? HubState.Unlocked)?.watcher?.setVisible(next)
     }
 
     /** Returns an existing transfer owner for [hostId] without allocating a new one. */
-    fun existing(hostId: String): HostTransfer? = owners[hostId]?.transfer
+    fun existing(hostId: String): HostTransfer? =
+        (state as? HubState.Unlocked)?.owners?.get(hostId)?.transfer
 
     fun forHost(host: Host): HostTransfer {
-        val current = owners[host.id]
+        val unlocked = state as? HubState.Unlocked
+            ?: throw IllegalStateException("Transfer hub is locked.")
+        val current = unlocked.owners[host.id]
         if (current != null && !current.transfer.isClosed) return current.transfer
-        val created = HostTransfer(scope, app, checkNotNull(access), host)
-        owners[host.id] = HostTransferEntry(host, created)
-        publish()
+        val created = createTransfer(unlocked.access, host)
+        unlocked.owners[host.id] = HostTransferEntry(host, created)
+        publish(unlocked)
         return created
     }
 
     suspend fun releaseHost(host: Host) {
-        watcher?.forgetHost(host.id)
-        hosts = hosts.filterNot { it.id == host.id }
-        val removed = owners.remove(host.id)
+        val unlocked = state as? HubState.Unlocked ?: return
+        unlocked.watcher.forgetHost(host.id)
+        unlocked.hosts = unlocked.hosts.filterNot { it.id == host.id }
+        val removed = unlocked.owners.remove(host.id)
         if (removed != null) {
-            publish()
+            publish(unlocked)
             removed.transfer.closeAndJoin()
         }
     }
@@ -99,8 +117,9 @@ internal class TransferHub(
 
     private fun onRemoteOffers(sourceWatcher: OfferWatcher, host: Host, offers: List<FileOffer>) {
         scope.launch {
-            if (watcher !== sourceWatcher || access == null) return@launch
-            if (hosts.none { it.id == host.id }) return@launch
+            val unlocked = state as? HubState.Unlocked ?: return@launch
+            if (unlocked.watcher !== sourceWatcher) return@launch
+            if (unlocked.hosts.none { it.id == host.id }) return@launch
             if (offers.isNotEmpty()) {
                 forHost(host).onRemoteOffers(offers)
             } else {
@@ -109,7 +128,7 @@ internal class TransferHub(
         }
     }
 
-    private fun publish() {
-        entries.value = owners.values.sortedBy { it.host.id }
+    private fun publish(unlocked: HubState.Unlocked) {
+        entries.value = unlocked.owners.values.sortedBy { it.host.id }
     }
 }
