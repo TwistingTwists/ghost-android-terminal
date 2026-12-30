@@ -21,6 +21,7 @@ struct Screen {
 const HISTORY: usize = 2000;
 const DATA_CHUNK: usize = 65536;
 const OUTPUT_COALESCE_WINDOW: Duration = Duration::from_millis(2);
+const RESYNC_PACE_WINDOW: Duration = Duration::from_millis(16);
 
 /// Mutex wrapper preventing the tight PTY reader loop from starving async
 /// control-plane and stream-drain callers (`RESIZE`, `REFRESH`, `attach`, and
@@ -190,10 +191,22 @@ impl Screen {
                 (SNAPSHOT, frame, head)
             }
             AttachMode::Sync(_, images) => {
-                let (kind, mut frame, head) =
-                    self.initial(generation, AttachMode::Sync(None, images));
-                frame[0] |= 1;
-                (kind, frame, head)
+                let (snapshot, head) = self.snapshot();
+                let mut flags = 1u8;
+                if images {
+                    flags |= upload::SUPPORTED | upload::RESUMABLE;
+                }
+                let mut buf = Vec::with_capacity(56 + snapshot.len().saturating_sub(6));
+                buf.push(flags);
+                buf.extend(head.to_be_bytes());
+                buf.extend(generation.as_bytes());
+                buf.extend(self.size.cols.to_be_bytes());
+                buf.extend(self.size.rows.to_be_bytes());
+                // Live-burst overflow emits only the visible screen (skipping 2,000-row
+                // scrollback extraction under ScreenLock). Cold attach() and explicit
+                // REFRESH still use initial() -> sync() for full scrollback recovery.
+                buf.extend(&snapshot[6..]);
+                (FULL, buf, head)
             }
         }
     }
@@ -444,16 +457,29 @@ impl Session {
         out: &mut Writer,
         mode: AttachMode<'_>,
     ) -> Result<()> {
-        self.interact_with_coalesce(input, out, mode, OUTPUT_COALESCE_WINDOW)
+        self.interact_with_windows(input, out, mode, OUTPUT_COALESCE_WINDOW, RESYNC_PACE_WINDOW)
             .await
     }
 
+    #[cfg(test)]
     async fn interact_with_coalesce(
         &self,
         input: &mut Reader,
         out: &mut Writer,
         mode: AttachMode<'_>,
         coalesce_window: Duration,
+    ) -> Result<()> {
+        self.interact_with_windows(input, out, mode, coalesce_window, RESYNC_PACE_WINDOW)
+            .await
+    }
+
+    async fn interact_with_windows(
+        &self,
+        input: &mut Reader,
+        out: &mut Writer,
+        mode: AttachMode<'_>,
+        coalesce_window: Duration,
+        resync_pace_window: Duration,
     ) -> Result<()> {
         ensure!(!self.ended.load(Ordering::Acquire), "Session ended");
         let (kind, snapshot, mut cursor) =
@@ -462,6 +488,7 @@ impl Session {
         write(out, kind, &snapshot).await?;
         let (actions, mut events) = mpsc::channel(8);
         let (flush_tx, mut flush_rx) = watch::channel(0u64);
+        let mut ended_rx = self.subscribe_ended();
         // Never cancel a partially read length prefix when terminal output arrives.
         let incoming = async {
             loop {
@@ -485,20 +512,23 @@ impl Session {
         };
         let outgoing = async {
             let mut last_data_send: Option<tokio::time::Instant> = None;
+            let mut last_resync: Option<tokio::time::Instant> = None;
             loop {
                 // Prioritize pending control replies (PING/REFRESH) even under a continuous flood.
                 while let Ok(kind) = events.try_recv() {
                     self.handle_control(out, mode, kind, &mut cursor).await?;
                     if kind == REFRESH {
                         last_data_send = None;
+                        last_resync = None;
                     }
                 }
 
-                // Interactive input or resize clears any active follow-up batching window
-                // so keystroke echoes and post-resize redraws go out with 0 ms delay.
+                // Interactive input or resize clears any active follow-up batching or resync
+                // pacing window so keystroke echoes and post-resize redraws go out immediately.
                 if flush_rx.has_changed().unwrap_or(false) {
                     let _ = flush_rx.borrow_and_update();
                     last_data_send = None;
+                    last_resync = None;
                 }
 
                 // Register before inspecting journal_head/ended so no concurrent
@@ -509,9 +539,58 @@ impl Session {
 
                 let head = self.journal_head.load(Ordering::Acquire);
                 let available = head.saturating_sub(cursor);
-                let ended = self.ended.load(Ordering::Acquire);
+                let ended = *ended_rx.borrow_and_update() || self.ended.load(Ordering::Acquire);
 
                 if available > 0 {
+                    // Pace consecutive live-overflow resyncs to ~60 Hz during a sustained flood
+                    // without holding ScreenLock or waking on every PTY chunk, while keeping
+                    // PING, REFRESH, RESIZE, interactive DATA, and PTY EOF immediately responsive.
+                    let resync_until = if available > sync::WINDOW as u64
+                        && !resync_pace_window.is_zero()
+                        && !ended
+                    {
+                        last_resync
+                            .map(|last| last + resync_pace_window)
+                            .filter(|&deadline| deadline > tokio::time::Instant::now())
+                    } else {
+                        None
+                    };
+
+                    if let Some(deadline) = resync_until {
+                        let sleep = tokio::time::sleep_until(deadline);
+                        tokio::pin!(sleep);
+                        let mut handled_control = false;
+                        loop {
+                            tokio::select! {
+                                biased;
+                                Some(kind) = events.recv() => {
+                                    self.handle_control(out, mode, kind, &mut cursor).await?;
+                                    if kind == REFRESH {
+                                        last_data_send = None;
+                                        last_resync = None;
+                                    }
+                                    handled_control = true;
+                                    break;
+                                }
+                                Ok(()) = flush_rx.changed() => {
+                                    let _ = flush_rx.borrow_and_update();
+                                    last_data_send = None;
+                                    last_resync = None;
+                                    break;
+                                }
+                                Ok(()) = ended_rx.changed() => {
+                                    if *ended_rx.borrow_and_update() {
+                                        break;
+                                    }
+                                }
+                                _ = &mut sleep => break,
+                            }
+                        }
+                        if handled_control {
+                            continue;
+                        }
+                    }
+
                     // Send immediately when idle (>= coalesce_window since previous send or
                     // first frame), when a full DATA_CHUNK is already buffered, or on PTY EOF.
                     let coalesce_until = if !coalesce_window.is_zero()
@@ -536,6 +615,7 @@ impl Session {
                                     self.handle_control(out, mode, kind, &mut cursor).await?;
                                     if kind == REFRESH {
                                         last_data_send = None;
+                                        last_resync = None;
                                     }
                                     handled_control = true;
                                     break;
@@ -543,6 +623,7 @@ impl Session {
                                 Ok(()) = flush_rx.changed() => {
                                     let _ = flush_rx.borrow_and_update();
                                     last_data_send = None;
+                                    last_resync = None;
                                     break;
                                 }
                                 _ = &mut sleep => break,
@@ -567,6 +648,7 @@ impl Session {
                         self.handle_control(out, mode, kind, &mut cursor).await?;
                         if kind == REFRESH {
                             last_data_send = None;
+                            last_resync = None;
                         }
                     }
 
@@ -578,7 +660,11 @@ impl Session {
                         );
                         if let Some((kind, payload)) = frame {
                             write(out, kind, &payload).await?;
-                            last_data_send = Some(tokio::time::Instant::now());
+                            let now = tokio::time::Instant::now();
+                            last_data_send = Some(now);
+                            if kind != DATA {
+                                last_resync = Some(now);
+                            }
                             continue;
                         }
                     }
@@ -601,6 +687,7 @@ impl Session {
                         self.handle_control(out, mode, kind, &mut cursor).await?;
                         if kind == REFRESH {
                             last_data_send = None;
+                            last_resync = None;
                         }
                     }
                     _ = &mut notified => {}
@@ -1503,6 +1590,344 @@ mod sync_tests {
         .await??;
         assert_eq!(tail_after_end, b"final-tail");
         tokio::time::timeout(Duration::from_secs(2), server).await???;
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn live_overflow_resync_emits_visible_only_full_while_attach_and_refresh_keep_full_history()
+    -> Result<()> {
+        let generation = nonce()?;
+        let mut host = screen();
+        // Populate well past HISTORY (2,000 rows) so scrollback is completely full.
+        for i in 0..3000 {
+            host.process(
+                format!(
+                    "\x1b[32mINFO\x1b[0m row-{i:04} 0123456789abcdef0123456789abcdef0123456789abcdef\r\n"
+                )
+                .as_bytes(),
+            );
+        }
+
+        // 1. Cold attach (initial()) must deliver full 2,000-row scrollback history.
+        let (init_kind, init_full, mut cursor) =
+            host.initial(&generation, AttachMode::Sync(None, true));
+        assert_eq!(init_kind, FULL);
+        assert_eq!(init_full[0] & 1, 0, "cold attach must not set cursor_lost");
+        assert_eq!(init_full[0] & 2, 2, "2,000-row cap must set history_truncated");
+        assert!(
+            init_full.len() > 100_000,
+            "expected full 2,000-row scrollback > 100 KiB, got {} B",
+            init_full.len()
+        );
+        let mut init_vt = vt100::Parser::new(24, 80, HISTORY);
+        init_vt.process(&init_full[56..]);
+        init_vt.screen_mut().set_scrollback(HISTORY);
+        assert_eq!(init_vt.screen().scrollback(), HISTORY);
+
+        // 2. Push > Journal::WINDOW so next_frame() hits live-overflow resync().
+        let line =
+            b"\x1b[33mWARN\x1b[0m overflow-line-0123456789abcdef0123456789abcdef0123456789abcdef\r\n";
+        let mut flood = Vec::with_capacity(sync::WINDOW + 65536);
+        while flood.len() < sync::WINDOW + 65536 {
+            flood.extend_from_slice(line);
+        }
+        host.process(&flood);
+        host.process(b"\x1b[1;36mVISIBLE-TAIL-ONLY\x1b[0m\r\n");
+
+        let (overflow_kind, overflow_full) = host
+            .next_frame(&generation, AttachMode::Sync(None, true), &mut cursor)
+            .unwrap();
+        assert_eq!(overflow_kind, FULL);
+        assert_eq!(overflow_full[0] & 1, 1, "live overflow must set cursor_lost GAP bit");
+        assert_eq!(
+            overflow_full[0] & (upload::SUPPORTED | upload::RESUMABLE),
+            upload::SUPPORTED | upload::RESUMABLE
+        );
+        let reported_offset = u64::from_be_bytes(overflow_full[1..9].try_into().unwrap());
+        assert_eq!(reported_offset, host.journal.head());
+        assert_eq!(&overflow_full[9..52], generation.as_bytes());
+        assert_eq!(u16::from_be_bytes([overflow_full[52], overflow_full[53]]), 80);
+        assert_eq!(u16::from_be_bytes([overflow_full[54], overflow_full[55]]), 24);
+        assert!(
+            overflow_full.len() * 15 < init_full.len(),
+            "expected visible-only overflow FULL ({} B) to be >15x smaller than full history ({} B)",
+            overflow_full.len(),
+            init_full.len()
+        );
+        let mut overflow_vt = vt100::Parser::new(24, 80, HISTORY);
+        overflow_vt.process(&overflow_full[56..]);
+        assert!(!overflow_vt.screen().alternate_screen());
+        assert_eq!(
+            overflow_vt.screen().contents(),
+            host.parser.screen().contents()
+        );
+        assert!(overflow_vt.screen().contents().contains("VISIBLE-TAIL-ONLY"));
+        overflow_vt.screen_mut().set_scrollback(HISTORY);
+        assert_eq!(
+            overflow_vt.screen().scrollback(),
+            0,
+            "live overflow FULL must not include scrollback rows"
+        );
+
+        // 2b. Alt-screen live overflow emits visible-only FULL whose &snapshot[6..] restores alt-screen.
+        host.process(b"\x1b[?1049h");
+        host.process(&flood);
+        host.process(b"\x1b[2J\x1b[3;6HALT-OVERFLOW-VISIBLE");
+        let (alt_kind, alt_full) = host
+            .next_frame(&generation, AttachMode::Sync(None, true), &mut cursor)
+            .unwrap();
+        assert_eq!(alt_kind, FULL);
+        assert_eq!(alt_full[0] & 1, 1);
+        assert!(
+            alt_full.len() * 15 < init_full.len(),
+            "expected alt-screen overflow FULL ({} B) to be visible-only",
+            alt_full.len()
+        );
+        let mut alt_vt = vt100::Parser::new(24, 80, HISTORY);
+        alt_vt.process(&alt_full[56..]);
+        assert!(alt_vt.screen().alternate_screen());
+        assert_eq!(alt_vt.screen().contents(), host.parser.screen().contents());
+        assert!(alt_vt.screen().contents().contains("ALT-OVERFLOW-VISIBLE"));
+        host.process(b"\x1b[?1049l");
+
+        // 3. End-to-end explicit REFRESH after live overflow must still return full 2,000-row history.
+        let session = sh_session("exec cat >/dev/null")?;
+        let (client_io, server_io) = tokio::io::duplex(512 * 1024);
+        let (mut cr, mut cw) = tokio::io::split(client_io);
+        let (sr, sw) = tokio::io::split(server_io);
+        let s2 = session.clone();
+        let server = tokio::spawn(async move {
+            let mut r: Reader = Box::new(sr);
+            let mut w: Writer = Box::new(sw);
+            s2.attach("phone", &mut r, &mut w, AttachMode::Sync(None, true))
+                .await
+        });
+        assert_eq!(read(&mut cr).await?.0, OK);
+        assert_eq!(read(&mut cr).await?.0, FULL);
+
+        // Inject > Journal::WINDOW with >2,000 lines in one shot so the stream overflows immediately.
+        inject_pty_bytes(&session, &flood);
+        inject_pty_bytes(&session, &flood);
+        let (k_ovf, ovf_payload) = tokio::time::timeout(Duration::from_secs(2), read(&mut cr)).await??;
+        assert_eq!(k_ovf, FULL);
+        assert_eq!(ovf_payload[0] & 1, 1);
+        assert!(
+            ovf_payload.len() < 12_000,
+            "expected visible-only overflow FULL < 12 KiB, got {} B",
+            ovf_payload.len()
+        );
+
+        // Request explicit REFRESH and confirm it restores the full 2,000-row scrollback.
+        write(&mut cw, REFRESH, &[]).await?;
+        let (k_ref, ref_payload) = tokio::time::timeout(Duration::from_secs(2), read(&mut cr)).await??;
+        assert_eq!(k_ref, FULL);
+        assert_eq!(ref_payload[0] & 1, 0, "explicit REFRESH must not set cursor_lost");
+        assert_eq!(ref_payload[0] & 2, 2, "explicit REFRESH must report truncated 2,000-row history");
+        assert!(
+            ref_payload.len() > 100_000,
+            "expected explicit REFRESH FULL > 100 KiB, got {} B",
+            ref_payload.len()
+        );
+        let mut ref_vt = vt100::Parser::new(24, 80, HISTORY);
+        ref_vt.process(&ref_payload[56..]);
+        ref_vt.screen_mut().set_scrollback(HISTORY);
+        assert_eq!(ref_vt.screen().scrollback(), HISTORY);
+
+        write(&mut cw, DETACH, &[]).await?;
+        tokio::time::timeout(Duration::from_secs(2), server).await???;
+        session.terminate()?;
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn sustained_flood_paces_overflow_resyncs_and_control_events_interrupt_immediately()
+    -> Result<()> {
+        let mut flood = Vec::with_capacity(sync::WINDOW + 65536);
+        let line = b"flood-row-0123456789abcdef0123456789abcdef0123456789abcdef0123456789\r\n";
+        while flood.len() < sync::WINDOW + 65536 {
+            flood.extend_from_slice(line);
+        }
+
+        // Part A: Sustained overflow flood with default 16 ms resync pacing caps consecutive FULL rate.
+        {
+            let session = sh_session("exec cat >/dev/null")?;
+            let (client_io, server_io) = tokio::io::duplex(262144);
+            let (mut cr, mut cw) = tokio::io::split(client_io);
+            let (sr, sw) = tokio::io::split(server_io);
+            let s2 = session.clone();
+            let server = tokio::spawn(async move {
+                let mut r: Reader = Box::new(sr);
+                let mut w: Writer = Box::new(sw);
+                s2.attach("phone", &mut r, &mut w, AttachMode::Sync(None, true))
+                    .await
+            });
+            assert_eq!(read(&mut cr).await?.0, OK);
+            assert_eq!(read(&mut cr).await?.0, FULL);
+
+            // Push 10 rapid >1 MiB bursts while consumer drains immediately; default 16 ms pacing
+            // must space consecutive non-EOF overflow FULL frames and collapse bursts.
+            let p_session = session.clone();
+            let p_flood = flood.clone();
+            let producer = tokio::spawn(async move {
+                for i in 0..10 {
+                    inject_pty_bytes(&p_session, &p_flood);
+                    inject_pty_bytes(&p_session, format!("BURST-{i}\r\n").as_bytes());
+                    tokio::task::yield_now().await;
+                }
+                inject_pty_bytes(&p_session, b"PACED-FINAL-MARKER\r\n");
+                let _ = p_session.terminate();
+            });
+
+            let mut full_times = Vec::new();
+            let mut last_vt = vt100::Parser::new(24, 80, HISTORY);
+            tokio::time::timeout(Duration::from_secs(5), async {
+                loop {
+                    let (kind, payload) = read(&mut cr).await?;
+                    match kind {
+                        FULL => {
+                            assert_eq!(payload[0] & 1, 1);
+                            assert!(payload.len() < 12_000);
+                            full_times.push(tokio::time::Instant::now());
+                            last_vt = vt100::Parser::new(24, 80, HISTORY);
+                            last_vt.process(&payload[56..]);
+                        }
+                        DATA => last_vt.process(&payload),
+                        DETACH => break Ok::<_, anyhow::Error>(()),
+                        other => anyhow::bail!("unexpected frame {other}"),
+                    }
+                }
+            })
+            .await??;
+            producer.await?;
+            assert!(
+                !full_times.is_empty() && full_times.len() < 10,
+                "expected paced FULL frames (< 10 for 10 rapid overflows), got {}",
+                full_times.len()
+            );
+            // All consecutive non-EOF paced FULL frames (excluding the final EOF flush) must
+            // observe the 16 ms pacing interval (allowing slight timer jitter down to 13 ms).
+            if full_times.len() >= 3 {
+                for pair in full_times[..full_times.len() - 1].windows(2) {
+                    let gap = pair[1].saturating_duration_since(pair[0]);
+                    assert!(
+                        gap >= Duration::from_millis(13),
+                        "consecutive overflow FULL frames arrived too fast ({gap:?} < 13ms)"
+                    );
+                }
+            }
+            assert!(last_vt.screen().contents().contains("PACED-FINAL-MARKER"));
+            let _ = write(&mut cw, DETACH, &[]).await;
+            tokio::time::timeout(Duration::from_secs(2), server).await???;
+        }
+
+        // Part B: Large 400 ms resync pace window proves PING, REFRESH, RESIZE, and terminate()
+        // interrupt the overflow pacing wait immediately (<100 ms).
+        {
+            let session = sh_session("exec cat >/dev/null")?;
+            let (client_io, server_io) = tokio::io::duplex(262144);
+            let (mut cr, mut cw) = tokio::io::split(client_io);
+            let (sr, sw) = tokio::io::split(server_io);
+            let s2 = session.clone();
+            let server = tokio::spawn(async move {
+                let mut r: Reader = Box::new(sr);
+                let mut w: Writer = Box::new(sw);
+                s2.interact_with_windows(
+                    &mut r,
+                    &mut w,
+                    AttachMode::Sync(None, true),
+                    Duration::ZERO,
+                    Duration::from_millis(400),
+                )
+                .await
+            });
+            assert_eq!(read(&mut cr).await?.0, OK);
+            assert_eq!(read(&mut cr).await?.0, FULL);
+
+            // 1. First overflow sends immediately and arms the 400 ms resync pacing window.
+            inject_pty_bytes(&session, &flood);
+            let (k1, p1) = tokio::time::timeout(Duration::from_millis(100), read(&mut cr)).await??;
+            assert_eq!(k1, FULL);
+            assert_eq!(p1[0] & 1, 1);
+
+            // 2. Second overflow enters the 400 ms pacing wait.
+            inject_pty_bytes(&session, &flood);
+            tokio::task::yield_now().await;
+
+            // 3. PING must interrupt the 400 ms wait immediately with HEAD + PONG.
+            write(&mut cw, PING, &[]).await?;
+            let (k_head, _) =
+                tokio::time::timeout(Duration::from_millis(100), read(&mut cr)).await??;
+            let (k_pong, _) =
+                tokio::time::timeout(Duration::from_millis(100), read(&mut cr)).await??;
+            assert_eq!(k_head, HEAD);
+            assert_eq!(k_pong, PONG);
+
+            // 4. REFRESH must interrupt the 400 ms wait immediately with a full-history FULL (gap bit 0).
+            write(&mut cw, REFRESH, &[]).await?;
+            let (k_ref, p_ref) =
+                tokio::time::timeout(Duration::from_millis(100), read(&mut cr)).await??;
+            assert_eq!(k_ref, FULL);
+            assert_eq!(p_ref[0] & 1, 0);
+
+            // 5. Re-arm the 400 ms pacing window and verify client DATA keystroke interrupts
+            //    the pacing wait immediately (< 100 ms) and flushes the pending overflow FULL.
+            inject_pty_bytes(&session, &flood);
+            assert_eq!(
+                tokio::time::timeout(Duration::from_millis(100), read(&mut cr))
+                    .await??
+                    .0,
+                FULL
+            );
+            inject_pty_bytes(&session, &flood);
+            inject_pty_bytes(&session, b"AFTER-KEYSTROKE-INTERRUPT\r\n");
+            tokio::task::yield_now().await;
+            write(&mut cw, DATA, b"k").await?;
+            let (k_key, p_key) =
+                tokio::time::timeout(Duration::from_millis(100), read(&mut cr)).await??;
+            assert_eq!(k_key, FULL);
+            assert_eq!(p_key[0] & 1, 1);
+            let mut key_vt = vt100::Parser::new(24, 80, HISTORY);
+            key_vt.process(&p_key[56..]);
+            assert!(key_vt.screen().contents().contains("AFTER-KEYSTROKE-INTERRUPT"));
+
+            // 6. Re-enter the 400 ms pacing window (last_resync was just armed by k_key),
+            //    push another overflow, and verify RESIZE interrupts immediately with updated geometry.
+            inject_pty_bytes(&session, &flood);
+            tokio::task::yield_now().await;
+            write(&mut cw, RESIZE, &[0, 96, 0, 30]).await?;
+            let (k_rsz, p_rsz) =
+                tokio::time::timeout(Duration::from_millis(100), read(&mut cr)).await??;
+            assert_eq!(k_rsz, FULL);
+            assert_eq!(u16::from_be_bytes([p_rsz[52], p_rsz[53]]), 96);
+            assert_eq!(u16::from_be_bytes([p_rsz[54], p_rsz[55]]), 30);
+
+            // 7. Re-enter the 400 ms pacing window (last_resync was just armed by k_rsz),
+            //    push another overflow + tail marker, then terminate(): must interrupt immediately,
+            //    deliver the final FULL frame, and send DETACH.
+            inject_pty_bytes(&session, &flood);
+            inject_pty_bytes(&session, b"EOF-INTERRUPT-MARKER\r\n");
+            tokio::task::yield_now().await;
+            session.terminate()?;
+
+            let mut final_vt = vt100::Parser::new(30, 96, HISTORY);
+            tokio::time::timeout(Duration::from_millis(150), async {
+                loop {
+                    let (kind, payload) = read(&mut cr).await?;
+                    match kind {
+                        FULL => {
+                            final_vt = vt100::Parser::new(30, 96, HISTORY);
+                            final_vt.process(&payload[56..]);
+                        }
+                        DATA => final_vt.process(&payload),
+                        DETACH => break Ok::<_, anyhow::Error>(()),
+                        other => anyhow::bail!("unexpected frame {other}"),
+                    }
+                }
+            })
+            .await??;
+            assert!(final_vt.screen().contents().contains("EOF-INTERRUPT-MARKER"));
+            tokio::time::timeout(Duration::from_secs(2), server).await???;
+        }
         Ok(())
     }
 }

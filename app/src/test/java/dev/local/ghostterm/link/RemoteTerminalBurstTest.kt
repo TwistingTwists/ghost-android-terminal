@@ -52,11 +52,23 @@ class RemoteTerminalBurstTest {
     private val host = Host("host-1", "Dev Box", "ticket-1")
     private val remote = Remote("remote-1", "Shell", host.id)
 
+    private class EngineTrace {
+        @Volatile var failNextFrame = false
+        @Volatile var failFeedOnCall = 0
+        @Volatile var selectionActive = false
+        val createCalls = AtomicInteger(0)
+        val destroyCalls = AtomicInteger(0)
+        val clearSelectionCalls = AtomicInteger(0)
+        val attachFds = mutableListOf<Pair<Long, Int>>()
+        val fedChunks = mutableListOf<ByteArray>()
+    }
+
     private class RecordingVtBackend(initialText: String = "$ ") : VtBackend {
         private var nextHandle = 0L
         @Volatile var currentText = initialText
         @Volatile var isPrimary = true
         @Volatile var scrollBounds: ScrollBounds? = ScrollBounds(0, 100, 1L, 0L)
+        val trace = EngineTrace()
         val feedCalls = AtomicInteger(0)
         val feedBytes = AtomicLong(0L)
         val frameCalls = AtomicInteger(0)
@@ -67,13 +79,25 @@ class RemoteTerminalBurstTest {
         val sentBytes = mutableListOf<ByteArray>()
         private var frameSeq = 0L
 
-        override fun create(fd: Int, columns: Int, rows: Int): Long = ++nextHandle
-        override fun destroy(handle: Long) {}
-        override fun attach(handle: Long, fd: Int) {}
+        override fun create(fd: Int, columns: Int, rows: Int): Long {
+            trace.createCalls.incrementAndGet()
+            return ++nextHandle
+        }
+        override fun destroy(handle: Long) { trace.destroyCalls.incrementAndGet() }
+        override fun attach(handle: Long, fd: Int) {
+            synchronized(trace.attachFds) { trace.attachFds += handle to fd }
+        }
         override fun consume(handle: Long): Int = 0
         override fun feed(handle: Long, bytes: ByteArray) {
             feedCalls.incrementAndGet()
             feedBytes.addAndGet(bytes.size.toLong())
+            synchronized(trace.fedChunks) { trace.fedChunks += bytes.copyOf() }
+            if (trace.failFeedOnCall > 0) {
+                trace.failFeedOnCall -= 1
+                if (trace.failFeedOnCall == 0) {
+                    error("simulated feed failure")
+                }
+            }
             if (bytes.isNotEmpty()) {
                 currentText = bytes.decodeToString()
             }
@@ -89,10 +113,24 @@ class RemoteTerminalBurstTest {
             expected.copy(scrollBounds = expected.scrollBounds?.let { it.copy(offset = it.offset + lines) })
         override fun scrollInput(handle: Long, lines: Int, x: Float, y: Float): Boolean = false
         override fun tapInput(handle: Long, x: Float, y: Float, modifiers: KeyModifiers): Boolean = false
-        override fun selectCell(handle: Long, column: Int, row: Int, edit: SelectionEdit): Boolean = true
+        override fun selectCell(handle: Long, column: Int, row: Int, edit: SelectionEdit): Boolean {
+            when (edit) {
+                SelectionEdit.Begin -> trace.selectionActive = true
+                SelectionEdit.Clear -> {
+                    trace.selectionActive = false
+                    trace.clearSelectionCalls.incrementAndGet()
+                }
+                else -> {}
+            }
+            return true
+        }
         override fun selectRange(handle: Long, range: CellRange): Boolean = true
         override fun selectionText(handle: Long): String? = currentText
-        override fun frame(handle: Long): Frame {
+        override fun frame(handle: Long): Frame? {
+            if (trace.failNextFrame) {
+                trace.failNextFrame = false
+                return null
+            }
             frameCalls.incrementAndGet()
             val seq = ++frameSeq
             val line = currentText.take(40)
@@ -103,6 +141,7 @@ class RemoteTerminalBurstTest {
                 background = 0,
                 cursor = line.length to 0,
                 scrollBounds = bounds,
+                hasSelection = trace.selectionActive,
             )
         }
         override fun events(handle: Long): Int = 0
@@ -873,6 +912,204 @@ class RemoteTerminalBurstTest {
             pool.shutdownNow()
             terminal.close()
             access.close()
+        }
+    }
+
+    @Test fun liveOverflowFullReusesLiveVtInPlaceWhileRefreshGeometryAndGenerationRebuild() {
+        val nowNanos = AtomicLong(1_000_000_000L)
+        val scheduler = FakeScheduler(nowNanos)
+        val backend = RecordingVtBackend()
+        val transport = FakeTransport()
+        val committed = mutableListOf<dev.local.ghostterm.link.transport.CommittedSync>()
+        val access = LinkAccess(ByteArray(32) { 7 }, recorder = LinkRecorder { 0L })
+        val terminal = RemoteTerminal(
+            onCommittedSync = { _, sync -> committed += sync },
+            clockNanos = { nowNanos.get() },
+            scheduler = scheduler,
+            createEngine = { cols, rows -> DetachedVt.create(cols, rows, backend) },
+        )
+        try {
+            terminal.start(access, host, remote, create = false, transport = transport)
+            transport.deliver(11, syncFrame(flags = 0, offset = 100L, payload = "initial".encodeToByteArray()))
+            assertEquals(1, backend.trace.createCalls.get())
+            assertEquals(0, backend.trace.destroyCalls.get())
+
+            // Apply realistic non-zero cell pixel dimensions on the same 80x24 grid so the test
+            // proves columns/rows matching ignores cellWidth/cellHeight.
+            terminal.resize(Grid(80, 24, cellWidth = 12, cellHeight = 24))
+
+            // Start an active selection and a coalesced pending burst before overflow arrives.
+            val token = requireNotNull(terminal.selection.begin(terminal.frame.value, 0, 0, range = null))
+            assertTrue(token.isActive)
+            assertTrue(backend.trace.selectionActive)
+            nowNanos.addAndGet(1_000_000L)
+            transport.deliver(2, "pending-before-overflow".encodeToByteArray())
+            assertEquals(1, scheduler.activeCount())
+
+            // 1. Repeated live-overflow FULL frames (same generation & 80x24 grid, FLAG_CURSOR_LOST)
+            //    must reuse the existing LiveVt in-place with zero engine create/destroy churn.
+            for (i in 1..5) {
+                backend.trace.fedChunks.clear()
+                backend.trace.attachFds.clear()
+                val offset = 1_048_576L * i
+                transport.deliver(
+                    11,
+                    syncFrame(
+                        flags = SyncHeader.FLAG_CURSOR_LOST,
+                        offset = offset,
+                        payload = "overflow-$i".encodeToByteArray(),
+                    ),
+                )
+                assertEquals("overflow-$i", terminal.frame.value.text().trimEnd())
+                assertEquals(offset, terminal.observeMetrics().value.local)
+                assertTrue(terminal.observeMetrics().value.gap)
+                assertFalse(terminal.frame.value.hasSelection)
+                assertEquals(1, backend.trace.createCalls.get())
+                assertEquals(0, backend.trace.destroyCalls.get())
+                assertEquals(0, scheduler.activeCount())
+                // Verify detach(-1) -> CAN+RIS -> payload -> reattach(7).
+                assertEquals(listOf(1L to -1, 1L to 7), backend.trace.attachFds)
+                assertEquals(2, backend.trace.fedChunks.size)
+                assertEquals("\u0018\u001bc", backend.trace.fedChunks[0].decodeToString())
+                assertEquals("overflow-$i", backend.trace.fedChunks[1].decodeToString())
+            }
+            assertFalse("Selection token must be invalidated by live-overflow reset", token.isActive)
+            assertFalse(backend.trace.selectionActive)
+            assertTrue(backend.trace.clearSelectionCalls.get() >= 5)
+            assertEquals(6, committed.size)
+            assertTrue(committed.last().cursorLost)
+
+            // 2. While Reader is open with an explicit REFRESH in flight, a queued visible-only
+            //    in-place overflow must NOT prematurely dismiss Reader; the subsequent explicit
+            //    REFRESH (cursorLost = false) rebuilds a fresh DetachedVt and dismisses Reader.
+            terminal.freezeHistory()
+            assertNotNull(terminal.history.observe().value)
+            assertFalse(terminal.history.refresh())
+            transport.deliver(
+                11,
+                syncFrame(
+                    flags = SyncHeader.FLAG_CURSOR_LOST,
+                    offset = 5_500_000L,
+                    payload = "overflow-during-refresh".encodeToByteArray(),
+                ),
+            )
+            assertNotNull("In-place overflow must not dismiss Reader while REFRESH is in flight", terminal.history.observe().value)
+            assertEquals(1, backend.trace.createCalls.get())
+            assertEquals(0, backend.trace.destroyCalls.get())
+
+            // 3. Explicit REFRESH (cursorLost = false) still builds a fresh DetachedVt, closes old
+            //    LiveVt, and dismisses Reader.
+            transport.deliver(
+                11,
+                syncFrame(
+                    flags = SyncHeader.FLAG_HISTORY_TRUNCATED,
+                    offset = 6_000_000L,
+                    payload = "explicit-refresh".encodeToByteArray(),
+                ),
+            )
+            assertNull(terminal.history.observe().value)
+            assertEquals(2, backend.trace.createCalls.get())
+            assertEquals(1, backend.trace.destroyCalls.get())
+            assertEquals("explicit-refresh", terminal.frame.value.text().trimEnd())
+
+            // 4. Geometry change on overflow FULL builds a fresh DetachedVt and closes old LiveVt.
+            transport.deliver(
+                11,
+                syncFrame(
+                    flags = SyncHeader.FLAG_CURSOR_LOST,
+                    offset = 7_000_000L,
+                    cols = 100,
+                    rows = 30,
+                    payload = "resized-overflow".encodeToByteArray(),
+                ),
+            )
+            assertEquals(3, backend.trace.createCalls.get())
+            assertEquals(2, backend.trace.destroyCalls.get())
+            assertEquals("resized-overflow", terminal.frame.value.text().trimEnd())
+
+            // 5. Generation change on overflow FULL builds a fresh DetachedVt and closes old LiveVt.
+            val genB = "B".repeat(43)
+            transport.deliver(
+                11,
+                syncFrame(
+                    flags = SyncHeader.FLAG_CURSOR_LOST,
+                    offset = 50L,
+                    generation = genB,
+                    cols = 80,
+                    rows = 24,
+                    payload = "new-gen".encodeToByteArray(),
+                ),
+            )
+            assertEquals(4, backend.trace.createCalls.get())
+            assertEquals(3, backend.trace.destroyCalls.get())
+            assertEquals("new-gen", terminal.frame.value.text().trimEnd())
+        } finally {
+            terminal.close()
+            access.close()
+        }
+
+        // 6. Destructive in-place failure (both frame() == null and mid-feed() throw) must close
+        //    and discard the mutated LiveVt, invalidate selection, preserve latest.value across
+        //    subsequent dropped(), and NEVER park the desynchronized VT into ResumeScreen.
+        for (failMidFeed in listOf(false, true)) {
+            val failNow = AtomicLong(1_000_000_000L)
+            val failScheduler = FakeScheduler(failNow)
+            val failBackend = RecordingVtBackend()
+            val failTransport = FakeTransport()
+            val resume = ResumeScreen()
+            val (failTerminal, failAccess) = openLiveTerminal(
+                failBackend,
+                failTransport,
+                failNow,
+                failScheduler,
+                resume = resume,
+                initialOffset = 500L,
+            )
+            try {
+                val activeToken = requireNotNull(
+                    failTerminal.selection.begin(failTerminal.frame.value, 0, 0, range = null)
+                )
+                assertTrue(activeToken.isActive)
+                val frameBeforeFail = failTerminal.frame.value
+                val offsetBeforeFail = requireNotNull(failTerminal.observeMetrics().value.local)
+
+                failBackend.trace.attachFds.clear()
+                if (failMidFeed) {
+                    // Fail on the 2nd feed() call (the payload feed, right after CAN+RIS wiped VT).
+                    failBackend.trace.failFeedOnCall = 2
+                } else {
+                    failBackend.trace.failNextFrame = true
+                }
+                assertThrows(IllegalStateException::class.java) {
+                    failTransport.deliver(
+                        11,
+                        syncFrame(
+                            flags = SyncHeader.FLAG_CURSOR_LOST,
+                            offset = 9_999_999L,
+                            payload = "failed-overflow".encodeToByteArray(),
+                        ),
+                    )
+                }
+
+                // LiveVt was detached/reattached, then closed and cleared; selection invalidated.
+                assertEquals(listOf(1L to -1, 1L to 7), failBackend.trace.attachFds)
+                assertEquals(1, failBackend.trace.createCalls.get())
+                assertEquals(1, failBackend.trace.destroyCalls.get())
+                assertFalse("Selection must be invalidated on destructive in-place failure", activeToken.isActive)
+                assertEquals(frameBeforeFail, failTerminal.frame.value)
+                assertEquals(offsetBeforeFail, failTerminal.observeMetrics().value.local)
+
+                // LinkSockets reports the failure via dropped(): latest.value stays intact (never
+                // overwritten by wiped/half-replayed VT) and ResumeScreen stays empty for FULL sync.
+                failTransport.droppedCb(LinkStatus.Interrupted, FailureKind.Read)
+                assertEquals(LinkStatus.Interrupted, failTerminal.observe().value)
+                assertEquals(frameBeforeFail, failTerminal.frame.value)
+                assertEquals(remote.id, resume.request(remote.id))
+            } finally {
+                failTerminal.close()
+                resume.close()
+                failAccess.close()
+            }
         }
     }
 }

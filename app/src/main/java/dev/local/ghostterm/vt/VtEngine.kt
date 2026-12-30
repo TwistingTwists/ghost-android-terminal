@@ -39,6 +39,10 @@ internal interface VtBackend {
 
 internal data class CapturedHistory(val page: ReadingPage, val scrolled: Boolean)
 
+// CAN (0x18) aborts any half-parsed escape/CSI/OSC/DCS/string state before RIS (ESC c) resets
+// modes, active/alt screen, scrollback, and anchor epoch for an in-place live-overflow snapshot.
+private val SNAPSHOT_RESET_SEQUENCE = byteArrayOf(0x18, 0x1b, 'c'.code.toByte())
+
 /**
  * Detached VT engine with no attached file descriptor (`fd = -1`).
  *
@@ -179,6 +183,29 @@ internal class LiveVt internal constructor(
     @Synchronized fun counters(): LongArray = backend.counters(requireHandle())
     @Synchronized fun primary(): Boolean = backend.primary(requireHandle())
     @Synchronized fun redraw() = backend.redraw(requireHandle())
+
+    /**
+     * Resets this live parser in-place and replays a full-screen snapshot without reallocating the
+     * native VT engine. Detaches [fd] during reset and replay so no escape sequence can write to
+     * the remote socket, clears any native selection, aborts any half-parsed escape sequence (CAN)
+     * before a hard reset (RIS), feeds [payload], scrolls to the live bottom, and decodes a fresh
+     * full frame.
+     */
+    @Synchronized fun resetForSnapshot(fd: Int, payload: ByteArray): Frame? {
+        require(fd >= 0) { "LiveVt requires a non-negative fd (got $fd)" }
+        val h = requireHandle()
+        backend.selectCell(h, 0, 0, SelectionEdit.Clear)
+        backend.attach(h, -1)
+        return try {
+            backend.feed(h, SNAPSHOT_RESET_SEQUENCE)
+            if (payload.isNotEmpty()) backend.feed(h, payload)
+            backend.scroll(h, 0)
+            lastFrame = null
+            backend.frame(h, null)?.also { lastFrame = it }
+        } finally {
+            backend.attach(h, fd)
+        }
+    }
 
     @Synchronized fun captureHistory(visible: Frame): CapturedHistory {
         val h = requireHandle()

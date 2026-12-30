@@ -461,6 +461,35 @@ internal class LinkProgress(
         }
     }
 
+    /**
+     * Stages a live-overflow `FULL` frame for in-place reset on an active [LiveVt] when the
+     * session is already [ScreenSync.Live] with matching generation and grid dimensions.
+     * Returns the raw VT replay payload when eligible (transitioning to [ScreenSync.Replaying]),
+     * or `null` without mutating state when a full engine replacement via [prepare] is required.
+     */
+    fun prepareInPlace(tag: Int, bytes: ByteArray, currentGrid: Grid): ByteArray? {
+        if (tag != 11) return null
+        val prior = screen as? ScreenSync.Live ?: return null
+        val priorHeader = prior.header ?: return null
+        val header = SyncHeader.decode(bytes)
+        if (!header.cursorLost ||
+            header.generation != priorHeader.generation ||
+            header.grid.columns != currentGrid.columns ||
+            header.grid.rows != currentGrid.rows
+        ) {
+            return null
+        }
+        val payload = bytes.copyOfRange(SyncHeader.SIZE, bytes.size)
+        resume?.close()
+        screen = ScreenSync.Replaying(
+            header = header,
+            syncMode = "Full screen",
+            unread = false,
+            prior = prior,
+        )
+        return payload
+    }
+
     fun prepare(tag: Int, bytes: ByteArray): IncomingScreen {
         val prior = screen
         check(prior == ScreenSync.Awaiting || prior is ScreenSync.Live)

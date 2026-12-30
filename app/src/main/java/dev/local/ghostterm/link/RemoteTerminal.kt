@@ -141,22 +141,41 @@ internal class RemoteTerminal(
             if (closed || (status.value != LinkStatus.Live && status.value != LinkStatus.Connecting)) return
             val activeSockets = sockets ?: return
             flushPendingLocked()
-            val (next, initial, payload) = progress.prepare(tag, bytes)
+            val reusable = vt?.takeIf { it.isOpen && status.value == LinkStatus.Live }
+            val inPlace = reusable?.let { progress.prepareInPlace(tag, bytes, grid) }
+            val incoming = if (inPlace == null) progress.prepare(tag, bytes) else null
             var attached: LiveVt? = null
+            var mutatedInPlace = false
             var committed = false
-            var sync: CommittedSync? = null
             try {
-                // DetachedVt has no fd: terminal queries in a replay cannot generate input on the new connection.
-                next.feed(payload)
-                next.scroll(0)
-                if (vt != null && initial != grid) next.resize(grid)
-                val first = checkNotNull(next.frame())
-                val live = next.attach(activeSockets.inputFd())
-                attached = live
-                val previous = vt
-                if (previous == null) grid = initial
-                vt = live
-                sync = progress.replayed()
+                val first: Frame
+                val previous: LiveVt?
+                val nextLive: LiveVt?
+                val initialGrid: Grid?
+                if (inPlace != null) {
+                    mutatedInPlace = true
+                    first = checkNotNull(reusable.resetForSnapshot(activeSockets.inputFd(), inPlace))
+                    previous = null
+                    nextLive = null
+                    initialGrid = null
+                } else {
+                    val (next, initial, payload) = checkNotNull(incoming)
+                    // DetachedVt has no fd: terminal queries in a replay cannot generate input on the new connection.
+                    next.feed(payload)
+                    next.scroll(0)
+                    if (vt != null && initial != grid) next.resize(grid)
+                    first = checkNotNull(next.frame())
+                    val live = next.attach(activeSockets.inputFd())
+                    attached = live
+                    previous = vt
+                    nextLive = live
+                    initialGrid = initial
+                }
+                val sync = progress.replayed()
+                if (nextLive != null) {
+                    if (previous == null && initialGrid != null) grid = initialGrid
+                    vt = nextLive
+                }
                 committed = true
                 previous?.close()
                 preview.clear()
@@ -170,14 +189,21 @@ internal class RemoteTerminal(
                     images.value = progress.imageGeneration()?.let { GhostLinkImageStore(access, host, remote.id, it, cache?.takeIf { progress.resumableImages() }) }
                 }
                 status.value = LinkStatus.Live
-                if (refreshing) history.dismiss()
-                refreshing = false
+                if (inPlace == null) {
+                    if (refreshing) history.dismiss()
+                    refreshing = false
+                }
                 sync
             } finally {
                 if (!committed) {
                     progress.abortReplay()
+                    if (mutatedInPlace) {
+                        vt = null
+                        selection.invalidate()
+                        reusable?.close()
+                    }
                     if (attached != null && vt !== attached) attached.close()
-                    next.close()
+                    incoming?.engine?.close()
                 }
             }
         }
