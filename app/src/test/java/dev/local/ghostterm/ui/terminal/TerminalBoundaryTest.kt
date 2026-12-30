@@ -38,6 +38,13 @@ class TerminalBoundaryTest {
         assertNull(translateKeyDown(KeyEvent.KEYCODE_SHIFT_LEFT, shift = true, ctrl = false, alt = false, unicodeChar = 0))
     }
 
+    @Test fun hardwareBackspaceStaysAPlainBackspace() {
+        assertEquals(
+            HardwareKeyAction.Special(TerminalKey.Backspace, KeyModifiers()),
+            translateKeyDown(KeyEvent.KEYCODE_DEL, shift = false, ctrl = false, alt = false, unicodeChar = 0),
+        )
+    }
+
     @Test fun selectionGeometryClampsHandlesAndSnapsWideChars() {
         val wideRow = listOf(
             Cell("a", 0, 0, 0, 1),

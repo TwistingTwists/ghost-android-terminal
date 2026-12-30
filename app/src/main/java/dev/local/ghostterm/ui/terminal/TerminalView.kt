@@ -2,6 +2,7 @@ package dev.local.ghostterm.ui.terminal
 
 import android.content.Context
 import android.graphics.Canvas
+import android.os.SystemClock
 import android.text.InputType
 import android.view.GestureDetector
 import android.view.KeyEvent
@@ -19,8 +20,8 @@ import dev.local.ghostterm.core.KeyModifiers
 import dev.local.ghostterm.core.SelectionEdit
 import dev.local.ghostterm.ui.terminal.selection.SelectionAttempt
 import dev.local.ghostterm.core.TerminalKey
-import dev.local.ghostterm.ui.input.CompositionEdit
-import dev.local.ghostterm.ui.input.TerminalComposition
+import dev.local.ghostterm.ui.input.ImeOutput
+import dev.local.ghostterm.ui.input.TerminalIme
 import dev.local.ghostterm.ui.terminal.scroll.TouchScroll
 
 /** A remote TUI can receive a mouse click and still need the on-screen keyboard. */
@@ -49,7 +50,7 @@ internal class TerminalView(context: Context) : View(context) {
         currentFrame = { frozen?.frame ?: frame },
         currentPort = { port },
     )
-    private val composition = TerminalComposition()
+    private val ime = TerminalIme()
     private val cursor = CursorBlink(this) { !inputSuspended && frame?.cursor != null && frame?.cursorBlinking == true }
     private val gestures = TerminalGestures(
         this, selection, TouchScroll(this, ::presentFrame), { renderer }, { frozen }, { held }, { fontSizeSp }, { !inputSuspended },
@@ -71,7 +72,7 @@ internal class TerminalView(context: Context) : View(context) {
         frozen = screen
         frame = screen.frame
         inputSuspended = true
-        composition.reset()
+        ime.reset()
         hideKeyboard()
         cursor.reset()
         port = TerminalPort(selection = TerminalPort.Selection(
@@ -109,6 +110,7 @@ internal class TerminalView(context: Context) : View(context) {
             selection.clear()
             frozen = null
             inputGeneration++
+            ime.reset()
             invalidate()
         }
         val imageSupportChanged = if (port != null) {
@@ -130,7 +132,7 @@ internal class TerminalView(context: Context) : View(context) {
                 inputSuspended = display.inputSuspended
                 if (inputSuspended) {
                     gestures.scroll.stop()
-                    composition.reset()
+                    ime.reset()
                     selection.stopDrag()
                 }
                 cursor.reset()
@@ -255,6 +257,7 @@ internal class TerminalView(context: Context) : View(context) {
         info.inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
         info.contentMimeTypes = if (port.input.onImage != null) arrayOf("image/*") else emptyArray()
         info.imeOptions = EditorInfo.IME_FLAG_NO_EXTRACT_UI or EditorInfo.IME_ACTION_NONE
+        ime.resetHold()
         val generation = inputGeneration
         return object : BaseInputConnection(this, true) {
             private fun active() = generation == inputGeneration && frozen == null
@@ -272,26 +275,26 @@ internal class TerminalView(context: Context) : View(context) {
             override fun setComposingText(text: CharSequence?, newCursorPosition: Int): Boolean {
                 if (!active()) return false
                 if (port.input.isCtrlLatched() && text?.length == 1) return commitText(text, newCursorPosition)
-                sendImeEdit(composition.composing(text?.toString().orEmpty()))
+                sendIme(ime.composing(text?.toString().orEmpty()))
                 return true
             }
 
             override fun commitText(text: CharSequence?, newCursorPosition: Int): Boolean {
                 if (!active()) return false
-                sendImeEdit(composition.committed(text?.toString().orEmpty()))
+                sendIme(ime.committed(text?.toString().orEmpty()))
                 return true
             }
 
             override fun finishComposingText(): Boolean {
                 if (!active()) return false
                 // The composing text already reached the terminal as it was typed.
-                composition.reset()
+                ime.finishComposing()
                 return true
             }
 
             override fun deleteSurroundingText(beforeLength: Int, afterLength: Int): Boolean {
                 if (!active()) return false
-                sendImeEdit(composition.deleted(beforeLength, afterLength))
+                sendIme(ime.delete(beforeLength, afterLength, SystemClock.uptimeMillis()))
                 return true
             }
 
@@ -299,23 +302,29 @@ internal class TerminalView(context: Context) : View(context) {
             override fun deleteSurroundingTextInCodePoints(beforeLength: Int, afterLength: Int): Boolean =
                 deleteSurroundingText(beforeLength, afterLength)
 
+            override fun getTextBeforeCursor(length: Int, flags: Int): CharSequence? =
+                if (active()) ime.beforeCursor(length) else null
+
+            override fun getTextAfterCursor(length: Int, flags: Int): CharSequence? =
+                if (active()) "" else null
+
             override fun performEditorAction(actionCode: Int): Boolean {
                 if (!active()) return false
-                cursor.reset()
-                port.input.onKey(TerminalKey.Enter, KeyModifiers())
+                sendIme(ime.enter())
                 return true
             }
         }
     }
 
-    private fun sendImeEdit(edit: CompositionEdit) {
+    private fun sendIme(outputs: List<ImeOutput>) {
         gestures.scroll.stop()
-        if (edit.backspaces > 0 || edit.deletes > 0) cursor.reset()
-        repeat(edit.backspaces) { port.input.onKey(TerminalKey.Backspace, KeyModifiers()) }
-        repeat(edit.deletes) { port.input.onKey(TerminalKey.Delete, KeyModifiers()) }
-        if (edit.text.isNotEmpty()) {
-            cursor.reset()
-            port.input.onInput(edit.text.replace("\n", "\r"))
+        if (outputs.isEmpty()) return
+        cursor.reset()
+        for (output in outputs) {
+            when (output) {
+                is ImeOutput.Key -> port.input.onKey(output.key, output.modifiers)
+                is ImeOutput.Text -> port.input.onInput(output.text)
+            }
         }
     }
 
