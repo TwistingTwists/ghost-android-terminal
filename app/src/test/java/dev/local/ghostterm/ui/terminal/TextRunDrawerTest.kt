@@ -306,4 +306,145 @@ class TextRunDrawerTest {
         }
         assertEquals(5000, drawnCount)
     }
+
+    @Test fun workingSetsUpTo2000UniqueGlyphsAvoidCacheWipeCliff() {
+        val fg = 0xffffffff.toInt()
+        val bg = 0xff000000.toInt()
+
+        fun buildCjkRows(count: Int): List<List<Cell>> =
+            (0 until count).chunked(50).map { chunk ->
+                ArrayList<Cell>(chunk.size * 2).apply {
+                    for (i in chunk) {
+                        add(Cell((0x4E00 + i).toChar().toString(), fg, bg, 0, 2))
+                        add(Cell("", fg, bg, 0, 0))
+                    }
+                }
+            }
+
+        fun buildMixedUnicodeRows(count: Int): List<List<Cell>> {
+            val glyphs = ArrayList<Pair<String, Int>>(count)
+            for (cp in 0x2500 until 0x2580) glyphs += cp.toChar().toString() to 1
+            for (cp in 0x3040 until 0x3100) glyphs += cp.toChar().toString() to 2
+            for (cp in 0x1F300 until 0x1F380) glyphs += String(Character.toChars(cp)) to 2
+            var cjk = 0x4E00
+            while (glyphs.size < count) {
+                glyphs += cjk.toChar().toString() to 2
+                cjk++
+            }
+            return glyphs.take(count).chunked(50).map { chunk ->
+                ArrayList<Cell>(chunk.size * 2).apply {
+                    for ((glyph, cols) in chunk) {
+                        add(Cell(glyph, fg, bg, 0, cols))
+                        if (cols == 2) add(Cell("", fg, bg, 0, 0))
+                    }
+                }
+            }
+        }
+
+        // Consecutive CJK working sets: 750, 1,000, 1,500, and 2,000 all stay 100% resident in steady state.
+        for (size in intArrayOf(750, 1000, 1500, 2000)) {
+            val backend = FakePaintBackend()
+            val drawer = TextRunDrawer(cellWidth = 18, advance = 17.4f, backend = backend)
+            val rows = buildCjkRows(size)
+
+            // Warmup frame
+            for (row in rows) drawer.drawRow(row, baseline = 20f)
+            assertEquals("warmup should measure each unique CJK glyph once (size=$size)", size, backend.measureTextCalls)
+
+            // Steady-state frames: ZERO misses (previously 750+ wiped paintKeys and 1,500+ wiped widthKeys!)
+            backend.resetCounters()
+            repeat(3) {
+                for (row in rows) drawer.drawRow(row, baseline = 20f)
+            }
+            assertEquals("steady-state CJK size=$size must have 0 paint misses", 0, backend.hasGlyphCalls)
+            assertEquals("steady-state CJK size=$size must have 0 width misses", 0, backend.measureTextCalls)
+        }
+
+        // Mixed Unicode (box-drawing + Hiragana + Katakana + surrogate emoji + CJK):
+        // 0 misses up to 1,500; bounded graceful misses at 2,000 (no whole-table wipe cliff).
+        for (size in intArrayOf(750, 1000, 1500)) {
+            val backend = FakePaintBackend()
+            val drawer = TextRunDrawer(cellWidth = 18, advance = 17.4f, backend = backend)
+            val rows = buildMixedUnicodeRows(size)
+            for (row in rows) drawer.drawRow(row, baseline = 20f)
+
+            backend.resetCounters()
+            repeat(3) {
+                for (row in rows) drawer.drawRow(row, baseline = 20f)
+            }
+            assertEquals("steady-state mixed Unicode size=$size must have 0 paint misses", 0, backend.hasGlyphCalls)
+            assertEquals("steady-state mixed Unicode size=$size must have 0 width misses", 0, backend.measureTextCalls)
+        }
+
+        val backend2000 = FakePaintBackend()
+        val drawer2000 = TextRunDrawer(cellWidth = 18, advance = 17.4f, backend = backend2000)
+        val mixed2000 = buildMixedUnicodeRows(2000)
+        for (row in mixed2000) drawer2000.drawRow(row, baseline = 20f)
+
+        backend2000.resetCounters()
+        for (row in mixed2000) drawer2000.drawRow(row, baseline = 20f)
+        // Width cache holds 4,096 entries -> 0 width misses at 2,000 glyphs.
+        assertEquals("steady-state mixed Unicode size=2000 must have 0 width misses", 0, backend2000.measureTextCalls)
+        // Each paint miss in FakePaintBackend calls hasGlyph twice (PRIMARY=false, SYSTEM=true).
+        // A whole-table wipe would incur 4,000 hasGlyph calls; 4-way eviction keeps misses bounded well below 50%.
+        val paintMisses = backend2000.hasGlyphCalls / 2
+        assertTrue(
+            "steady-state mixed Unicode size=2000 must degrade gracefully (misses=$paintMisses)",
+            paintMisses < 1000,
+        )
+    }
+
+    @Test fun overCapacityEvictionDegradesGracefullyWithoutWholeTableWipe() {
+        val backend = FakePaintBackend()
+        val drawer = TextRunDrawer(cellWidth = 18, advance = 17.4f, backend = backend)
+        val fg = 0xffffffff.toInt()
+        val bg = 0xff000000.toInt()
+
+        // Warm 1,400 glyphs, then cross the old 1,400 width wipe threshold with 100 more glyphs.
+        val first1400 = (0 until 1400).map { Cell((0x4E00 + it).toChar().toString(), fg, bg, 0, 2) }
+        val next100 = (1400 until 1500).map { Cell((0x4E00 + it).toChar().toString(), fg, bg, 0, 2) }
+        drawer.drawRow(first1400, baseline = 20f)
+        drawer.drawRow(next100, baseline = 40f)
+
+        backend.resetCounters()
+        drawer.drawRow(first1400, baseline = 60f)
+        assertEquals(0, backend.hasGlyphCalls)
+        assertEquals(0, backend.measureTextCalls)
+
+        // Push past the 2,048 paint capacity with 2,200 glyphs: only overflowing sets evict,
+        // so redrawing the full working set keeps a strong majority of entries hot.
+        val overflow2200 = (0 until 2200).map { Cell((0x4E00 + it).toChar().toString(), fg, bg, 0, 2) }
+        drawer.drawRow(overflow2200, baseline = 80f)
+        backend.resetCounters()
+        drawer.drawRow(overflow2200, baseline = 100f)
+        val paintMisses = backend.hasGlyphCalls / 2
+        assertEquals(0, backend.measureTextCalls)
+        assertTrue(
+            "expected set-local eviction (< 1,000 misses out of 2,200), got $paintMisses",
+            paintMisses < 1000,
+        )
+    }
+
+    @Test fun rowRecordingSlotsCoverHistoryMotionStrideWithoutWrapCollisions() {
+        for (height in intArrayOf(24, 40, 60, 120)) {
+            val slotCount = rowRecordingSlotCount(height)
+            assertEquals(height + 4, slotCount)
+            for (base in longArrayOf(0L, 17L, 10_000L, 1_000_000_000L)) {
+                // Viewport (height) + HistoryMotion max stride preview (3) = height + 3 consecutive rows.
+                val previewSlots = (0 until height + 3).map { (base + it).mod(slotCount) }.toSet()
+                assertEquals(
+                    "height=$height base=$base must map height+3 rows to distinct slots",
+                    height + 3,
+                    previewSlots.size,
+                )
+                // Outgoing edge (1) + viewport (height) + max stride preview (3) = height + 4 consecutive rows.
+                val fullWindowSlots = (-1 until height + 3).map { (base + it).mod(slotCount) }.toSet()
+                assertEquals(
+                    "height=$height base=$base must map height+4 rows to distinct slots",
+                    height + 4,
+                    fullWindowSlots.size,
+                )
+            }
+        }
+    }
 }

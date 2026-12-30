@@ -8,6 +8,7 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <cstddef>
 #include <cstdint>
 
 namespace text_contrast {
@@ -127,22 +128,42 @@ inline GhosttyColorRgb dimmed(GhosttyColorRgb text, GhosttyColorRgb paper) {
     return {mix(text.r, paper.r), mix(text.g, paper.g), mix(text.b, paper.b)};
 }
 
-/** Remembers solved pairs. A screen repeats a handful of them across thousands of cells. */
+/** Remembers solved pairs in a 512-set x 4-way cache (~23 KB) with per-set round-robin eviction. */
 class Cache {
 public:
     GhosttyColorRgb readable(GhosttyColorRgb text, GhosttyColorRgb paper, Goal goal) {
         const uint64_t key = 1ull << 63 | static_cast<uint64_t>(goal) << 48 | packed(text) << 24 | packed(paper);
-        Entry& entry = entries[(key * 0x9e3779b97f4a7c15ull) >> 56];
-        if (entry.key != key) entry = {key, solve(text, paper, goal)};
-        return entry.colour;
+        const std::size_t set = static_cast<std::size_t>((key * 0x9e3779b97f4a7c15ull) >> 55);
+        const std::size_t base = set * kWays;
+        std::size_t empty = kWays;
+        for (std::size_t way = 0; way < kWays; ++way) {
+            const uint64_t existing = keys[base + way];
+            if (existing == key) return colours[base + way];
+            if (existing == 0) {
+                empty = way;
+                break;
+            }
+        }
+        const GhosttyColorRgb solved = solve(text, paper, goal);
+        std::size_t victim = empty;
+        if (victim == kWays) {
+            victim = next_way[set];
+            next_way[set] = static_cast<uint8_t>((victim + 1) & (kWays - 1));
+        }
+        keys[base + victim] = key;
+        colours[base + victim] = solved;
+        return solved;
     }
 
 private:
-    struct Entry { uint64_t key = 0; GhosttyColorRgb colour{}; };
+    static constexpr std::size_t kSets = 512;
+    static constexpr std::size_t kWays = 4;
     static uint64_t packed(GhosttyColorRgb c) {
         return static_cast<uint64_t>(c.r) << 16 | static_cast<uint64_t>(c.g) << 8 | c.b;
     }
-    std::array<Entry, 256> entries{};
+    std::array<uint64_t, kSets * kWays> keys{};
+    std::array<GhosttyColorRgb, kSets * kWays> colours{};
+    std::array<uint8_t, kSets> next_way{};
 };
 
 }  // namespace text_contrast

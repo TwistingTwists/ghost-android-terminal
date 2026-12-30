@@ -146,9 +146,10 @@ internal class TerminalRenderer(context: Context, fontSizeSp: Float) {
         private var slots = emptyArray<Recording>()
 
         fun prepare(height: Int) {
-            if (slots.size == height + 1) return
+            val count = rowRecordingSlotCount(height)
+            if (slots.size == count) return
             clear()
-            slots = Array(height + 1) { Recording() }
+            slots = Array(count) { Recording() }
         }
 
         fun clear() {
@@ -250,6 +251,11 @@ internal class TerminalRenderer(context: Context, fontSizeSp: Float) {
     }
 }
 
+// Matches HistoryMotion's max preview stride (3 rows) plus 1 fractional boundary row.
+internal const val ROW_RECORDING_EXTRA_SLOTS = 4
+
+internal fun rowRecordingSlotCount(height: Int): Int = height + ROW_RECORDING_EXTRA_SLOTS
+
 private const val SLOT_COUNT = 4
 private const val DRAW_STYLE_MASK =
     TextRunDrawer.BOLD or TextRunDrawer.ITALIC or TextRunDrawer.UNDERLINE or TextRunDrawer.STRIKETHROUGH
@@ -259,10 +265,18 @@ private const val KNOWN_ITALIC = 4
 private const val KNOWN_UNDERLINE = 8
 private const val KNOWN_STRIKE = 16
 private const val KNOWN_ALL = KNOWN_COLOR or KNOWN_BOLD or KNOWN_ITALIC or KNOWN_UNDERLINE or KNOWN_STRIKE
-private const val PAINT_CACHE_CAPACITY = 1024
-private const val PAINT_CACHE_MAX_LOAD = 700
-private const val WIDTH_CACHE_CAPACITY = 2048
-private const val WIDTH_CACHE_MAX_LOAD = 1400
+private const val CACHE_WAYS = 4
+private const val CACHE_WAY_SHIFT = 2
+private const val CACHE_WAY_MASK = CACHE_WAYS - 1
+private const val PAINT_CACHE_SET_BITS = 9
+private const val PAINT_CACHE_SETS = 1 shl PAINT_CACHE_SET_BITS // 512 sets x 4 ways = 2,048 entries
+private const val PAINT_CACHE_SET_MASK = PAINT_CACHE_SETS - 1
+private const val PAINT_CACHE_CAPACITY = PAINT_CACHE_SETS * CACHE_WAYS
+private const val WIDTH_CACHE_SET_BITS = 10
+private const val WIDTH_CACHE_SETS = 1 shl WIDTH_CACHE_SET_BITS // 1,024 sets x 4 ways = 4,096 entries
+private const val WIDTH_CACHE_SET_MASK = WIDTH_CACHE_SETS - 1
+private const val WIDTH_CACHE_CAPACITY = WIDTH_CACHE_SETS * CACHE_WAYS
+private const val GOLDEN_RATIO_32 = 0x9E3779B9.toInt()
 private const val PITCH_EPSILON = 0.002f
 
 private fun isBatchableSingleChar(ch: Char): Boolean {
@@ -320,16 +334,16 @@ internal class TextRunDrawer(
     private var advance = advance
     private val run = StringBuilder()
 
-    // Flat open-addressed cache: glyph -> paint slot (SLOT_PRIMARY / SLOT_SYSTEM / SLOT_SYMBOLS).
+    // 4-way set-associative cache (512 sets x 4 ways): glyph -> paint slot.
     private val paintKeys = arrayOfNulls<String>(PAINT_CACHE_CAPACITY)
     private val paintSlots = ByteArray(PAINT_CACHE_CAPACITY)
-    private var paintCacheSize = 0
+    private val paintNextWay = ByteArray(PAINT_CACHE_SETS)
 
-    // Flat open-addressed cache: (paintSlot, bold, italic, glyph) -> unscaled measured width.
+    // 4-way set-associative cache (1,024 sets x 4 ways): (paintSlot, bold, italic, glyph) -> width.
     private val widthKeys = arrayOfNulls<String>(WIDTH_CACHE_CAPACITY)
     private val widthBuckets = ByteArray(WIDTH_CACHE_CAPACITY)
     private val widthValues = FloatArray(WIDTH_CACHE_CAPACITY)
-    private var widthCacheSize = 0
+    private val widthNextWay = ByteArray(WIDTH_CACHE_SETS)
 
     // Per-slot applied style tracking to skip redundant native Paint setters.
     private val slotKnownMask = IntArray(SLOT_COUNT)
@@ -341,9 +355,9 @@ internal class TextRunDrawer(
         cellWidth = newCellWidth.coerceAtLeast(1)
         advance = newAdvance
         paintKeys.fill(null)
-        paintCacheSize = 0
+        paintNextWay.fill(0)
         widthKeys.fill(null)
-        widthCacheSize = 0
+        widthNextWay.fill(0)
         slotKnownMask.fill(0)
         if (advance > 0f) backend.setTextScaleX(SLOT_PRIMARY_ASCII, cellWidth / advance)
         else backend.setTextScaleX(SLOT_PRIMARY_ASCII, 1f)
@@ -422,12 +436,18 @@ internal class TextRunDrawer(
 
     private fun paintSlotFor(glyph: String): Int {
         if (glyph.length == 1 && glyph[0] in ' '..'~') return SLOT_PRIMARY
-        val mask = PAINT_CACHE_CAPACITY - 1
-        var index = glyph.hashCode() and mask
-        while (true) {
-            val existing = paintKeys[index] ?: break
-            if (existing == glyph) return paintSlots[index].toInt()
-            index = (index + 1) and mask
+        val h = glyph.hashCode()
+        val mix = ((h ushr PAINT_CACHE_SET_BITS) * GOLDEN_RATIO_32) ushr (32 - PAINT_CACHE_SET_BITS)
+        val set = (h xor mix) and PAINT_CACHE_SET_MASK
+        val base = set shl CACHE_WAY_SHIFT
+        var emptyWay = -1
+        for (way in 0 until CACHE_WAYS) {
+            val existing = paintKeys[base + way]
+            if (existing == null) {
+                emptyWay = way
+                break
+            }
+            if (existing == glyph) return paintSlots[base + way].toInt()
         }
         val resolved = when {
             backend.hasGlyph(SLOT_PRIMARY, glyph) -> SLOT_PRIMARY
@@ -435,37 +455,45 @@ internal class TextRunDrawer(
             backend.hasGlyph(SLOT_SYMBOLS, glyph) -> SLOT_SYMBOLS
             else -> SLOT_SYSTEM
         }
-        if (paintCacheSize >= PAINT_CACHE_MAX_LOAD) {
-            paintKeys.fill(null)
-            paintCacheSize = 0
-            index = glyph.hashCode() and mask
+        val victim = if (emptyWay >= 0) {
+            emptyWay
+        } else {
+            val next = paintNextWay[set].toInt() and CACHE_WAY_MASK
+            paintNextWay[set] = ((next + 1) and CACHE_WAY_MASK).toByte()
+            next
         }
-        paintKeys[index] = glyph
-        paintSlots[index] = resolved.toByte()
-        paintCacheSize++
+        paintKeys[base + victim] = glyph
+        paintSlots[base + victim] = resolved.toByte()
         return resolved
     }
 
     private fun measuredWidth(slot: Int, style: Int, glyph: String): Float {
         val bucket = ((slot shl 2) or (if (style and BOLD != 0) 2 else 0) or (if (style and ITALIC != 0) 1 else 0)).toByte()
-        val mask = WIDTH_CACHE_CAPACITY - 1
-        var index = (glyph.hashCode() * 31 + bucket) and mask
-        while (true) {
-            val existing = widthKeys[index] ?: break
-            if (widthBuckets[index] == bucket && existing == glyph) return widthValues[index]
-            index = (index + 1) and mask
+        val h = glyph.hashCode()
+        val mix = ((h ushr WIDTH_CACHE_SET_BITS) * GOLDEN_RATIO_32) ushr (32 - WIDTH_CACHE_SET_BITS)
+        val set = (h xor mix xor (bucket.toInt() * 61)) and WIDTH_CACHE_SET_MASK
+        val base = set shl CACHE_WAY_SHIFT
+        var emptyWay = -1
+        for (way in 0 until CACHE_WAYS) {
+            val existing = widthKeys[base + way]
+            if (existing == null) {
+                emptyWay = way
+                break
+            }
+            if (widthBuckets[base + way] == bucket && existing == glyph) return widthValues[base + way]
         }
         ensureMeasureStyle(slot, style)
         val measured = backend.measureText(slot, glyph)
-        if (widthCacheSize >= WIDTH_CACHE_MAX_LOAD) {
-            widthKeys.fill(null)
-            widthCacheSize = 0
-            index = (glyph.hashCode() * 31 + bucket) and mask
+        val victim = if (emptyWay >= 0) {
+            emptyWay
+        } else {
+            val next = widthNextWay[set].toInt() and CACHE_WAY_MASK
+            widthNextWay[set] = ((next + 1) and CACHE_WAY_MASK).toByte()
+            next
         }
-        widthKeys[index] = glyph
-        widthBuckets[index] = bucket
-        widthValues[index] = measured
-        widthCacheSize++
+        widthKeys[base + victim] = glyph
+        widthBuckets[base + victim] = bucket
+        widthValues[base + victim] = measured
         return measured
     }
 
