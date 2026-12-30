@@ -148,6 +148,8 @@ internal class LiveVt internal constructor(
         require(fd >= 0) { "LiveVt requires a non-negative fd (got $fd)" }
         backend.attach(requireHandle(), fd)
     }
+    /** Forget the descriptor of a child that ended, before its number can belong to something else. */
+    @Synchronized fun detach() = backend.attach(requireHandle(), -1)
     @Synchronized fun consume(): Int = backend.consume(requireHandle())
     @Synchronized fun feed(bytes: ByteArray) = backend.feed(requireHandle(), bytes)
     @Synchronized fun send(bytes: ByteArray) = backend.send(requireHandle(), bytes)

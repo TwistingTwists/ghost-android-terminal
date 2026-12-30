@@ -41,6 +41,7 @@ Use the `GT-` ID when referring to a feature in a plan, changelog entry, or comm
 | GT-33 | Show the launch screen's ring sculpture as the app icon, including the themed icon. | Implemented |
 | GT-34 | Hide and reopen the session sidebar in portrait and landscape. | Implemented |
 | GT-35 | Give devices local names in local config so paired hosts can be renamed or reset on this phone. | Implemented |
+| GT-36 | Choose light or dark terminal colours, or follow Android. | Implemented |
 
 The [product requirements](../PRD.md) describe the terminal features and roadmap. The [changelog](../CHANGELOG.md) indexes shipped versions, with one entry per version in [`changelog/`](../changelog/).
 

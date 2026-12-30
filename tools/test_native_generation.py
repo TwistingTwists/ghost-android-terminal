@@ -23,13 +23,13 @@ RULES = {
     r"\bghostty_terminal_reset\s*\(": set(),
     r"\bghostty_terminal_mode_set\s*\(": set(),
     r"\bghostty_terminal_set\s*\([^;]*\bGHOSTTY_TERMINAL_OPT_SELECTION\b": {"set_selection"},
-    r"\bghostty_terminal_set\s*\([^;]*\bGHOSTTY_TERMINAL_OPT_COLOR_\w+": set(),
+    r"\bghostty_terminal_set\s*\([^;]*\bGHOSTTY_TERMINAL_OPT_COLOR_(?!SCHEME\b)\w+": {"set_theme"},
     r"\bghostty_tracked_grid_ref_set\s*\(": {"follow"},
     r"\bghostty_terminal_grid_ref_track\s*\(": {"follow"},
 }
 
 # Helpers whose body must stamp a new generation before the frame can be reused.
-STAMPING = {"write_vt", "apply_size", "set_selection"}
+STAMPING = {"write_vt", "apply_size", "set_selection", "set_theme"}
 
 CONTROL = {"if", "for", "while", "switch", "catch", "return", "sizeof"}
 
@@ -143,7 +143,7 @@ class NativeGenerationTest(unittest.TestCase):
         found = violations(source)
         self.assertEqual(3, len(found), found)
         self.assertTrue(all(" in feed," in line for line in found), found)
-        self.assertEqual(["apply_size", "set_selection"], unstamped(source))
+        self.assertEqual(["apply_size", "set_selection", "set_theme"], unstamped(source))
 
 
 if __name__ == "__main__":

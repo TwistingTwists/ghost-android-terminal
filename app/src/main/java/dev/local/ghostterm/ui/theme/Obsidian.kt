@@ -13,6 +13,11 @@ import androidx.compose.ui.unit.sp
 
 /** App chrome only. Terminal cells retain the foreground and background supplied by the PTY. */
 internal val Champagne = Color(0xfff5d6a6)
+/** What shows around and behind the terminal grid. Light matches the engine's light background. */
+internal val DarkBacking = Color(0xff101214)
+internal val LightBacking = Color(0xfff9f5d7)
+/** Marks drawn over terminal content: the cursor and the selection handles. */
+internal fun terminalMark(lightBackground: Boolean): Color = if (lightBackground) Color(0xff3c3836) else Champagne
 
 /** Ink for text and glyphs on a warm selected glass surface. */
 internal val SelectedInk = Color(0xffffdda8)

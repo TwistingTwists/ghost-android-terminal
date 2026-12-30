@@ -3,6 +3,7 @@ package dev.local.ghostterm.config
 import dev.local.ghostterm.core.config.BarVisibility
 import dev.local.ghostterm.core.config.ConfigSeverity
 import dev.local.ghostterm.core.config.ScrollOnInput
+import dev.local.ghostterm.core.config.TerminalTheme
 import dev.local.ghostterm.core.config.TerminalConfig
 import dev.local.ghostterm.core.config.TerminalLayoutConfig
 import dev.local.ghostterm.core.config.defaultConfigText
@@ -286,6 +287,22 @@ class ConfigEngineTest {
             assertEquals(accepted, engine.state())
             assertEquals(saved, file.readText())
             assertEquals(mode, engine(file, history).start().config.terminal.scrollOnInput)
+        }
+    }
+
+    @Test
+    fun themeEditsSurviveRestartAndRejectedWrites() {
+        val file = File(temporary.newFolder("config"), "terminal.toml").apply { writeText(custom) }
+        val history = ConfigHistory(temporary.newFolder("history"))
+        val engine = engine(file, history)
+        assertEquals(TerminalTheme.Dark, engine.start().config.terminal.theme)
+        for (theme in listOf(TerminalTheme.Light, TerminalTheme.System, TerminalTheme.Dark)) {
+            val accepted = engine.set("terminal.theme", theme.configName)
+            assertEquals(theme, accepted.config.terminal.theme)
+            assertTrue(file.readText().contains("theme = \"${theme.configName}\""))
+            assertThrows(IllegalArgumentException::class.java) { engine.set("terminal.theme", "sepia") }
+            assertEquals(accepted, engine.state())
+            assertEquals(theme, engine(file, history).start().config.terminal.theme)
         }
     }
 

@@ -13,7 +13,8 @@ import android.view.ViewConfiguration
 import androidx.compose.ui.graphics.toArgb
 import dev.local.ghostterm.core.Frame
 import dev.local.ghostterm.core.SelectionEdit
-import dev.local.ghostterm.ui.theme.Champagne
+import dev.local.ghostterm.core.lightBackground
+import dev.local.ghostterm.ui.theme.terminalMark
 import dev.local.ghostterm.ui.terminal.selection.ColumnPreview
 import dev.local.ghostterm.ui.terminal.selection.LinePreview
 import dev.local.ghostterm.ui.terminal.selection.SelectionAttempt
@@ -154,7 +155,7 @@ internal class TerminalSelectionController(
     private val dragging get() = session.dragging
     private val touchSlop = ViewConfiguration.get(view.context).scaledTouchSlop
     private val radius = 7f * view.resources.displayMetrics.density
-    private val handlePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Champagne.toArgb() }
+    private val handlePaint = Paint(Paint.ANTI_ALIAS_FLAG)
     private var edge = 0
     private var edgeScroll: Runnable? = null
 
@@ -243,6 +244,7 @@ internal class TerminalSelectionController(
         if (!attempt.isActive()) return
         val (cellWidth, cellHeight) = cellSize()
         val area = HandleArea.visible(view, panX, panY, location)
+        handlePaint.color = terminalMark(screen.lightBackground).toArgb()
         handlePaint.strokeWidth = radius / 3
         for (edit in HANDLES) {
             val cell = selectionHandleCell(screen, edit) ?: continue

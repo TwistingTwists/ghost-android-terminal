@@ -61,6 +61,7 @@ version = 1
 margin_top_dp = 0
 margin_left_dp = 0
 scroll_on_input = "stay"    # "stay" | "follow" | "back"
+theme = "dark"              # "dark" | "light" | "system" (follow Android)
 
 [bar]
 # When the bar is shown. "always" shows it always, "keyboard" only while the
@@ -102,6 +103,20 @@ Only `version` is required. All omitted settings use their defaults.
 To hide the bar in fullscreen until you tap the terminal, set `fullscreen = "keyboard"`
 and `reveal_on_tap = true` under `[bar]`. Keep `visible = "always"` to keep the bar
 visible outside fullscreen.
+
+### Terminal colours
+
+Open **Terminal options → Terminal config** and choose **Terminal colours**, or set `theme`
+under `[terminal]`. Open sessions change immediately.
+
+| Choice | TOML value | What you see |
+| --- | --- | --- |
+| Dark | `"dark"` | The default colours |
+| Light | `"light"` | Gruvbox Light Hard: dark text on cream |
+| Follow Android | `"system"` | Light or dark with the phone's dark theme |
+
+Programs that ask the terminal whether it is light or dark, such as Herdr with
+`auto_switch = true`, get this choice and are told when it changes. The rest of the app stays dark.
 
 ### Typing or pasting in scrollback
 

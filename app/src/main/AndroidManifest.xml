@@ -32,7 +32,7 @@
             android:screenOrientation="behind" tools:replace="android:screenOrientation" />
         <!-- Keep the live Ghost Link attachment while TerminalView reports the new grid. -->
         <activity android:name=".launcher.MainActivity"
-            android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout"
+            android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|uiMode"
             android:launchMode="singleTask" android:exported="false" android:windowSoftInputMode="adjustResize" />
         <!-- Keep the installed launcher component and existing home-screen shortcuts stable. -->
         <activity-alias android:name=".ui.MainActivity" android:targetActivity=".launcher.MainActivity" android:exported="true">

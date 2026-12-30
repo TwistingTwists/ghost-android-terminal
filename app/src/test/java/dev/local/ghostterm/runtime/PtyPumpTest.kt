@@ -480,6 +480,45 @@ class PtyPumpTest {
         assertThrows(IllegalStateException::class.java) { shell.send(byteArrayOf(7)) }
     }
 
+    @Test
+    fun anExitedChildsDescriptorLeavesTheEngineBeforeItIsReaped() {
+        val harness = FakePtyHarness()
+        val order = CopyOnWriteArrayList<String>()
+        harness.onConsume = { -1 }
+        harness.onAttach = { fd -> order += "attach $fd" }
+        harness.onReap = { fd, _, _ -> order += "reap $fd"; 0 }
+        val shell = harness.openShell()
+        val exited = CountDownLatch(1)
+        shell.start { exited.countDown() }
+        harness.pushPoll(1)
+        assertTrue(exited.await(5, TimeUnit.SECONDS))
+        assertEquals(listOf("attach -1", "reap 10"), order)
+        val last = shell.frame.value
+        shell.repaint()
+        assertTrue("an ended session still changes colour", shell.frame.value !== last)
+        shell.close()
+    }
+
+    @Test
+    fun repaintNeverRevealsAHeldFrameOrDelaysTheFirstOutput() {
+        val harness = FakePtyHarness()
+        harness.onConsume = { 1 }
+        val shell = harness.openShell()
+        val exited = CountDownLatch(1)
+        shell.start { exited.countDown() }
+        harness.nextPollTimeout()
+        shell.repaint()
+        val repainted = shell.frames
+        harness.pushPoll(1)
+        harness.nextPollTimeout()
+        assertEquals("first output must not wait for the pacer", repainted + 1, shell.frames)
+        shell.hold()
+        shell.repaint()
+        assertEquals(repainted + 1, shell.frames)
+        shell.close()
+        assertTrue(exited.await(5, TimeUnit.SECONDS))
+    }
+
     private class FakePtyHarness {
         private val nowNs = AtomicLong(1_000_000_000L)
         private val pollEvents = LinkedBlockingQueue<Int>()
@@ -488,6 +527,7 @@ class PtyPumpTest {
 
         @Volatile var onConsume: () -> Int = { 0 }
         @Volatile var onEvents: () -> Int = { 0 }
+        @Volatile var onAttach: (Int) -> Unit = {}
         @Volatile var onWriteFd: (Int, ByteArray) -> Unit = { _, _ -> }
         @Volatile var onStopProcess: (Int) -> Unit = {}
         @Volatile var onReap: (Int, Int, Boolean) -> Int = { _, _, _ -> 0 }
@@ -526,7 +566,7 @@ class PtyPumpTest {
             private var generation = 0L
             override fun create(fd: Int, columns: Int, rows: Int): Long = nextHandle++
             override fun destroy(handle: Long) {}
-            override fun attach(handle: Long, fd: Int) {}
+            override fun attach(handle: Long, fd: Int) = onAttach(fd)
             override fun consume(handle: Long): Int = onConsume()
             override fun feed(handle: Long, bytes: ByteArray) {}
             override fun send(handle: Long, bytes: ByteArray) { error("PtyShell must use PtyIo.writeFd, not VtBackend.send") }

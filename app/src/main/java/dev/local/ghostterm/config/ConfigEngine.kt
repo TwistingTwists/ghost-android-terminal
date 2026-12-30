@@ -367,6 +367,7 @@ internal class ConfigEngine(
             "terminal.margin_top_dp",
             "terminal.margin_left_dp",
             "terminal.scroll_on_input",
+            "terminal.theme",
         )
     }
 }
