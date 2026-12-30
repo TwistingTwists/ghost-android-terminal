@@ -191,6 +191,7 @@ private val ascii = Array(128) { it.toChar().toString() }
 private const val FRAME_FLAG_DIRTY_DELTA = 1
 private const val FRAME_FLAG_CLEAN = 2
 private const val ROW_FLAG_DIRTY = 4
+private const val ROW_FLAG_REUSE_INDEX = 8
 
 /** Mirrors encode_frame. Full, displaced, dirty-delta, or clean frames reuse unchanged row lists by identity. */
 internal fun decodeTerminalFrame(data: ByteArray, previous: Frame? = null): Frame {
@@ -251,12 +252,12 @@ internal fun decodeTerminalFrame(data: ByteArray, previous: Frame? = null): Fram
 
     val dirtyDelta = flags and FRAME_FLAG_DIRTY_DELTA != 0
     val source = when {
-        displacement != 0 -> requireNotNull(previous) { "Displaced frame requires a previous frame." }.rows
         dirtyDelta -> requireNotNull(previous) { "Dirty-delta frame requires a previous frame." }.rows.also {
             check(it.size == rows && (rows == 0 || it[0].size == columns)) {
                 "Dirty-delta frame dimensions (${columns}x$rows) do not match previous (${it.firstOrNull()?.size ?: 0}x${it.size})."
             }
         }
+        displacement != 0 -> requireNotNull(previous) { "Displaced frame requires a previous frame." }.rows
         else -> null
     }
 
@@ -269,8 +270,24 @@ internal fun decodeTerminalFrame(data: ByteArray, previous: Frame? = null): Fram
         if (wrap and 2 != 0) continuedRows.add(row)
         if (row == rows - 1) lastRowWraps = wrap and 1 != 0
         val reused = when {
+            dirtyDelta && source != null -> when {
+                wrap and ROW_FLAG_DIRTY != 0 -> null
+                wrap and ROW_FLAG_REUSE_INDEX != 0 -> {
+                    val src = chars.get().code
+                    check(src in source.indices) {
+                        "Indexed delta row source $src out of bounds for ${source.size} rows."
+                    }
+                    source[src]
+                }
+                else -> {
+                    val src = row + displacement
+                    check(src in source.indices) {
+                        "Displaced delta row source $src out of bounds for ${source.size} rows."
+                    }
+                    source[src]
+                }
+            }
             displacement != 0 -> source?.getOrNull(row + displacement)
-            dirtyDelta && (wrap and ROW_FLAG_DIRTY == 0) -> source!![row]
             else -> null
         }
         if (reused != null) {

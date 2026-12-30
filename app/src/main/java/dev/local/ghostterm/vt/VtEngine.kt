@@ -166,8 +166,9 @@ internal class LiveVt internal constructor(
         val delta = lines.coerceIn(-bounds.offset, bounds.maxOffset - bounds.offset)
         val handle = requireHandle()
         if (delta == 0) return expected
-        lastFrame = null
-        return backend.moveHistory(handle, expected, delta, commit)
+        val moved = backend.moveHistory(handle, expected, delta, commit)
+        if (commit && moved != null) lastFrame = null
+        return moved
     }
     @Synchronized fun scrollInput(lines: Int, x: Float, y: Float): Boolean = backend.scrollInput(requireHandle(), lines, x, y)
     @Synchronized fun tapInput(x: Float, y: Float, modifiers: KeyModifiers): Boolean =

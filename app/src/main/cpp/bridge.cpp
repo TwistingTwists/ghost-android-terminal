@@ -1,5 +1,6 @@
 #include <jni.h>
 #include "command_selection.h"
+#include "frame_delta.h"
 #include "text_contrast.h"
 #include "vt_scan.h"
 #include <ghostty/vt.h>
@@ -224,6 +225,8 @@ struct LastFrameState {
     GhosttyColorRgb cursor{};
     bool cursor_has_value = false;
     GhosttyColorRgb palette[256]{};
+    bool light = false;
+    bool primary = false;
     bool local = false;
     uint64_t position = 0;
     uint32_t unavailable = 0;
@@ -231,6 +234,12 @@ struct LastFrameState {
     uint64_t selection_generation = 0;
     bool viewport_mapped = false;
     uint32_t viewport_top = 0;
+    std::vector<frame_delta::RowHash> row_hashes;
+};
+
+struct PendingRowLink {
+    size_t slot = 0;
+    std::string uri;
 };
 
 struct Engine {
@@ -242,6 +251,8 @@ struct Engine {
     std::vector<jchar> frame_output;
     std::vector<jchar> frame_links;
     std::vector<uint32_t> frame_points;
+    std::vector<frame_delta::RowHash> frame_row_hashes;
+    std::vector<PendingRowLink> row_pending_links;
     std::unordered_map<std::string, jchar> frame_link_ids;
     explicit Engine(int fd) : master(fd) { mouseSize.size = sizeof(mouseSize); }
     ~Engine() {
@@ -1078,6 +1089,9 @@ static bool rgb_equal(GhosttyColorRgb a, GhosttyColorRgb b) {
 static constexpr jchar FRAME_FLAG_DIRTY_DELTA = 1;
 static constexpr jchar FRAME_FLAG_CLEAN = 2;
 static constexpr jchar ROW_FLAG_DIRTY = 4;
+static constexpr jchar ROW_FLAG_REUSE_INDEX = 8;
+
+static_assert(sizeof(jchar) == sizeof(uint16_t), "jchar must match uint16_t for row hashing");
 
 static void append_codepoint(std::vector<jchar>& output, uint32_t point) {
     if (point <= 0xffff) {
@@ -1109,8 +1123,8 @@ static void keep_readable(
 static inline void encode_cell(
     Engine& engine,
     std::vector<jchar>& output,
-    std::vector<jchar>& link_table,
-    std::unordered_map<std::string, jchar>& link_ids,
+    std::vector<PendingRowLink>& pending_links,
+    frame_delta::RowHasher& hasher,
     std::array<uint8_t, 8192>& uri_buffer,
     std::vector<uint32_t>& points,
     uint32_t row,
@@ -1220,23 +1234,23 @@ static inline void encode_cell(
     color(output, cell_fg);
     color(output, cell_bg);
     output.push_back(style_bits);
-    output.push_back(wide == GHOSTTY_CELL_WIDE_SPACER_TAIL ? 0 : wide == GHOSTTY_CELL_WIDE_WIDE ? 2 : 1);
-    jchar link_id = 0;
+    const jchar span = static_cast<jchar>(
+        wide == GHOSTTY_CELL_WIDE_SPACER_TAIL ? 0 : wide == GHOSTTY_CELL_WIDE_WIDE ? 2 : 1);
+    output.push_back(span);
+    const size_t link_slot = output.size();
+    output.push_back(0);
     GhosttyGridRef cell{};
     size_t uri_length = 0;
-    if (has_link && viewport_cell(engine.terminal, column, row, cell) &&
-        ghostty_grid_ref_hyperlink_uri(&cell, uri_buffer.data(), uri_buffer.size(), &uri_length) == GHOSTTY_SUCCESS &&
-        uri_length > 0) {
-        std::string uri(reinterpret_cast<const char*>(uri_buffer.data()), uri_length);
-        auto [link, added] = link_ids.try_emplace(std::move(uri), static_cast<jchar>(link_ids.size() + 1));
-        link_id = link->second;
-        if (added) {
-            ++link_table.front();
-            link_table.push_back(static_cast<jchar>(uri_length));
-            link_table.insert(link_table.end(), uri_buffer.begin(), uri_buffer.begin() + uri_length);
+    if (has_link) {
+        size_t fetched = 0;
+        if (viewport_cell(engine.terminal, column, row, cell) &&
+            ghostty_grid_ref_hyperlink_uri(&cell, uri_buffer.data(), uri_buffer.size(), &fetched) == GHOSTTY_SUCCESS &&
+            fetched > 0) {
+            uri_length = fetched;
+            pending_links.push_back({link_slot, std::string(reinterpret_cast<const char*>(uri_buffer.data()), fetched)});
         }
     }
-    output.push_back(link_id);
+    const size_t text_len_idx = output.size();
     if (!has_text) {
         output.push_back(0);
     } else if (content_tag == GHOSTTY_CELL_CONTENT_CODEPOINT) {
@@ -1252,24 +1266,52 @@ static inline void encode_cell(
     } else {
         uint32_t count = 0;
         ghostty_render_state_row_cells_get(engine.cells, GHOSTTY_RENDER_STATE_ROW_CELLS_DATA_GRAPHEMES_LEN, &count);
-        const size_t length_index = output.size();
         output.push_back(0);
         if (count > 0 && count < 32768) {
             points.resize(count);
             ghostty_render_state_row_cells_get(engine.cells, GHOSTTY_RENDER_STATE_ROW_CELLS_DATA_GRAPHEMES_BUF, points.data());
             for (auto point : points) append_codepoint(output, point);
-            output[length_index] = static_cast<jchar>(output.size() - length_index - 1);
+            output[text_len_idx] = static_cast<jchar>(output.size() - text_len_idx - 1);
+        }
+    }
+    const size_t text_len = output.size() - text_len_idx - 1;
+    const uint16_t* text_ptr = text_len > 0 ? output.data() + text_len_idx + 1 : nullptr;
+    hasher.feed_cell(
+        cell_fg.r, cell_fg.g, cell_fg.b,
+        cell_bg.r, cell_bg.g, cell_bg.b,
+        style_bits, span,
+        text_ptr, text_len,
+        uri_length > 0 ? uri_buffer.data() : nullptr, uri_length);
+}
+
+static void commit_row_links(
+    std::vector<jchar>& output,
+    std::vector<jchar>& link_table,
+    std::unordered_map<std::string, jchar>& link_ids,
+    const std::vector<PendingRowLink>& pending_links
+) {
+    for (const auto& pending : pending_links) {
+        auto [link, added] = link_ids.try_emplace(pending.uri, static_cast<jchar>(link_ids.size() + 1));
+        output[pending.slot] = link->second;
+        if (added) {
+            ++link_table.front();
+            link_table.push_back(static_cast<jchar>(pending.uri.size()));
+            for (unsigned char byte : pending.uri) {
+                link_table.push_back(static_cast<jchar>(byte));
+            }
         }
     }
 }
 
 // Encodes a live, dirty-delta, clean, or displacement frame.
-// - displacement != 0: HistoryNative_move packet; row y inherits cells at y + displacement.
+// - displacement != 0 without FRAME_FLAG_DIRTY_DELTA: HistoryNative_move packet; row y inherits y + displacement.
 // - FRAME_FLAG_CLEAN: viewport unchanged; zero row payloads follow.
-// - FRAME_FLAG_DIRTY_DELTA: only rows with ROW_FLAG_DIRTY carry cell payloads; clean rows reuse previous.
+// - FRAME_FLAG_DIRTY_DELTA: rows with ROW_FLAG_DIRTY carry cell payloads; rows with ROW_FLAG_REUSE_INDEX
+//   follow with a 16-bit source row index; all other rows reuse previous[row + displacement].
 // - Link table is appended at the tail (referenced by link_table_offset) to avoid memmove.
 static jbyteArray encode_frame(
-    JNIEnv* env, Engine& engine, int previous_offset = -1, bool allow_delta = false, bool track_dirty = false
+    JNIEnv* env, Engine& engine, int previous_offset = -1, bool allow_delta = false,
+    bool track_dirty = false, bool preserve_last_frame = false
 ) {
     if (ghostty_render_state_update(engine.render, engine.terminal) != GHOSTTY_SUCCESS) {
         engine.last_frame.valid = false;
@@ -1312,13 +1354,19 @@ static jbyteArray encode_frame(
         x = y = UINT16_MAX;
     }
 
+    GhosttyTerminalScreen screen = GHOSTTY_TERMINAL_SCREEN_ALTERNATE;
+    const bool primary = ghostty_terminal_get(engine.terminal, GHOSTTY_TERMINAL_DATA_ACTIVE_SCREEN, &screen) == GHOSTTY_SUCCESS &&
+        screen == GHOSTTY_TERMINAL_SCREEN_PRIMARY;
+    const bool mouse = mouse_tracking(engine);
     GhosttyTerminalScrollbar bar{};
-    const bool local = local_history(engine, bar);
+    const bool local = primary && !mouse &&
+        ghostty_terminal_get(engine.terminal, GHOSTTY_TERMINAL_DATA_SCROLLBAR, &bar) == GHOSTTY_SUCCESS &&
+        bar.total >= bar.len && bar.offset <= bar.total - bar.len && bar.total <= INT32_MAX;
     if (local) engine.anchor.follow(engine.terminal, engine.generation, rows);
     const uint64_t origin = engine.anchor.origin();
     const uint64_t position = local ? origin + bar.offset : 0;
     // Negative offsets distinguish wheel input (-2) from alternate-screen keys (-1).
-    const uint32_t unavailable = !local && mouse_tracking(engine) ? UINT32_MAX - 1 : UINT32_MAX;
+    const uint32_t unavailable = !local && mouse ? UINT32_MAX - 1 : UINT32_MAX;
     int displacement = local && previous_offset >= 0 ? static_cast<int>(bar.offset) - previous_offset : 0;
     if (std::abs(displacement) >= rows) displacement = 0;
 
@@ -1341,24 +1389,35 @@ static jbyteArray encode_frame(
         colors.cursor_has_value == prev.cursor_has_value &&
         (!colors.cursor_has_value || rgb_equal(colors.cursor, prev.cursor)) &&
         std::memcmp(colors.palette, prev.palette, sizeof(colors.palette)) == 0;
-    const bool can_delta = allow_delta && displacement == 0 && prev.valid &&
-        global_dirty != GHOSTTY_RENDER_STATE_DIRTY_FULL &&
+    const bool same_frame_compat = allow_delta && previous_offset < 0 && prev.valid &&
         columns == prev.columns && rows == prev.rows &&
+        prev.row_hashes.size() == rows &&
+        rgb_equal(bg, prev.bg) &&
+        engine.light == prev.light &&
+        primary == prev.primary &&
+        selected == prev.selected &&
+        engine.selection_generation == prev.selection_generation;
+    if (previous_offset < 0 && same_frame_compat && local && prev.local) {
+        displacement = frame_delta::compute_live_displacement(prev.position, position, rows);
+    }
+    const bool can_skip_clean_rows = same_frame_compat &&
+        displacement == 0 &&
+        global_dirty != GHOSTTY_RENDER_STATE_DIRTY_FULL &&
         same_colors &&
         local == prev.local &&
         (local ? position == prev.position : unavailable == prev.unavailable) &&
-        selected == prev.selected &&
-        engine.selection_generation == prev.selection_generation &&
         (!selected || (viewportMapped == prev.viewport_mapped && viewportTop == prev.viewport_top));
-    const bool is_clean = can_delta && global_dirty == GHOSTTY_RENDER_STATE_DIRTY_FALSE;
-    const bool is_dirty_delta = can_delta && !is_clean;
+    const bool is_clean = can_skip_clean_rows && global_dirty == GHOSTTY_RENDER_STATE_DIRTY_FALSE;
+    const bool is_dirty_delta = same_frame_compat && !is_clean;
     const jchar frame_flags = is_clean ? FRAME_FLAG_CLEAN : (is_dirty_delta ? FRAME_FLAG_DIRTY_DELTA : 0);
 
     auto& output = engine.frame_output;
     output.clear();
     if (!is_clean) {
-        const size_t expected_rows = is_dirty_delta ? 4 : (displacement == 0 ? rows : static_cast<size_t>(std::abs(displacement)));
-        const size_t reserve_size = 31 + rows + expected_rows * columns * 9;
+        const size_t expected_rows = is_dirty_delta
+            ? std::max<size_t>(4, static_cast<size_t>(std::abs(displacement)) + 1)
+            : (displacement == 0 ? rows : static_cast<size_t>(std::abs(displacement)));
+        const size_t reserve_size = 31 + rows * 2 + expected_rows * columns * 9;
         if (output.capacity() < reserve_size) output.reserve(reserve_size);
     }
     output.insert(output.end(), {columns, rows, x, y, static_cast<jchar>(cursor_style), static_cast<jchar>(cursor_blinking)});
@@ -1401,6 +1460,10 @@ static jbyteArray encode_frame(
     link_table.push_back(0);
     auto& link_ids = engine.frame_link_ids;
     link_ids.clear();
+    auto& row_hashes = engine.frame_row_hashes;
+    row_hashes.clear();
+    if (track_dirty) row_hashes.reserve(rows);
+    auto& pending_links = engine.row_pending_links;
     std::array<uint8_t, 8192> uri_buffer;
 
     // Spans cover only the visible rows, with the selection's own partial
@@ -1455,15 +1518,28 @@ static jbyteArray encode_frame(
             void* rvals[] = {&wraps, &continued, &row_has_links};
             ghostty_row_get_multi(raw_row, 3, rkeys, rvals, nullptr);
         }
+        const jchar base_row_meta = static_cast<jchar>((wraps ? 1 : 0) | (continued ? 2 : 0));
+        const bool skip_clean = can_skip_clean_rows && !row_dirty && row < prev.row_hashes.size();
         const int source = static_cast<int>(row) + displacement;
-        const bool skip_row = (displacement != 0 && source >= 0 && source < rows) ||
-            (is_dirty_delta && !row_dirty);
-        output.push_back(static_cast<jchar>((wraps ? 1 : 0) | (continued ? 2 : 0) |
-            ((is_dirty_delta && !skip_row) ? ROW_FLAG_DIRTY : 0)));
-        if (skip_row) {
+        const bool skip_history = !is_dirty_delta && displacement != 0 && source >= 0 && source < rows;
+        if (skip_clean) {
+            output.push_back(base_row_meta);
+            if (track_dirty) row_hashes.push_back(prev.row_hashes[row]);
             ++row;
             continue;
         }
+        if (skip_history) {
+            output.push_back(base_row_meta);
+            ++row;
+            continue;
+        }
+
+        const size_t row_meta_idx = output.size();
+        output.push_back(base_row_meta);
+        const size_t row_cells_start = output.size();
+        frame_delta::RowHasher hasher;
+        pending_links.clear();
+
         ghostty_render_state_row_get(engine.rows, GHOSTTY_RENDER_STATE_ROW_DATA_CELLS, &engine.cells);
         GhosttyRenderStateRowSelection range{};
         range.size = sizeof(range);
@@ -1477,12 +1553,30 @@ static jbyteArray encode_frame(
         while (ghostty_render_state_row_cells_next(engine.cells)) {
             ++column;
             encode_cell(
-                engine, output, link_table, link_ids, uri_buffer, points,
+                engine, output, pending_links, hasher, uri_buffer, points,
                 row, column, row_has_links, fg, bg, selected, spansKnown, rowSelected,
                 range, selectionSpans, spanIndex, rowHasSpan, viewportMapped, screenRow,
                 previousSelected, previousWideHead);
         }
-        if (track_dirty) {
+        const frame_delta::RowHash row_hash = hasher.finish();
+        if (track_dirty) row_hashes.push_back(row_hash);
+
+        if (is_dirty_delta) {
+            const auto match = frame_delta::find_matching_row(prev.row_hashes, row, displacement, row_hash);
+            if (match.kind == frame_delta::RowMatch::Kind::Displaced) {
+                output.resize(row_cells_start);
+            } else if (match.kind == frame_delta::RowMatch::Kind::Indexed) {
+                output.resize(row_cells_start);
+                output[row_meta_idx] = static_cast<jchar>(base_row_meta | ROW_FLAG_REUSE_INDEX);
+                output.push_back(static_cast<jchar>(match.source_row));
+            } else {
+                output[row_meta_idx] = static_cast<jchar>(base_row_meta | ROW_FLAG_DIRTY);
+                if (!pending_links.empty()) commit_row_links(output, link_table, link_ids, pending_links);
+            }
+        } else if (!pending_links.empty()) {
+            commit_row_links(output, link_table, link_ids, pending_links);
+        }
+        if (track_dirty && row_dirty) {
             const bool clean_row = false;
             ghostty_render_state_row_set(engine.rows, GHOSTTY_RENDER_STATE_ROW_OPTION_DIRTY, &clean_row);
         }
@@ -1502,7 +1596,7 @@ static jbyteArray encode_frame(
     if (track_dirty) {
         const auto clean_global = GHOSTTY_RENDER_STATE_DIRTY_FALSE;
         ghostty_render_state_set(engine.render, GHOSTTY_RENDER_STATE_OPTION_DIRTY, &clean_global);
-        if (result) {
+        if (result && row_hashes.size() == rows) {
             auto& next = engine.last_frame;
             next.valid = true;
             next.columns = columns;
@@ -1512,6 +1606,8 @@ static jbyteArray encode_frame(
             next.cursor = colors.cursor;
             next.cursor_has_value = colors.cursor_has_value;
             std::memcpy(next.palette, colors.palette, sizeof(next.palette));
+            next.light = engine.light;
+            next.primary = primary;
             next.local = local;
             next.position = position;
             next.unavailable = unavailable;
@@ -1519,10 +1615,11 @@ static jbyteArray encode_frame(
             next.selection_generation = engine.selection_generation;
             next.viewport_mapped = viewportMapped;
             next.viewport_top = viewportTop;
+            next.row_hashes.swap(row_hashes);
         } else {
             engine.last_frame.valid = false;
         }
-    } else {
+    } else if (!preserve_last_frame || !result) {
         engine.last_frame.valid = false;
     }
     if (output.capacity() > 1024 * 1024) {
@@ -1557,12 +1654,20 @@ extern "C" JNIEXPORT jbyteArray JNICALL Java_dev_local_ghostterm_runtime_History
     scroll.tag = GHOSTTY_SCROLL_VIEWPORT_DELTA;
     scroll.value.delta = lines;
     ghostty_terminal_scroll_viewport(engine.terminal, scroll);
-    auto result = encode_frame(env, engine, offset, false, false);
+    const bool preserve_last = commit == JNI_FALSE;
+    auto result = encode_frame(env, engine, offset, false, false, preserve_last);
     if (!commit || !result) {
         // Restore the live tail as a live tail so new output continues to follow it.
         scroll.tag = bar.offset + bar.len == bar.total ? GHOSTTY_SCROLL_VIEWPORT_BOTTOM : GHOSTTY_SCROLL_VIEWPORT_ROW;
         scroll.value.row = bar.offset;
         ghostty_terminal_scroll_viewport(engine.terminal, scroll);
+        if (preserve_last) {
+            // Preview updated engine.render at the temporary viewport; force the next live
+            // frameDelta to hash rows against the preserved engine.last_frame instead of
+            // trusting render-state clean bits.
+            const auto dirty_full = GHOSTTY_RENDER_STATE_DIRTY_FULL;
+            ghostty_render_state_set(engine.render, GHOSTTY_RENDER_STATE_OPTION_DIRTY, &dirty_full);
+        }
     }
     return result;
 }

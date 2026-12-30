@@ -23,6 +23,7 @@ class FrameCodecTest {
         val wraps: Boolean = false,
         val continued: Boolean = false,
         val dirty: Boolean = true,
+        val reuseIndex: Int? = null,
     )
 
     private fun encodeWireFrame(
@@ -92,12 +93,21 @@ class FrameCodecTest {
             for (r in 0 until rowCount) {
                 val row = rows[r]
                 val source = r + displacement
-                val skip = (displacement != 0 && source in 0 until rowCount) ||
-                    (dirtyDelta && !row.dirty)
+                val reuseIdx = if (dirtyDelta && !row.dirty) row.reuseIndex else null
+                val skip = if (dirtyDelta) {
+                    !row.dirty
+                } else {
+                    displacement != 0 && source in 0 until rowCount
+                }
                 val meta = (if (row.wraps) 1 else 0) or
                     (if (row.continued) 2 else 0) or
-                    (if (dirtyDelta && !skip) 4 else 0)
+                    (if (dirtyDelta && !skip) 4 else 0) or
+                    (if (reuseIdx != null) 8 else 0)
                 put16(meta)
+                if (reuseIdx != null) {
+                    put16(reuseIdx)
+                    continue
+                }
                 if (skip) continue
                 for (cell in row.cells) {
                     putColor(cell.foreground)
@@ -367,17 +377,328 @@ class FrameCodecTest {
         assertNull(seenPrevious[2])
         assertSame(l1, seenPrevious[3])
 
-        // moveHistory clears lastFrame so the next live frame re-syncs with C++.
+        // Non-committing previewHistory preserves lastFrame so the next live frame keeps delta sync.
         assertNotNull(live.moveHistory(l2, -1, commit = false))
         val l3 = requireNotNull(live.frame())
-        assertNull(seenPrevious[4])
+        assertSame(l2, seenPrevious[4])
+        // Committed moveHistory clears lastFrame so the next live frame re-syncs with C++.
+        assertNotNull(live.moveHistory(l3, -1, commit = true))
         val l4 = requireNotNull(live.frame())
-        assertSame(l3, seenPrevious[5])
-        assertNotSame(d2, l4)
+        assertNull(seenPrevious[5])
+        val l5 = requireNotNull(live.frame())
+        assertSame(l4, seenPrevious[6])
+        assertNotSame(d2, l5)
 
         val parked = live.park()
         assertNotNull(parked.frame())
-        assertNull(seenPrevious[6])
+        assertNull(seenPrevious[7])
         parked.close()
+    }
+
+    @Test fun streamingScrollDeltaReusesShiftedRowsByPointerIdentity() {
+        val cols = 200
+        val rowCount = 60
+        val baseRows = sampleRows(cols, rowCount)
+        val fullBytes = encodeWireFrame(cols, baseRows, offset = 100, maxOffset = 100, generation = 1L)
+        val baseFrame = decodeTerminalFrame(fullBytes)
+
+        for (delta in listOf(1, 3, 5)) {
+            val scrolledRows = List(rowCount) { r ->
+                val src = r + delta
+                if (src < rowCount) {
+                    baseRows[src].copy(dirty = false)
+                } else {
+                    val freshCells = List(cols) { c ->
+                        Cell(if (c == 0) "N" else if (c < 40) ('0' + ((r + c) % 10)).toString() else "",
+                            0xffe0e0e0.toInt(), 0xff101214.toInt(), 0, 1)
+                    }
+                    WireRow(freshCells, wraps = r == rowCount - 1, continued = false, dirty = true)
+                }
+            }
+            val deltaBytes = encodeWireFrame(
+                columns = cols,
+                rows = scrolledRows,
+                offset = 100 + delta,
+                maxOffset = 100 + delta,
+                generation = 1L + delta,
+                displacement = delta,
+                flags = 1, // FRAME_FLAG_DIRTY_DELTA
+            )
+            val decoded = decodeTerminalFrame(deltaBytes, previous = baseFrame)
+
+            // Wire size drops dramatically vs full frame (e.g. +1 line is < 3% of full frame).
+            assertTrue(
+                "Scroll +$delta wire bytes (${deltaBytes.size}) should be much smaller than full (${fullBytes.size})",
+                deltaBytes.size * (rowCount / (delta + 1)) < fullBytes.size * 2,
+            )
+
+            // Every shifted row reuses prev.rows[r + delta] by exact reference identity (O(1) RowRecordings hit).
+            for (r in 0 until rowCount - delta) {
+                assertSame(
+                    "Scroll +$delta row $r must reuse baseFrame.rows[${r + delta}] by identity",
+                    baseFrame.rows[r + delta],
+                    decoded.rows[r],
+                )
+            }
+            for (r in rowCount - delta until rowCount) {
+                assertNotSame(baseFrame.rows[r], decoded.rows[r])
+                assertEquals("N", decoded.rows[r][0].text)
+            }
+            assertEquals(100 + delta, decoded.scrollBounds?.offset)
+        }
+    }
+
+    @Test fun midScrollEditAboveScrollRegionReencodesEditedRowWhileReusingUnchangedRows() {
+        val cols = 80
+        val rowCount = 24
+        val baseRows = sampleRows(cols, rowCount)
+        val baseFrame = decodeTerminalFrame(encodeWireFrame(cols, baseRows, offset = 50, maxOffset = 50, generation = 1L))
+
+        // Screen scrolls +1 AND row 2 (above the scroll region) is edited mid-scroll,
+        // while row 0 stays pinned as a fixed header (reuses baseFrame.rows[0] via ROW_FLAG_REUSE_INDEX).
+        val editedCells = baseRows[2].cells.toMutableList().apply {
+            this[0] = Cell("E", 0xffff4444.toInt(), 0xff202020.toInt(), 1, 1, "https://edited.invalid/row2")
+        }
+        val nextRows = List(rowCount) { r ->
+            when (r) {
+                0 -> baseRows[0].copy(dirty = false, reuseIndex = 0)
+                2 -> WireRow(editedCells, wraps = false, continued = false, dirty = true)
+                rowCount - 1 -> WireRow(
+                    List(cols) { c -> Cell(if (c == 0) "!" else "", 0xffe0e0e0.toInt(), 0xff101214.toInt(), 0, 1) },
+                    dirty = true,
+                )
+                else -> baseRows[r + 1].copy(dirty = false)
+            }
+        }
+        val deltaBytes = encodeWireFrame(
+            columns = cols,
+            rows = nextRows,
+            offset = 51,
+            maxOffset = 51,
+            generation = 2L,
+            displacement = 1,
+            flags = 1, // FRAME_FLAG_DIRTY_DELTA
+        )
+        val nextFrame = decodeTerminalFrame(deltaBytes, previous = baseFrame)
+
+        assertSame("Fixed header row 0 must reuse baseFrame.rows[0] via reuseIndex", baseFrame.rows[0], nextFrame.rows[0])
+        assertNotSame("Mid-scroll edited row 2 must not reuse baseFrame.rows[3]", baseFrame.rows[3], nextFrame.rows[2])
+        assertNotSame("Mid-scroll edited row 2 must not reuse baseFrame.rows[2]", baseFrame.rows[2], nextFrame.rows[2])
+        assertEquals("E", nextFrame.rows[2][0].text)
+        assertEquals("https://edited.invalid/row2", nextFrame.rows[2][0].hyperlink)
+        for (r in 1 until rowCount - 1) {
+            if (r == 2) continue
+            assertSame("Unchanged scrolled row $r must reuse baseFrame.rows[${r + 1}]", baseFrame.rows[r + 1], nextFrame.rows[r])
+        }
+        assertEquals("!", nextFrame.rows[rowCount - 1][0].text)
+    }
+
+    @Test fun decstbmAndAltScreenIndexedReuseAndBoundsChecks() {
+        val cols = 40
+        val rowCount = 10
+        val baseRows = sampleRows(cols, rowCount)
+        val baseFrame = decodeTerminalFrame(
+            encodeWireFrame(cols, baseRows, offset = -1, maxOffset = 0, generation = 1L)
+        )
+
+        // Alt-screen scroll region (rows 1..7 scroll up by 1, rows 0 and 8..9 stay fixed, displacement = 0).
+        val nextRows = List(rowCount) { r ->
+            when (r) {
+                0, 8, 9 -> baseRows[r].copy(dirty = false)
+                in 1..6 -> baseRows[r + 1].copy(dirty = false, reuseIndex = r + 1)
+                else -> WireRow(
+                    List(cols) { c -> Cell(if (c == 0) "S" else "", 0xffe0e0e0.toInt(), 0xff101214.toInt(), 0, 1) },
+                    dirty = true,
+                )
+            }
+        }
+        val bytes = encodeWireFrame(
+            columns = cols,
+            rows = nextRows,
+            offset = -1,
+            maxOffset = 0,
+            generation = 2L,
+            displacement = 0,
+            flags = 1,
+        )
+        val nextFrame = decodeTerminalFrame(bytes, previous = baseFrame)
+        assertSame(baseFrame.rows[0], nextFrame.rows[0])
+        for (r in 1..6) assertSame(baseFrame.rows[r + 1], nextFrame.rows[r])
+        assertEquals("S", nextFrame.rows[7][0].text)
+        assertSame(baseFrame.rows[8], nextFrame.rows[8])
+        assertSame(baseFrame.rows[9], nextFrame.rows[9])
+
+        // Bad conditions: out-of-bounds reuseIndex or displaced source row must throw loudly.
+        val badIndexed = encodeWireFrame(
+            columns = cols,
+            rows = List(rowCount) { r ->
+                if (r == 0) baseRows[0].copy(dirty = false, reuseIndex = rowCount) else baseRows[r].copy(dirty = false)
+            },
+            flags = 1,
+        )
+        assertThrows(IllegalStateException::class.java) { decodeTerminalFrame(badIndexed, previous = baseFrame) }
+
+        val badDisplaced = encodeWireFrame(
+            columns = cols,
+            rows = List(rowCount) { r -> baseRows[r].copy(dirty = false) }, // last row r=9 + disp=1 == 10 OOB
+            displacement = 1,
+            flags = 1,
+        )
+        assertThrows(IllegalStateException::class.java) { decodeTerminalFrame(badDisplaced, previous = baseFrame) }
+
+        val badNegativeDisplaced = encodeWireFrame(
+            columns = cols,
+            rows = List(rowCount) { r -> baseRows[r].copy(dirty = false) }, // first row r=0 + disp=-1 == -1 OOB
+            displacement = -1,
+            flags = 1,
+        )
+        assertThrows(IllegalStateException::class.java) { decodeTerminalFrame(badNegativeDisplaced, previous = baseFrame) }
+    }
+
+    @Test fun selectionLinkThemeResizeAndAltScreenChangesEmitZeroStaleRows() {
+        val cols = 30
+        val rowCount = 8
+        val darkBg = 0xff101214.toInt()
+        val lightBg = 0xfff9f5d7.toInt()
+        val baseRows = sampleRows(cols, rowCount, bg = darkBg)
+        val baseFrame = decodeTerminalFrame(encodeWireFrame(cols, baseRows, background = darkBg, offset = 20, maxOffset = 20))
+
+        // 1. Link change on row 4 while scrolling +1: row 3 (was row 4) must re-encode with new link.
+        val relinkedCells = baseRows[4].cells.toMutableList().apply {
+            this[3] = this[3].copy(hyperlink = "https://changed.invalid/4")
+        }
+        val relinkedRows = List(rowCount) { r ->
+            when (r) {
+                3 -> WireRow(relinkedCells, dirty = true)
+                rowCount - 1 -> WireRow(List(cols) { Cell("", 0xffe0e0e0.toInt(), darkBg, 0, 1) }, dirty = true)
+                else -> baseRows[r + 1].copy(dirty = false)
+            }
+        }
+        val relinkedFrame = decodeTerminalFrame(
+            encodeWireFrame(cols, relinkedRows, background = darkBg, offset = 21, maxOffset = 21, displacement = 1, flags = 1),
+            previous = baseFrame,
+        )
+        assertNotSame(baseFrame.rows[4], relinkedFrame.rows[3])
+        assertEquals("https://changed.invalid/4", relinkedFrame.rows[3][3].hyperlink)
+        // Unchanged link on row 0 (was row 0 in base -> scrolled off; wait check row 0 -> was row 1)
+        assertSame(baseFrame.rows[1], relinkedFrame.rows[0])
+
+        // 2. Selection highlight change: full frame (flags = 0) replaces highlighted rows with zero stale cells.
+        val selectedRows = baseRows.mapIndexed { r, row ->
+            if (r == 2) {
+                val highlighted = row.cells.mapIndexed { c, cell ->
+                    if (c in 0..4) cell.copy(foreground = 0xffffffff.toInt(), background = 0xff326559.toInt()) else cell
+                }
+                row.copy(cells = highlighted, dirty = true)
+            } else {
+                row.copy(dirty = true)
+            }
+        }
+        val selectedFrame = decodeTerminalFrame(
+            encodeWireFrame(
+                cols, selectedRows, background = darkBg,
+                selectionStart = 0 to 2, selectionEnd = 4 to 2, hasSelection = true, flags = 0,
+            ),
+            previous = baseFrame,
+        )
+        assertTrue(selectedFrame.hasSelection)
+        assertEquals(0xff326559.toInt(), selectedFrame.rows[2][0].background)
+        assertNotSame(baseFrame.rows[2], selectedFrame.rows[2])
+
+        // 3. Theme toggle (dark -> light): full frame updates background & all rows.
+        val lightRows = sampleRows(cols, rowCount, bg = lightBg)
+        val lightFrame = decodeTerminalFrame(
+            encodeWireFrame(cols, lightRows, background = lightBg, flags = 0),
+            previous = baseFrame,
+        )
+        assertEquals(lightBg, lightFrame.background)
+        assertEquals(lightBg, lightFrame.rows[0][0].background)
+
+        // 4. Alt-screen switch (offset 20 -> -1): full frame invalidates previous scroll bounds.
+        val altFrame = decodeTerminalFrame(
+            encodeWireFrame(cols, baseRows, background = darkBg, offset = -1, maxOffset = 0, flags = 0),
+            previous = baseFrame,
+        )
+        assertNull(altFrame.scrollBounds)
+
+        // 5. Resize (30x8 -> 50x12): full frame succeeds cleanly even with previous frame passed.
+        val resizedRows = sampleRows(50, 12, bg = darkBg)
+        val resizedFrame = decodeTerminalFrame(
+            encodeWireFrame(50, resizedRows, background = darkBg, flags = 0),
+            previous = baseFrame,
+        )
+        assertEquals(12, resizedFrame.rows.size)
+        assertEquals(50, resizedFrame.rows[0].size)
+    }
+
+    @Test fun streamingScroll200x60WireSavingsIdentityHitsAndAllDirtyBadCondition() {
+        val cols = 200
+        val rowCount = 60
+        val baseRows = sampleRows(cols, rowCount)
+        val fullBytes = encodeWireFrame(cols, baseRows, offset = 500, maxOffset = 500, generation = 1L)
+        val baseFrame = decodeTerminalFrame(fullBytes)
+
+        fun freshRow(seed: Int): WireRow = WireRow(
+            List(cols) { c ->
+                when {
+                    c == 0 -> Cell(('A' + (seed % 26)).toString(), 0xffe0e0e0.toInt(), 0xff101214.toInt(), 0, 1)
+                    c < cols / 2 -> Cell(('a' + ((seed + c) % 26)).toString(), 0xffe0e0e0.toInt(), 0xff101214.toInt(), 0, 1)
+                    else -> Cell("", 0xffe0e0e0.toInt(), 0xff101214.toInt(), 0, 1)
+                }
+            },
+            dirty = true,
+        )
+
+        // Full frame fallback (before): 0/60 pointer-identity hits.
+        val fullDecoded = decodeTerminalFrame(fullBytes, baseFrame)
+        assertEquals(0, fullDecoded.rows.indices.count { r -> fullDecoded.rows[r] === baseFrame.rows[r] })
+
+        // Streaming scroll +1, +3, +5 lines (after): >10x wire reduction and exact pointer-identity hits.
+        for (delta in listOf(1, 3, 5)) {
+            val scrolledRows = List(rowCount) { r ->
+                val src = r + delta
+                if (src < rowCount) baseRows[src].copy(dirty = false) else freshRow(1000 + r)
+            }
+            val deltaBytes = encodeWireFrame(
+                columns = cols,
+                rows = scrolledRows,
+                offset = 500 + delta,
+                maxOffset = 500 + delta,
+                generation = 1L + delta,
+                displacement = delta,
+                flags = 1,
+            )
+            val decoded = decodeTerminalFrame(deltaBytes, baseFrame)
+            var identityHits = 0
+            for (r in 0 until rowCount - delta) {
+                if (decoded.rows[r] === baseFrame.rows[r + delta]) identityHits++
+            }
+            assertEquals(rowCount - delta, identityHits)
+            assertTrue(
+                "Scroll +$delta wire bytes (${deltaBytes.size}) should be >10x smaller than full (${fullBytes.size})",
+                deltaBytes.size * 10 < fullBytes.size,
+            )
+        }
+
+        // Bad condition: 100% of rows mutated on a delta frame (zero reusable rows, zero wire bloat).
+        val allDirtyRows = List(rowCount) { r -> freshRow(2000 + r) }
+        val allDirtyBytes = encodeWireFrame(
+            columns = cols,
+            rows = allDirtyRows,
+            offset = 501,
+            maxOffset = 501,
+            generation = 99L,
+            displacement = 1,
+            flags = 1,
+        )
+        val allDirtyDecoded = decodeTerminalFrame(allDirtyBytes, baseFrame)
+        val badHits = allDirtyDecoded.rows.indices.count { r ->
+            val src = r + 1
+            src < rowCount && allDirtyDecoded.rows[r] === baseFrame.rows[src]
+        }
+        assertEquals(0, badHits)
+        assertTrue(allDirtyBytes.size <= fullBytes.size)
+        assertEquals(rowCount, allDirtyDecoded.rows.size)
+        assertEquals(cols, allDirtyDecoded.rows[0].size)
     }
 }
