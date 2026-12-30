@@ -17,8 +17,9 @@ dir = ".semguard/rules"
 # Rules whose violations are reported but don't fail `semguard check`, rules that fail it,
 # and rules that aren't run. A pack's rule is named `<pack>/<rule>`.
 warn = [
-  # 14 of 15 hits are the deliberate single graph scope built in `TerminalGraph` and passed
-  # down; adding a dispatcher parameter to eight app singletons buys nothing a test can use.
+  # The 6 remaining hits are default-argument factories (`AppDispatchers`, `DistroStore`,
+  # `SessionStore`), `TerminalGraph`'s root compute dispatcher, and blocking I/O boundaries
+  # (`TransferChannel`, `DictationRecorder`).
   "kotlin/no-hardcoded-dispatcher",
 ]
 deny = ["no-package-cycle"]

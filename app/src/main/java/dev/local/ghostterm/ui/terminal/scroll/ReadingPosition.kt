@@ -42,28 +42,35 @@ internal class ReadingPosition {
     }
     enum class Action { Live, Snapshot, Back }
 
+    private sealed interface Binding {
+        val mode: ScrollOnInput
+
+        data class Detached(override val mode: ScrollOnInput = ScrollOnInput.Stay) : Binding
+        data class Attached(
+            val history: HistoryScroll,
+            override val mode: ScrollOnInput,
+            val follow: () -> Unit,
+            val displayed: Frame? = null,
+        ) : Binding
+    }
+
     private var state by mutableStateOf<State>(State.Free)
-    private var mode = ScrollOnInput.Stay
-    private var source: HistoryScroll? = null
-    private var follow: (() -> Unit)? = null
-    private var displayed: Frame? = null
+    private var binding: Binding = Binding.Detached()
 
     fun attach(history: HistoryScroll, policy: ScrollOnInput, live: () -> Unit) {
-        if (mode != policy) release()
-        mode = policy
-        source = history
-        follow = live
+        if (binding.mode != policy) release()
+        val preserved = (binding as? Binding.Attached)?.takeIf { it.history === history }?.displayed
+        binding = Binding.Attached(history, policy, live, preserved)
     }
 
     fun detach(history: HistoryScroll) {
-        if (source !== history) return
+        val attached = binding as? Binding.Attached ?: return
+        if (attached.history !== history) return
         (state as? State.Restoring)?.let {
             it.job.cancel()
             state = it.away
         }
-        source = null
-        follow = null
-        displayed = null
+        binding = Binding.Detached(attached.mode)
     }
 
     fun release() {
@@ -73,14 +80,16 @@ internal class ReadingPosition {
 
     fun live() {
         release()
-        displayed = null
-        if (source?.current?.invoke()?.scrollBounds != null) follow?.invoke()
+        val attached = binding as? Binding.Attached ?: return
+        binding = attached.copy(displayed = null)
+        if (attached.history.current().scrollBounds != null) attached.follow()
     }
 
     /** Only called for a real user scroll routed to the foreground program. */
     fun applicationScroll(lines: Int) {
-        val frame = displayed ?: return
-        if (mode == ScrollOnInput.Follow || !frame.mouseTracking || lines == 0) return
+        val attached = binding as? Binding.Attached ?: return
+        val frame = attached.displayed ?: return
+        if (attached.mode == ScrollOnInput.Follow || !frame.mouseTracking || lines == 0) return
         val previous = (state as? State.Browsing)?.ticks ?: 0L
         val limit = frame.rows.size
         val ticks = previous - lines.coerceIn(-limit, limit)
@@ -90,23 +99,24 @@ internal class ReadingPosition {
 
     /** Called on the main thread after an accepted input, including an asynchronous paste. */
     fun input() {
-        val current = source?.current?.invoke() ?: return
+        val attached = binding as? Binding.Attached ?: return
+        val current = attached.history.current()
         val previous = state
         if (previous is State.Away || previous is State.Restoring) return
-        val frame = (previous as? State.Holding)?.bookmark ?: displayed ?: current
+        val frame = (previous as? State.Holding)?.bookmark ?: attached.displayed ?: current
         if (previous is State.Free && !frame.inHistory()) return
-        when (mode) {
+        when (attached.mode) {
             ScrollOnInput.Stay -> if (previous !is State.Holding) state = State.Holding(frame)
             ScrollOnInput.Follow -> live()
             ScrollOnInput.Back -> {
                 state = State.Away(frame)
-                if (current.scrollBounds != null) follow?.invoke()
+                if (current.scrollBounds != null) attached.follow()
             }
         }
     }
 
     fun display(frame: Frame): Frame {
-        displayed = frame
+        (binding as? Binding.Attached)?.let { binding = it.copy(displayed = frame) }
         if (!frame.mouseTracking && when (val current = state) {
                 is State.Browsing -> true
                 is State.Holding -> current.bookmark.mouseTracking
@@ -127,12 +137,13 @@ internal class ReadingPosition {
     }
 
     /** reportGrid runs after every bind. Suppress IME reflow until we present live output. */
-    fun deferResize(frame: Frame): Boolean = mode != ScrollOnInput.Follow &&
+    fun deferResize(frame: Frame): Boolean = binding.mode != ScrollOnInput.Follow &&
         (frame.inHistory() || state is State.Holding || state is State.Browsing)
 
     fun restore(scope: CoroutineScope, worker: CoroutineDispatcher) {
         val away = state as? State.Away ?: return
-        val history = source ?: return
+        val attached = binding as? Binding.Attached ?: return
+        val history = attached.history
         val target = away.bookmark.scrollBounds?.position
         if (target == null) {
             state = State.Holding(away.bookmark)
@@ -153,7 +164,7 @@ internal class ReadingPosition {
                 }
                 false
             }
-            if (source === history && (state as? State.Restoring)?.away === away) {
+            if ((binding as? Binding.Attached)?.history === history && (state as? State.Restoring)?.away === away) {
                 state = if (onScreen) State.Free else State.Holding(away.bookmark)
             }
         }

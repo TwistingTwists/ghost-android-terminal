@@ -5,34 +5,19 @@
       "rule": "kotlin/no-hardcoded-dispatcher",
       "bindings": {
         "Disp": "Default"
-      },
-      "count": 4
+      }
     },
     {
       "rule": "kotlin/no-hardcoded-dispatcher",
       "bindings": {
         "Disp": "IO"
       },
-      "count": 11
+      "count": 5
     },
     {
       "rule": "kotlin/no-not-null-assertion",
       "bindings": {},
-      "count": 12
-    },
-    {
-      "rule": "structure/large-types",
-      "bindings": {
-        "N": 44,
-        "T": "core/src/test/kotlin/dev/local/ghostterm/core/config/ConfigParserTest.kt#ConfigParserTest"
-      }
-    },
-    {
-      "rule": "structure/large-types",
-      "bindings": {
-        "N": 46,
-        "T": "app/src/main/java/dev/local/ghostterm/ui/terminal/TerminalView.kt#TerminalView"
-      }
+      "count": 11
     }
   ]
 }

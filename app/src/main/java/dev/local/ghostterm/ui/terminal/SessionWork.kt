@@ -10,11 +10,22 @@ import dev.local.ghostterm.core.SessionInfo
 import dev.local.ghostterm.core.SessionId
 import dev.local.ghostterm.core.Sessions
 import dev.local.ghostterm.core.TerminalSession
+import dev.local.ghostterm.core.dictation.Corrections
 import dev.local.ghostterm.core.dictation.Dictation
 import dev.local.ghostterm.core.dictation.DictationController
+import dev.local.ghostterm.core.dictation.Recorder
+import dev.local.ghostterm.core.dictation.Transcriber
 import dev.local.ghostterm.core.input.*
 import dev.local.ghostterm.ui.terminal.scroll.ReadingPosition
 import kotlinx.coroutines.*
+
+/** Narrow input and dictation dependencies needed to bind a [SessionWork]. */
+internal interface SessionInputServices {
+    val io: CoroutineDispatcher
+    val recorder: Recorder
+    val corrections: Corrections
+    fun transcriber(): Transcriber
+}
 
 /**
  * Per-shell input attachment ownership.
@@ -109,7 +120,7 @@ internal class SessionWork(
     fun bind(
         session: TerminalSession,
         images: ImageStore?,
-        services: TerminalServices,
+        services: SessionInputServices,
         feedback: Feedback = this.feedback,
     ): InputBinding {
         check(!focus.closed) { "Session input is closed." }
@@ -117,7 +128,7 @@ internal class SessionWork(
         resetInput()
         val capabilities = if (images == null) PasteCapabilities.TextOnly else PasteCapabilities.TextAndImages
         val reading = ReadingPosition()
-        val controller = PasteController(scope, services.dispatchers.io, capabilities, images) {
+        val controller = PasteController(scope, services.io, capabilities, images) {
             session.capturePaste()?.let { target ->
                 PasteTarget { text -> target.submit(text).also { if (it) reading.input() } }
             }
@@ -133,10 +144,10 @@ internal class SessionWork(
         return binding
     }
 
-    private fun dictation(services: TerminalServices): Dictation = draft ?: DictationController(
-        { services.dictationEngines.transcriber() },
+    private fun dictation(services: SessionInputServices): Dictation = draft ?: DictationController(
+        { services.transcriber() },
         services.recorder,
-        services.dictationStore,
+        services.corrections,
         scope,
         holdInserted = { delay(450L) },
     ) { text -> check(focus.target?.ordered?.paste(text) == true) { "Terminal input unavailable." } }.also { draft = it }
@@ -185,7 +196,7 @@ internal class LocalSessionWork(private val scope: CoroutineScope, sessions: Ses
         }
     }
 
-    fun bind(info: SessionInfo, session: TerminalSession, services: TerminalServices): InputBinding {
+    fun bind(info: SessionInfo, session: TerminalSession, services: SessionInputServices): InputBinding {
         val store = stores.getOrPut(info.environment) { images(info.environment) }
         return work.getOrPut(info.id) { SessionWork(scope) }.bind(session, store, services)
     }

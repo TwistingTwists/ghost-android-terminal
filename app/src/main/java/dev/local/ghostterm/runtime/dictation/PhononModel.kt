@@ -3,48 +3,24 @@ package dev.local.ghostterm.runtime
 import android.content.Context
 import android.net.Uri
 import android.os.Build
-import dev.local.ghostterm.core.dictation.Transcriber
 import dev.local.ghostterm.io.VerifiedCopy
 import java.io.File
 import java.util.zip.GZIPInputStream
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
-import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import org.apache.commons.compress.archivers.tar.TarArchiveInputStream
 
-internal sealed interface ModelInstallation {
-    data object Absent : ModelInstallation
-    data class Installing(val stage: String, val bytes: Long = 0, val total: Long? = null) : ModelInstallation
-    data object Installed : ModelInstallation
-    data class Failed(val message: String) : ModelInstallation
-}
-
-internal interface DictationModel : Transcriber {
-    val installation: StateFlow<ModelInstallation>
-    fun install(source: Uri? = null)
-    fun cancelInstall()
-    fun dismissFailure()
-
-    /**
-     * Tells the model whether the terminal is on screen. A model closes its native engine when
-     * the app goes to the background and may reopen it on the next take. Models that do not keep
-     * a native engine open can leave this alone.
-     */
-    fun setVisible(visible: Boolean) = Unit
-}
-
 internal class PhononModel(
     context: Context,
     private val scope: CoroutineScope,
-    ioDispatcher: CoroutineDispatcher,
+    private val ioDispatcher: CoroutineDispatcher,
     private val englishOnly: () -> Boolean = { true },
 ) : DictationModel {
     private companion object {
@@ -117,7 +93,7 @@ internal class PhononModel(
         val useZig = enabled && Build.VERSION.SDK_INT >= 29
         if (zigEnabled == useZig) return
         zigEnabled = useZig
-        scope.launch(Dispatchers.IO) {
+        scope.launch(ioDispatcher) {
             inferenceLock.withLock {
                 if (!visible || !zigEnabled) worker.close()
                 if (!visible || zigEnabled) closeNative()
@@ -128,7 +104,7 @@ internal class PhononModel(
     override fun setVisible(visible: Boolean) {
         this.visible = visible
         if (visible) return
-        scope.launch(Dispatchers.IO) {
+        scope.launch(ioDispatcher) {
             inferenceLock.withLock {
                 if (!this@PhononModel.visible) {
                     worker.close()
@@ -146,7 +122,7 @@ internal class PhononModel(
     }
 
     override fun preload() {
-        scope.launch(Dispatchers.IO) {
+        scope.launch(ioDispatcher) {
             inferenceLock.withLock {
                 if (!visible || !isInstalled()) return@withLock
                 if (!zigEnabled || !worker.preload()) openEngineIfNeeded()
@@ -158,7 +134,7 @@ internal class PhononModel(
         if (nativeHandle == 0L && isInstalled()) nativeHandle = PhononNative.openPhonon(modelDirectory.absolutePath)
     }
 
-    override suspend fun transcribe(pcm: ShortArray, sampleRate: Int): String = withContext(Dispatchers.IO) {
+    override suspend fun transcribe(pcm: ShortArray, sampleRate: Int): String = withContext(ioDispatcher) {
         inferenceLock.withLock {
             if (!visible) throw CancellationException("Dictation is no longer visible.")
             val english = englishOnly()

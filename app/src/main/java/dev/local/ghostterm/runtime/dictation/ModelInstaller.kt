@@ -3,6 +3,7 @@ package dev.local.ghostterm.runtime
 import android.content.Context
 import android.net.Uri
 import dev.local.ghostterm.async.SingleFlight
+import dev.local.ghostterm.core.dictation.Transcriber
 import dev.local.ghostterm.io.VerifiedCopy
 import java.io.File
 import kotlinx.coroutines.CoroutineDispatcher
@@ -10,7 +11,29 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+
+internal sealed interface ModelInstallation {
+    data object Absent : ModelInstallation
+    data class Installing(val stage: String, val bytes: Long = 0, val total: Long? = null) : ModelInstallation
+    data object Installed : ModelInstallation
+    data class Failed(val message: String) : ModelInstallation
+}
+
+internal interface DictationModel : Transcriber {
+    val installation: StateFlow<ModelInstallation>
+    fun install(source: Uri? = null)
+    fun cancelInstall()
+    fun dismissFailure()
+
+    /**
+     * Tells the model whether the terminal is on screen. A model closes its native engine when
+     * the app goes to the background and may reopen it on the next take. Models that do not keep
+     * a native engine open can leave this alone.
+     */
+    fun setVisible(visible: Boolean) = Unit
+}
 
 /** Each engine owns a private scratch directory and decides how to activate its verified file. */
 internal class ModelInstaller(

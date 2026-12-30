@@ -96,38 +96,67 @@ internal fun resolveDragEdit(
     SelectionEdit.MoveEnd
 }
 
-internal fun edgeScrollDirection(y: Float, cellHeight: Int, viewHeight: Int): Int = when {
-    y < cellHeight -> -1
-    y >= viewHeight - cellHeight -> 1
-    else -> 0
+internal enum class EdgeScrollDirection(val step: Int) {
+    Up(-1),
+    Down(1),
 }
 
-/** Pointer and handle fields for one gesture, owned only while a drag is active. */
-private class HandleDrag {
-    var attempt: SelectionAttempt? = null
-    var handle: SelectionEdit? = null
-    var touchX = 0f
-    var touchY = 0f
-    var offsetX = 0f
-    var offsetY = 0f
-    var anchorColumn = 0
-    var anchorRow = 0
-    var column = 0
-    var row = 0
-    var handleGesture = false
+internal fun edgeScrollDirection(y: Float, cellHeight: Int, viewHeight: Int): EdgeScrollDirection? = when {
+    y < cellHeight -> EdgeScrollDirection.Up
+    y >= viewHeight - cellHeight -> EdgeScrollDirection.Down
+    else -> null
+}
 
-    fun reset() {
-        attempt = null
-        handle = null
-        touchX = 0f
-        touchY = 0f
-        offsetX = 0f
-        offsetY = 0f
-        anchorColumn = 0
-        anchorRow = 0
-        column = 0
-        row = 0
-        handleGesture = false
+/** Whether a selection drag is still awaiting slop/direction or locked onto a handle. */
+internal sealed interface DragTarget {
+    data class Pending(
+        val anchorColumn: Int,
+        val anchorRow: Int,
+        val touchX: Float,
+        val touchY: Float,
+    ) : DragTarget
+
+    data class Handle(val edit: SelectionEdit) : DragTarget
+}
+
+/**
+ * Pointer, handle, and edge-scroll ownership for one selection drag gesture.
+ *
+ * ```
+ * Idle --[long press]--> Active(target=Pending, fromHandle=false, edgeScroll=null)
+ *      --[handle grab]-> Active(target=Handle,  fromHandle=true,  edgeScroll=null)
+ * Active --[move past slop]--> Active(target=Handle, edgeScroll=EdgeScroll?)
+ * Active --[up / cancel / release]--> Idle
+ * ```
+ */
+internal sealed interface HandleDrag {
+    data object Idle : HandleDrag
+
+    data class Active(
+        val attempt: SelectionAttempt,
+        val target: DragTarget,
+        val fromHandle: Boolean,
+        val offsetX: Float,
+        val offsetY: Float,
+        val column: Int,
+        val row: Int,
+        val edgeScroll: EdgeScroll? = null,
+    ) : HandleDrag {
+        data class EdgeScroll(val direction: EdgeScrollDirection, val task: Runnable)
+
+        val handle: SelectionEdit? get() = (target as? DragTarget.Handle)?.edit
+
+        fun withinSlop(x: Float, y: Float, touchSlop: Int): Boolean {
+            val pending = target as? DragTarget.Pending ?: return false
+            val dx = x - pending.touchX
+            val dy = y - pending.touchY
+            return dx * dx + dy * dy < touchSlop * touchSlop
+        }
+
+        fun resolveEdit(column: Int, row: Int): SelectionEdit = when (val current = target) {
+            is DragTarget.Handle -> current.edit
+            is DragTarget.Pending -> resolveDragEdit(null, column, row, current.anchorColumn, current.anchorRow)
+        }
     }
 }
 
@@ -146,36 +175,39 @@ internal class TerminalSelectionController(
     private var toolbar: ActionMode? = null
     private val editor = SelectionEditor(view)
     private val session = SelectionSession(::release)
-    private val drag = HandleDrag()
+    private var drag: HandleDrag = HandleDrag.Idle
     private val location = IntArray(2)
     private val handleXY = FloatArray(4)
     val active get() = session.current
     fun copy(attempt: SelectionAttempt) = session.copy(attempt)
     val selected get() = session.current != null
-    private val dragging get() = session.dragging
+    private val dragging get() = session.dragging && drag is HandleDrag.Active
     private val touchSlop = ViewConfiguration.get(view.context).scaledTouchSlop
     private val radius = 7f * view.resources.displayMetrics.density
     private val handlePaint = Paint(Paint.ANTI_ALIAS_FLAG)
-    private var edge = 0
-    private var edgeScroll: Runnable? = null
 
-    private fun changeEdge(direction: Int, attempt: SelectionAttempt) {
-        if (direction == edge) return
-        edge = direction
-        edgeScroll?.let(view::removeCallbacks)
-        edgeScroll = null
-        if (direction == 0) return
+    private fun changeEdge(direction: EdgeScrollDirection?, attempt: SelectionAttempt) {
+        val active = drag as? HandleDrag.Active ?: return
+        if (active.attempt !== attempt || active.edgeScroll?.direction == direction) return
+        active.edgeScroll?.let { view.removeCallbacks(it.task) }
+        if (direction == null) {
+            drag = active.copy(edgeScroll = null)
+            return
+        }
         val task = object : Runnable {
             override fun run() {
-                if (!session.dragging || drag.attempt !== attempt || session.current !== attempt ||
-                    edgeScroll !== this) return
-                currentPort().selection.onScroll(direction)
-                val handle = drag.handle ?: return
-                if (session.move(attempt, drag.column, drag.row, handle) && edgeScroll === this &&
-                    drag.attempt === attempt) view.postDelayed(this, 70)
+                val current = drag as? HandleDrag.Active ?: return
+                if (!session.dragging || current.attempt !== attempt || session.current !== attempt ||
+                    current.edgeScroll?.task !== this) return
+                currentPort().selection.onScroll(direction.step)
+                val handle = current.handle ?: return
+                if (session.move(attempt, current.column, current.row, handle)) {
+                    val after = drag as? HandleDrag.Active
+                    if (after?.edgeScroll?.task === this && after.attempt === attempt) view.postDelayed(this, 70)
+                }
             }
         }
-        edgeScroll = task
+        drag = active.copy(edgeScroll = HandleDrag.Active.EdgeScroll(direction, task))
         view.postDelayed(task, 70)
     }
 
@@ -195,11 +227,9 @@ internal class TerminalSelectionController(
     }
 
     fun stopDrag() {
-        drag.reset()
+        (drag as? HandleDrag.Active)?.edgeScroll?.let { view.removeCallbacks(it.task) }
+        drag = HandleDrag.Idle
         session.endDrag()
-        edge = 0
-        edgeScroll?.let(view::removeCallbacks)
-        edgeScroll = null
     }
 
     fun begin(displayed: Frame, column: Int, row: Int): Boolean {
@@ -222,17 +252,15 @@ internal class TerminalSelectionController(
         if (!begin(displayed, col, row)) return
         val attempt = session.current ?: return
         if (!session.startDrag(attempt)) return
-        drag.attempt = attempt
-        drag.handle = null
-        drag.anchorColumn = col
-        drag.anchorRow = row
-        drag.column = col
-        drag.row = row
-        drag.touchX = event.x
-        drag.touchY = event.y
-        drag.offsetX = panX.toFloat()
-        drag.offsetY = panY.toFloat()
-        drag.handleGesture = false
+        drag = HandleDrag.Active(
+            attempt = attempt,
+            target = DragTarget.Pending(col, row, event.x, event.y),
+            fromHandle = false,
+            offsetX = panX.toFloat(),
+            offsetY = panY.toFloat(),
+            column = col,
+            row = row,
+        )
         menuColumn = col
         menuRow = row
         view.requestFocus()
@@ -266,12 +294,10 @@ internal class TerminalSelectionController(
     fun onTouchEvent(event: MotionEvent, forwardUp: (MotionEvent) -> Unit): Boolean {
         val action = event.actionMasked
         if (action == MotionEvent.ACTION_CANCEL) {
-            val wasDragging = dragging
-            val handleGesture = drag.handleGesture
-            if (!wasDragging && !handleGesture) return false
+            val active = drag as? HandleDrag.Active ?: return false
             stopDrag()
             // A later handle release can open the toolbar, even in fullscreen.
-            if (!handleGesture) forwardUp(event)
+            if (!active.fromHandle) forwardUp(event)
             return true
         }
         if (event.pointerCount > 1) {
@@ -293,56 +319,51 @@ internal class TerminalSelectionController(
                 stopDrag()
                 if (!session.startDrag(attempt)) return false
                 val (column, row) = cell
-                drag.attempt = attempt
-                drag.handle = handle
-                drag.handleGesture = true
-                drag.anchorColumn = column
-                drag.anchorRow = row
-                drag.column = column
-                drag.row = row
+                drag = HandleDrag.Active(
+                    attempt = attempt,
+                    target = DragTarget.Handle(handle),
+                    fromHandle = true,
+                    // Preserve where the finger grabbed the handle so it never jumps a row.
+                    offsetX = (column + .5f) * cellWidth - event.x,
+                    offsetY = (row + .5f) * cellHeight - event.y,
+                    column = column,
+                    row = row,
+                )
                 menuColumn = column
                 menuRow = row
-                drag.touchX = event.x
-                drag.touchY = event.y
-                // Preserve where the finger grabbed the handle so it never jumps a row.
-                drag.offsetX = (column + .5f) * cellWidth - event.x
-                drag.offsetY = (row + .5f) * cellHeight - event.y
                 return true
             }
         }
-        if (dragging) {
-            val attempt = drag.attempt ?: return true
+        val active = drag as? HandleDrag.Active
+        if (session.dragging && active != null) {
+            val attempt = active.attempt
             if (session.current !== attempt) {
                 stopDrag()
                 return true
             }
             when (action) {
                 MotionEvent.ACTION_MOVE -> {
-                    val dx = event.x - drag.touchX
-                    val dy = event.y - drag.touchY
-                    if (drag.handle == null && dx * dx + dy * dy < touchSlop * touchSlop) return true
-                    val (col, row) = cellAt(screen, event.x + drag.offsetX, event.y + drag.offsetY,
+                    if (active.withinSlop(event.x, event.y, touchSlop)) return true
+                    val (col, row) = cellAt(screen, event.x + active.offsetX, event.y + active.offsetY,
                         cellWidth, cellHeight)
-                    val edit = resolveDragEdit(drag.handle, col, row, drag.anchorColumn, drag.anchorRow)
-                    drag.handle = edit
+                    val edit = active.resolveEdit(col, row)
+                    drag = active.copy(target = DragTarget.Handle(edit), column = col, row = row)
                     if (!move(attempt, col, row, edit)) {
                         stopDrag()
                         return true
                     }
-                    drag.column = col
-                    drag.row = row
                     menuColumn = col
                     menuRow = row
-                    val direction = if (reader() != null) 0 else edgeScrollDirection(event.y, cellHeight, view.height)
+                    val direction = if (reader() != null) null else edgeScrollDirection(event.y, cellHeight, view.height)
                     changeEdge(direction, attempt)
                     toolbar?.hide(250)
                     return true
                 }
                 MotionEvent.ACTION_UP -> {
-                    val handleGesture = drag.handleGesture
+                    val fromHandle = active.fromHandle
                     stopDrag()
                     // Complete any long-press gesture before accepting the next handle drag.
-                    if (!handleGesture) forwardUp(event)
+                    if (!fromHandle) forwardUp(event)
                     if (toolbar == null) showToolbar(attempt) else toolbar?.invalidate()
                     toolbar?.invalidateContentRect()
                     return true

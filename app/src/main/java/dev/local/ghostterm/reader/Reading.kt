@@ -130,10 +130,10 @@ private fun ColumnScope.SavedHistoryBody(source: ReaderSource.SavedHistory, font
             policy.toggle(saved.id)
         }) {
             Text(when (status.mode) {
-                HistoryPrivacy.Mode.Public -> "Make private"
-                HistoryPrivacy.Mode.Private -> "Private · save?"
-                HistoryPrivacy.Mode.MakingPrivate -> "Making private…"
-                HistoryPrivacy.Mode.EnablingSave -> "Enabling save…"
+                ReaderPrivacy.Mode.Public -> "Make private"
+                ReaderPrivacy.Mode.Private -> "Private · save?"
+                ReaderPrivacy.Mode.MakingPrivate -> "Making private…"
+                ReaderPrivacy.Mode.EnablingSave -> "Enabling save…"
             })
         }
         Spacer(Modifier.weight(1f))

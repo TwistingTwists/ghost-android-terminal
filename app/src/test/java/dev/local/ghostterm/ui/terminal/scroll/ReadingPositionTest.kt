@@ -210,4 +210,24 @@ class ReadingPositionTest {
         assertSame(frame, position.display(frame))
         assertNull(position.action(frame))
     }
+
+    @Test fun detachedDisplayAndMismatchedDetachDoNotCorruptBinding() {
+        val mouseFrame = frame.copy(scrollBounds = null, mouseTracking = true)
+        // Display while detached must not seed applicationScroll.
+        assertSame(mouseFrame, position.display(mouseFrame))
+        position.applicationScroll(-3)
+        assertNull(position.action(mouseFrame))
+
+        val other = HistoryScroll({ frame }) { _, _, _ -> null }
+        attach(ScrollOnInput.Stay)
+        // Detaching a different history leaves the active binding intact.
+        position.detach(other)
+        position.input()
+        assertEquals(Action.Live, position.action(frame))
+
+        // Re-attaching with a different history clears stale displayed frame while preserving policy bookmark.
+        position.attach(other, ScrollOnInput.Stay) {}
+        position.applicationScroll(-2)
+        assertEquals(Action.Live, position.action(frame))
+    }
 }

@@ -337,6 +337,7 @@ internal fun newDictationEngines(
     context: Context,
     scope: CoroutineScope,
     ioDispatcher: CoroutineDispatcher,
+    computeDispatcher: CoroutineDispatcher = ioDispatcher,
     readLanguageConfig: (() -> String?)? = null,
     writeLanguageConfig: ((DictationLanguage) -> Unit)? = null,
     observeLanguageConfig: StateFlow<DictationLanguage>? = null,
@@ -358,9 +359,9 @@ internal fun newDictationEngines(
     val engines = DictationEngines(
         engines = buildList {
             add(DictationEngine(DictationEngineCatalog.phonon, phonon))
-            add(DictationEngine(DictationEngineCatalog.whistle, WhistleModel(context, scope, ioDispatcher)))
+            add(DictationEngine(DictationEngineCatalog.whistle, WhistleModel(context, scope, ioDispatcher, computeDispatcher)))
             if (Native.supportsPhononDotprod()) {
-                add(DictationEngine(DictationEngineCatalog.redux, ReduxModel(context, scope, ioDispatcher)))
+                add(DictationEngine(DictationEngineCatalog.redux, ReduxModel(context, scope, ioDispatcher, computeDispatcher)))
             }
         },
         scope = scope,

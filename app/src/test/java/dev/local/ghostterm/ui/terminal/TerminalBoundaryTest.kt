@@ -90,8 +90,36 @@ class TerminalBoundaryTest {
         assertEquals(SelectionEdit.MoveStart, resolveDragEdit(null, column = 1, row = 0, anchorColumn = 2, anchorRow = 0))
         assertEquals(SelectionEdit.MoveEnd, resolveDragEdit(null, column = 3, row = 0, anchorColumn = 2, anchorRow = 0))
         assertEquals(SelectionEdit.MoveStart, resolveDragEdit(SelectionEdit.MoveStart, column = 5, row = 5, anchorColumn = 2, anchorRow = 0))
-        assertEquals(-1, edgeScrollDirection(5f, cellHeight = 20, viewHeight = 100))
-        assertEquals(1, edgeScrollDirection(85f, cellHeight = 20, viewHeight = 100))
-        assertEquals(0, edgeScrollDirection(50f, cellHeight = 20, viewHeight = 100))
+        assertEquals(EdgeScrollDirection.Up, edgeScrollDirection(5f, cellHeight = 20, viewHeight = 100))
+        assertEquals(EdgeScrollDirection.Down, edgeScrollDirection(85f, cellHeight = 20, viewHeight = 100))
+        assertNull(edgeScrollDirection(50f, cellHeight = 20, viewHeight = 100))
+    }
+
+    @Test fun handleDragSeparatesPendingSlopFromLockedHandle() {
+        val attempt = dev.local.ghostterm.ui.terminal.selection.SelectionAttempt(
+            edit = { _, _, _ -> true },
+            text = { "hi" },
+            clear = {},
+            copy = {},
+        )
+        val pending = HandleDrag.Active(
+            attempt = attempt,
+            target = DragTarget.Pending(anchorColumn = 4, anchorRow = 2, touchX = 100f, touchY = 200f),
+            fromHandle = false,
+            offsetX = 0f,
+            offsetY = 0f,
+            column = 4,
+            row = 2,
+        )
+        assertNull(pending.handle)
+        assertTrue(pending.withinSlop(103f, 204f, touchSlop = 10))
+        assertFalse(pending.withinSlop(120f, 200f, touchSlop = 10))
+        assertEquals(SelectionEdit.MoveStart, pending.resolveEdit(column = 2, row = 2))
+        assertEquals(SelectionEdit.MoveEnd, pending.resolveEdit(column = 6, row = 2))
+
+        val locked = pending.copy(target = DragTarget.Handle(SelectionEdit.MoveStart))
+        assertEquals(SelectionEdit.MoveStart, locked.handle)
+        assertFalse(locked.withinSlop(100f, 200f, touchSlop = 10))
+        assertEquals(SelectionEdit.MoveStart, locked.resolveEdit(column = 9, row = 9))
     }
 }

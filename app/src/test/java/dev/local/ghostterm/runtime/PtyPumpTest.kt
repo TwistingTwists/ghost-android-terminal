@@ -90,6 +90,28 @@ class PtyPumpTest {
         assertTrue(pacer.shouldFlush(-47L.ms))
         pacer.clear()
         assertFalse(pacer.dirty)
+        assertEquals(-1, pacer.pollTimeoutMs(-47L.ms))
+        // clear() resets back to Idle so the next chunk publishes immediately even 1 ms later.
+        assertTrue(pacer.onData(-46L.ms))
+        assertFalse(pacer.dirty)
+    }
+
+    @Test
+    fun closeImmediatelyAfterStartWakesValidFdAndClosesWakeFdExactlyOnce() {
+        repeat(20) { iteration ->
+            val harness = FakePtyHarness(wakeFd = 40 + iteration)
+            val exited = CountDownLatch(1)
+            val shell = harness.openShell()
+
+            shell.start { exited.countDown() }
+            shell.close()
+            shell.close() // repeated close must not double-wake or double-close
+
+            assertTrue("Pump thread did not exit on iteration $iteration", exited.await(5, TimeUnit.SECONDS))
+            assertEquals(listOf(40 + iteration), harness.openedWakeFds)
+            assertEquals(listOf(40 + iteration), harness.wokenWakeFds)
+            assertEquals(listOf(40 + iteration), harness.closedWakeFds)
+        }
     }
 
     @Test
@@ -519,11 +541,14 @@ class PtyPumpTest {
         assertTrue(exited.await(5, TimeUnit.SECONDS))
     }
 
-    private class FakePtyHarness {
+    private class FakePtyHarness(private val wakeFd: Int = 99) {
         private val nowNs = AtomicLong(1_000_000_000L)
         private val pollEvents = LinkedBlockingQueue<Int>()
         private val wakeSignals = LinkedBlockingQueue<Unit>()
         private val timeoutsSeen = LinkedBlockingQueue<Int>()
+        val openedWakeFds = CopyOnWriteArrayList<Int>()
+        val wokenWakeFds = CopyOnWriteArrayList<Int>()
+        val closedWakeFds = CopyOnWriteArrayList<Int>()
 
         @Volatile var onConsume: () -> Int = { 0 }
         @Volatile var onEvents: () -> Int = { 0 }
@@ -593,12 +618,15 @@ class PtyPumpTest {
 
         private val io = object : PtyIo {
             override fun spawn(command: SessionCommand, grid: Grid): Pair<Int, Int> = 11 to 222
-            override fun openWakeFd(): Int = 99
+            override fun openWakeFd(): Int = wakeFd.also { openedWakeFds += it }
             override fun wakePump(wakeFd: Int) {
+                wokenWakeFds += wakeFd
                 wakeSignals.offer(Unit)
                 pollEvents.offer(0)
             }
-            override fun closeWakeFd(wakeFd: Int) {}
+            override fun closeWakeFd(wakeFd: Int) {
+                closedWakeFds += wakeFd
+            }
             override fun pump(master: Int, wakeFd: Int, timeoutMs: Int): Int {
                 timeoutsSeen.offer(timeoutMs)
                 return pollEvents.take()

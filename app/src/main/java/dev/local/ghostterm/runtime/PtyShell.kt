@@ -26,25 +26,31 @@ internal data class RepaintBoundary(val time: Long, val flags: Int)
  * Child process and pump ownership for [PtyShell].
  *
  * ```
- *   Created --[start()]--> Running --[finish()]--> Exited --[restart()]--> Spawning
- *      |                      |                      |                        |
- *   [stop()]               [stop()]               [stop()]                 [stop()]
- *      |                      v                      |                        |
- *      |                   Stopping --[finish()]-----+------------------------+
- *      |                                             v                        |
- *      +---------------------------------------> Destroyed <------------------+
- *                                                    ^
+ *   Created --[start(wakeFd)]--> Running(wakeFd) --[finish()]--> Exited --[restart()]--> Spawning
+ *      |                             |                             |                        |
+ *   [stop()]                      [stop()]                      [stop()]                 [stop()]
+ *      |                             v                             |                        |
+ *      |                     Stopping(wakeFd) --[finish()]---------+------------------------+
+ *      |                                                           v                        |
+ *      +------------------------------------------------------> Destroyed <-----------------+
+ *                                                                  ^
  *   Spawning --[spawn ok]--> Created   Spawning --[spawn failed]--> Exited
  * ```
  *
- * A running pump owns cleanup until it reports exit. Only an exited child can restart.
+ * `wakeFd` is opened before entering [Running] and lives only in [Running] and [Stopping].
+ * A running pump owns cleanup and closes `wakeFd` once on [finish]. Only an exited child can restart.
  */
-internal enum class PtyPhase {
-    Created, Running, Exited, Spawning, Stopping, Destroyed;
+internal sealed interface PtyPhase {
+    data object Created : PtyPhase
+    data class Running(val wakeFd: Int) : PtyPhase
+    data object Exited : PtyPhase
+    data object Spawning : PtyPhase
+    data class Stopping(val wakeFd: Int) : PtyPhase
+    data object Destroyed : PtyPhase
 
-    fun start(): PtyPhase {
+    fun start(wakeFd: Int): Running {
         check(this == Created) { "Cannot start a $this terminal" }
-        return Running
+        return Running(wakeFd)
     }
 
     fun restart(): PtyPhase {
@@ -52,14 +58,15 @@ internal enum class PtyPhase {
         return Spawning
     }
 
-    fun finish() = when (this) {
-        Running -> Exited
-        Stopping -> Destroyed
+    fun finish(): PtyPhase = when (this) {
+        is Running -> Exited
+        is Stopping -> Destroyed
         else -> error("No pump to finish")
     }
 
-    fun stop() = when (this) {
-        Running, Stopping -> Stopping
+    fun stop(): PtyPhase = when (this) {
+        is Running -> Stopping(wakeFd)
+        is Stopping -> this
         else -> Destroyed
     }
 }
@@ -121,8 +128,16 @@ internal sealed interface FrameGate {
 /**
  * Coalesces sustained PTY bursts to ~60 Hz while keeping interactive output immediate.
  *
- * - Output arriving after an idle gap (>= [frameIntervalNs]) publishes immediately (0 ms).
- * - Follow-up output within the frame window marks the frame dirty; if the PTY then goes quiet
+ * ```
+ *   Idle --[onData / published]--> Cooldown(publishedAtNs, quietFlushUsed)
+ *     ^                              |   ^                          |
+ *     |                       [onData within window]                |
+ *     |                              v   | [shouldFlush / onData >= frameIntervalNs]
+ *     +---------[clear()]-------- Pending(publishedAtNs, lastDataNs, quietFlushUsed)
+ * ```
+ *
+ * - Output arriving in [State.Idle] or after an idle gap (>= [frameIntervalNs]) publishes immediately (0 ms).
+ * - Follow-up output within the frame window enters [State.Pending]; if the PTY then goes quiet
  *   for [quietFlushNs] (e.g. a 2-chunk TUI redraw), one trailing flush publishes without waiting
  *   for the full 16 ms frame interval.
  * - Sustained bursts never go quiet long enough to trigger the quiet flush, so they publish at
@@ -132,44 +147,57 @@ internal class FramePacer(
     private val frameIntervalNs: Long = FRAME_INTERVAL_NS,
     private val quietFlushNs: Long = QUIET_FLUSH_NS,
 ) {
-    private var hasPublished = false
-    private var lastPublishNs = 0L
-    private var lastDataNs = 0L
-    private var quietFlushed = false
-    var dirty = false
-        private set
+    private sealed interface State {
+        data object Idle : State
+        data class Cooldown(val publishedAtNs: Long, val quietFlushUsed: Boolean) : State
+        data class Pending(val publishedAtNs: Long, val lastDataNs: Long, val quietFlushUsed: Boolean) : State
+    }
+
+    private var state: State = State.Idle
+    val dirty: Boolean get() = state is State.Pending
 
     fun published(now: Long, quietFlush: Boolean = false) {
-        hasPublished = true
-        lastPublishNs = now
-        dirty = false
-        quietFlushed = quietFlush
+        state = State.Cooldown(publishedAtNs = now, quietFlushUsed = quietFlush)
     }
 
     fun clear() {
-        dirty = false
-        quietFlushed = false
+        state = State.Idle
     }
 
     /** Record newly parsed bytes; returns true when the caller should publish immediately. */
-    fun onData(now: Long): Boolean {
-        lastDataNs = now
-        if (!hasPublished || now - lastPublishNs >= frameIntervalNs) {
+    fun onData(now: Long): Boolean = when (val current = state) {
+        State.Idle -> {
             published(now, quietFlush = false)
-            return true
+            true
         }
-        dirty = true
-        return false
+        is State.Cooldown -> {
+            if (now - current.publishedAtNs >= frameIntervalNs) {
+                published(now, quietFlush = false)
+                true
+            } else {
+                state = State.Pending(current.publishedAtNs, now, current.quietFlushUsed)
+                false
+            }
+        }
+        is State.Pending -> {
+            if (now - current.publishedAtNs >= frameIntervalNs) {
+                published(now, quietFlush = false)
+                true
+            } else {
+                state = current.copy(lastDataNs = now)
+                false
+            }
+        }
     }
 
     /** Returns true when a suppressed dirty frame is due for publication now. */
     fun shouldFlush(now: Long): Boolean {
-        if (!dirty) return false
-        if (!hasPublished || now - lastPublishNs >= frameIntervalNs) {
+        val pending = state as? State.Pending ?: return false
+        if (now - pending.publishedAtNs >= frameIntervalNs) {
             published(now, quietFlush = false)
             return true
         }
-        if (!quietFlushed && now - lastDataNs >= quietFlushNs) {
+        if (!pending.quietFlushUsed && now - pending.lastDataNs >= quietFlushNs) {
             published(now, quietFlush = true)
             return true
         }
@@ -178,9 +206,9 @@ internal class FramePacer(
 
     /** Milliseconds until the next deferred flush, or -1 if no flush is pending. */
     fun pollTimeoutMs(now: Long): Int {
-        if (!dirty) return -1
-        val frameLeft = if (!hasPublished) 0L else frameIntervalNs - (now - lastPublishNs)
-        val quietLeft = if (!quietFlushed) quietFlushNs - (now - lastDataNs) else Long.MAX_VALUE
+        val pending = state as? State.Pending ?: return -1
+        val frameLeft = frameIntervalNs - (now - pending.publishedAtNs)
+        val quietLeft = if (!pending.quietFlushUsed) quietFlushNs - (now - pending.lastDataNs) else Long.MAX_VALUE
         val waitNs = minOf(frameLeft, quietLeft)
         if (waitNs <= 0L) return 0
         return ((waitNs + 999_999L) / 1_000_000L).toInt().coerceAtLeast(1)
@@ -293,9 +321,8 @@ internal class PtyShell internal constructor(
     // Strict lock hierarchy: channel.writeLock -> lock -> vt -> revealSignal (notify only).
     private val channel = PtyChannel(io)
     private val lock = Any()
-    private var wakeFd = -1 // Published and retired under lock by the pump thread.
-    @Volatile private var phase = PtyPhase.Created
-    private val stopping get() = phase == PtyPhase.Stopping || phase == PtyPhase.Destroyed
+    @Volatile private var phase: PtyPhase = PtyPhase.Created
+    private val stopping get() = phase is PtyPhase.Stopping || phase == PtyPhase.Destroyed
     private val exited get() = phase == PtyPhase.Exited || phase == PtyPhase.Spawning
     @Volatile private var gate: FrameGate = FrameGate.Live()
     private val revealSignal = Object()
@@ -366,18 +393,25 @@ internal class PtyShell internal constructor(
      */
     override fun start(onExit: (Int) -> Unit) {
         synchronized(lock) {
-            val running = phase.start()
+            check(phase == PtyPhase.Created) { "Cannot start a $phase terminal" }
+            val wakeFd = channel.openWake()
+            val running = phase.start(wakeFd)
             // Do not charge the frame pacer for the initial empty frame so the child's first
             // output (e.g. shell prompt) publishes immediately without waiting for a quiet flush.
             if (!holding) publish(recordPacer = false)
-            thread(name = "terminal-$pid", isDaemon = true) { pumpLoop(onExit) }
+            var started = false
+            try {
+                thread(name = "terminal-$pid", isDaemon = true) { pumpLoop(wakeFd, onExit) }
+                started = true
+            } finally {
+                if (!started) channel.closeWake(wakeFd)
+            }
             phase = running
         }
     }
 
-    private fun pumpLoop(onExit: (Int) -> Unit) {
+    private fun pumpLoop(wakeFd: Int, onExit: (Int) -> Unit) {
         try {
-            synchronized(lock) { wakeFd = channel.openWake() }
             var continueDrain = false
             while (true) {
                 if (!continueDrain && !channel.pollUntilReadable(
@@ -420,7 +454,6 @@ internal class PtyShell internal constructor(
         } finally {
             val (childFd, childPid, forced) = synchronized(lock) {
                 channel.closeWake(wakeFd)
-                wakeFd = -1
                 val currentFd = fd
                 val currentPid = pid
                 phase = phase.finish()
@@ -451,7 +484,7 @@ internal class PtyShell internal constructor(
         val reapNow = synchronized(lock) {
             val old = phase
             phase = old.stop()
-            if (old == PtyPhase.Running) channel.wake(wakeFd)
+            if (old is PtyPhase.Running) channel.wake(old.wakeFd)
             selection.invalidate()
             if (phase == PtyPhase.Destroyed && vt.isOpen) {
                 destroyEngine()
@@ -603,7 +636,7 @@ internal class PtyShell internal constructor(
         val boundary = RepaintBoundary(now, if (vt.isOpen) vt.resync() else 0)
         return gate.arm(Reveal(now), boundary, fromRestart).also {
             gate = it
-            if (phase == PtyPhase.Running) channel.wake(wakeFd)
+            (phase as? PtyPhase.Running)?.let { running -> channel.wake(running.wakeFd) }
         }
     }
 

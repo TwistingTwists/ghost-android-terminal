@@ -114,7 +114,8 @@ internal class LazyVisibility<T : Any>(
 }
 
 internal class TerminalGraph(context: Context, override val dispatchers: AppDispatchers = AppDispatchers()) : TerminalServices {
-    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+    private val computeDispatcher = Dispatchers.Default
+    private val scope = CoroutineScope(SupervisorJob() + computeDispatcher)
     private val distroDirectory = File(context.filesDir, "distros")
     val phoneStorage = PhoneStorage(context)
 
@@ -189,6 +190,7 @@ internal class TerminalGraph(context: Context, override val dispatchers: AppDisp
             context = context,
             scope = scope,
             ioDispatcher = dispatchers.io,
+            computeDispatcher = computeDispatcher,
             readLanguageConfig = { dictationConfig.current().language.configName },
             writeLanguageConfig = { language ->
                 if (dictationConfig.current().language != language) dictationConfig.setLanguage(language)

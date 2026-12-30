@@ -527,8 +527,9 @@ internal class ReduxModel(
     context: Context,
     private val scope: CoroutineScope,
     private val ioDispatcher: CoroutineDispatcher,
+    computeDispatcher: CoroutineDispatcher = ioDispatcher,
 ) : SingleFileModel(
-    context, scope, ioDispatcher, "cohere-nano-redux", "Cohere Nano Redux", "cohere-nano-redux.bin",
+    context, scope, ioDispatcher, computeDispatcher, "cohere-nano-redux", "Cohere Nano Redux", "cohere-nano-redux.bin",
     MODEL_BYTES, MODEL_HASH, MODEL_URL,
 ) {
     private val lock = Mutex()

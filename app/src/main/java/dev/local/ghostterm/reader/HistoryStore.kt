@@ -9,8 +9,14 @@ internal data class PageSummary(val id: String, val title: String, val time: Lon
 
 /** Reader controls. Only the store may commit or reset persisted policy. */
 internal interface ReaderPrivacy {
-    operator fun get(id: String): HistoryPrivacy.Status
-    fun observe(id: String): kotlinx.coroutines.flow.Flow<HistoryPrivacy.Status>
+    enum class Mode { Public, MakingPrivate, Private, EnablingSave }
+    data class Status(val mode: Mode, val failed: Boolean = false) {
+        val changing get() = mode == Mode.MakingPrivate || mode == Mode.EnablingSave
+        val canSave get() = mode == Mode.Public
+    }
+
+    operator fun get(id: String): Status
+    fun observe(id: String): kotlinx.coroutines.flow.Flow<Status>
     fun toggle(id: String)
 }
 

@@ -12,9 +12,14 @@ Application / ViewModel owners (survive Activity & Compose recreation)
 |
 +-- Local runtime
 |   +-- PtyShell
-|   |   +-- PtyPhase          Created -> Running -> Exited <-> Spawning -> Destroyed
-|   |   +-- FrameGate         Live <-> Held -> Revealing -> Live | Held
-|   +-- Supervisor.State      (core) process supervision backoff
+|   |   +-- PtyPhase          Created -> Running(wakeFd) -> Exited <-> Spawning -> Destroyed
+|   |   |                     Running(wakeFd) -> Stopping(wakeFd) -> Destroyed  (wakeFd closed once on finish)
+|   |   +-- FrameGate         Live <-> Held -> Revealing(reveal, boundary, fromRestart, holding) -> Live | Held
+|   |   +-- FramePacer        Idle -> Cooldown(publishedAtNs, quietFlushUsed) <-> Pending(publishedAtNs, lastDataNs, quietFlushUsed); clear -> Idle
+|   +-- Supervisor.State      (core) Created -> Connected(epoch, health) -> Waiting(epoch, attempt, lastError, childRunning, retry?)
+|   |                                -> Spawning(epoch, attempt, lastError, work) | Revealing(epoch, attempt, lastError, work)
+|   |                                -> Connected | Waiting | Ended | Stopped  (epoch-gated waitToRetry)
+|   +-- LazyVisibility<T>     deferred singleton creation with monotonic visibility replay (TerminalApp)
 |   +-- ParserState           (core) escape sequence boundary scanner
 |   +-- DictationController   (core)
 |   |   +-- DictationState    Idle / Inserted -> Starting -> Recording -> Review(Decoding | ArmedInsert | Ready) -> Inserted -> Idle | Saving(failed) | Failure
@@ -31,17 +36,27 @@ Application / ViewModel owners (survive Activity & Compose recreation)
 |   +-- AccessState           Locked -> Authorizing -> Unlocked | Failed | Invalidated
 |   +-- LinkLifetime.Lease    Dormant -> Active(1..N) -> Idle(timer) -> Closed
 |   +-- RouteChanges.State    Online(handle) <-> Offline -> Closed  (default network hints only)
-|   +-- PairingState          Editing(code) <-> Resolving(code) -> Resolved -> Requesting -> Complete | Failed -> Closed
+|   +-- PairingState          Editing(code) <-> Resolving(code, attemptId) -> Resolved -> Requesting(resolved, attemptId)
+|   |                         -> Saving(resolved, attemptId) -> Complete | Failed(code, error, resolved?) -> Closed
 |   +-- DiscoveryState        Idle -> Loading -> Found(ids) | Failed
 |   +-- DraftState            Empty -> Editing(text) -> Ready(text) -> Empty
 |   +-- PreviewState          Closed -> Configuring -> Connecting -> Serving -> Stopped
+|   +-- TransferHub.HubState  Locked <-> Unlocked(access, watcher, hosts, owners)
 |   +-- TransferState         Idle -> Preparing -> Offered(outgoing) -> Copying <-> Paused -> Idle
 |   |                         Idle -> Checking | acceptIncoming(f) | acceptSelectedIncoming(sel) -> Copying(f, k/N)
 |   |                                 -> Verified(f) | Exporting(f, k/N) -> Idle  (orthogonal to incomingOffers & savedFiles)
 |   +-- HostWatchState        Stopped(mode) -> Streaming(StreamAll) --[Unsupported]--> Streaming(StreamSingle)
 |   |                                       --[Unsupported]--> Polling(PollSingle) <-> Backoff | Unsupported | Revoked | Closed
-|   +-- FilePickerController  Idle -> Picking(access, host, op) -> Ready | Invalidated -> Idle
+|   +-- ExecSocketLifecycle   Stopped -> Starting(generation, signal, job?) -> Running(signal, handle) -> Stopped
+|   +-- FilePickerController
+|   |   +-- PickerState<T>    Idle -> Picking(accessToken, hostId, op) -> Ready(accessToken, hostId, op, target) -> Idle
+|   |   +-- FilesDialog       Closed | Host(hostId) | AllTransfers
 |   +-- HubFeedbackState      Locked (closed) <-> Unlocked(Feedback)
+|   +-- LinkRecorder          RecorderPhase: Idle -> Recording(startedAt, outageSince?, pending?) -> Stopped
+|   +-- TypingPreview         TrackState: Idle <-> Tracking(start, row, prefix, typed, confirmed)
+|   +-- RemoteTerminal        Lifecycle: New -> Connecting(sockets) -> Live(sockets, vt, refreshing, scrolled)
+|   |                                    -> Dropped(reason, keepReading, sockets?, vt?) -> Closed(keepReading)
+|   +-- OutputCoalescer       Idle(lastPublishNanos?, quietFlushed) <-> Pending(bytes, ..., timer, token) -> Closed
 |   +-- LinkConnection
 |       +-- ShellPhase        New -> Dispatched -> Attached -> AttachOnly -> Ended | Closed
 |       +-- RecoveryPhase     Connecting -> Healthy <-> Degraded
@@ -54,17 +69,27 @@ Application / ViewModel owners (survive Activity & Compose recreation)
 |       +-- LinkGapNotice     private NoticeQueue committed on replayed() under syncLock
 |
 +-- History and model storage
-|   +-- HistoryPrivacy.Mode   Public -> MakingPrivate -> Private -> EnablingSave -> Public
+|   +-- ReaderPrivacy.Mode    Public -> MakingPrivate -> Private -> EnablingSave -> Public  (implemented by HistoryPrivacy)
 |   +-- HistoryCheckpoints    Idle -> Pending -> Writing -> Idle
 |   +-- ModelInstallation     Absent -> Installing -> Installed | Failed | Absent
 |   +-- PhononWorker.Session  Cold -> Ready(process) -> Failed | Cold; Failed -> Cold on hide or deselect
 |
 +-- Disposable UI & input boundary
+    +-- TerminalView
+    |   +-- DisplayMode       Live(frame, held, inputSuspended) | Reader(screen)
+    |   +-- LastDrawn         (frame, renderer, cursorVisible)? cleared on every renderer.release()
+    |   +-- PendingFocus      TerminalInputFocus: None | HardwareOnly | SoftKeyboard
+    +-- BackspaceHold         HoldState: Idle -> Pressed(start) -> FirstRepeat(start, previous) -> Repeating(start, previous, interval)
+    +-- ImeLineMirror         bounded surrogate-safe line mirror with readline word-boundary deleteWord()
     +-- InputOwner            Unbound -> Suspended(bound) <-> Focused(bound) -> Closed
     +-- ShareState            Empty -> Staging -> Pending <-> Replacing -> Pasting
     +-- KeyboardGate.Phase    Ready -> Suppressed(height) -> Restoring(height) -> Ready; any -> Ready on dismiss
     +-- ImeGridGate           Ready -> Waiting -> Ready; detach -> Closed
     +-- TerminalFocus.Phase   Idle <-> Captured
+    +-- TouchScrollState      Stopped -> Application(wheel, caughtFling) | History(caughtFling) -> Coasting(travelScale, lastY) -> Stopped
+    +-- ReadingPosition       State: Free | Browsing | Away | Restoring | Holding; Binding: Detached(mode) <-> Attached(history, mode, follow, displayed?)
+    +-- HandleDrag            Idle <-> Active(attempt, target = Pending | Handle, fromHandle, offset, cell, edgeScroll?)
+    +-- ScrollTimingSampler   Idle -> Measuring(drawStartNs, window?) <-> BetweenDraws(window)
     +-- HistoryMotion         Idle -> Resting -> Moving -> Settling -> Idle
     |   |                             Resting -> Idle; Moving or Settling -> Held -> Moving or Settling
     |   +-- Crossing          Ready -> Crossing -> Ready
@@ -100,13 +125,20 @@ Application / ViewModel owners (survive Activity & Compose recreation)
 
 | Machine | Owner | File |
 |---|---|---|
-| `PtyPhase`, `FrameGate` | `PtyShell` | `app/src/main/java/dev/local/ghostterm/runtime/PtyShell.kt` |
+| `PtyPhase`, `FrameGate`, `FramePacer` | `PtyShell` | `app/src/main/java/dev/local/ghostterm/runtime/PtyShell.kt` |
+| `Supervisor.State` | `Supervisor` | `core/src/main/kotlin/dev/local/ghostterm/core/Supervisor.kt` |
+| `LazyVisibility` | `TerminalGraph` | `app/src/main/java/dev/local/ghostterm/launcher/TerminalApp.kt` |
+| `RemoteTerminal.Lifecycle` | `RemoteTerminal` | `app/src/main/java/dev/local/ghostterm/link/RemoteTerminal.kt` |
 | `ShellPhase`, `RecoveryPhase`, `ReaderMode`, `LinkedView` | `LinkConnection` / `LinkedScreen` | `app/src/main/java/dev/local/ghostterm/link/recovery/RecoveryState.kt` |
-| `ScreenSync`, `ResumeScreen.Slot` | `LinkProgress` / `ResumeScreen` | `app/src/main/java/dev/local/ghostterm/link/transport/LinkSync.kt` |
+| `ScreenSync`, `ResumeScreen.Slot`, `OutputCoalescer` | `LinkProgress` / `ResumeScreen` / `RemoteDisplay` | `app/src/main/java/dev/local/ghostterm/link/transport/LinkSync.kt` |
+| `RecorderPhase` | `LinkRecorder` | `app/src/main/java/dev/local/ghostterm/link/transport/LinkRecorder.kt` |
+| `TrackState` | `TypingPreview` | `app/src/main/java/dev/local/ghostterm/link/recovery/TypingPreview.kt` |
 | `InputOwner` | `InputFocus` / `SessionWork` | `app/src/main/java/dev/local/ghostterm/ui/terminal/SessionWork.kt` |
+| `TransferHub.HubState` | `TransferHub` | `app/src/main/java/dev/local/ghostterm/link/files/TransferHub.kt` |
 | `TransferState` | `HostTransfer` | `app/src/main/java/dev/local/ghostterm/link/files/HostTransfer.kt` |
 | `HostWatchState` | `OfferWatcher` / `TransferHub` | `app/src/main/java/dev/local/ghostterm/link/files/OfferWatcher.kt` |
-| `HistoryPrivacy.Mode`, `HistoryCheckpoints` | `Vault` | `app/src/main/java/dev/local/ghostterm/reader/{HistoryPrivacy,HistoryCheckpoints}.kt` |
+| `ExecSocketLifecycle` | `LinkExecSocket` | `app/src/main/java/dev/local/ghostterm/link/files/LinkExecSocket.kt` |
+| `ReaderPrivacy.Mode`, `HistoryCheckpoints` | `Vault` / `HistoryPrivacy` | `app/src/main/java/dev/local/ghostterm/reader/{HistoryStore,HistoryPrivacy,HistoryCheckpoints}.kt` |
 | `ModelInstallation` | `ModelInstaller` | `app/src/main/java/dev/local/ghostterm/runtime/dictation/ModelInstaller.kt` |
 | `PhononWorker.Session` | `PhononModel` | `app/src/main/java/dev/local/ghostterm/runtime/dictation/PhononWorker.kt` |
 | `TakeArchive` | `DictationController` | `core/src/main/kotlin/dev/local/ghostterm/core/dictation/TakeArchive.kt` |
@@ -114,8 +146,14 @@ Application / ViewModel owners (survive Activity & Compose recreation)
 | `ChunkPhase` | `DictationChunks` | `app/src/main/java/dev/local/ghostterm/runtime/dictation/DictationChunks.kt` |
 | `SetupPromptState`, `DockSlot` | `TerminalDictation` | `app/src/main/java/dev/local/ghostterm/ui/terminal/TerminalDictation.kt` |
 | `DecodingCuePhase` | Review dock header and `DictationButton`, one instance each | `app/src/main/java/dev/local/ghostterm/ui/dictation/DecodingCue.kt` |
+| `DisplayMode`, `LastDrawn`, `TerminalInputFocus.PendingFocus` | `TerminalView` | `app/src/main/java/dev/local/ghostterm/ui/terminal/TerminalView.kt` |
+| `HoldState` | `BackspaceHold` | `app/src/main/java/dev/local/ghostterm/ui/input/BackspaceHold.kt` |
+| `ImeLineMirror` | `TerminalIme` | `app/src/main/java/dev/local/ghostterm/ui/input/ImeLineMirror.kt` |
+| `HandleDrag`, `DragTarget`, `EdgeScrollDirection` | `TerminalSelectionController` | `app/src/main/java/dev/local/ghostterm/ui/terminal/TerminalSelection.kt` |
+| `ScrollTimingSampler` | `ScrollTimings` | `app/src/main/java/dev/local/ghostterm/ui/terminal/ScrollTimings.kt` |
+| `TouchScrollState`, `ScrollDirection` | `TouchScroll` | `app/src/main/java/dev/local/ghostterm/ui/terminal/scroll/TouchScroll.kt` |
 | `KeyboardGate.Phase`, `ImeGridGate`, `TerminalFocus.Phase` | `TerminalViewport` | `app/src/main/java/dev/local/ghostterm/ui/workspace/{KeyboardGate,TerminalViewport}.kt` |
-| `ReadingPosition` | One per `InputBinding` | `app/src/main/java/dev/local/ghostterm/ui/terminal/scroll/ReadingPosition.kt` |
+| `ReadingPosition` (`State`, `Binding`) | One per `InputBinding` | `app/src/main/java/dev/local/ghostterm/ui/terminal/scroll/ReadingPosition.kt` |
 | `HistoryMotion` | `TouchScroll` in `TerminalView` | `app/src/main/java/dev/local/ghostterm/ui/terminal/scroll/HistoryMotion.kt` |
 | `AccessState` | `LinkWorkspace` / `LinkGate` | `app/src/main/java/dev/local/ghostterm/link/recovery/LinkWorkspace.kt` |
 | `ShareState` | `SharedImages` | `app/src/main/java/dev/local/ghostterm/ui/input/SharedImages.kt` |
@@ -130,7 +168,7 @@ Application / ViewModel owners (survive Activity & Compose recreation)
 | `LibraryState` | `ImageLibrary` | `app/src/main/java/dev/local/ghostterm/ui/input/ImageLibrary.kt` |
 | `NoticeQueue<T>` | Per-owner private instance | `core/src/main/kotlin/dev/local/ghostterm/async/NoticeQueue.kt` |
 | `Feedback` | `SessionWork` / `LinkConnection` / `HubFeedbackState` / `SetupRequests` | `core/src/main/kotlin/dev/local/ghostterm/core/Feedback.kt` |
-| `FilePickerController` | `LinkWorkspace` | `app/src/main/java/dev/local/ghostterm/link/recovery/LinkWorkspace.kt` |
+| `PickerState<T>`, `FilesDialog` | `FilePickerController` / `LinkWorkspace` | `app/src/main/java/dev/local/ghostterm/link/recovery/LinkWorkspace.kt` |
 | `GuardedSelection` | Local and linked session runtimes | `core/src/main/kotlin/dev/local/ghostterm/core/Terminal.kt` |
 | `SelectionSession` | `TerminalSelectionController` | `app/src/main/java/dev/local/ghostterm/ui/terminal/selection/SelectionSession.kt` |
 | `NoticePresentationSlot` | `TerminalNoticeOverlay` / `NoticeHostBar` | `app/src/main/java/dev/local/ghostterm/ui/notices/NoticeSelection.kt` |
@@ -172,8 +210,8 @@ scope at detach and creates a fresh camera and scope on reattachment.
 ## Operations across interruptions
 
 ```text
-Pairing   Requesting -> Approved -> Saving -> Complete
-          Requesting -- cancel or Back --> Closed
+Pairing   Requesting(resolved, attemptId) -> Saving(resolved, attemptId) -> Complete
+          Requesting | Saving -- cancel or Back --> Closed
 Hub       Reading -> Ready -> Changing -> Reading
           Ready -- deviceNames changed --> Ready (in-memory host re-projection)
           Reading -- refresh --> discard old result -> Reading

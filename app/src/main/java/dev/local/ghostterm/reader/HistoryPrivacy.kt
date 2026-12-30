@@ -19,15 +19,9 @@ internal class HistoryPrivacy(
     io: CoroutineDispatcher,
     private val persist: (String, Boolean) -> Unit,
 ) : ReaderPrivacy {
-    enum class Mode { Public, MakingPrivate, Private, EnablingSave }
-    data class Status(val mode: Mode, val failed: Boolean = false) {
-        val changing get() = mode == Mode.MakingPrivate || mode == Mode.EnablingSave
-        val canSave get() = mode == Mode.Public
-    }
-
     private val scope = CoroutineScope(SupervisorJob() + io)
-    private val states = MutableStateFlow<Map<String, Status>>(emptyMap())
-    private val public = Status(Mode.Public)
+    private val states = MutableStateFlow<Map<String, ReaderPrivacy.Status>>(emptyMap())
+    private val public = ReaderPrivacy.Status(ReaderPrivacy.Mode.Public)
 
     override operator fun get(id: String) = states.value[id] ?: public
     override fun observe(id: String) = states.map { it[id] ?: public }.distinctUntilChanged()
@@ -35,7 +29,9 @@ internal class HistoryPrivacy(
     override fun toggle(id: String) {
         val before = this[id]
         if (before.changing) return
-        val pending = Status(if (before.canSave) Mode.MakingPrivate else Mode.EnablingSave)
+        val pending = ReaderPrivacy.Status(
+            if (before.canSave) ReaderPrivacy.Mode.MakingPrivate else ReaderPrivacy.Mode.EnablingSave,
+        )
         states.update { if ((it[id] ?: public) == before) it + (id to pending) else it }
         if (this[id] !== pending) return
         scope.launch {
@@ -52,19 +48,19 @@ internal class HistoryPrivacy(
     }
 
     fun committed(id: String, privateMode: Boolean) =
-        set(id, if (privateMode) Status(Mode.Private) else public)
+        set(id, if (privateMode) ReaderPrivacy.Status(ReaderPrivacy.Mode.Private) else public)
 
     fun cancelPending(id: String) {
         when (get(id).mode) {
-            Mode.EnablingSave -> committed(id, true)
-            Mode.MakingPrivate -> committed(id, false)
+            ReaderPrivacy.Mode.EnablingSave -> committed(id, true)
+            ReaderPrivacy.Mode.MakingPrivate -> committed(id, false)
             else -> Unit
         }
     }
 
     fun reset() { states.value = emptyMap() }
 
-    private fun set(id: String, status: Status) {
+    private fun set(id: String, status: ReaderPrivacy.Status) {
         states.update { if (status == public) it - id else it + (id to status) }
     }
 }
