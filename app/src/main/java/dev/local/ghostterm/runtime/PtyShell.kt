@@ -425,7 +425,7 @@ internal class PtyShell internal constructor(
                 val currentPid = pid
                 phase = phase.finish()
                 val destroyed = phase == PtyPhase.Destroyed
-                if (destroyed) destroyEngine()
+                if (destroyed) destroyEngine() else vt.detach()
                 Triple(currentFd, currentPid, destroyed)
             }
             synchronized(revealSignal) { revealSignal.notifyAll() }
@@ -519,8 +519,16 @@ internal class PtyShell internal constructor(
         }
     }
 
+    /**
+     * Input reaches the pty only while the child is there. Once it has exited the engine keeps the
+     * frame but nothing is written: what the user types is dropped, never queued for a shell that
+     * is not the one they were typing at.
+     */
     override fun key(key: TerminalKey, modifiers: KeyModifiers) = channel.serializedWrite {
-        input { vt.key(key, modifiers) }
+        synchronized(lock) {
+            check(vt.isOpen && !stopping) { "This session has ended." }
+            if (!exited) vt.key(key, modifiers)
+        }
     }
 
     override fun paste(text: String): Boolean = channel.serializedWrite {
@@ -619,6 +627,11 @@ internal class PtyShell internal constructor(
         }
     }
 
+    // A held or revealing frame is drawn in the new colours when its gate opens.
+    override fun repaint() = synchronized(lock) {
+        if (vt.isOpen && !stopping && gate is FrameGate.Live) publish(recordPacer = false)
+    }
+
     override fun previewHistory(expected: Frame, lines: Int): Frame? = synchronized(lock) {
         if (stopping || gate !is FrameGate.Live || latest.value !== expected) return null
         vt.moveHistory(expected, lines, commit = false)
@@ -643,16 +656,6 @@ internal class PtyShell internal constructor(
 
     override fun tap(x: Float, y: Float, modifiers: KeyModifiers): Boolean = synchronized(lock) {
         vt.isOpen && !stopping && !exited && !holding && vt.tapInput(x, y, modifiers)
-    }
-
-    /**
-     * Input reaches the pty only while the child is there. Once it has exited the engine keeps the
-     * frame but nothing is written: what the user types is dropped, never queued for a shell that
-     * is not the one they were typing at.
-     */
-    private fun input(action: () -> Unit) = synchronized(lock) {
-        check(vt.isOpen && !stopping) { "This session has ended." }
-        if (!exited) action()
     }
 
     private fun publishFrame(): Frame? {

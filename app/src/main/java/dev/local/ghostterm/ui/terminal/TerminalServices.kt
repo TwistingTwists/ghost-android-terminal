@@ -13,12 +13,15 @@ import dev.local.ghostterm.runtime.dictation.DictationEngines
 import dev.local.ghostterm.ui.notices.NoticeCandidate
 import dev.local.ghostterm.ui.notices.NoticeSourceOrder
 import dev.local.ghostterm.ui.notices.NoticeTone
+import kotlinx.coroutines.flow.StateFlow
 
 /** Shared by the local and linked terminal surfaces and their settings. */
 internal interface TerminalServices {
     val dispatchers: AppDispatchers
     val localWork: LocalSessionWork
     val config: ConfigStore
+    /** Whether the terminal draws in light colours. The app around it stays dark. */
+    val lightTerminal: StateFlow<Boolean>
     val dictationStore: DictationStore
     val dictationEngines: DictationEngines
     val recorder: Recorder

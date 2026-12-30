@@ -225,8 +225,7 @@ internal class TerminalView(context: Context) : View(context) {
             }
             val screen = frame
             painted = null
-            if (screen == null) canvas.drawColor(0xff101214.toInt())
-            else {
+            if (screen != null) {
                 val motion = gestures.scroll
                 held?.draw(canvas) ?: renderer.draw(canvas, screen, cursor.visible, motion.translationY, motion.edge, motion.preview)
                 selection.drawHandles(canvas, screen)

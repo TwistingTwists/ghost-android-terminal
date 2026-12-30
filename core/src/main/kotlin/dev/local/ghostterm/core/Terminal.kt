@@ -246,6 +246,15 @@ data class Frame(
     }.trimEnd()
 }
 
+/** Whether marks drawn over this frame need dark ink. Weighs the channels the way the eye does. */
+val Frame.lightBackground: Boolean
+    get() {
+        val red = background shr 16 and 0xff
+        val green = background shr 8 and 0xff
+        val blue = background and 0xff
+        return red * 299 + green * 587 + blue * 114 > 128_000
+    }
+
 /**
  * One session as the drawer and the control API see it.
  *
@@ -323,6 +332,8 @@ interface TerminalSession {
     fun resize(grid: Grid)
     val selection: SessionSelection
     fun scroll(lines: Int)
+    /** Publish the current screen again in the current colours, leaving the viewport where it is. */
+    fun repaint() {}
     fun scrollAt(lines: Int, x: Float, y: Float)
     /** Local history only. Return null for stale frames, the same frame at a bound. Never send input. */
     fun moveHistory(expected: Frame, lines: Int, allowed: () -> Boolean = { true }): Frame? = null

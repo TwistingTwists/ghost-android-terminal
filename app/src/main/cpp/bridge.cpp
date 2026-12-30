@@ -13,6 +13,7 @@
 #include <cstring>
 #include <fcntl.h>
 #include <memory>
+#include <optional>
 #include <poll.h>
 #include <string>
 #include <sys/eventfd.h>
@@ -207,6 +208,12 @@ private:
     bool fresh = true;  // origin_ already starts a new epoch
 };
 
+// The terminal colours the user chose, shared by every engine because reconnects and replays
+// build new ones. Dark is the built-in look: no default colour is set at all.
+static std::atomic<bool> light_theme{false};
+// A process that never left dark stays silent, exactly as before the setting existed.
+static std::atomic<bool> theme_changed{false};
+
 struct LastFrameState {
     bool valid = false;
     uint16_t columns = 0;
@@ -259,6 +266,10 @@ struct Engine {
     unsigned long long scanned = 0;
     vt_scan::Scanner scanner;
     bool automaticCommand = false;
+    // The theme this engine's default colours hold, and the one its program was last told about.
+    // They differ while the engine has no descriptor: attach() delivers what was missed.
+    bool light = false;
+    std::optional<bool> reported;
     std::optional<terminal_selection::Pane> pane;
     // Reusable read buffer for consume() so large bursts avoid 64 KiB stack frames
     // and remote terminals (which use feed()) pay zero allocation cost.
@@ -273,6 +284,69 @@ struct Engine {
     GhosttyMouseEvent mouseEvent = nullptr;
     GhosttyMouseEncoderSize mouseSize{};
 };
+
+static bool answer_color_scheme(GhosttyTerminal, void*, GhosttyColorScheme* scheme) {
+    *scheme = light_theme.load() ? GHOSTTY_COLOR_SCHEME_LIGHT : GHOSTTY_COLOR_SCHEME_DARK;
+    return true;
+}
+
+// Tell a program that subscribed (mode 2031) which theme it now draws on.
+static void report_theme(Engine& engine) {
+    if (engine.master < 0 || !theme_changed.load() || engine.reported == engine.light) return;
+    bool subscribed = false;
+    ghostty_terminal_mode_get(engine.terminal, GHOSTTY_MODE_COLOR_SCHEME_REPORT, &subscribed);
+    if (!subscribed) return;
+    char report[16];
+    size_t length = 0;
+    const auto scheme = engine.light ? GHOSTTY_COLOR_SCHEME_LIGHT : GHOSTTY_COLOR_SCHEME_DARK;
+    if (ghostty_color_scheme_report_encode(scheme, report, sizeof(report), &length) != GHOSTTY_SUCCESS) return;
+    write_pty(engine.terminal, &engine.master, reinterpret_cast<const uint8_t*>(report), length);
+    engine.reported = engine.light;
+}
+
+// Gruvbox Light Hard. Colours 16-255 keep the built-in palette.
+static void set_theme(Engine& engine, bool light) {
+    static constexpr GhosttyColorRgb paper{0xf9, 0xf5, 0xd7}, ink{0x3c, 0x38, 0x36};
+    static constexpr GhosttyColorRgb ansi[] = {
+        paper, {0xcc, 0x24, 0x1d}, {0x98, 0x97, 0x1a}, {0xd7, 0x99, 0x21},
+        {0x45, 0x85, 0x88}, {0xb1, 0x62, 0x86}, {0x68, 0x9d, 0x6a}, {0x7c, 0x6f, 0x64},
+        {0x92, 0x83, 0x74}, {0x9d, 0x00, 0x06}, {0x79, 0x74, 0x0e}, {0xb5, 0x76, 0x14},
+        {0x07, 0x66, 0x78}, {0x8f, 0x3f, 0x71}, {0x42, 0x7b, 0x58}, ink,
+    };
+    GhosttyColorRgb palette[256]{};
+    if (light) {
+        ghostty_terminal_get(engine.terminal, GHOSTTY_TERMINAL_DATA_COLOR_PALETTE_DEFAULT, palette);
+        std::copy(std::begin(ansi), std::end(ansi), palette);
+    }
+    engine.generation = next_generation();
+    engine.last_frame.valid = false;
+    engine.light = light;
+    ghostty_terminal_set(engine.terminal, GHOSTTY_TERMINAL_OPT_COLOR_FOREGROUND, light ? &ink : nullptr);
+    ghostty_terminal_set(engine.terminal, GHOSTTY_TERMINAL_OPT_COLOR_BACKGROUND, light ? &paper : nullptr);
+    ghostty_terminal_set(engine.terminal, GHOSTTY_TERMINAL_OPT_COLOR_CURSOR, light ? &ink : nullptr);
+    ghostty_terminal_set(engine.terminal, GHOSTTY_TERMINAL_OPT_COLOR_PALETTE, light ? palette : nullptr);
+    if (light) return;
+    // A render state keeps the last colours it was given once the terminal has none, so an unset
+    // background would stay cream. A new one starts from the built-in dark look.
+    GhosttyRenderState fresh = nullptr;
+    if (ghostty_render_state_new(nullptr, &fresh) != GHOSTTY_SUCCESS) return;
+    ghostty_render_state_free(engine.render);
+    engine.render = fresh;
+}
+
+// Follow the chosen theme. Never call this from a history move: it reuses rows drawn in the
+// colours the caller already holds, so a switch there would mix two themes in one frame.
+static void sync_theme(Engine& engine) {
+    const bool light = light_theme.load();
+    if (engine.light != light) set_theme(engine, light);
+    report_theme(engine);
+}
+
+/** The next frame, read or write of every engine picks this up under its own Kotlin lock. */
+extern "C" JNIEXPORT void JNICALL Java_dev_local_ghostterm_runtime_ThemeNative_setLight(JNIEnv*, jobject, jboolean light) {
+    if (light) theme_changed.store(true);
+    light_theme.store(light);
+}
 
 extern "C" JNIEXPORT jlong JNICALL JNI(create)(JNIEnv* env, jobject, jint fd, jint columns, jint rows) {
     auto engine = new Engine(fd);
@@ -297,6 +371,8 @@ extern "C" JNIEXPORT jlong JNICALL JNI(create)(JNIEnv* env, jobject, jint fd, ji
     ghostty_terminal_set(engine->terminal, GHOSTTY_TERMINAL_OPT_DEFAULT_CURSOR_BLINK, &default_blink);
     ghostty_terminal_set(engine->terminal, GHOSTTY_TERMINAL_OPT_USERDATA, &engine->master);
     ghostty_terminal_set(engine->terminal, GHOSTTY_TERMINAL_OPT_WRITE_PTY, reinterpret_cast<const void*>(write_pty));
+    ghostty_terminal_set(engine->terminal, GHOSTTY_TERMINAL_OPT_COLOR_SCHEME, reinterpret_cast<const void*>(answer_color_scheme));
+    sync_theme(*engine);
     return reinterpret_cast<jlong>(engine);
 }
 
@@ -314,7 +390,9 @@ extern "C" JNIEXPORT void JNICALL JNI(destroy)(JNIEnv*, jobject, jlong handle) {
  * follows the same int.
  */
 extern "C" JNIEXPORT void JNICALL JNI(attach)(JNIEnv*, jobject, jlong handle, jint fd) {
-    reinterpret_cast<Engine*>(handle)->master = fd;
+    auto& engine = *reinterpret_cast<Engine*>(handle);
+    engine.master = fd;
+    report_theme(engine);
 }
 
 extern "C" JNIEXPORT jboolean JNICALL Java_dev_local_ghostterm_runtime_HistoryNative_primary(
@@ -356,7 +434,7 @@ extern "C" JNIEXPORT jint JNICALL JNI(pump)(JNIEnv*, jobject, jint master, jint 
     return 1;
 }
 
-// Every VT mutation goes through write_vt, apply_size or set_selection, which stamp a new
+// Every VT mutation goes through write_vt, apply_size, set_selection or set_theme, which stamp a new
 // generation so no earlier overlapping row is reused. tools/test_native_generation.py enforces it.
 // Viewport-only scrolling is deliberately unstamped: it changes no cells.
 static void write_vt(Engine& engine, const uint8_t* data, size_t length) {
@@ -380,6 +458,7 @@ constexpr auto kConsumeSliceDuration = std::chrono::milliseconds(4);
 // or 2 when the slice budget was reached and more bytes may still be buffered.
 extern "C" JNIEXPORT jint JNICALL JNI(consume)(JNIEnv*, jobject, jlong handle) {
     auto& engine = *reinterpret_cast<Engine*>(handle);
+    sync_theme(engine);
     if (engine.readBuffer.size() < kConsumeBufferBytes) {
         engine.readBuffer.resize(kConsumeBufferBytes);
     }
@@ -1430,11 +1509,15 @@ static jbyteArray encode_frame(
 }
 
 extern "C" JNIEXPORT jbyteArray JNICALL JNI(frame)(JNIEnv* env, jobject, jlong handle) {
-    return encode_frame(env, *reinterpret_cast<Engine*>(handle), -1, false, false);
+    auto& engine = *reinterpret_cast<Engine*>(handle);
+    sync_theme(engine);
+    return encode_frame(env, engine, -1, false, false);
 }
 
 extern "C" JNIEXPORT jbyteArray JNICALL JNI(frameDelta)(JNIEnv* env, jobject, jlong handle, jboolean allow_delta) {
-    return encode_frame(env, *reinterpret_cast<Engine*>(handle), -1, allow_delta != JNI_FALSE, true);
+    auto& engine = *reinterpret_cast<Engine*>(handle);
+    sync_theme(engine);
+    return encode_frame(env, engine, -1, allow_delta != JNI_FALSE, true);
 }
 
 // Only the VT owner calls this while holding its session lock. Never reroute a
@@ -1470,6 +1553,7 @@ extern "C" JNIEXPORT void JNICALL Java_dev_local_ghostterm_runtime_HistoryNative
     if (size == 0) return;
     auto bytes = env->GetByteArrayElements(payload, nullptr);
     if (!bytes) return;
+    sync_theme(engine);
     write_vt(engine, reinterpret_cast<const uint8_t*>(bytes), size);
     env->ReleaseByteArrayElements(payload, bytes, JNI_ABORT);
 }

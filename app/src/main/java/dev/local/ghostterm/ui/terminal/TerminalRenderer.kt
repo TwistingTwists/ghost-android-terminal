@@ -17,7 +17,8 @@ import dev.local.ghostterm.core.Cell
 import dev.local.ghostterm.core.CursorStyle
 import dev.local.ghostterm.core.Frame
 import dev.local.ghostterm.core.Grid
-import dev.local.ghostterm.ui.theme.Champagne
+import dev.local.ghostterm.core.lightBackground
+import dev.local.ghostterm.ui.theme.terminalMark
 import kotlin.math.abs
 import kotlin.math.ceil
 import kotlin.math.floor
@@ -32,7 +33,7 @@ internal class TerminalRenderer(context: Context, fontSizeSp: Float) {
     private val backgroundPaint = Paint()
     private var bgColorInitialized = false
     private var lastBgColor = 0
-    private val cursorPaint = Paint().apply { color = Champagne.toArgb() }
+    private val cursorPaint = Paint()
     private val advance = primary.measureText("M")
     private val metrics = primary.fontMetrics
     private val cellWidth = ceil(advance).toInt().coerceAtLeast(1)
@@ -83,7 +84,8 @@ internal class TerminalRenderer(context: Context, fontSizeSp: Float) {
         val checkpoint = canvas.save()
         try {
             timings?.start()
-            canvas.drawColor(frame.background)
+            // Before the first real frame the backing behind the view shows the chosen theme.
+            if (frame.rows.isNotEmpty()) canvas.drawColor(frame.background)
             val rows = frame.rows
             val shift = if (edge == null && preview == null) 0f else translationY
             if (shift != 0f) {
@@ -110,6 +112,7 @@ internal class TerminalRenderer(context: Context, fontSizeSp: Float) {
                 }
             }
             if (cursorVisible) frame.cursor?.let { (x, y) ->
+                cursorPaint.color = terminalMark(frame.lightBackground).toArgb()
                 drawCursor(canvas, x, y, rows[y][x].columns.coerceAtLeast(1), frame.cursorStyle)
             }
             if (Build.VERSION.SDK_INT >= 29 && Trace.isEnabled()) {

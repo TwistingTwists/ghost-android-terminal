@@ -17,6 +17,27 @@ class TerminalLayoutConfigTest {
     }
 
     @Test
+    fun themeIsDarkUnlessTheFileChoosesAnother() {
+        assertEquals(TerminalTheme.Dark, parseConfig("version = 1\n").config.terminal.theme)
+        assertEquals(TerminalTheme.Dark, loadConfig(defaultConfigText()).config.terminal.theme)
+        for (theme in TerminalTheme.entries) {
+            val result = parseConfig("version = 1\n[terminal]\ntheme = \"${theme.configName}\"\n")
+            assertEquals(emptyList<ConfigProblem>(), result.problems)
+            assertEquals(theme, result.config.terminal.theme)
+        }
+    }
+
+    @Test
+    fun themeRejectsUnknownNamesAtTheSettingLine() {
+        for (literal in listOf("\"sepia\"", "true", "1")) {
+            val result = parseConfig("version = 1\n[terminal]\ntheme = $literal\n")
+            assertFalse(result.valid)
+            assertEquals(3, result.errors.single().line)
+            assertTrue(result.errors.single().message.contains("terminal.theme"))
+        }
+    }
+
+    @Test
     fun terminalMarginsDefaultToZero() {
         val result = parseConfig("version = 1\n[bar]\nvisible = \"hidden\"\n")
 

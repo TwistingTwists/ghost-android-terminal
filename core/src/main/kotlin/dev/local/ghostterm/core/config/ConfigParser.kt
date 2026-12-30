@@ -94,6 +94,8 @@ fun defaultConfigText(): String = """
     margin_left_dp = 0
     # "stay" where you are, "follow" input, or "back" to follow with a return button.
     scroll_on_input = "stay"
+    # Terminal colours: "dark", "light", or "system" to follow Android.
+    theme = "dark"
 
     [bar]
     # "always", "keyboard" while the keyboard is up, or "hidden".
@@ -232,6 +234,7 @@ private fun readTerminal(document: TomlDocument, problems: Problems): TerminalLa
     var marginTopDp = MIN_TERMINAL_MARGIN_DP
     var marginLeftDp = MIN_TERMINAL_MARGIN_DP
     var scrollOnInput = ScrollOnInput.Stay
+    var theme = TerminalTheme.Dark
 
     for (entry in document.entries) {
         val table = entry.table ?: continue
@@ -246,11 +249,14 @@ private fun readTerminal(document: TomlDocument, problems: Problems): TerminalLa
             "scroll_on_input" -> scrollOnInput = readEnum(
                 entry, ScrollOnInput.entries, { it.configName }, scrollOnInput, "terminal.scroll_on_input", problems,
             )
+            "theme" -> theme = readEnum(
+                entry, TerminalTheme.entries, { it.configName }, theme, "terminal.theme", problems,
+            )
             else -> problems.warn(entry.line, "unknown setting `terminal.${entry.key}`")
         }
     }
 
-    return TerminalLayoutConfig(marginTopDp, marginLeftDp, scrollOnInput)
+    return TerminalLayoutConfig(marginTopDp, marginLeftDp, scrollOnInput, theme)
 }
 
 private fun readDevices(document: TomlDocument, problems: Problems): DevicesConfig {

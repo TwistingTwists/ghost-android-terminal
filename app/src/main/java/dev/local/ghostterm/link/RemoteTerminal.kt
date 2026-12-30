@@ -323,6 +323,12 @@ internal class RemoteTerminal(
         live.scroll(lines)
         publish(live)
     }
+    @Synchronized override fun repaint() {
+        val live = vt
+        if (live == null || !live()) return
+        coalescer.drainPending()?.let(progress::advance)
+        publish(live)
+    }
     @Synchronized override fun previewHistory(expected: Frame, lines: Int): Frame? {
         if (!live()) return null
         flushPendingLocked()

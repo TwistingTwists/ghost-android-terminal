@@ -104,6 +104,9 @@ data class CustomKey(
 /** What typing or pasting does while the terminal is showing scrollback. */
 enum class ScrollOnInput(val configName: String) { Stay("stay"), Follow("follow"), Back("back") }
 
+/** The terminal's colours. The rest of the app is always dark. */
+enum class TerminalTheme(val configName: String) { Dark("dark"), Light("light"), System("system") }
+
 /** The terminal surface itself, under `[terminal]`. */
 data class TerminalLayoutConfig(
     /** Space between the terminal and the top edge, in dp. */
@@ -111,6 +114,7 @@ data class TerminalLayoutConfig(
     /** Space between the terminal and the left edge, in dp. */
     val marginLeftDp: Int = MIN_TERMINAL_MARGIN_DP,
     val scrollOnInput: ScrollOnInput = ScrollOnInput.Stay,
+    val theme: TerminalTheme = TerminalTheme.Dark,
 )
 
 /** The whole file, resolved. */

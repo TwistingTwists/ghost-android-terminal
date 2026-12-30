@@ -121,6 +121,13 @@ internal object HistoryNative {
     external fun feed(handle: Long, bytes: ByteArray)
 }
 
+internal object ThemeNative {
+    init { System.loadLibrary("ghostterm") }
+
+    /** Light or dark terminal colours for every engine, present and future. */
+    external fun setLight(light: Boolean)
+}
+
 internal object PtyNative {
     init { System.loadLibrary("ghostterm") }
 

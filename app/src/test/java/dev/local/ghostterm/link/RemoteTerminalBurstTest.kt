@@ -267,6 +267,23 @@ class RemoteTerminalBurstTest {
         }
     }
 
+    @Test fun repaintDrawsAgainWithoutMovingTheViewportAndOnlyWhileLive() {
+        val backend = RecordingVtBackend()
+        val (terminal, access) = openLiveTerminal(backend, FakeTransport())
+        val frames = terminal.frames
+        val scrolls = backend.scrollCalls.get()
+        val shown = terminal.frame.value
+        terminal.repaint()
+        assertEquals(frames + 1, terminal.frames)
+        assertEquals(scrolls, backend.scrollCalls.get())
+        assertEquals(shown.text(), terminal.frame.value.text())
+        terminal.offline()
+        val last = terminal.frames
+        terminal.repaint()
+        assertEquals(last, terminal.frames)
+        access.close()
+    }
+
     @Test fun midBurstDropParksExactSyncOffsetAndSupportsDeltaReconnect() {
         val nowNanos = AtomicLong(1_000_000_000L)
         val backend = RecordingVtBackend()

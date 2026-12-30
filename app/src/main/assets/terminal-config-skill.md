@@ -71,6 +71,7 @@ version = 1
 margin_top_dp = 0
 margin_left_dp = 0
 scroll_on_input = "stay"    # "stay" | "follow" | "back"
+theme = "dark"              # "dark" | "light" | "system" (follow Android)
 
 [bar]
 visible = "always"          # "always" | "keyboard" | "hidden"
@@ -95,6 +96,8 @@ a1b2c3d4e5f6 = "Work Mac"
 - When typing or pasting in terminal scrollback, `scroll_on_input` keeps your place by
   default (`"stay"`). Use `"follow"` to jump to live output or `"back"` to jump and
   show a button to return to your reading position.
+- `theme` sets the terminal's colours only; the app around it stays dark. Programs that ask for
+  the colour scheme (Herdr with `auto_switch = true`) follow it.
 - Outside fullscreen, `visible` decides. Inside fullscreen, `fullscreen` decides: `follow` uses
   the `visible` rule, `always` and `hidden` are strict, and `keyboard` shows the bar only while the
   keyboard is up (a fullscreen-only keyboard accessory).

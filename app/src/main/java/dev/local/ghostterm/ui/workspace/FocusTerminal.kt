@@ -23,6 +23,7 @@ import dev.local.ghostterm.core.Frame
 import dev.local.ghostterm.core.KeyModifiers
 import dev.local.ghostterm.core.TerminalInput
 import dev.local.ghostterm.core.TerminalKey
+import dev.local.ghostterm.core.TerminalSession
 import dev.local.ghostterm.core.config.ScrollOnInput
 import dev.local.ghostterm.core.config.effectiveBar
 import dev.local.ghostterm.core.dictation.DictationState
@@ -48,6 +49,7 @@ import dev.local.ghostterm.ui.notices.NoticeTone
 import dev.local.ghostterm.ui.notices.TerminalNoticeOverlay
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.withContext
 import dev.local.ghostterm.ui.shortcuts.BarModel
 import dev.local.ghostterm.ui.shortcuts.TerminalShortcut
 import dev.local.ghostterm.ui.shortcuts.TerminalShortcutBar
@@ -68,7 +70,9 @@ import dev.local.ghostterm.ui.terminal.feedbackNoticeCandidate
 import androidx.lifecycle.compose.LifecycleStartEffect
 import dev.local.ghostterm.ui.terminal.tapShowsKeyboard
 import dev.local.ghostterm.ui.terminal.terminalDictationAction
+import dev.local.ghostterm.ui.theme.DarkBacking
 import dev.local.ghostterm.ui.theme.GlassRole
+import dev.local.ghostterm.ui.theme.LightBacking
 import dev.local.ghostterm.ui.theme.glass
 
 @Composable
@@ -160,7 +164,7 @@ internal fun FocusTerminal(
             BoxWithConstraints(Modifier.weight(1f).fillMaxWidth()) {
                 val margins = configState.config.terminal
                 AndroidView(
-                    modifier = Modifier.fillMaxSize().background(Color(0xff101214))
+                    modifier = Modifier.fillMaxSize().background(themedBacking(session))
                         .padding(horizontal = if (immersive) 0.dp else 8.dp)
                         .absolutePadding(
                             left = margins.marginLeftDp.dp.coerceAtMost(maxWidth / 2),
@@ -218,6 +222,15 @@ internal fun FocusTerminal(
         // A custom config can hide the entire shortcut bar, including its sidebar button.
         if (immersive && !barRows.visible) FullscreenOverlay(workspace.openDrawer, keyboardHeight > 0)
     }
+}
+
+/** The colour around the grid. Redraws [session] in the chosen theme when it is shown or the theme changes. */
+@Composable
+private fun themedBacking(session: TerminalSession): Color {
+    val services = LocalTerminalServices.current
+    val light by services.lightTerminal.collectAsStateWithLifecycle()
+    LaunchedEffect(session, light) { withContext(services.dispatchers.io) { session.repaint() } }
+    return if (light) LightBacking else DarkBacking
 }
 
 @Composable

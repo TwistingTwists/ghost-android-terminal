@@ -30,6 +30,7 @@ import dev.local.ghostterm.config.TERMINAL_CONFIG_FILE
 import dev.local.ghostterm.core.config.ConfigProblem
 import dev.local.ghostterm.core.config.ConfigSeverity
 import dev.local.ghostterm.core.config.ScrollOnInput
+import dev.local.ghostterm.core.config.TerminalTheme
 import dev.local.ghostterm.core.config.configName
 import dev.local.ghostterm.runtime.GuestTools
 import dev.local.ghostterm.ui.components.SectionLabel
@@ -110,6 +111,9 @@ internal fun TerminalConfigScreen(
             }
 
             ConfigLocation(state.path, busy, ::openInEditor)
+            TerminalThemePicker(state.config.terminal.theme, enabled = !busy && state.valid) { theme ->
+                perform { config.set("terminal.theme", theme.configName) }
+            }
             ScrollOnInputPicker(state.config.terminal.scrollOnInput, enabled = !busy && state.valid) { mode ->
                 perform { config.set("terminal.scroll_on_input", mode.configName) }
             }
@@ -264,9 +268,39 @@ private fun ConfigCard(
     }
 }
 
+/** One option of a [ModePicker]: its name and a line saying what it does. */
+private data class ModeText(val label: String, val detail: String)
+
 @Composable
-private fun ScrollOnInputPicker(current: ScrollOnInput, enabled: Boolean, choose: (ScrollOnInput) -> Unit) {
-    SectionLabel("Typing or pasting in scrollback")
+private fun ScrollOnInputPicker(current: ScrollOnInput, enabled: Boolean, choose: (ScrollOnInput) -> Unit) =
+    ModePicker("Typing or pasting in scrollback", ScrollOnInput.entries, current, enabled, choose) { mode ->
+        when (mode) {
+            ScrollOnInput.Stay -> ModeText("Stay where I am", "Keep reading while the terminal receives input.")
+            ScrollOnInput.Follow -> ModeText("Follow input", "Jump to live output.")
+            ScrollOnInput.Back -> ModeText("Back to reading", "Jump to live output and show a button to return.")
+        }
+    }
+
+@Composable
+private fun TerminalThemePicker(current: TerminalTheme, enabled: Boolean, choose: (TerminalTheme) -> Unit) =
+    ModePicker("Terminal colours", TerminalTheme.entries, current, enabled, choose) { theme ->
+        when (theme) {
+            TerminalTheme.Dark -> ModeText("Dark", "Light text on a dark background.")
+            TerminalTheme.Light -> ModeText("Light", "Dark text on a cream background.")
+            TerminalTheme.System -> ModeText("Follow Android", "Switch with the phone’s dark theme.")
+        }
+    }
+
+@Composable
+private fun <T> ModePicker(
+    title: String,
+    modes: List<T>,
+    current: T,
+    enabled: Boolean,
+    choose: (T) -> Unit,
+    describe: (T) -> ModeText,
+) {
+    SectionLabel(title)
     val shape = MaterialTheme.shapes.large
     val rowShape = MaterialTheme.shapes.medium
     Surface(
@@ -276,14 +310,10 @@ private fun ScrollOnInputPicker(current: ScrollOnInput, enabled: Boolean, choose
         contentColor = MaterialTheme.colorScheme.onSurface,
     ) {
         Column(Modifier.fillMaxWidth().selectableGroup().padding(6.dp)) {
-            ScrollOnInput.entries.forEach { mode ->
+            modes.forEach { mode ->
                 val selected = current == mode
                 val highlight = if (selected) Modifier.glass(role = GlassRole.Selected, shape = rowShape) else Modifier
-                val (label, detail) = when (mode) {
-                    ScrollOnInput.Stay -> "Stay where I am" to "Keep reading while the terminal receives input."
-                    ScrollOnInput.Follow -> "Follow input" to "Jump to live output."
-                    ScrollOnInput.Back -> "Back to reading" to "Jump to live output and show a button to return."
-                }
+                val (label, detail) = describe(mode)
                 Row(
                     Modifier.fillMaxWidth()
                         .then(highlight)
@@ -410,6 +440,7 @@ private fun ConfigDetails(state: ConfigState) {
         ResolvedValue("terminal.margin_top_dp", state.config.terminal.marginTopDp.toString())
         ResolvedValue("terminal.margin_left_dp", state.config.terminal.marginLeftDp.toString())
         ResolvedValue("terminal.scroll_on_input", state.config.terminal.scrollOnInput.configName)
+        ResolvedValue("terminal.theme", state.config.terminal.theme.configName)
         ResolvedValue("bar.visible", state.config.bar.visible.name.lowercase())
         ResolvedValue("bar.fullscreen", state.config.bar.fullscreen.name.lowercase())
         ResolvedValue("bar.reveal_on_tap", state.config.bar.revealOnTap.toString())

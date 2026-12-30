@@ -1,6 +1,7 @@
 package dev.local.ghostterm.link
 
 import dev.local.ghostterm.core.Frame
+import dev.local.ghostterm.core.lightBackground
 import kotlinx.coroutines.flow.MutableStateFlow
 
 /** A tentative line is paint only. The parser, clipboard and history always
@@ -65,9 +66,10 @@ internal class TypingPreview {
             paint.value = null
             return
         }
+        val ink = if (frame.lightBackground) 0xff2f6b55.toInt() else 0xff86c6b1.toInt()
         val line = cells.toMutableList()
         for (i in count until typed.length) {
-            line[start + i] = line[start + i].copy(text = typed[i].toString(), foreground = 0xff86c6b1.toInt())
+            line[start + i] = line[start + i].copy(text = typed[i].toString(), foreground = ink)
         }
         val rows = frame.rows.toMutableList()
         rows[y] = line

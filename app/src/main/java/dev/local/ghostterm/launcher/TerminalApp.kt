@@ -11,6 +11,8 @@ import dev.local.ghostterm.config.ConfigDirectory
 import dev.local.ghostterm.config.ConfigStore
 import dev.local.ghostterm.config.TERMINAL_CONFIG_DIR
 import dev.local.ghostterm.config.DictationConfigStore
+import dev.local.ghostterm.config.TerminalAppearance
+import dev.local.ghostterm.config.nightMode
 import dev.local.ghostterm.control.ControlServer
 import dev.local.ghostterm.core.config.DictationConfig
 import dev.local.ghostterm.core.dictation.DictationAlias
@@ -33,6 +35,7 @@ import dev.local.ghostterm.runtime.DictationRecorder
 import dev.local.ghostterm.runtime.DictationStore
 import dev.local.ghostterm.runtime.LocalShells
 import dev.local.ghostterm.runtime.PhoneStorage
+import dev.local.ghostterm.runtime.ThemeNative
 import dev.local.ghostterm.runtime.dictation.DictationEngines
 import dev.local.ghostterm.runtime.dictation.newDictationEngines
 import dev.local.ghostterm.runtime.guestBootstrap
@@ -64,6 +67,8 @@ internal class TerminalGraph(context: Context, override val dispatchers: AppDisp
     // the bar, and the config watchers own every edit from here on.
     private val configDirectory = ConfigDirectory(scope, File(context.filesDir, TERMINAL_CONFIG_DIR))
     override val config = ConfigStore(context, configDirectory)
+    override val lightTerminal =
+        TerminalAppearance(config.observe(), nightMode(context), scope, apply = ThemeNative::setLight).light
     val dictationConfig: DictationConfigStore = DictationConfigStore(
         directory = configDirectory,
         seedConfig = {

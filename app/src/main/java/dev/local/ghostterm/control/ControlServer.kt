@@ -356,6 +356,7 @@ internal class ControlServer(
             }))
         .put("terminal", JSONObject()
             .put("scroll_on_input", terminal.scrollOnInput.configName)
+            .put("theme", terminal.theme.configName)
             .put("margin_top_dp", terminal.marginTopDp)
             .put("margin_left_dp", terminal.marginLeftDp))
 
