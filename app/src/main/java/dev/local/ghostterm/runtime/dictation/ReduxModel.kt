@@ -7,12 +7,17 @@ import java.io.RandomAccessFile
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 
 private const val MODEL_URL = "https://huggingface.co/d-s-b/cohere-nano-redux-1.58bit/resolve/" +
     "2631330c1dadf86fe153a32ca801e7b550dda504/cohere-nano-redux.bin"
 private const val MODEL_HASH = "63585974246d9884d0b9a278f1b029e6545144af63441b7d3473ea9069ca532c"
+private const val MODEL_BYTES = 175_184_448L
 private const val VOCAB_SIZE = 16_384
 private const val MAX_JSON_DEPTH = 128
 
@@ -21,7 +26,9 @@ private val SINGLE_BYTE_PIECES = Array(256) { byteArrayOf(it.toByte()) }
 
 internal object ReduxNative {
     init { System.loadLibrary("redux_dotprod") }
-    external fun transcribe(path: String, pcm: FloatArray): IntArray
+    external fun open(path: String): Long
+    external fun transcribe(handle: Long, pcm: FloatArray): IntArray
+    external fun close(handle: Long)
 }
 
 /**
@@ -518,26 +525,68 @@ private fun vocabulary(file: File): ReduxVocabulary {
 
 internal class ReduxModel(
     context: Context,
-    scope: CoroutineScope,
-    ioDispatcher: CoroutineDispatcher,
+    private val scope: CoroutineScope,
+    private val ioDispatcher: CoroutineDispatcher,
 ) : SingleFileModel(
     context, scope, ioDispatcher, "cohere-nano-redux", "Cohere Nano Redux", "cohere-nano-redux.bin",
-    175_184_448L, MODEL_HASH, MODEL_URL,
+    MODEL_BYTES, MODEL_HASH, MODEL_URL,
 ) {
     private val lock = Mutex()
     private val tokenizer by lazy { vocabulary(weights) }
+    private var nativeHandle = 0L
 
     override suspend fun validate(staged: File) {
         vocabulary(staged)
     }
 
-    override suspend fun preloadWeights() {
-        tokenizer
+    override suspend fun activate(weights: File) {
+        lock.withLock {
+            closeHandleLocked()
+        }
     }
 
-    // Native weights are mapped only for the duration of a chunk.
+    override suspend fun preloadWeights() {
+        lock.withLock {
+            if (!visible) return
+            tokenizer
+            openHandleLocked()
+        }
+    }
+
+    override fun setVisible(visible: Boolean) {
+        super.setVisible(visible)
+        if (visible) return
+        scope.launch(ioDispatcher + NonCancellable) {
+            lock.withLock {
+                if (!this@ReduxModel.visible) closeHandleLocked()
+            }
+        }
+    }
+
+    suspend fun close() {
+        lock.withLock {
+            closeHandleLocked()
+        }
+    }
+
+    private fun openHandleLocked() {
+        if (nativeHandle == 0L) {
+            nativeHandle = ReduxNative.open(weights.absolutePath)
+            check(nativeHandle != 0L) { "Could not load Cohere Nano Redux." }
+        }
+    }
+
+    private fun closeHandleLocked() {
+        if (nativeHandle != 0L) {
+            ReduxNative.close(nativeHandle)
+            nativeHandle = 0L
+        }
+    }
+
     override suspend fun transcribe16k(samples: FloatArray): String = lock.withLock {
         if (!visible) throw CancellationException("Dictation is no longer visible.")
-        tokenizer.decode(ReduxNative.transcribe(weights.absolutePath, samples))
+        openHandleLocked()
+        currentCoroutineContext().ensureActive()
+        tokenizer.decode(ReduxNative.transcribe(nativeHandle, samples))
     }
 }
