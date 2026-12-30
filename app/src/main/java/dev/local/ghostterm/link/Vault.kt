@@ -19,8 +19,12 @@ import dev.local.ghostterm.storage.EntryFileStore
 import dev.local.ghostterm.storage.FileStat
 import dev.local.ghostterm.storage.KeyProvider
 import dev.local.ghostterm.storage.SecretBlob
+import java.io.EOFException
 import java.io.File
+import java.io.IOException
 import java.lang.ref.WeakReference
+import java.util.zip.Deflater
+import java.util.zip.Inflater
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.SupervisorJob
@@ -139,10 +143,15 @@ private class HistoryArchive(private val box: EncryptedBox) {
     fun save(id: String, title: String, page: ReadingPage, captured: Long) {
         val initialRow = page.row
         val initialPixels = page.offset
-        val obj = JSONObject().put("title", title).put("time", captured).put("row", initialRow)
-            .put("pixels", initialPixels).put("lines", JSONArray(page.lines))
-        val bytes = obj.toString().encodeToByteArray()
-        require(bytes.size <= MAX_PAGE_BYTES) { "History exceeds the 8 MB limit." }
+        val bytes = HistoryPageCodec.encodeV2(
+            title = title,
+            captured = captured,
+            initialRow = initialRow,
+            initialPixels = initialPixels,
+            lines = page.lines,
+            maxCompressedBytes = MAX_PAGE_BYTES,
+            maxUncompressedBytes = MAX_DECOMPRESSED_BYTES,
+        )
         val pageKey = "$PAGE_PREFIX$id"
         box.write(pageKey, bytes)
         deleteAnchor(id)
@@ -309,25 +318,19 @@ private class HistoryArchive(private val box: EncryptedBox) {
                 committedPages.remove(id)
                 return null
             }
-            val obj = JSONObject(raw.decodeToString())
-            val title = obj.getString("title")
-            val captured = obj.getLong("time")
-            val initialRow = obj.getInt("row")
-            val initialPixels = obj.getInt("pixels")
-            val lines = obj.getJSONArray("lines")
-            val lineList = List(lines.length()) { lines.getString(it) }
-            val page = ReadingPage(lineList, initialRow)
-            page.anchor(page.row, initialPixels)
-            applyAnchorSidecar(id, captured, page)
+            val decoded = HistoryPageCodec.decode(raw, MAX_DECOMPRESSED_BYTES)
+            val page = ReadingPage(decoded.lines, decoded.initialRow)
+            page.anchor(page.row, decoded.initialPixels)
+            applyAnchorSidecar(id, decoded.captured, page)
             committedPages[id] = CommittedPage(
-                title = title,
-                captured = captured,
-                initialRow = initialRow,
-                initialPixels = initialPixels,
-                lines = WeakReference(lineList),
+                title = decoded.title,
+                captured = decoded.captured,
+                initialRow = decoded.initialRow,
+                initialPixels = decoded.initialPixels,
+                lines = WeakReference(decoded.lines),
                 stat = stat,
             )
-            SavedPage(id, title, captured, page)
+            SavedPage(id, decoded.title, decoded.captured, page)
         } catch (_: Exception) {
             // One unavailable key or damaged entry must not prevent opening other pages.
             committedPages.remove(id)
@@ -415,8 +418,333 @@ private class HistoryArchive(private val box: EncryptedBox) {
         const val INDEX_ENTRY = "index"
         const val MAX_PAGES = 24
         const val MAX_PAGE_BYTES = 8 * 1024 * 1024
+        const val MAX_DECOMPRESSED_BYTES = 64 * 1024 * 1024
         const val MAX_TOTAL_BYTES = 32L * 1024 * 1024
         const val MAX_PAGE_AGE_MILLIS = 604_800_000L
+    }
+}
+
+/**
+ * Versioned binary + Deflate(BEST_SPEED) codec for history pages (`0x02` wire prefix) with
+ * seamless v1 JSON (`'{'`) read fallback. Bounds both compressed output (fail-fast on write)
+ * and decompressed payload (decompression-bomb guard on read).
+ */
+private object HistoryPageCodec {
+    private const val MAGIC_V1_JSON: Byte = '{'.code.toByte()
+    private const val MAGIC_V2: Byte = 0x02
+    private const val IO_BUFFER_BYTES = 8 * 1024
+    private const val INITIAL_OUTPUT_BYTES = 4 * 1024
+    private const val INITIAL_LINE_CAPACITY = 4 * 1024
+    private const val LARGE_STRING_THRESHOLD = 64 * 1024
+    private const val PAGE_LIMIT_MESSAGE = "History exceeds the 8 MB limit."
+
+    data class DecodedPage(
+        val title: String,
+        val captured: Long,
+        val initialRow: Int,
+        val initialPixels: Int,
+        val lines: List<String>,
+    )
+
+    fun encodeV2(
+        title: String,
+        captured: Long,
+        initialRow: Int,
+        initialPixels: Int,
+        lines: List<String>,
+        maxCompressedBytes: Int,
+        maxUncompressedBytes: Int,
+    ): ByteArray {
+        val output = BoundedByteOutput(maxCompressedBytes)
+        output.writeByte(MAGIC_V2.toInt())
+        val writer = BoundedDeflateWriter(output, maxUncompressedBytes)
+        try {
+            writer.writeLong(captured)
+            writer.writeInt(initialRow)
+            writer.writeInt(initialPixels)
+            writer.writeUtf8(title)
+            writer.writeInt(lines.size)
+            for (line in lines) {
+                writer.writeUtf8(line)
+            }
+            writer.finish()
+        } finally {
+            writer.close()
+        }
+        return output.toByteArray()
+    }
+
+    fun decode(raw: ByteArray, maxDecompressedBytes: Int): DecodedPage {
+        if (raw.isEmpty()) throw IOException("Empty page payload")
+        return when (raw[0]) {
+            MAGIC_V1_JSON -> decodeV1(raw)
+            MAGIC_V2 -> decodeV2(raw, maxDecompressedBytes)
+            else -> throw IOException("Unsupported page format: ${raw[0]}")
+        }
+    }
+
+    private fun decodeV1(raw: ByteArray): DecodedPage {
+        val obj = JSONObject(raw.decodeToString())
+        val title = obj.getString("title")
+        val captured = obj.getLong("time")
+        val initialRow = obj.getInt("row")
+        val initialPixels = obj.getInt("pixels")
+        val lines = obj.getJSONArray("lines")
+        val lineList = List(lines.length()) { lines.getString(it) }
+        return DecodedPage(title, captured, initialRow, initialPixels, lineList)
+    }
+
+    private fun decodeV2(raw: ByteArray, maxDecompressedBytes: Int): DecodedPage {
+        if (raw.size < 2) throw IOException("Truncated v2 page header")
+        val reader = BoundedInflaterReader(raw, offset = 1, length = raw.size - 1, maxDecompressedBytes)
+        try {
+            val captured = reader.readLong()
+            val initialRow = reader.readInt()
+            val initialPixels = reader.readInt()
+            val titleLen = reader.readInt()
+            val title = reader.readUtf8(titleLen)
+            val lineCount = reader.readInt()
+            if (lineCount < 0 || lineCount.toLong() * 4L > reader.maxRemainingBytes()) {
+                throw IOException("Invalid v2 line count: $lineCount")
+            }
+            val lines = ArrayList<String>(minOf(lineCount, INITIAL_LINE_CAPACITY))
+            for (i in 0 until lineCount) {
+                val lineLen = reader.readInt()
+                lines.add(reader.readUtf8(lineLen))
+            }
+            reader.verifyEof()
+            return DecodedPage(title, captured, initialRow, initialPixels, lines)
+        } finally {
+            reader.close()
+        }
+    }
+
+    private class BoundedByteOutput(private val maxBytes: Int) {
+        private var buf = ByteArray(minOf(INITIAL_OUTPUT_BYTES, maxBytes.coerceAtLeast(1)))
+        private var size = 0
+
+        fun writeByte(value: Int) {
+            if (size >= maxBytes) throw IllegalArgumentException(PAGE_LIMIT_MESSAGE)
+            ensureCapacity(size + 1)
+            buf[size++] = value.toByte()
+        }
+
+        fun write(src: ByteArray, offset: Int, length: Int) {
+            if (length <= 0) return
+            if (length > maxBytes - size) throw IllegalArgumentException(PAGE_LIMIT_MESSAGE)
+            ensureCapacity(size + length)
+            System.arraycopy(src, offset, buf, size, length)
+            size += length
+        }
+
+        fun toByteArray(): ByteArray = if (size == buf.size) buf else buf.copyOf(size)
+
+        private fun ensureCapacity(needed: Int) {
+            if (needed <= buf.size) return
+            var next = buf.size
+            while (next < needed) {
+                next = if (next >= maxBytes / 2) maxBytes else next * 2
+            }
+            buf = buf.copyOf(next)
+        }
+    }
+
+    private class BoundedDeflateWriter(
+        private val out: BoundedByteOutput,
+        private val maxUncompressedBytes: Int,
+    ) {
+        private val deflater = Deflater(Deflater.BEST_SPEED)
+        private val inBuf = ByteArray(IO_BUFFER_BYTES)
+        private val outBuf = ByteArray(IO_BUFFER_BYTES)
+        private var inPos = 0
+        private var uncompressedBytes = 0L
+
+        fun writeLong(value: Long) {
+            writeInt((value ushr 32).toInt())
+            writeInt(value.toInt())
+        }
+
+        fun writeInt(value: Int) {
+            countUncompressed(4)
+            if (inBuf.size - inPos < 4) flushInput()
+            inBuf[inPos++] = (value ushr 24).toByte()
+            inBuf[inPos++] = (value ushr 16).toByte()
+            inBuf[inPos++] = (value ushr 8).toByte()
+            inBuf[inPos++] = value.toByte()
+        }
+
+        fun writeUtf8(value: String) {
+            val bytes = value.encodeToByteArray()
+            writeInt(bytes.size)
+            if (bytes.isEmpty()) return
+            countUncompressed(bytes.size)
+            writeRawBytes(bytes)
+        }
+
+        fun finish() {
+            flushInput()
+            deflater.finish()
+            while (!deflater.finished()) {
+                val n = deflater.deflate(outBuf, 0, outBuf.size)
+                if (n > 0) out.write(outBuf, 0, n)
+            }
+        }
+
+        fun close() {
+            deflater.end()
+        }
+
+        private fun countUncompressed(delta: Int) {
+            uncompressedBytes += delta
+            require(uncompressedBytes <= maxUncompressedBytes) { PAGE_LIMIT_MESSAGE }
+        }
+
+        private fun writeRawBytes(bytes: ByteArray) {
+            if (bytes.size <= inBuf.size - inPos) {
+                System.arraycopy(bytes, 0, inBuf, inPos, bytes.size)
+                inPos += bytes.size
+                return
+            }
+            flushInput()
+            if (bytes.size >= inBuf.size) {
+                deflateChunk(bytes, 0, bytes.size)
+            } else {
+                System.arraycopy(bytes, 0, inBuf, 0, bytes.size)
+                inPos = bytes.size
+            }
+        }
+
+        private fun flushInput() {
+            if (inPos == 0) return
+            deflateChunk(inBuf, 0, inPos)
+            inPos = 0
+        }
+
+        private fun deflateChunk(src: ByteArray, offset: Int, length: Int) {
+            deflater.setInput(src, offset, length)
+            while (!deflater.needsInput()) {
+                val n = deflater.deflate(outBuf, 0, outBuf.size)
+                if (n > 0) out.write(outBuf, 0, n)
+            }
+        }
+    }
+
+    private class BoundedInflaterReader(
+        raw: ByteArray,
+        offset: Int,
+        length: Int,
+        private val maxDecompressedBytes: Int,
+    ) {
+        private val inflater = Inflater()
+        private val buf = ByteArray(IO_BUFFER_BYTES)
+        private var pos = 0
+        private var limit = 0
+        private var totalInflated = 0L
+
+        init {
+            inflater.setInput(raw, offset, length)
+        }
+
+        fun maxRemainingBytes(): Long = maxDecompressedBytes.toLong() - totalInflated + (limit - pos)
+
+        fun readInt(): Int {
+            if (limit - pos >= 4) {
+                val v = ((buf[pos].toInt() and 0xFF) shl 24) or
+                    ((buf[pos + 1].toInt() and 0xFF) shl 16) or
+                    ((buf[pos + 2].toInt() and 0xFF) shl 8) or
+                    (buf[pos + 3].toInt() and 0xFF)
+                pos += 4
+                return v
+            }
+            return (readUnsignedByte() shl 24) or
+                (readUnsignedByte() shl 16) or
+                (readUnsignedByte() shl 8) or
+                readUnsignedByte()
+        }
+
+        fun readLong(): Long {
+            val hi = readInt().toLong()
+            val lo = readInt().toLong() and 0xFFFF_FFFFL
+            return (hi shl 32) or lo
+        }
+
+        fun readUtf8(byteLen: Int): String {
+            if (byteLen < 0 || byteLen.toLong() > maxRemainingBytes()) {
+                throw IOException("Invalid v2 string length: $byteLen")
+            }
+            if (byteLen == 0) return ""
+            if (byteLen <= limit - pos) {
+                val value = String(buf, pos, byteLen, Charsets.UTF_8)
+                pos += byteLen
+                return value
+            }
+            if (byteLen <= LARGE_STRING_THRESHOLD) {
+                val out = ByteArray(byteLen)
+                var written = 0
+                while (written < byteLen) {
+                    val available = limit - pos
+                    if (available == 0) {
+                        if (!refill()) throw EOFException("Truncated v2 string")
+                        continue
+                    }
+                    val take = minOf(available, byteLen - written)
+                    System.arraycopy(buf, pos, out, written, take)
+                    pos += take
+                    written += take
+                }
+                return String(out, 0, byteLen, Charsets.UTF_8)
+            }
+            val out = BoundedByteOutput(byteLen)
+            var remaining = byteLen
+            while (remaining > 0) {
+                val available = limit - pos
+                if (available == 0) {
+                    if (!refill()) throw EOFException("Truncated v2 string")
+                    continue
+                }
+                val take = minOf(available, remaining)
+                out.write(buf, pos, take)
+                pos += take
+                remaining -= take
+            }
+            return String(out.toByteArray(), 0, byteLen, Charsets.UTF_8)
+        }
+
+        fun verifyEof() {
+            if (pos < limit || refill()) throw IOException("Trailing decompressed bytes")
+            if (!inflater.finished() || inflater.remaining != 0) throw IOException("Trailing compressed bytes")
+        }
+
+        fun close() {
+            inflater.end()
+        }
+
+        private fun readUnsignedByte(): Int {
+            if (pos >= limit && !refill()) throw EOFException("Unexpected end of v2 stream")
+            return buf[pos++].toInt() and 0xFF
+        }
+
+        private fun refill(): Boolean {
+            pos = 0
+            limit = 0
+            while (!inflater.finished()) {
+                val n = inflater.inflate(buf, 0, buf.size)
+                if (n > 0) {
+                    totalInflated += n
+                    if (totalInflated > maxDecompressedBytes) {
+                        throw IOException("Decompressed page exceeds limit")
+                    }
+                    limit = n
+                    return true
+                }
+                if (inflater.finished()) return false
+                if (inflater.needsDictionary() || inflater.needsInput()) {
+                    throw IOException("Truncated or invalid deflate stream")
+                }
+                throw IOException("Unexpected deflate state")
+            }
+            return false
+        }
     }
 }
 

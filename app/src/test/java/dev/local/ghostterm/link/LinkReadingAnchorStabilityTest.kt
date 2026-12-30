@@ -284,7 +284,10 @@ class LinkReadingAnchorStabilityTest {
             assertEquals(1, harness.files.writes("page-remote-1"))
             assertEquals(0, harness.files.writes("anchor-remote-1"))
             val fullPageBytes = harness.files.bytesWritten("page-remote-1")
-            assertTrue("Large page body should exceed 300 KB (was $fullPageBytes B)", fullPageBytes > 300_000L)
+            assertTrue(
+                "Compressed v2 page body should be > 2 KB and compact (was $fullPageBytes B)",
+                fullPageBytes in 2_000L..100_000L,
+            )
 
             // Simulate status flaps, pin toggle, and scroll settles as wall clock advances:
             // every checkpoint must hit the tiny anchor fast path without rewriting page-remote-1.

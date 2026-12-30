@@ -8,16 +8,21 @@ import dev.local.ghostterm.reader.SavedPage
 import dev.local.ghostterm.storage.EncryptedBox
 import dev.local.ghostterm.storage.EntryFileStore
 import dev.local.ghostterm.storage.KeyProvider
+import java.io.ByteArrayOutputStream
+import java.io.DataOutputStream
 import java.io.File
 import java.io.IOException
 import java.nio.file.Files
 import java.nio.file.StandardCopyOption
+import java.util.Random
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
+import java.util.zip.Deflater
+import java.util.zip.DeflaterOutputStream
 import javax.crypto.KeyGenerator
 import javax.crypto.SecretKey
 import kotlinx.coroutines.CancellationException
@@ -121,7 +126,10 @@ class VaultStorageTest {
         assertEquals(1, files.writes("page-shell-1"))
         assertEquals(0, files.writes("anchor-shell-1"))
         val initialPageBytes = files.bytesWritten("page-shell-1")
-        assertTrue("Full page must be large", initialPageBytes > 250_000L)
+        assertTrue(
+            "Compressed v2 page must be much larger than an anchor sidecar yet compact (was $initialPageBytes B)",
+            initialPageBytes in 2_000L..64_000L,
+        )
 
         // Subsequent scroll settles with the same page must ONLY write tiny anchor sidecar.
         for (step in 1..10) {
@@ -132,6 +140,7 @@ class VaultStorageTest {
         assertEquals(10, files.writes("anchor-shell-1"))
         val avgAnchorBytes = files.bytesWritten("anchor-shell-1") / 10L
         assertTrue("Anchor sidecar must be tiny (was $avgAnchorBytes B)", avgAnchorBytes in 40L..160L)
+        assertTrue("Anchor sidecar ($avgAnchorBytes B) must be far smaller than page ($initialPageBytes B)", avgAnchorBytes * 20 < initialPageBytes)
 
         // Reopen fresh Vault and verify both page(id) and pages() restore the sidecar anchor.
         val reopened = newVault(keys = keys, files = files)
@@ -775,5 +784,371 @@ class VaultStorageTest {
         files.resetCounts()
         assertNull(vault.page("fb"))
         assertEquals(1, files.reads("page-fb"))
+    }
+
+    @Suppress("UNCHECKED_CAST")
+    private fun hasCommittedPage(vault: Vault, id: String): Boolean {
+        val archiveField = Vault::class.java.getDeclaredField("archive").apply { isAccessible = true }
+        val archive = archiveField.get(vault)
+        val mapField = archive.javaClass.getDeclaredField("committedPages").apply { isAccessible = true }
+        val committedMap = mapField.get(archive) as Map<String, Any>
+        return id in committedMap
+    }
+
+    private fun deflateV2(writePayload: (DataOutputStream) -> Unit): ByteArray {
+        val out = ByteArrayOutputStream()
+        out.write(0x02)
+        val deflater = Deflater(Deflater.BEST_SPEED)
+        try {
+            val deflaterOut = DeflaterOutputStream(out, deflater, 8 * 1024)
+            val data = DataOutputStream(deflaterOut)
+            writePayload(data)
+            data.flush()
+            deflaterOut.finish()
+        } finally {
+            deflater.end()
+        }
+        return out.toByteArray()
+    }
+
+    @Test fun v2BinaryDeflateRoundTripCoversEmptyAsciiUnicodeLargeAndWarmColdReads() {
+        val keys = CountingKeyProvider()
+        val files = CountingFileStore()
+        val vault = newVault(keys = keys, files = files)
+        val rawHistoryBox = EncryptedBox(temp.root, "ghost.history.v1", keys, files)
+
+        // 1. Empty page.
+        vault.save("empty", "", ReadingPage(emptyList(), 0), 0L)
+        val emptyRaw = requireNotNull(rawHistoryBox.read("page-empty"))
+        assertEquals(0x02.toByte(), emptyRaw[0])
+        val emptyWarm = requireNotNull(vault.page("empty"))
+        assertEquals("", emptyWarm.title)
+        assertEquals(0L, emptyWarm.time)
+        assertEquals(0, emptyWarm.page.row)
+        assertEquals(0, emptyWarm.page.offset)
+        assertEquals(emptyList<String>(), emptyWarm.page.lines)
+        val emptyCold = requireNotNull(newVault(keys = keys, files = files).page("empty"))
+        assertEquals("", emptyCold.title)
+        assertEquals(0L, emptyCold.time)
+        assertEquals(emptyList<String>(), emptyCold.page.lines)
+
+        // 2. ASCII, control characters, quotes, backslashes, and empty lines.
+        val asciiLines = listOf(
+            "",
+            "plain ascii line",
+            "quotes \"and\" \\backslashes\\ and tabs\t!",
+            "\u001B[31mANSI red\u001B[0m\u0000nul\nnewline\r\ncrlf",
+            "last line",
+        )
+        val asciiPage = ReadingPage(asciiLines, 3).apply { anchor(3, 19) }
+        vault.save("ascii", "ASCII Shell", asciiPage, 123_456_789L)
+        assertEquals(0x02.toByte(), requireNotNull(rawHistoryBox.read("page-ascii"))[0])
+        val asciiCold = requireNotNull(newVault(keys = keys, files = files).page("ascii"))
+        assertEquals("ASCII Shell", asciiCold.title)
+        assertEquals(123_456_789L, asciiCold.time)
+        assertEquals(3, asciiCold.page.row)
+        assertEquals(19, asciiCold.page.offset)
+        assertEquals(asciiLines, asciiCold.page.lines)
+
+        // 3. Unicode, emoji, CJK, combining marks, and a >64 KiB single line (streaming large-string path).
+        val hugeUnicodeLine = "🚀日本語e\u0301🔥".repeat(8_000)
+        val unicodeLines = listOf(
+            "Hello 世界 🌍",
+            "Family emoji: 👨‍👩‍👧‍👦 + flags 🇯🇵🇮🇳",
+            "Combining: cafe\u0301 naive\u0308",
+            hugeUnicodeLine,
+        )
+        val unicodePage = ReadingPage(unicodeLines, 2).apply { anchor(2, 41) }
+        vault.save("unicode", "日本語 · 🚀 Mac", unicodePage, 987_654_321L)
+        val unicodeCold = requireNotNull(newVault(keys = keys, files = files).page("unicode"))
+        assertEquals("日本語 · 🚀 Mac", unicodeCold.title)
+        assertEquals(987_654_321L, unicodeCold.time)
+        assertEquals(2, unicodeCold.page.row)
+        assertEquals(41, unicodeCold.page.offset)
+        assertEquals(unicodeLines, unicodeCold.page.lines)
+
+        // 4. Large 6,000-line page: compression ratio, warm cache hit, cold read, and anchor sidecar.
+        val largeLines = List(6_000) { i ->
+            "2026-12-30T18:53:${"%02d".format(i % 60)} INFO [worker-${i % 8}] request=$i status=200 payload=ok"
+        }
+        val rawTextBytes = largeLines.sumOf { it.encodeToByteArray().size }
+        val largePage = ReadingPage(largeLines, 1_234).apply { anchor(1_234, 27) }
+        vault.save("large", "Prod · Mac", largePage, 5_000_000L)
+        val onDiskBytes = File(temp.root, "page-large").length()
+        assertTrue(
+            "v2 deflate must shrink 6,000 log lines well below raw size ($onDiskBytes B vs $rawTextBytes B)",
+            onDiskBytes < rawTextBytes / 4,
+        )
+
+        // Warm cache read skips disk read and preserves initialRow & initialPixels.
+        files.resetCounts()
+        val warmLarge = requireNotNull(vault.page("large"))
+        assertEquals(0, files.reads("page-large"))
+        assertEquals("Prod · Mac", warmLarge.title)
+        assertEquals(5_000_000L, warmLarge.time)
+        assertEquals(1_234, warmLarge.page.row)
+        assertEquals(27, warmLarge.page.offset)
+        assertSame(largeLines, warmLarge.page.lines)
+
+        // Apply anchor sidecar and verify both warm and cold reads honor it.
+        assertTrue(vault.saveAnchor("large", 5_000_000L, 4_567, 89))
+        files.resetCounts()
+        val warmAnchored = requireNotNull(vault.page("large"))
+        assertEquals(0, files.reads("page-large"))
+        assertEquals(4_567, warmAnchored.page.row)
+        assertEquals(89, warmAnchored.page.offset)
+
+        vault.clearMemoryCache()
+        files.resetCounts()
+        val coldLarge = requireNotNull(vault.page("large"))
+        assertEquals(1, files.reads("page-large"))
+        assertEquals("Prod · Mac", coldLarge.title)
+        assertEquals(5_000_000L, coldLarge.time)
+        assertEquals(4_567, coldLarge.page.row)
+        assertEquals(89, coldLarge.page.offset)
+        assertEquals(largeLines, coldLarge.page.lines)
+    }
+
+    @Test fun v1JsonBackwardCompatibilityLoadsCleanlyWithAnchorSidecar() {
+        val keys = CountingKeyProvider()
+        val files = CountingFileStore()
+        val rawHistoryBox = EncryptedBox(temp.root, "ghost.history.v1", keys, files)
+
+        val v1Lines = listOf("v1 line 0", "unicode 日本語 🚀", "quotes \"ok\" \\path\\", "v1 line 3")
+        val v1Json = JSONObject()
+            .put("title", "Legacy v1 · Mac")
+            .put("time", 777_000L)
+            .put("row", 1)
+            .put("pixels", 8)
+            .put("lines", JSONArray(v1Lines))
+            .toString()
+            .encodeToByteArray()
+        assertEquals('{'.code.toByte(), v1Json[0])
+        rawHistoryBox.write("page-v1compat", v1Json)
+
+        val anchorJson = JSONObject()
+            .put("time", 777_000L)
+            .put("row", 3)
+            .put("pixels", 22)
+            .toString()
+            .encodeToByteArray()
+        rawHistoryBox.write("anchor-v1compat", anchorJson)
+
+        val vault = newVault(keys = keys, files = files)
+        files.resetCounts()
+        val loaded = requireNotNull(vault.page("v1compat"))
+        assertEquals(1, files.reads("page-v1compat"))
+        assertEquals("Legacy v1 · Mac", loaded.title)
+        assertEquals(777_000L, loaded.time)
+        assertEquals(3, loaded.page.row)
+        assertEquals(22, loaded.page.offset)
+        assertEquals(v1Lines, loaded.page.lines)
+
+        // Subsequent read hits warm cache without re-reading v1 JSON from disk.
+        files.resetCounts()
+        val warm = requireNotNull(vault.page("v1compat"))
+        assertEquals(0, files.reads("page-v1compat"))
+        assertEquals(3, warm.page.row)
+        assertEquals(22, warm.page.offset)
+        assertSame(loaded.page.lines, warm.page.lines)
+
+        // Re-saving upgrades the on-disk format seamlessly to v2 (0x02).
+        vault.save("v1compat", "Upgraded v2 · Mac", ReadingPage(v1Lines, 2), 888_000L)
+        assertEquals(0x02.toByte(), requireNotNull(rawHistoryBox.read("page-v1compat"))[0])
+        val upgraded = requireNotNull(newVault(keys = keys, files = files).page("v1compat"))
+        assertEquals("Upgraded v2 · Mac", upgraded.title)
+        assertEquals(888_000L, upgraded.time)
+        assertEquals(2, upgraded.page.row)
+        assertEquals(v1Lines, upgraded.page.lines)
+    }
+
+    @Test fun oversizedIncompressiblePayloadFailsFastWithoutPartialDiskWrite() = runBlocking {
+        val keys = CountingKeyProvider()
+        val files = CountingFileStore()
+        val vault = newVault(keys = keys, files = files)
+
+        // Save an existing healthy page first so we can verify an oversized overwrite leaves it intact.
+        val healthyLines = listOf("healthy-0", "healthy-1")
+        vault.save("keep", "Healthy", ReadingPage(healthyLines, 1), 100L)
+
+        // Build ~12 MB of incompressible pseudo-random printable ASCII (~10 MB+ compressed -> exceeds 8 MiB cap).
+        val rng = Random(1337L)
+        val alphabet = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789!@#\$%^&*()-_=+[]{}|;:,.<>?/~"
+        val chars = CharArray(128)
+        val oversizedLines = List(96_000) {
+            for (j in chars.indices) chars[j] = alphabet[rng.nextInt(alphabet.length)]
+            String(chars)
+        }
+        val oversizedPage = ReadingPage(oversizedLines, 0)
+
+        // 1. Brand-new oversized save throws IllegalArgumentException and writes nothing to disk.
+        files.resetCounts()
+        assertThrows(IllegalArgumentException::class.java) {
+            vault.save("too-big", "Too Big", oversizedPage, 200L)
+        }
+        assertEquals(0, files.writes("page-too-big"))
+        assertFalse(File(temp.root, "page-too-big").exists())
+        assertFalse(File(temp.root, "page-too-big.tmp").exists())
+        assertFalse(File(temp.root, "anchor-too-big").exists())
+        assertNull(vault.page("too-big"))
+        assertEquals(listOf("keep"), vault.pageSummaries().map { it.id })
+
+        // 2. Oversized overwrite on an existing page fails fast without clobbering prior valid page.
+        assertThrows(IllegalArgumentException::class.java) {
+            vault.save("keep", "Clobber Attempt", oversizedPage, 300L)
+        }
+        val intact = requireNotNull(newVault(keys = keys, files = files).page("keep"))
+        assertEquals("Healthy", intact.title)
+        assertEquals(100L, intact.time)
+        assertEquals(healthyLines, intact.page.lines)
+
+        // 3. Async checkpoint reports false cleanly without writing any partial file.
+        assertFalse(vault.checkpointAndAwait(SavedPage("too-big-cp", "Too Big CP", 400L, oversizedPage)))
+        assertFalse(File(temp.root, "page-too-big-cp").exists())
+    }
+
+    @Test fun corruptAndMaliciousV2PayloadsReturnNullAndEvictWarmCache() {
+        val keys = CountingKeyProvider()
+        val files = CountingFileStore()
+        val vault = newVault(keys = keys, files = files)
+        val rawHistoryBox = EncryptedBox(temp.root, "ghost.history.v1", keys, files)
+
+        // Keep an independent healthy page to verify bad entries never affect other pages.
+        vault.save("healthy", "Healthy Shell", ReadingPage(listOf("ok-1", "ok-2"), 1), 1_000L)
+
+        // Create one valid v2 payload to derive truncated and trailing-byte variants.
+        vault.save("template", "Template", ReadingPage(listOf("alpha", "beta", "gamma"), 1), 2_000L)
+        val validV2 = requireNotNull(rawHistoryBox.read("page-template"))
+        assertEquals(0x02.toByte(), validV2[0])
+
+        // Streamed 70 MiB zero decompression bomb (compresses to ~70 KiB on disk).
+        val zeroBomb = deflateV2 { data ->
+            val zeros = ByteArray(8 * 1024)
+            repeat(9_000) { data.write(zeros) } // 72 MiB > 64 MiB cap
+        }
+
+        // Streamed 70 MiB valid-structure decompression bomb (70,000 lines x 1,024 'A's = ~71.7 MiB).
+        val validLineBomb = deflateV2 { data ->
+            val lineCount = 70_000
+            val repeated = ByteArray(1_024) { 'A'.code.toByte() }
+            data.writeLong(5_000L)
+            data.writeInt(0)
+            data.writeInt(0)
+            data.writeInt(4)
+            data.write("bomb".encodeToByteArray())
+            data.writeInt(lineCount)
+            repeat(lineCount) {
+                data.writeInt(repeated.size)
+                data.write(repeated)
+            }
+        }
+
+        val badCases: List<Pair<String, ByteArray>> = listOf(
+            "empty-payload" to ByteArray(0),
+            "unknown-magic" to byteArrayOf(0x03, 0x78, 0x9C.toByte(), 0x03, 0x00, 0x00, 0x00, 0x00, 0x01),
+            "header-only" to byteArrayOf(0x02),
+            "corrupt-deflate" to byteArrayOf(0x02, 0x78, 0x9C.toByte(), 0xFF.toByte(), 0xFF.toByte(), 0x00, 0x00),
+            "truncated-trailer" to validV2.copyOf(validV2.size - 4),
+            "truncated-mid-stream" to validV2.copyOf(maxOf(2, validV2.size / 2)),
+            "trailing-compressed-byte" to (validV2 + byteArrayOf(0x42)),
+            "trailing-decompressed-byte" to deflateV2 { data ->
+                data.writeLong(1L)
+                data.writeInt(0)
+                data.writeInt(0)
+                data.writeInt(1)
+                data.writeByte('T'.code)
+                data.writeInt(1)
+                data.writeInt(2)
+                data.write("hi".encodeToByteArray())
+                data.writeByte(0x7F) // unexpected trailing byte
+            },
+            "negative-title-len" to deflateV2 { data ->
+                data.writeLong(1L)
+                data.writeInt(0)
+                data.writeInt(0)
+                data.writeInt(-1)
+            },
+            "huge-title-len" to deflateV2 { data ->
+                data.writeLong(1L)
+                data.writeInt(0)
+                data.writeInt(0)
+                data.writeInt(100_000_000)
+            },
+            "negative-line-count" to deflateV2 { data ->
+                data.writeLong(1L)
+                data.writeInt(0)
+                data.writeInt(0)
+                data.writeInt(0)
+                data.writeInt(-5)
+            },
+            "huge-line-count-max-int" to deflateV2 { data ->
+                data.writeLong(1L)
+                data.writeInt(0)
+                data.writeInt(0)
+                data.writeInt(0)
+                data.writeInt(Int.MAX_VALUE)
+            },
+            "huge-line-count-500m" to deflateV2 { data ->
+                data.writeLong(1L)
+                data.writeInt(0)
+                data.writeInt(0)
+                data.writeInt(0)
+                data.writeInt(500_000_000)
+            },
+            "negative-line-len" to deflateV2 { data ->
+                data.writeLong(1L)
+                data.writeInt(0)
+                data.writeInt(0)
+                data.writeInt(0)
+                data.writeInt(1)
+                data.writeInt(-1)
+            },
+            "huge-line-len-50m-truncated" to deflateV2 { data ->
+                data.writeLong(1L)
+                data.writeInt(0)
+                data.writeInt(0)
+                data.writeInt(0)
+                data.writeInt(1)
+                data.writeInt(50_000_000)
+                data.write("short".encodeToByteArray())
+            },
+            "truncated-line-body" to deflateV2 { data ->
+                data.writeLong(1L)
+                data.writeInt(0)
+                data.writeInt(0)
+                data.writeInt(0)
+                data.writeInt(1)
+                data.writeInt(100)
+                data.write("only-10-by".encodeToByteArray())
+            },
+            "decompression-bomb-zeros" to zeroBomb,
+            "decompression-bomb-valid-lines" to validLineBomb,
+        )
+
+        var mtimeBump = 2_000L
+        for ((caseName, payload) in badCases) {
+            val id = "bad-$caseName"
+            // Pre-warm committedPages[id] so we prove corruption also cleans up the warm cache entry.
+            vault.save(id, "Prewarm $caseName", ReadingPage(listOf("prewarm"), 0), 10L)
+            assertTrue("Expected $id in warm cache before corruption", hasCommittedPage(vault, id))
+
+            rawHistoryBox.write("page-$id", payload)
+            val file = File(temp.root, "page-$id")
+            file.setLastModified(file.lastModified() + mtimeBump)
+            mtimeBump += 2_000L
+
+            assertNull("Expected corrupt/malicious case '$caseName' to return null", vault.page(id))
+            assertFalse(
+                "Expected committedPages[$id] to be evicted after failed decode of '$caseName'",
+                hasCommittedPage(vault, id),
+            )
+            // Fresh cold vault must also return null cleanly.
+            assertNull("Cold vault must reject '$caseName'", newVault(keys = keys, files = files).page(id))
+        }
+
+        // Healthy sibling page remains completely readable.
+        val healthy = requireNotNull(vault.page("healthy"))
+        assertEquals("Healthy Shell", healthy.title)
+        assertEquals(listOf("ok-1", "ok-2"), healthy.page.lines)
     }
 }
