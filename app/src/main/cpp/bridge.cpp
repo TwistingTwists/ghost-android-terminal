@@ -1,5 +1,6 @@
 #include <jni.h>
 #include "command_selection.h"
+#include "text_contrast.h"
 #include "vt_scan.h"
 #include <ghostty/vt.h>
 #include <algorithm>
@@ -270,6 +271,7 @@ struct Engine {
     // They differ while the engine has no descriptor: attach() delivers what was missed.
     bool light = false;
     std::optional<bool> reported;
+    text_contrast::Cache contrast;
     std::optional<terminal_selection::Pane> pane;
     // Reusable read buffer for consume() so large bursts avoid 64 KiB stack frames
     // and remote terminals (which use feed()) pay zero allocation cost.
@@ -1087,6 +1089,23 @@ static void append_codepoint(std::vector<jchar>& output, uint32_t point) {
     }
 }
 
+// Make one cell's text readable on the light theme. Runs after reverse video, on the colours as drawn.
+static void keep_readable(
+    Engine& engine, uint32_t codepoint, bool painted, GhosttyColorRgb& fg, GhosttyColorRgb bg, jchar& style
+) {
+    static constexpr jchar invisible = 1 << 4, faint = 1 << 5;
+    // A program hides text by painting it in its own background colour. Leave that hidden.
+    if ((style & invisible) || (painted && rgb_equal(fg, bg)) || text_contrast::fills(codepoint)) return;
+    auto goal = text_contrast::draws_line(codepoint) ? text_contrast::Goal::Line : text_contrast::Goal::Text;
+    if (style & faint) {
+        // Fading readable text would undo the work, so send the faded colour itself.
+        fg = text_contrast::dimmed(fg, bg);
+        style &= ~faint;
+        if (goal == text_contrast::Goal::Text) goal = text_contrast::Goal::Dim;
+    }
+    fg = engine.contrast.readable(fg, bg, goal);
+}
+
 static inline void encode_cell(
     Engine& engine,
     std::vector<jchar>& output,
@@ -1147,10 +1166,14 @@ static inline void encode_cell(
     auto cell_fg = fg;
     auto cell_bg = bg;
     jchar style_bits = 0;
+    bool painted = false;
     if (has_styling) {
         GhosttyColorRgb resolved{};
         if (ghostty_render_state_row_cells_get(engine.cells, GHOSTTY_RENDER_STATE_ROW_CELLS_DATA_FG_COLOR, &resolved) == GHOSTTY_SUCCESS) cell_fg = resolved;
-        if (ghostty_render_state_row_cells_get(engine.cells, GHOSTTY_RENDER_STATE_ROW_CELLS_DATA_BG_COLOR, &resolved) == GHOSTTY_SUCCESS) cell_bg = resolved;
+        if (ghostty_render_state_row_cells_get(engine.cells, GHOSTTY_RENDER_STATE_ROW_CELLS_DATA_BG_COLOR, &resolved) == GHOSTTY_SUCCESS) {
+            cell_bg = resolved;
+            painted = true;
+        }
         GhosttyStyle style{};
         style.size = sizeof(style);
         ghostty_render_state_row_cells_get(engine.cells, GHOSTTY_RENDER_STATE_ROW_CELLS_DATA_STYLE, &style);
@@ -1162,6 +1185,7 @@ static inline void encode_cell(
         GhosttyColorRgb resolved{};
         if (ghostty_render_state_row_cells_get(engine.cells, GHOSTTY_RENDER_STATE_ROW_CELLS_DATA_BG_COLOR, &resolved) == GHOSTTY_SUCCESS) cell_bg = resolved;
     }
+    if (engine.light && has_text) keep_readable(engine, codepoint, painted, cell_fg, cell_bg, style_bits);
     if (selected) {
         bool inSelection;
         if (spansKnown) {
