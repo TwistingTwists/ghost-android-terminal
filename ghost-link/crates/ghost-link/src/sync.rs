@@ -29,11 +29,42 @@ impl Journal {
     pub fn head(&self) -> u64 {
         self.head
     }
+    pub fn oldest(&self) -> u64 {
+        self.head - self.bytes.len() as u64
+    }
     pub fn invalidate(&mut self) {
         self.barrier = self.head;
     }
     pub fn expired(&self, offset: u64) -> bool {
-        offset < self.head - self.bytes.len() as u64 || offset > self.head
+        offset < self.oldest() || offset > self.head
+    }
+    /// Zero-copy view of `[start .. end]` inside the retained ring buffer as
+    /// up to two contiguous slices, or `None` if out of bounds.
+    pub fn slices_range(&self, start: u64, end: u64) -> Option<(&[u8], &[u8])> {
+        let oldest = self.oldest();
+        if start < oldest || end < start || end > self.head {
+            return None;
+        }
+        let rel_start = (start - oldest) as usize;
+        let len = (end - start) as usize;
+        if len == 0 {
+            return Some((&[], &[]));
+        }
+        let (first, second) = self.bytes.as_slices();
+        if rel_start < first.len() {
+            let take_first = (first.len() - rel_start).min(len);
+            let a = &first[rel_start..rel_start + take_first];
+            let rem = len - take_first;
+            Some((a, &second[..rem]))
+        } else {
+            let s = rel_start - first.len();
+            Some((&second[s..s + len], &[]))
+        }
+    }
+    /// Zero-copy view of `[offset .. head]` inside the retained ring buffer, or
+    /// `None` if `offset` has expired or exceeds `head`.
+    pub fn slices_from(&self, offset: u64) -> Option<(&[u8], &[u8])> {
+        self.slices_range(offset, self.head)
     }
     fn copy_capped(&self, offset: u64, max_len: usize) -> Vec<u8> {
         let available = (self.head - offset) as usize;
@@ -41,20 +72,12 @@ impl Journal {
         if len == 0 {
             return Vec::new();
         }
-        let start = self.bytes.len() - available;
+        let (a, b) = self
+            .slices_range(offset, offset + len as u64)
+            .expect("caller validated offset");
         let mut out = Vec::with_capacity(len);
-        let (first, second) = self.bytes.as_slices();
-        if start < first.len() {
-            let take_first = (first.len() - start).min(len);
-            out.extend_from_slice(&first[start..start + take_first]);
-            let rem = len - take_first;
-            if rem > 0 {
-                out.extend_from_slice(&second[..rem]);
-            }
-        } else {
-            let s = start - first.len();
-            out.extend_from_slice(&second[s..s + len]);
-        }
+        out.extend_from_slice(a);
+        out.extend_from_slice(b);
         out
     }
     pub fn delta(&self, offset: u64) -> Option<Vec<u8>> {
@@ -139,6 +162,27 @@ mod tests {
         assert_eq!(
             journal.read_capped(oldest, 128).unwrap(),
             &payload[total - WINDOW..total - WINDOW + 128]
+        );
+
+        // Zero-copy slices_range / slices_from match exact ring-buffer bytes across wraparound.
+        assert_eq!(journal.oldest(), oldest);
+        assert!(journal.slices_from(oldest - 1).is_none());
+        assert!(journal.slices_range(oldest, journal.head() + 1).is_none());
+        assert!(journal.slices_range(oldest + 10, oldest + 5).is_none());
+        let (a, b) = journal.slices_from(oldest).unwrap();
+        let mut combined = Vec::with_capacity(a.len() + b.len());
+        combined.extend_from_slice(a);
+        combined.extend_from_slice(b);
+        assert_eq!(combined, &payload[total - WINDOW..]);
+        let mid_start = oldest + 12345;
+        let mid_end = journal.head() - 54321;
+        let (ma, mb) = journal.slices_range(mid_start, mid_end).unwrap();
+        let mut mid = Vec::with_capacity(ma.len() + mb.len());
+        mid.extend_from_slice(ma);
+        mid.extend_from_slice(mb);
+        assert_eq!(
+            mid,
+            &payload[total - WINDOW + 12345..total - 54321]
         );
     }
 }
