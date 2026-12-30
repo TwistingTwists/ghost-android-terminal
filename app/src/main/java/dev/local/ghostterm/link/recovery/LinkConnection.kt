@@ -12,6 +12,8 @@ import dev.local.ghostterm.async.monotonicMillis
 import dev.local.ghostterm.core.Feedback
 import dev.local.ghostterm.core.FeedbackNotice
 import dev.local.ghostterm.core.FeedbackTone
+import dev.local.ghostterm.core.Frame
+import dev.local.ghostterm.core.ReadingPage
 import dev.local.ghostterm.link.model.Host
 import dev.local.ghostterm.link.model.Remote
 import dev.local.ghostterm.link.transport.CommittedSync
@@ -23,6 +25,7 @@ import dev.local.ghostterm.reader.SavedPage
 import dev.local.ghostterm.ui.terminal.SessionWork
 import dev.local.ghostterm.ui.terminal.TerminalServices
 import java.io.File
+import java.lang.ref.WeakReference
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.*
 
@@ -77,6 +80,9 @@ internal class LinkConnection(
     gapScheduler: NoticeScheduler = coroutineNoticeScheduler(scope),
     private val startTerminal: (RemoteTerminal, LinkAccess, Host, Remote, Boolean) -> Unit =
         { terminal, acc, host, remote, create -> terminal.start(acc, host, remote, create) },
+    wallClock: () -> Long = System::currentTimeMillis,
+    private val createTerminal: (ResumeScreen, Frame?, File, (RemoteTerminal, CommittedSync) -> Unit) -> RemoteTerminal =
+        { res, prev, dir, onSync -> RemoteTerminal(res, prev, dir, onSync) },
 ) : AutoCloseable {
     var attachment by mutableStateOf(initial)
         private set
@@ -90,6 +96,7 @@ internal class LinkConnection(
     private var activeTerminal: RemoteTerminal? = null
     private var isClosed = false
     private var lastCommitted: CommittedSync? = null
+    private val readingStamp = ReadingStamp(wallClock)
     private val gapQueue = NoticeQueue<LinkGapNotice>(
         clock = gapClock,
         parentScope = scope,
@@ -111,7 +118,7 @@ internal class LinkConnection(
         if (initial.reading) ReaderMode.Holding(initial.cached) else ReaderMode.Following(initial.cached),
     )
     val pinned get() = reader is ReaderMode.Holding
-    var session by mutableStateOf(RemoteTerminal(resume, null, cache, ::acceptCommittedSync))
+    var session by mutableStateOf(createTerminal(resume, null, cache, ::acceptCommittedSync))
         private set
 
     init {
@@ -162,7 +169,7 @@ internal class LinkConnection(
         if (pinned && previous != null) return previous
         val (host, remote) = attachment
         return session.history.observe().value?.let {
-            SavedPage(remote.id, "${remote.label} · ${host.label}", System.currentTimeMillis(), it)
+            SavedPage(remote.id, "${remote.label} · ${host.label}", readingStamp.at(it), it)
         } ?: previous.takeUnless { session.observe().value == LinkStatus.Live }
     }
 
@@ -272,7 +279,7 @@ internal class LinkConnection(
         if (isClosed) return null
         val previous = activeTerminal
         val frame = previous?.frame?.value?.takeIf { it.rows.isNotEmpty() }
-        val next = RemoteTerminal(resume, frame, cache, ::acceptCommittedSync)
+        val next = createTerminal(resume, frame, cache, ::acceptCommittedSync)
         activeTerminal = next
         return previous to next
     }
@@ -306,6 +313,7 @@ internal class LinkConnection(
             lastCommitted = null
             current
         }
+        readingStamp.clear()
         gapQueue.close()
         feedbackQueue.close()
         schedule.stop()
@@ -318,6 +326,25 @@ internal class LinkConnection(
 }
 
 private const val LINK_GAP_NOTICE_DURATION_MS = 6_000L
+
+/** Stamps one wall-clock capture time per frozen [ReadingPage] identity without retaining it. */
+private class ReadingStamp(private val now: () -> Long) {
+    private var page: WeakReference<ReadingPage>? = null
+    private var time: Long = 0L
+
+    @Synchronized fun at(target: ReadingPage): Long {
+        if (page?.get() === target) return time
+        return now().also {
+            page = WeakReference(target)
+            time = it
+        }
+    }
+
+    @Synchronized fun clear() {
+        page = null
+        time = 0L
+    }
+}
 
 private fun shouldEmitLinkGap(previous: CommittedSync?, sync: CommittedSync): Boolean {
     if (sync.cursorLost) return true

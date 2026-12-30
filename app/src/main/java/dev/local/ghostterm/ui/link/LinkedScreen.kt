@@ -294,7 +294,7 @@ private fun RememberShortcut(
                 }
                 onEnd()
             }
-            status != LinkStatus.Connecting -> vault.resume(null)
+            status != LinkStatus.Connecting -> withContext(vault.io) { vault.resume(null) }
         }
     }
 }

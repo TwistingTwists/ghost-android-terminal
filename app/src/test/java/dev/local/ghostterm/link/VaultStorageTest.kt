@@ -344,10 +344,11 @@ class VaultStorageTest {
         for (i in 1..10) {
             vault.save("p$i", "Page $i", ReadingPage(listOf("content-$i"), 0), i * 100L)
         }
+        val coldVault = newVault(keys = keys, files = files)
         files.resetCounts()
 
-        // Hit reads ONLY page-p5 (and never touches any other page-*).
-        val hit = requireNotNull(vault.page("p5"))
+        // Cold hit reads ONLY page-p5 (and never touches any other page-*).
+        val hit = requireNotNull(coldVault.page("p5"))
         assertEquals("Page 5", hit.title)
         assertEquals(1, files.reads("page-p5"))
         assertEquals(1, files.totalReadsMatching("page-"))
@@ -634,5 +635,145 @@ class VaultStorageTest {
             coalesceMs = 0L,
         ) {}
         assertEquals(listOf(fresh.id), vault.remotes().map { it.id })
+    }
+
+    @Suppress("UNCHECKED_CAST")
+    private fun clearCommittedLinesWeakRef(vault: Vault, id: String) {
+        val archiveField = Vault::class.java.getDeclaredField("archive").apply { isAccessible = true }
+        val archive = archiveField.get(vault)
+        val mapField = archive.javaClass.getDeclaredField("committedPages").apply { isAccessible = true }
+        val committedMap = mapField.get(archive) as Map<String, Any>
+        val entry = requireNotNull(committedMap[id]) { "Expected committedPages[$id] to exist" }
+        val linesField = entry.javaClass.getDeclaredField("lines").apply { isAccessible = true }
+        val weakRef = linesField.get(entry) as java.lang.ref.WeakReference<*>
+        weakRef.clear()
+    }
+
+    @Test fun warmReadPageSkipsDiskAndDecryptWhileApplyingAndFallingBackOnAnchorSidecar() = runBlocking {
+        val keys = CountingKeyProvider()
+        val files = CountingFileStore()
+        val vault = newVault(keys = keys, files = files)
+        val lines = List(5_000) { "warm-line-$it " + "w".repeat(80) }
+        val initialPage = ReadingPage(lines, 42).apply { anchor(42, 17) }
+        val saved = SavedPage("warm-1", "dev · Mac", 1_700_000_000_000L, initialPage)
+
+        assertTrue(vault.checkpointAndAwait(saved))
+        assertEquals(1, files.writes("page-warm-1"))
+        files.resetCounts()
+
+        // Warm hit: 0 page-* reads, preserves initialRow/initialPixels and shares immutable lines list.
+        val warm1 = requireNotNull(vault.page("warm-1"))
+        assertEquals(0, files.reads("page-warm-1"))
+        assertEquals(0, files.totalReadsMatching("page-"))
+        assertEquals("dev · Mac", warm1.title)
+        assertEquals(1_700_000_000_000L, warm1.time)
+        assertEquals(42, warm1.page.row)
+        assertEquals(17, warm1.page.offset)
+        assertSame(lines, warm1.page.lines)
+
+        // Mutating the returned ReadingPage must not leak into subsequent warm reads.
+        warm1.page.anchor(999, 31)
+        val warm2 = requireNotNull(vault.page("warm-1"))
+        assertEquals(0, files.reads("page-warm-1"))
+        assertNotSame(warm1.page, warm2.page)
+        assertEquals(42, warm2.page.row)
+        assertEquals(17, warm2.page.offset)
+
+        // Anchor sidecar updates must apply on warm hit without reading page-warm-1.
+        assertTrue(vault.checkpointAndAwait(warm1))
+        files.resetCounts()
+        val withAnchor = requireNotNull(vault.page("warm-1"))
+        assertEquals(0, files.reads("page-warm-1"))
+        assertEquals(1, files.reads("anchor-warm-1"))
+        assertEquals(999, withAnchor.page.row)
+        assertEquals(31, withAnchor.page.offset)
+        assertSame(lines, withAnchor.page.lines)
+
+        // Warm pages() also skips reading page-warm-1.
+        files.resetCounts()
+        val allWarm = vault.pages().single()
+        assertEquals(0, files.reads("page-warm-1"))
+        assertEquals(999, allWarm.page.row)
+        assertEquals(31, allWarm.page.offset)
+
+        // Corrupted anchor sidecar falls back cleanly to initialRow/initialPixels on warm hit.
+        File(temp.root, "anchor-warm-1").writeBytes(ByteArray(32) { 0x5C })
+        files.resetCounts()
+        val afterCorruptAnchor = requireNotNull(vault.page("warm-1"))
+        assertEquals(0, files.reads("page-warm-1"))
+        assertEquals(42, afterCorruptAnchor.page.row)
+        assertEquals(17, afterCorruptAnchor.page.offset)
+
+        // Missing anchor sidecar falls back cleanly to initialRow/initialPixels on warm hit.
+        assertTrue(File(temp.root, "anchor-warm-1").delete())
+        files.resetCounts()
+        val afterMissingAnchor = requireNotNull(vault.page("warm-1"))
+        assertEquals(0, files.reads("page-warm-1"))
+        assertEquals(0, files.reads("anchor-warm-1"))
+        assertEquals(42, afterMissingAnchor.page.row)
+        assertEquals(17, afterMissingAnchor.page.offset)
+    }
+
+    @Test fun warmReadPageFallsBackToDiskOnClearedWeakRefStatChangeAndCorruption() {
+        val keys = CountingKeyProvider()
+        val files = CountingFileStore()
+        val vault = newVault(keys = keys, files = files)
+        val lines = List(4_000) { "fallback-line-$it " + "f".repeat(64) }
+        val page = ReadingPage(lines, 12).apply { anchor(12, 6) }
+        vault.save("fb", "Fallback Shell", page, 9_000L)
+        assertTrue(vault.saveAnchor("fb", 9_000L, 88, 14))
+
+        // Confirm warm hit first.
+        files.resetCounts()
+        val warm = requireNotNull(vault.page("fb"))
+        assertEquals(0, files.reads("page-fb"))
+        assertEquals(88, warm.page.row)
+        assertEquals(14, warm.page.offset)
+
+        // 1. Cleared WeakReference with matching stat falls back to disk and re-warms cache.
+        clearCommittedLinesWeakRef(vault, "fb")
+        files.resetCounts()
+        val afterWeakClear = requireNotNull(vault.page("fb"))
+        assertEquals(1, files.reads("page-fb"))
+        assertEquals("Fallback Shell", afterWeakClear.title)
+        assertEquals(9_000L, afterWeakClear.time)
+        assertEquals(88, afterWeakClear.page.row)
+        assertEquals(14, afterWeakClear.page.offset)
+        assertEquals(lines, afterWeakClear.page.lines)
+
+        // Hold strong reference to reloaded lines; next read must be warm again.
+        val reloadedLines = afterWeakClear.page.lines
+        files.resetCounts()
+        val rewarmed = requireNotNull(vault.page("fb"))
+        assertEquals(0, files.reads("page-fb"))
+        assertSame(reloadedLines, rewarmed.page.lines)
+
+        // 2. External FileStat change (mtime bump) forces disk read and refreshes cached stat.
+        val pageFile = File(temp.root, "page-fb")
+        assertTrue(pageFile.setLastModified(pageFile.lastModified() + 5_000L))
+        files.resetCounts()
+        val afterStatChange = requireNotNull(vault.page("fb"))
+        assertEquals(1, files.reads("page-fb"))
+        assertEquals(88, afterStatChange.page.row)
+        assertEquals(14, afterStatChange.page.offset)
+        val statRefreshedLines = afterStatChange.page.lines
+
+        files.resetCounts()
+        assertSame(statRefreshedLines, requireNotNull(vault.page("fb")).page.lines)
+        assertEquals(0, files.reads("page-fb"))
+
+        // 3. clearMemoryCache() forces cold read on next lookup.
+        vault.clearMemoryCache()
+        files.resetCounts()
+        val afterClearCache = requireNotNull(vault.page("fb"))
+        assertEquals(1, files.reads("page-fb"))
+        assertEquals(88, afterClearCache.page.row)
+        assertEquals(14, afterClearCache.page.offset)
+
+        // 4. Corrupt page file on disk changes stat and returns null instead of stale cache.
+        pageFile.writeBytes(ByteArray(40) { 0x33 })
+        files.resetCounts()
+        assertNull(vault.page("fb"))
+        assertEquals(1, files.reads("page-fb"))
     }
 }

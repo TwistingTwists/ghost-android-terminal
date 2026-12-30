@@ -118,6 +118,8 @@ private class HistoryArchive(private val box: EncryptedBox) {
     private data class CommittedPage(
         val title: String,
         val captured: Long,
+        val initialRow: Int,
+        val initialPixels: Int,
         val lines: WeakReference<List<String>>,
         val stat: FileStat,
     )
@@ -133,8 +135,10 @@ private class HistoryArchive(private val box: EncryptedBox) {
     }
 
     fun save(id: String, title: String, page: ReadingPage, captured: Long) {
-        val obj = JSONObject().put("title", title).put("time", captured).put("row", page.row)
-            .put("pixels", page.offset).put("lines", JSONArray(page.lines))
+        val initialRow = page.row
+        val initialPixels = page.offset
+        val obj = JSONObject().put("title", title).put("time", captured).put("row", initialRow)
+            .put("pixels", initialPixels).put("lines", JSONArray(page.lines))
         val bytes = obj.toString().encodeToByteArray()
         require(bytes.size <= MAX_PAGE_BYTES) { "History exceeds the 8 MB limit." }
         val pageKey = "$PAGE_PREFIX$id"
@@ -146,7 +150,14 @@ private class HistoryArchive(private val box: EncryptedBox) {
         val index = loadIndex()
         var dirty = index.keys.retainAll(survivingIds)
         if (stat != null) {
-            committedPages[id] = CommittedPage(title, captured, WeakReference(page.lines), stat)
+            committedPages[id] = CommittedPage(
+                title = title,
+                captured = captured,
+                initialRow = initialRow,
+                initialPixels = initialPixels,
+                lines = WeakReference(page.lines),
+                stat = stat,
+            )
             index[id] = IndexedPage(title, captured, stat.length, stat.lastModified)
             dirty = true
         } else {
@@ -281,27 +292,45 @@ private class HistoryArchive(private val box: EncryptedBox) {
     private fun anchorName(id: String): String? = "$ANCHOR_PREFIX$id".takeIf { box.isValidName(it) }
     private fun deleteAnchor(id: String) { anchorName(id)?.let { box.delete(it) } }
 
-    private fun readPage(id: String, stat: FileStat): SavedPage? = try {
-        val raw = box.read("$PAGE_PREFIX$id") ?: return null
-        val obj = JSONObject(raw.decodeToString())
-        val title = obj.getString("title")
-        val captured = obj.getLong("time")
-        val lines = obj.getJSONArray("lines")
-        val existing = committedPages[id]
-        val existingLines = if (existing != null &&
-            existing.title == title &&
-            existing.captured == captured &&
-            existing.stat == stat
-        ) existing.lines.get() else null
-        val lineList = existingLines ?: List(lines.length()) { lines.getString(it) }
-        val page = ReadingPage(lineList, obj.getInt("row"))
-        page.anchor(page.row, obj.getInt("pixels"))
-        applyAnchorSidecar(id, captured, page)
-        committedPages[id] = CommittedPage(title, captured, WeakReference(lineList), stat)
-        SavedPage(id, title, captured, page)
-    } catch (_: Exception) {
-        // One unavailable key or damaged entry must not prevent opening other pages.
-        null
+    private fun readPage(id: String, stat: FileStat): SavedPage? {
+        committedPages[id]?.let { existing ->
+            val existingLines = if (existing.stat == stat) existing.lines.get() else null
+            if (existingLines != null) {
+                val page = ReadingPage(existingLines, existing.initialRow)
+                page.anchor(page.row, existing.initialPixels)
+                applyAnchorSidecar(id, existing.captured, page)
+                return SavedPage(id, existing.title, existing.captured, page)
+            }
+        }
+        return try {
+            val raw = box.read("$PAGE_PREFIX$id") ?: run {
+                committedPages.remove(id)
+                return null
+            }
+            val obj = JSONObject(raw.decodeToString())
+            val title = obj.getString("title")
+            val captured = obj.getLong("time")
+            val initialRow = obj.getInt("row")
+            val initialPixels = obj.getInt("pixels")
+            val lines = obj.getJSONArray("lines")
+            val lineList = List(lines.length()) { lines.getString(it) }
+            val page = ReadingPage(lineList, initialRow)
+            page.anchor(page.row, initialPixels)
+            applyAnchorSidecar(id, captured, page)
+            committedPages[id] = CommittedPage(
+                title = title,
+                captured = captured,
+                initialRow = initialRow,
+                initialPixels = initialPixels,
+                lines = WeakReference(lineList),
+                stat = stat,
+            )
+            SavedPage(id, title, captured, page)
+        } catch (_: Exception) {
+            // One unavailable key or damaged entry must not prevent opening other pages.
+            committedPages.remove(id)
+            null
+        }
     }
 
     private fun applyAnchorSidecar(id: String, captured: Long, page: ReadingPage) {
