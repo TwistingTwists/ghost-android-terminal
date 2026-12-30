@@ -1,8 +1,9 @@
 // Native file decoding packs only selected output rows once, before workers
-// start. The table stays immutable until all decodes are finished. The server
-// takes arbitrary masks per request, so it keeps the unpacked path.
+// start. f16 tiles give single-instruction NEON fcvtl widening on ARM64 while
+// keeping the four f32 accumulation chains bit-identical to matrix.project.
 const mat = @import("matrix.zig");
 const offsets = @import("layout.zig").tensors;
+const pool = @import("pool.zig");
 const V = @Vector(4, f32);
 const lanes = 8;
 const Tile = [160][lanes]@Vector(4, f16);
@@ -17,6 +18,38 @@ var rows: [max_rows]u16 = undefined;
 var ranges: [12]struct { start: usize, end: usize } = undefined;
 pub var prepared = false;
 
+const PackCtx = struct {
+    group_id: usize,
+    start: usize,
+    end: usize,
+};
+
+fn packWorker(tid: usize, n_threads: usize, ctx: *const PackCtx) void {
+    const total_tiles = (ctx.end - ctx.start + lanes - 1) / lanes;
+    const t_start = tid * total_tiles / n_threads;
+    const t_end = (tid + 1) * total_tiles / n_threads;
+    const start_tile = ctx.start / lanes;
+    const w_base = offsets[ctx.group_id][0];
+
+    for (t_start..t_end) |t_rel| {
+        const base = ctx.start + t_rel * lanes;
+        const dst_tile = &tiles[start_tile + t_rel];
+        const count = @min(lanes, ctx.end - base);
+        for (0..count) |lane| {
+            const row_base = w_base + 640 * @as(usize, rows[base + lane]);
+            for (0..160) |i| {
+                const q: @Vector(4, i8) = @bitCast(mat.model[row_base + 4 * i ..][0..4].*);
+                dst_tile[i][lane] = @floatFromInt(q);
+            }
+        }
+        if (count < lanes) {
+            for (dst_tile) |*row_vec| {
+                @memset(row_vec[count..], @splat(0));
+            }
+        }
+    }
+}
+
 pub fn prepare() callconv(.c) void {
     const allowed = &@import("decoder.zig").allowed;
     var used: usize = 0;
@@ -25,41 +58,64 @@ pub fn prepare() callconv(.c) void {
         for (0..group.rows) |row| {
             if (group.id == 577 and row < 8192 and allowed[row] == 0) continue;
             rows[used] = @intCast(row);
-            const base = offsets[group.id][0] + 640 * row;
-            for (0..160) |i| {
-                const q: @Vector(4, i8) = @bitCast(mat.model[base + 4 * i ..][0..4].*);
-                // All i8 codes are representable in f16. Apply scales only after
-                // reduction, keeping the four f32 accumulation chains unchanged.
-                tiles[used / lanes][i][used % lanes] = @floatFromInt(q);
-            }
             used += 1;
         }
         ranges[group.id - 567] = .{ .start = first, .end = used };
-    }
-    // Last partial head tile still runs a full-width SIMD reduction.
-    if (used % lanes != 0) {
-        for (&tiles[used / lanes]) |*row| {
-            @memset(row[used % lanes ..], @splat(0));
+        const total_tiles = (used - first + lanes - 1) / lanes;
+        if (total_tiles > 0) {
+            const ctx = PackCtx{ .group_id = group.id, .start = first, .end = used };
+            pool.parallel(PackCtx, total_tiles, &ctx, packWorker);
         }
     }
     prepared = true;
 }
 
-pub fn run(id: usize, scale: [*]const f32, bias: [*]const f32, x: [*]const f32, y: []f32, add: bool) void {
-    const range = ranges[id - 567];
-    var base = range.start;
-    while (base < range.end) : (base += lanes) {
+const RunCtx = struct {
+    start: usize,
+    end: usize,
+    scale: [*]const f32,
+    bias: [*]const f32,
+    x: [*]const f32,
+    y: []f32,
+    add: bool,
+};
+
+fn runWorker(tid: usize, n_threads: usize, ctx: *const RunCtx) void {
+    const total_tiles = (ctx.end - ctx.start + lanes - 1) / lanes;
+    const t_start = tid * total_tiles / n_threads;
+    const t_end = (tid + 1) * total_tiles / n_threads;
+    const start_tile = ctx.start / lanes;
+
+    for (t_start..t_end) |t_rel| {
+        const base = ctx.start + t_rel * lanes;
+        const tile = &tiles[start_tile + t_rel];
         var sum: [lanes]V = @splat(@splat(0));
-        const tile = &tiles[base / lanes];
         for (tile, 0..) |*weights, i| {
-            const input: V = x[4 * i ..][0..4].*;
+            const input: V = ctx.x[4 * i ..][0..4].*;
             inline for (0..lanes) |k| {
                 sum[k] += input * @as(V, @floatCast(weights[k]));
             }
         }
-        for (0..@min(lanes, range.end - base)) |k| {
+        const count = @min(lanes, ctx.end - base);
+        for (0..count) |k| {
             const r = rows[base + k];
-            y[r] = (if (add) y[r] else 0) + bias[r] + @reduce(.Add, sum[k]) * scale[r];
+            ctx.y[r] = (if (ctx.add) ctx.y[r] else 0) + ctx.bias[r] + @reduce(.Add, sum[k]) * ctx.scale[r];
         }
     }
+}
+
+pub fn run(id: usize, scale: [*]const f32, bias: [*]const f32, x: [*]const f32, y: []f32, add: bool) void {
+    const range = ranges[id - 567];
+    if (range.start >= range.end) return;
+    const total_tiles = (range.end - range.start + lanes - 1) / lanes;
+    const ctx = RunCtx{
+        .start = range.start,
+        .end = range.end,
+        .scale = scale,
+        .bias = bias,
+        .x = x,
+        .y = y,
+        .add = add,
+    };
+    pool.parallel(RunCtx, total_tiles, &ctx, runWorker);
 }

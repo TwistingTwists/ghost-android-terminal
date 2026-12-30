@@ -18,6 +18,6 @@ hash=$({ echo "$version"; cat "$ndk/source.properties"; shasum -a 256 src/*.zig 
 if [[ -s "$out" && -f build/stamp && "$(cat build/stamp)" = "$hash" ]]; then exit 0; fi
 "$glslc" -O -mfmt=num linear.comp -o build/linear.inc
 zig build-obj src/main.zig -target aarch64-linux-android -O ReleaseFast -fPIC -fcompiler-rt -fstrip -femit-bin=build/phonon.o
-"$clang" -Wall -Wextra -Werror -O3 -Ibuild worker.c gpu.c build/phonon.o -Wl,-z,max-page-size=16384 -Wl,-s -lvulkan -lm -o build/worker
+"$clang" -Wall -Wextra -Werror -O3 -Ibuild worker.c gpu.c build/phonon.o -Wl,-z,max-page-size=16384 -Wl,-s -lvulkan -pthread -lm -o build/worker
 mv build/worker "$out"
 echo "$hash" > build/stamp

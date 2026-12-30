@@ -1,7 +1,9 @@
+#include <errno.h>
 #include <stdbool.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <unistd.h>
 #include <vulkan/vulkan.h>
 #define VK(call)                                                               \
   do {                                                                         \
@@ -13,8 +15,10 @@
   } while (0)
 #define INFO(kind) .sType = VK_STRUCTURE_TYPE_##kind
 enum {
-  MODEL = 255253016,
-  X = 256 * 1024 * 1024,
+  GPU_BASE = 4800512,
+  GPU_END = 236912640,
+  GPU_SIZE = GPU_END - GPU_BASE,
+  X = GPU_SIZE,
   SIZE = 2 * 1024 * 1024,
   Y = X + SIZE,
   TOTAL = Y + SIZE
@@ -34,7 +38,23 @@ static VkCommandBuffer cmd;
 static VkFence fence;
 static unsigned char *mapped;
 enum { tile = 8 };
-static void init_memory(VkPhysicalDevice gpu, void *weights) {
+
+static void pread_exact(int fd, unsigned char *dst, size_t len, off_t offset) {
+  size_t done = 0;
+  while (done < len) {
+    ssize_t n = pread(fd, dst + done, len - done, offset + (off_t)done);
+    if (n < 0) {
+      if (errno == EINTR)
+        continue;
+      exit(1);
+    }
+    if (n == 0)
+      exit(1);
+    done += (size_t)n;
+  }
+}
+
+static void init_memory(VkPhysicalDevice gpu, int weights_fd) {
   VkBufferCreateInfo bi = {INFO(BUFFER_CREATE_INFO), .size = TOTAL,
                            .usage = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT};
   VK(vkCreateBuffer(dev, &bi, NULL, &buffer));
@@ -56,7 +76,7 @@ static void init_memory(VkPhysicalDevice gpu, void *weights) {
   VK(vkAllocateMemory(dev, &ai, NULL, &memory));
   VK(vkBindBufferMemory(dev, buffer, memory, 0));
   VK(vkMapMemory(dev, memory, 0, TOTAL, 0, (void **)&mapped));
-  memcpy(mapped, weights, MODEL);
+  pread_exact(weights_fd, mapped, GPU_SIZE, GPU_BASE);
   memset(mapped + X, 0, SIZE);
   VkDescriptorSetLayoutBinding bindings[3];
   for (unsigned j = 0; j < 3; j++)
@@ -77,7 +97,7 @@ static void init_memory(VkPhysicalDevice gpu, void *weights) {
       .descriptorSetCount = 1, .pSetLayouts = &layout};
   VK(vkAllocateDescriptorSets(dev, &di, &set));
   VkDescriptorBufferInfo ranges[] = {
-      {buffer, 0, MODEL}, {buffer, X, SIZE}, {buffer, Y, SIZE}};
+      {buffer, 0, GPU_SIZE}, {buffer, X, SIZE}, {buffer, Y, SIZE}};
   VkWriteDescriptorSet write = {
       INFO(WRITE_DESCRIPTOR_SET), .dstSet = set, .descriptorCount = 3,
       .descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,
@@ -106,7 +126,7 @@ static void init_pipeline(void) {
   VK(vkCreateComputePipelines(dev, VK_NULL_HANDLE, 1, &ci, NULL, &pipe_gpu));
   vkDestroyShaderModule(dev, module, NULL);
 }
-void gpu_init(void *weights) {
+void gpu_init(int weights_fd) {
   VkInstanceCreateInfo info = {INFO(INSTANCE_CREATE_INFO)};
   VK(vkCreateInstance(&info, NULL, &instance));
   VkPhysicalDevice gpu;
@@ -116,7 +136,7 @@ void gpu_init(void *weights) {
     exit(5);
   VkPhysicalDeviceProperties props;
   vkGetPhysicalDeviceProperties(gpu, &props);
-  if (props.limits.maxStorageBufferRange < MODEL)
+  if (props.limits.maxStorageBufferRange < GPU_SIZE)
     exit(5);
   vkGetPhysicalDeviceQueueFamilyProperties(gpu, &count, NULL);
   VkQueueFamilyProperties families[count];
@@ -135,7 +155,7 @@ void gpu_init(void *weights) {
                            .pQueueCreateInfos = &qi};
   VK(vkCreateDevice(gpu, &di, NULL, &dev));
   vkGetDeviceQueue(dev, family, 0, &queue);
-  init_memory(gpu, weights);
+  init_memory(gpu, weights_fd);
   init_pipeline();
   VkCommandPoolCreateInfo ci = {
       INFO(COMMAND_POOL_CREATE_INFO),
@@ -155,9 +175,19 @@ bool android_linear(const size_t *off, const float *x, float *y, size_t rows,
     return false;
   if ((rows + tile - 1) * k * 4 > SIZE || rows * n * 4 > SIZE || n % 16)
     exit(6);
+  if (off[0] < GPU_BASE || off[1] < off[0] || off[2] < off[1] ||
+      off[3] < off[2] || off[3] + n * 4 > GPU_END)
+    exit(6);
   memcpy(mapped + X, x, rows * k * 4);
-  uint32_t args[] = {off[0] / 4, off[1] / 4, off[2] / 4, off[3] / 4,
-                     rows,       k,          n};
+  uint32_t args[] = {
+      (uint32_t)((off[0] - GPU_BASE) / 4),
+      (uint32_t)((off[1] - GPU_BASE) / 4),
+      (uint32_t)((off[2] - GPU_BASE) / 4),
+      (uint32_t)((off[3] - GPU_BASE) / 4),
+      (uint32_t)rows,
+      (uint32_t)k,
+      (uint32_t)n,
+  };
   VkCommandBufferBeginInfo begin = {
       INFO(COMMAND_BUFFER_BEGIN_INFO),
       .flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT};

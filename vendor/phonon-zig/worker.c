@@ -1,23 +1,40 @@
 // A single process owns all model and Vulkan state. The caller serializes
 // requests. On malformed input or device failure it can retry using C++.
+#include <fcntl.h>
+#include <pthread.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/mman.h>
+#include <sys/stat.h>
+#include <unistd.h>
 
+_Static_assert(sizeof(pthread_t) == sizeof(size_t),
+               "pthread_t must match usize");
 _Thread_local _Alignas(64) char tls_anchor; // arm64 Bionic TLS alignment
-extern void *model(void);
+extern void set_model(const void *weights);
+extern void pool_init(void);
+extern void pool_shutdown(void);
 extern float *pcm(void);
 extern void *mask(void);
 extern uint16_t *result(void);
 extern size_t transcribe(size_t samples);
 extern void prepare_decoder(void);
-extern void gpu_init(void *weights);
+extern void gpu_init(int weights_fd);
 extern void gpu_close(void);
 
-enum { VOCAB = 8193, MAX_SAMPLES = 96000, MAX_TEXT = 65536 };
+enum {
+  VOCAB = 8193,
+  MAX_SAMPLES = 96000,
+  MAX_TEXT = 65536,
+  MODEL_BYTES = 255253016,
+  GPU_BASE = 4800512,
+  GPU_END = 236912640,
+};
 static char pieces[VOCAB][128];
 static uint8_t english[VOCAB];
+static void *model_map = NULL;
 
 static int is_english(const char *text) {
   if (!strncmp(text, "▁", 3))
@@ -34,11 +51,22 @@ static int is_english(const char *text) {
 }
 
 static void load_model(void) {
-  FILE *wf = fopen("weights.bin", "rb");
-  if (!wf || fread(model(), 1, 255253016, wf) != 255253016 ||
-      fgetc(wf) != EOF || ferror(wf))
+  int fd = open("weights.bin", O_RDONLY);
+  if (fd < 0)
     exit(1);
-  fclose(wf);
+  struct stat st;
+  if (fstat(fd, &st) != 0 || !S_ISREG(st.st_mode) || st.st_size < 0 ||
+      (size_t)st.st_size != MODEL_BYTES)
+    exit(1);
+  void *mapped = mmap(NULL, MODEL_BYTES, PROT_READ, MAP_PRIVATE, fd, 0);
+  if (mapped == MAP_FAILED)
+    exit(1);
+  // CPU reads only small scattered norm/bias/dwconv tensors inside the ternary
+  // span; disable readahead there so ternary weight pages stay unfaulted.
+  (void)madvise((char *)mapped + GPU_BASE, GPU_END - GPU_BASE, MADV_RANDOM);
+  model_map = mapped;
+  set_model(mapped);
+
   FILE *tf = fopen("tokens.txt", "r");
   if (!tf)
     exit(1);
@@ -62,7 +90,9 @@ static void load_model(void) {
   if (fgetc(tf) != EOF || ferror(tf))
     exit(1);
   fclose(tf);
-  gpu_init(model());
+  gpu_init(fd);
+  close(fd);
+  pool_init();
 }
 
 static void reply(size_t count) {
@@ -120,6 +150,11 @@ int main(void) {
       audio[i] = input[i] / 32768.0f;
     reply(transcribe(samples));
   }
+  pool_shutdown();
   gpu_close();
+  if (model_map) {
+    munmap(model_map, MODEL_BYTES);
+    model_map = NULL;
+  }
   return 0;
 }
