@@ -22,6 +22,8 @@ import dev.local.ghostterm.storage.SecretBlob
 import java.io.File
 import java.lang.ref.WeakReference
 import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import org.json.JSONArray
@@ -626,7 +628,8 @@ internal class LinkLibrary(
     context: Context,
     io: CoroutineDispatcher,
     val deviceNames: DeviceNameStore = EmptyDeviceNameStore,
+    scope: CoroutineScope = CoroutineScope(SupervisorJob() + io),
 ) {
     val vault = Vault(context, io)
-    val socket = LinkExecSocket(context, vault, deviceNames.current).apply { start() }
+    val socket = LinkExecSocket(context, vault, deviceNames.current).apply { startAsync(scope, io) }
 }

@@ -8,16 +8,59 @@ import dev.local.ghostterm.core.input.ImageStore
 import dev.local.ghostterm.core.input.OpenImage
 import java.io.BufferedOutputStream
 import java.io.File
+import java.io.IOException
+import java.nio.file.DirectoryIteratorException
 import java.nio.file.Files
+import java.nio.file.LinkOption
 import java.nio.file.StandardCopyOption.ATOMIC_MOVE
+import java.nio.file.attribute.BasicFileAttributes
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.runInterruptible
+
+internal const val STALE_PART_AGE_MS = 60L * 60L * 1000L
+
+/**
+ * Deletes abandoned `paste-*.part` staging files older than [maxAgeMs] without following symlinks
+ * or disturbing active concurrent uploads.
+ */
+internal fun sweepStalePartFiles(
+    folder: File,
+    nowMs: Long = System.currentTimeMillis(),
+    maxAgeMs: Long = STALE_PART_AGE_MS,
+): Int {
+    val dirPath = folder.toPath()
+    if (!Files.isDirectory(dirPath)) return 0
+    var removed = 0
+    try {
+        Files.newDirectoryStream(dirPath).use { stream ->
+            for (entry in stream) {
+                val name = entry.fileName?.toString() ?: continue
+                if (!name.startsWith("paste-") || !name.endsWith(".part")) continue
+                val attrs = try {
+                    Files.readAttributes(entry, BasicFileAttributes::class.java, LinkOption.NOFOLLOW_LINKS)
+                } catch (_: IOException) {
+                    continue
+                }
+                if (!attrs.isRegularFile) continue
+                if (nowMs - attrs.lastModifiedTime().toMillis() >= maxAgeMs) {
+                    if (runCatching { Files.deleteIfExists(entry) }.getOrDefault(false)) removed++
+                }
+            }
+        }
+    } catch (_: IOException) {
+        return removed
+    } catch (_: DirectoryIteratorException) {
+        return removed
+    }
+    return removed
+}
 
 internal class LocalImageStore(
     files: File,
     private val environment: Environment,
     private val clock: () -> Long = ::monotonicMillis,
+    private val wallClock: () -> Long = System::currentTimeMillis,
 ) : ImageStore {
     companion object {
         const val DIRECTORY = "pasted-images"
@@ -30,10 +73,12 @@ internal class LocalImageStore(
     }
 
     private val folder = File(files, DIRECTORY)
+    @Volatile private var sweptAtMonoMs = Long.MIN_VALUE
 
     override suspend fun store(image: OpenImage, copied: ImageProgress): ImagePath {
         val extension = image.extension.takeIf { it.matches(EXTENSION_PATTERN) } ?: "img"
         folder.mkdirs()
+        maybeSweepStaleParts()
         val part = File.createTempFile("paste-", ".$extension.part", folder)
         try {
             val file = File(folder, part.nameWithoutExtension)
@@ -79,5 +124,13 @@ internal class LocalImageStore(
         } finally {
             part.delete()
         }
+    }
+
+    private fun maybeSweepStaleParts() {
+        val monoNow = clock()
+        val last = sweptAtMonoMs
+        if (last != Long.MIN_VALUE && monoNow - last < STALE_PART_AGE_MS) return
+        sweptAtMonoMs = monoNow
+        sweepStalePartFiles(folder, nowMs = wallClock(), maxAgeMs = STALE_PART_AGE_MS)
     }
 }

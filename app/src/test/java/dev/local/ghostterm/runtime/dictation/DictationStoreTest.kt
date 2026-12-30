@@ -9,6 +9,7 @@ import java.util.zip.CRC32
 import java.util.zip.ZipEntry
 import java.util.zip.ZipFile
 import java.util.zip.ZipOutputStream
+import org.json.JSONObject
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertThrows
@@ -166,5 +167,101 @@ class DictationStoreTest {
         assertArrayEquals(expectedFull, actual)
         val crc = CRC32().apply { update(actual) }
         assertEquals(crc.value, entry.crc)
+    }
+
+    @Test
+    fun manifestJsonLineMatchesJsonObjectAcrossEscapesUnicodeAndNullables() {
+        data class Row(
+            val id: String,
+            val ts: Long,
+            val action: String,
+            val heard: String,
+            val draft: String,
+            val inserted: String?,
+            val audioFile: String?,
+            val rate: Int?,
+            val audioMs: Long?,
+        )
+
+        val allControls = buildString {
+            for (code in 0x00..0x1F) append(code.toChar())
+        }
+        val rows = listOf(
+            Row(
+                id = "rec-1",
+                ts = 1_750_000_000_123L,
+                action = "insert",
+                heard = "hello \"world\" \\ path/to/file",
+                draft = "line1\nline2\r\n\tindented\b\u000C",
+                inserted = "controls:$allControls",
+                audioFile = "rec-1.wav",
+                rate = 16_000,
+                audioMs = 2_450L,
+            ),
+            Row(
+                id = "rec-2",
+                ts = 0L,
+                action = "discard",
+                heard = "café 日本語 مرحبا 👨‍👩‍👧‍👦",
+                draft = "",
+                inserted = null,
+                audioFile = null,
+                rate = null,
+                audioMs = null,
+            ),
+            Row(
+                id = "rec-\"quoted\"\\3",
+                ts = -1L,
+                action = "insert",
+                heard = "</script> <tag> & 'single'",
+                draft = "plain text without escapes",
+                inserted = "plain text without escapes",
+                audioFile = null,
+                rate = 48_000,
+                audioMs = 0L,
+            ),
+        )
+
+        val reusable = StringBuilder(512)
+        for (row in rows) {
+            reusable.setLength(0)
+            appendManifestJsonLine(
+                out = reusable,
+                schemaVersion = 2,
+                recordingId = row.id,
+                recordedAtMs = row.ts,
+                action = row.action,
+                heard = row.heard,
+                draft = row.draft,
+                inserted = row.inserted,
+                audioFile = row.audioFile,
+                audioSampleRate = row.rate,
+                audioMs = row.audioMs,
+            )
+            val line = reusable.toString()
+            assertTrue("JSONL line must not contain raw newlines: $line", !line.contains('\n') && !line.contains('\r'))
+
+            val parsed = JSONObject(line)
+            val expected = JSONObject(
+                JSONObject()
+                    .put("schema_version", 2)
+                    .put("recording_id", row.id)
+                    .put("recorded_at_ms", row.ts)
+                    .put("action", row.action)
+                    .put("heard", row.heard)
+                    .put("draft", row.draft)
+                    .put("inserted", row.inserted ?: JSONObject.NULL)
+                    .put("audio_file", row.audioFile ?: JSONObject.NULL)
+                    .put("audio_sample_rate", row.rate ?: JSONObject.NULL)
+                    .put("audio_ms", row.audioMs ?: JSONObject.NULL)
+                    .toString(),
+            )
+
+            assertEquals(expected.length(), parsed.length())
+            for (key in expected.keys()) {
+                assertTrue("Missing key $key", parsed.has(key))
+                assertEquals("Value mismatch for key $key in row ${row.id}", expected.get(key), parsed.get(key))
+            }
+        }
     }
 }

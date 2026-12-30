@@ -58,6 +58,61 @@ internal val Context.terminalGraph: TerminalGraph
     get() = (applicationContext as? TerminalGraphOwner)?.graph
         ?: error("The application class does not provide a terminal graph.")
 
+/**
+ * Defers constructing a heavy dependency until first read while still remembering the latest
+ * visibility state. Visibility transitions before first read never trigger construction; once
+ * constructed, visibility is synchronized monotonically without racing concurrent readers.
+ */
+internal class LazyVisibility<T : Any>(
+    private val applyVisible: (T, Boolean) -> Unit,
+    private val create: () -> T,
+) {
+    private val stateLock = Any()
+    private val applyLock = Any()
+    private var visible = false
+    private var appliedVisible = false
+    @Volatile private var published: T? = null
+    private val creator = lazy(create)
+
+    val isInitialized: Boolean
+        get() = published != null
+
+    fun get(): T {
+        published?.let { return it }
+        val created = creator.value
+        val firstPublisher = synchronized(stateLock) {
+            if (published == null) {
+                published = created
+                true
+            } else {
+                false
+            }
+        }
+        if (firstPublisher) syncVisibility(created)
+        return created
+    }
+
+    fun setVisible(next: Boolean) {
+        val target = synchronized(stateLock) {
+            if (visible == next) return
+            visible = next
+            published
+        }
+        if (target != null) syncVisibility(target)
+    }
+
+    private fun syncVisibility(target: T) {
+        synchronized(applyLock) {
+            while (true) {
+                val desired = synchronized(stateLock) { visible }
+                if (appliedVisible == desired) return
+                appliedVisible = desired
+                applyVisible(target, desired)
+            }
+        }
+    }
+}
+
 internal class TerminalGraph(context: Context, override val dispatchers: AppDispatchers = AppDispatchers()) : TerminalServices {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
     private val distroDirectory = File(context.filesDir, "distros")
@@ -69,29 +124,36 @@ internal class TerminalGraph(context: Context, override val dispatchers: AppDisp
     override val config = ConfigStore(context, configDirectory)
     override val lightTerminal =
         TerminalAppearance(config.observe(), nightMode(context), scope, apply = ThemeNative::setLight).light
-    val dictationConfig: DictationConfigStore = DictationConfigStore(
-        directory = configDirectory,
-        seedConfig = {
-            val prefs = context.getSharedPreferences(
-                DictationEngines.PREFERENCES,
-                Context.MODE_PRIVATE,
-            )
-            val savedLang = resolveDictationLanguage(
-                prefs.getString(DictationEngines.PREFERENCE_LANGUAGE, null),
-            )
-            DictationConfig(language = savedLang, aliases = readLegacySqliteAliases(context))
-        },
-    )
-    private val shells = LocalShells(context, { distroRoot(distroDirectory, it) }, phoneStorage)
-    private val localDistros = DistroStore(distroDirectory, scope, guestBootstrap(shells), Os::chmod)
-    val distros: Distros = localDistros
+    private val dictationConfig: DictationConfigStore by lazy {
+        DictationConfigStore(
+            directory = configDirectory,
+            seedConfig = {
+                val prefs = context.getSharedPreferences(
+                    DictationEngines.PREFERENCES,
+                    Context.MODE_PRIVATE,
+                )
+                val savedLang = resolveDictationLanguage(
+                    prefs.getString(DictationEngines.PREFERENCE_LANGUAGE, null),
+                )
+                DictationConfig(language = savedLang, aliases = readLegacySqliteAliases(context))
+            },
+        )
+    }
     private val deviceNames = object : DeviceNameStore {
         override val current get() = config.observeDeviceNames()
         override fun set(deviceId: String, name: String?) {
             config.setDeviceName(deviceId, name)
         }
     }
-    val library = LinkLibrary(context, dispatchers.io, deviceNames)
+    val library = LinkLibrary(context, dispatchers.io, deviceNames, scope)
+    private val shells = LocalShells(
+        context,
+        { distroRoot(distroDirectory, it) },
+        phoneStorage,
+        awaitExecSocketReady = { library.socket.awaitReadyBlocking() },
+    )
+    private val localDistros = DistroStore(distroDirectory, scope, guestBootstrap(shells), Os::chmod)
+    val distros: Distros = localDistros
     val sessions: Sessions = SessionStore(
         shells,
         scope = CoroutineScope(SupervisorJob() + dispatchers.io),
@@ -117,7 +179,9 @@ internal class TerminalGraph(context: Context, override val dispatchers: AppDisp
     }
     private val dictationAudio = File(context.noBackupFilesDir, "dictation-audio")
     override val dictationStore by lazy { DictationStore(context, dictationAudio, dictationConfig, dispatchers.io) }
-    override val dictationEngines by lazy {
+    private val dictationEnginesLazy = LazyVisibility<DictationEngines>(
+        applyVisible = DictationEngines::setVisible,
+    ) {
         val observedLanguage = dictationConfig.observe()
             .map { it.active.language }
             .stateIn(scope, SharingStarted.Eagerly, dictationConfig.current().language)
@@ -132,7 +196,18 @@ internal class TerminalGraph(context: Context, override val dispatchers: AppDisp
             observeLanguageConfig = observedLanguage,
         )
     }
+    override val dictationEngines: DictationEngines
+        get() = dictationEnginesLazy.get()
+
     override val recorder = DictationRecorder(DictationAudio(dictationAudio))
+
+    fun onForegroundResumed() {
+        if (backgroundServices.any { it.enabled }) presence.request()
+    }
+
+    fun setAppVisible(visible: Boolean) {
+        dictationEnginesLazy.setVisible(visible)
+    }
 }
 
 /** One-time read of pre-TOML SQLite aliases so upgrading users keep existing aliases in `dictation.toml`. */
@@ -161,15 +236,15 @@ internal class TerminalApp : Application(), TerminalGraphOwner, LinkLibraryOwner
             private var visibleActivities = 0
 
             override fun onActivityResumed(activity: Activity) {
-                if (graph.backgroundServices.any { it.enabled }) graph.presence.request()
+                graph.onForegroundResumed()
             }
             override fun onActivityCreated(activity: Activity, state: Bundle?) = Unit
             override fun onActivityStarted(activity: Activity) {
-                if (++visibleActivities == 1) graph.dictationEngines.setVisible(true)
+                if (++visibleActivities == 1) graph.setAppVisible(true)
             }
             override fun onActivityPaused(activity: Activity) = Unit
             override fun onActivityStopped(activity: Activity) {
-                if (--visibleActivities == 0) graph.dictationEngines.setVisible(false)
+                if (--visibleActivities == 0) graph.setAppVisible(false)
             }
             override fun onActivitySaveInstanceState(activity: Activity, state: Bundle) = Unit
             override fun onActivityDestroyed(activity: Activity) = Unit

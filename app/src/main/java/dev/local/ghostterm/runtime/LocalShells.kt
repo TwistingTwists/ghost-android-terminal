@@ -22,6 +22,7 @@ internal class LocalShells(
     private val context: Context,
     distroRoot: (Environment) -> File,
     phoneStorage: PhoneStorage,
+    private val awaitExecSocketReady: () -> Unit = {},
 ) : Shells {
     private val temp = File(context.cacheDir, "proot").apply { mkdirs() }
     private val assets = AssetStaging(context)
@@ -51,6 +52,7 @@ internal class LocalShells(
             Environment.Alpine, { distroRoot(Environment.Alpine) }, proot, assets,
             serviceDirectory = serviceDirectory(Environment.Alpine),
             execDirectory = execDirectory,
+            awaitExecSocketReady = awaitExecSocketReady,
             sshAddress = ::reachableAddress,
             extraMounts = {
                 phoneStorage.sharedDirectory()?.let { Mount(it.path, PhoneStorage.ALPINE_PATH) }
@@ -60,6 +62,7 @@ internal class LocalShells(
             Environment.Ubuntu, { distroRoot(Environment.Ubuntu) }, proot, assets,
             serviceDirectory = serviceDirectory(Environment.Ubuntu),
             execDirectory = execDirectory,
+            awaitExecSocketReady = awaitExecSocketReady,
             sshAddress = ::reachableAddress,
         ),
     )
@@ -153,6 +156,7 @@ private class GuestLauncher(
     private val assets: AssetStaging,
     private val serviceDirectory: File,
     private val execDirectory: File,
+    private val awaitExecSocketReady: () -> Unit,
     private val sshAddress: () -> String?,
     private val extraMounts: (Mission) -> Mount? = { null },
 ) : EnvironmentLauncher {
@@ -175,6 +179,7 @@ private class GuestLauncher(
     }
 
     override fun launch(mission: Mission): Launch {
+        if (mission != Mission.SetupTools) awaitExecSocketReady()
         val command = when (mission) {
             Mission.LoginShell -> GuestCommands.login()
             Mission.ServeSsh -> GuestCommands.ssh(environment, sshAddress())

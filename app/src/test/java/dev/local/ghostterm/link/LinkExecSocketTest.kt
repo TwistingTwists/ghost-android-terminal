@@ -2,9 +2,20 @@ package dev.local.ghostterm.link
 
 import dev.local.ghostterm.core.config.DevicesConfig
 import dev.local.ghostterm.link.model.Host
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicInteger
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertThrows
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class LinkExecSocketTest {
@@ -145,6 +156,109 @@ class LinkExecSocketTest {
         val eofMid = MockPeekSocket("""{"host":"dev"}""".toByteArray())
         assertThrows(IllegalArgumentException::class.java) {
             readHandshakeLine(eofMid::peek, eofMid::read, maxBytes = max, chunkSize = 16)
+        }
+    }
+
+    @Test
+    fun lifecycleSupportsStartAsyncAwaitReadyStopAndRestart() = runBlocking {
+        val opened = AtomicInteger(0)
+        val closed = AtomicInteger(0)
+        val lifecycle = ExecSocketLifecycle(
+            open = { "handle-${opened.incrementAndGet()}" },
+            close = { closed.incrementAndGet() },
+        )
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        try {
+            // Stopped -> awaitReady returns false immediately
+            assertFalse(lifecycle.awaitReady())
+            assertFalse(lifecycle.awaitReadyBlocking(100))
+
+            // First async start
+            val job1 = lifecycle.startAsync(scope, Dispatchers.IO)
+            assertTrue(lifecycle.awaitReady())
+            assertTrue(lifecycle.awaitReadyBlocking(100))
+            job1.join()
+            assertEquals(1, opened.get())
+            assertEquals(0, closed.get())
+
+            // Stop closes handle and resets state
+            lifecycle.stop()
+            assertEquals(1, closed.get())
+            assertFalse(lifecycle.awaitReady())
+
+            // Direct synchronous start after stop works
+            assertTrue(lifecycle.start())
+            assertTrue(lifecycle.awaitReady())
+            assertEquals(2, opened.get())
+
+            // Stop again, then restart via startAsync gets a fresh CompletableDeferred
+            lifecycle.stop()
+            assertEquals(2, closed.get())
+            val job2 = lifecycle.startAsync(scope, Dispatchers.IO)
+            assertTrue(lifecycle.awaitReady())
+            job2.join()
+            assertEquals(3, opened.get())
+        } finally {
+            lifecycle.stop()
+            scope.cancel()
+        }
+        assertEquals(3, closed.get())
+    }
+
+    @Test
+    fun lifecycleCancellationBeforeStartNeverHangsAwaitReady() = runBlocking {
+        val opened = AtomicInteger(0)
+        val lifecycle = ExecSocketLifecycle(
+            open = { "handle-${opened.incrementAndGet()}" },
+            close = {},
+        )
+        // Cancelled scope prevents the coroutine body from running at all.
+        val cancelledScope = CoroutineScope(Job().apply { cancel() })
+        lifecycle.startAsync(cancelledScope, Dispatchers.IO)
+        assertFalse(lifecycle.awaitReady())
+        assertFalse(lifecycle.awaitReadyBlocking(100))
+        assertEquals(0, opened.get())
+
+        // Subsequent restart on a live scope succeeds cleanly.
+        val liveScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        try {
+            lifecycle.startAsync(liveScope, Dispatchers.IO)
+            assertTrue(lifecycle.awaitReady())
+            assertEquals(1, opened.get())
+        } finally {
+            lifecycle.stop()
+            liveScope.cancel()
+        }
+    }
+
+    @Test
+    fun lifecycleStopDuringInFlightOpenClosesOrphanedHandleAndUnblocksAwaiters() = runBlocking {
+        val openEntered = CountDownLatch(1)
+        val releaseOpen = CountDownLatch(1)
+        val closedHandles = mutableListOf<String>()
+        val lifecycle = ExecSocketLifecycle(
+            open = {
+                openEntered.countDown()
+                assertTrue(releaseOpen.await(5, TimeUnit.SECONDS))
+                "orphan-handle"
+            },
+            close = { synchronized(closedHandles) { closedHandles.add(it) } },
+        )
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        try {
+            val job = lifecycle.startAsync(scope, Dispatchers.IO)
+            assertTrue(openEntered.await(5, TimeUnit.SECONDS))
+
+            lifecycle.stop()
+            assertFalse(lifecycle.awaitReady())
+
+            releaseOpen.countDown()
+            job.join()
+            synchronized(closedHandles) {
+                assertEquals(listOf("orphan-handle"), closedHandles)
+            }
+        } finally {
+            scope.cancel()
         }
     }
 }

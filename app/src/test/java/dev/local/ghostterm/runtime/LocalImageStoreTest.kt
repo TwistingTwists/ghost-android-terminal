@@ -132,4 +132,68 @@ class LocalImageStoreTest {
         assertTrue(interrupted.await(5, TimeUnit.SECONDS))
         assertTrue(directory.listFiles().orEmpty().isEmpty())
     }
+
+    @Test fun sweepsStalePartFilesWithoutDeletingActiveOrSymlinkedEntries() = runBlocking {
+        directory.mkdirs()
+        val nowMs = 1_750_000_000_000L
+        val stalePart = File(directory, "paste-abandoned.png.part").apply {
+            writeBytes(ByteArray(32))
+            setLastModified(nowMs - STALE_PART_AGE_MS - 60_000L)
+        }
+        val activePart = File(directory, "paste-active.png.part").apply {
+            writeBytes(ByteArray(32))
+            setLastModified(nowMs - 5_000L)
+        }
+        val completed = File(directory, "paste-done.png").apply {
+            writeBytes(ByteArray(32))
+            setLastModified(nowMs - STALE_PART_AGE_MS * 10)
+        }
+        val otherPart = File(directory, "unrelated.part").apply {
+            writeBytes(ByteArray(32))
+            setLastModified(nowMs - STALE_PART_AGE_MS * 10)
+        }
+        val externalTarget = temp.newFile("outside.part").apply {
+            writeBytes(ByteArray(16))
+            setLastModified(nowMs - STALE_PART_AGE_MS * 10)
+        }
+        val symlinkPart = File(directory, "paste-link.png.part")
+        java.nio.file.Files.createSymbolicLink(symlinkPart.toPath(), externalTarget.toPath())
+
+        val store = LocalImageStore(temp.root, Environment.Android, wallClock = { nowMs })
+        val storedPath = store.store(OpenImage(byteArrayOf(1, 2, 3, 4).inputStream(), "png")) {}.value
+
+        assertFalse("Stale .part should be swept", stalePart.exists())
+        assertTrue("Active .part must not be deleted", activePart.exists())
+        assertTrue("Completed image must remain", completed.exists())
+        assertTrue("Non-paste .part must remain", otherPart.exists())
+        assertTrue("Symlink .part must not be deleted", java.nio.file.Files.isSymbolicLink(symlinkPart.toPath()))
+        assertTrue("Symlink target must remain intact", externalTarget.exists())
+        assertTrue("Newly stored image should exist", File(storedPath).isFile)
+    }
+
+    @Test fun stalePartSweepThrottleUsesMonotonicClockAcrossBackwardsWallClockJump() = runBlocking {
+        directory.mkdirs()
+        var monoMs = 10_000L
+        var wallMs = 1_750_000_000_000L
+        val store = LocalImageStore(
+            temp.root,
+            Environment.Android,
+            clock = { monoMs },
+            wallClock = { wallMs },
+        )
+
+        // First store triggers initial sweep.
+        store.store(OpenImage(byteArrayOf(1).inputStream(), "png")) {}
+
+        // Wall clock jumps backwards by 2 hours, but monotonic clock advances past STALE_PART_AGE_MS.
+        wallMs -= 2L * STALE_PART_AGE_MS
+        monoMs += STALE_PART_AGE_MS
+        val staleAfterJump = File(directory, "paste-stale-after-jump.png.part").apply {
+            writeBytes(ByteArray(16))
+            setLastModified(wallMs - STALE_PART_AGE_MS - 1_000L)
+        }
+
+        store.store(OpenImage(byteArrayOf(2).inputStream(), "png")) {}
+        assertFalse("Monotonic throttle should still sweep after backwards wall-clock jump", staleAfterJump.exists())
+    }
 }

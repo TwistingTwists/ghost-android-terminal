@@ -25,7 +25,6 @@ import java.util.zip.ZipOutputStream
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.withContext
-import org.json.JSONObject
 
 internal const val DICTATION_DB_VERSION = 4
 internal const val DICTATION_FEEDBACK_LIMIT = 50_000
@@ -35,6 +34,80 @@ internal const val FEEDBACK_AUDIO_INDEX_SQL =
 private const val EXPORT_BUFFER_BYTES = 64 * 1024
 private const val WAV_HEADER_BYTES = 44
 private const val UNKNOWN_FEEDBACK_COUNT = -1L
+private const val MANIFEST_HEX_DIGITS = "0123456789abcdef"
+
+/**
+ * Formats one `manifest.jsonl` row directly into [out] without per-row `JSONObject` allocation,
+ * matching the canonical export schema and RFC 8259 string escaping.
+ */
+internal fun appendManifestJsonLine(
+    out: StringBuilder,
+    schemaVersion: Int,
+    recordingId: String,
+    recordedAtMs: Long,
+    action: String,
+    heard: String,
+    draft: String,
+    inserted: String?,
+    audioFile: String?,
+    audioSampleRate: Int?,
+    audioMs: Long?,
+) {
+    out.append("{\"schema_version\":").append(schemaVersion)
+    out.append(",\"recording_id\":")
+    appendJsonString(out, recordingId)
+    out.append(",\"recorded_at_ms\":").append(recordedAtMs)
+    out.append(",\"action\":")
+    appendJsonString(out, action)
+    out.append(",\"heard\":")
+    appendJsonString(out, heard)
+    out.append(",\"draft\":")
+    appendJsonString(out, draft)
+    out.append(",\"inserted\":")
+    appendNullableJsonString(out, inserted)
+    out.append(",\"audio_file\":")
+    appendNullableJsonString(out, audioFile)
+    out.append(",\"audio_sample_rate\":")
+    if (audioSampleRate != null) out.append(audioSampleRate) else out.append("null")
+    out.append(",\"audio_ms\":")
+    if (audioMs != null) out.append(audioMs) else out.append("null")
+    out.append('}')
+}
+
+private fun appendNullableJsonString(out: StringBuilder, value: String?) {
+    if (value == null) out.append("null") else appendJsonString(out, value)
+}
+
+private fun appendJsonString(out: StringBuilder, value: String) {
+    out.append('"')
+    var chunkStart = 0
+    val length = value.length
+    for (i in 0 until length) {
+        val c = value[i]
+        val escape = when (c) {
+            '"' -> "\\\""
+            '\\' -> "\\\\"
+            '\b' -> "\\b"
+            '\u000C' -> "\\f"
+            '\n' -> "\\n"
+            '\r' -> "\\r"
+            '\t' -> "\\t"
+            else -> if (c.code <= 0x1F) null else continue
+        }
+        if (i > chunkStart) out.append(value, chunkStart, i)
+        if (escape != null) {
+            out.append(escape)
+        } else {
+            val code = c.code
+            out.append("\\u00")
+            out.append(MANIFEST_HEX_DIGITS[(code ushr 4) and 0xF])
+            out.append(MANIFEST_HEX_DIGITS[code and 0xF])
+        }
+        chunkStart = i + 1
+    }
+    if (chunkStart < length) out.append(value, chunkStart, length)
+    out.append('"')
+}
 
 /**
  * The audio behind a recording: the file and the rate it was captured at, both or neither.
@@ -396,6 +469,7 @@ internal class DictationStore(
         try {
             var exported = 0
             val copyBuffer = ByteArray(EXPORT_BUFFER_BYTES)
+            val lineBuffer = StringBuilder(512)
             manifest.bufferedWriter(Charsets.UTF_8).use { writer ->
                 ZipOutputStream(BufferedOutputStream(destination, EXPORT_BUFFER_BYTES)).use { zip ->
                     database.readableDatabase.rawQuery(
@@ -412,22 +486,26 @@ internal class DictationStore(
                             val rate = if (rows.isNull(7)) null else rows.getInt(7)
                             // One value, so a listed WAV and the bytes behind it cannot disagree.
                             val audio = recordedAudio(pcm, rate)
-                            writer.write(
-                                JSONObject()
-                                    .put("schema_version", SCHEMA_VERSION)
-                                    .put("recording_id", recording)
-                                    .put("recorded_at_ms", rows.getLong(1))
-                                    .put("action", rows.getString(2))
-                                    .put("heard", rows.getString(3))
-                                    .put("draft", rows.getString(4))
-                                    .put("inserted", rows.getString(5) ?: JSONObject.NULL)
-                                    .put("audio_file", if (audio != null) "$recording.wav" else JSONObject.NULL)
-                                    .put("audio_sample_rate", rate ?: JSONObject.NULL)
-                                    .put("audio_ms", if (rows.isNull(8)) JSONObject.NULL else rows.getLong(8))
-                                    .toString(),
+                            val wavName = if (audio != null) "$recording.wav" else null
+                            lineBuffer.setLength(0)
+                            appendManifestJsonLine(
+                                out = lineBuffer,
+                                schemaVersion = SCHEMA_VERSION,
+                                recordingId = recording,
+                                recordedAtMs = rows.getLong(1),
+                                action = rows.getString(2),
+                                heard = rows.getString(3),
+                                draft = rows.getString(4),
+                                inserted = rows.getString(5),
+                                audioFile = wavName,
+                                audioSampleRate = rate,
+                                audioMs = if (rows.isNull(8)) null else rows.getLong(8),
                             )
+                            writer.append(lineBuffer)
                             writer.newLine()
-                            if (audio != null) zip.writeStoredWav("$recording.wav", audio.first, audio.second, copyBuffer)
+                            if (audio != null && wavName != null) {
+                                zip.writeStoredWav(wavName, audio.first, audio.second, copyBuffer)
+                            }
                             exported++
                         }
                     }

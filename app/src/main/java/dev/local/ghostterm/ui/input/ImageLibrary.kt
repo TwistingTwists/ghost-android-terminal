@@ -10,8 +10,56 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import dev.local.ghostterm.io.appDispatchers
 import java.io.File
+import java.io.IOException
+import java.nio.file.DirectoryIteratorException
+import java.nio.file.Files
+import java.nio.file.LinkOption
+import java.nio.file.attribute.BasicFileAttributes
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+
+internal data class SavedImage(
+    val file: File,
+    val sizeBytes: Long,
+    val lastModifiedMs: Long,
+)
+
+/**
+ * Lists completed pasted images using a single `NOFOLLOW_LINKS` attribute read per matching entry
+ * and sorts in memory by cached modification timestamp (newest first).
+ */
+internal fun listSavedImages(folder: File): List<SavedImage> {
+    val dirPath = folder.toPath()
+    if (!Files.isDirectory(dirPath)) return emptyList()
+    val result = ArrayList<SavedImage>()
+    try {
+        Files.newDirectoryStream(dirPath).use { stream ->
+            for (entry in stream) {
+                val name = entry.fileName?.toString() ?: continue
+                if (!name.startsWith("paste-") || name.endsWith(".part")) continue
+                val attrs = try {
+                    Files.readAttributes(entry, BasicFileAttributes::class.java, LinkOption.NOFOLLOW_LINKS)
+                } catch (_: IOException) {
+                    continue
+                }
+                if (!attrs.isRegularFile) continue
+                result.add(
+                    SavedImage(
+                        file = entry.toFile(),
+                        sizeBytes = attrs.size(),
+                        lastModifiedMs = attrs.lastModifiedTime().toMillis(),
+                    ),
+                )
+            }
+        }
+    } catch (_: IOException) {
+        return emptyList()
+    } catch (_: DirectoryIteratorException) {
+        return emptyList()
+    }
+    result.sortByDescending { it.lastModifiedMs }
+    return result
+}
 
 /**
  * Saved-image deletion confirmation and error state.
@@ -32,29 +80,24 @@ private sealed interface LibraryState {
 internal fun ImageLibrary(close: () -> Unit) {
     val context = LocalContext.current
     val io = context.appDispatchers.io
-    val folder = File(context.filesDir, "pasted-images")
+    val folder = remember(context) { File(context.filesDir, "pasted-images") }
     val scope = rememberCoroutineScope()
-    var revision by remember { mutableIntStateOf(0) }
     var state by remember { mutableStateOf<LibraryState>(LibraryState.Browsing()) }
-    val files by produceState<List<Pair<File, Long>>?>(null, revision, io) {
-        value = withContext(io) {
-            folder.listFiles().orEmpty().filter {
-                it.name.startsWith("paste-") && !it.name.endsWith(".part") &&
-                    !java.nio.file.Files.isSymbolicLink(it.toPath()) && it.isFile
-            }.sortedByDescending { it.lastModified() }.map { it to it.length() }
-        }
+    var files by remember { mutableStateOf<List<SavedImage>?>(null) }
+    LaunchedEffect(folder, io) {
+        files = withContext(io) { listSavedImages(folder) }
     }
     AlertDialog(onDismissRequest = close, title = { Text("Saved images") }, text = {
         Column {
-            Text("On this phone · " + (files?.let { "${it.size} ${if (it.size == 1) "file" else "files"} · ${it.sumOf { row -> row.second }} bytes" } ?: "Loading…"))
+            Text("On this phone · " + (files?.let { "${it.size} ${if (it.size == 1) "file" else "files"} · ${it.sumOf { row -> row.sizeBytes }} bytes" } ?: "Loading…"))
             Text("Linked images stay on the host, even in private shells. Run ghostd images there to see usage and ghostd images --remove NAME to delete a file.",
                 style = MaterialTheme.typography.bodySmall)
             if ((state as? LibraryState.Browsing)?.deleteFailed == true) Text("Could not delete the image.")
             LazyColumn(Modifier.heightIn(max = 320.dp)) {
-                items(files.orEmpty(), key = { it.first.name }) { (file, size) ->
+                items(files.orEmpty(), key = { it.file.name }) { image ->
                     Row {
-                        Text("${file.name}\n$size bytes", Modifier.weight(1f), style = MaterialTheme.typography.bodySmall)
-                        TextButton({ state = LibraryState.ConfirmDelete(file) }) { Text("Delete") }
+                        Text("${image.file.name}\n${image.sizeBytes} bytes", Modifier.weight(1f), style = MaterialTheme.typography.bodySmall)
+                        TextButton({ state = LibraryState.ConfirmDelete(image.file) }) { Text("Delete") }
                     }
                 }
             }
@@ -69,9 +112,9 @@ internal fun ImageLibrary(close: () -> Unit) {
                 TextButton({
                     state = LibraryState.Browsing()
                     scope.launch {
-                        val failed = !withContext(io) { file.delete() }
-                        state = LibraryState.Browsing(deleteFailed = failed)
-                        revision++
+                        val removed = withContext(io) { file.delete() || !file.exists() }
+                        if (removed) files = files?.filterNot { it.file == file }
+                        state = LibraryState.Browsing(deleteFailed = !removed)
                     }
                 }) { Text("Delete") }
             })

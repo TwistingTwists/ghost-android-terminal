@@ -201,36 +201,201 @@ internal fun dictationMorphGeometry(
 }
 
 /**
- * The last [limit] grapheme clusters of [transcript], scanned backwards once from the end with
- * a grapheme [BreakIterator] so the work is bounded and never rescans a growing suffix. Any
- * whitespace run becomes a single space (the preview stays single-line and trimmed), a
- * truncated leading partial word is dropped without splitting a cluster, and clusters longer
- * than [MAX_PREVIEW_CLUSTER_CODE_UNITS] are omitted so one pathological cluster cannot blow
- * up the single-line preview.
+ * The last [limit] grapheme clusters of [transcript], scanned backwards once from the end so the
+ * work is bounded and never rescans a growing prefix. Pure-ASCII tails run directly in O([limit])
+ * without copying the full transcript or allocating a [BreakIterator]; Unicode tails normalize a
+ * bounded suffix window and only expand if no guaranteed grapheme break precedes the window. Any
+ * whitespace run becomes a single space (the preview stays single-line and trimmed), a truncated
+ * leading partial word is dropped without splitting a cluster, and clusters longer than
+ * [MAX_PREVIEW_CLUSTER_CODE_UNITS] are omitted so one pathological cluster cannot blow up the
+ * single-line preview.
  */
 internal fun dictationPreviewSnippet(transcript: String, limit: Int = LIVE_TRANSCRIPT_LIMIT): String {
     if (limit <= 0 || transcript.isEmpty()) return ""
-    val normalized = singleLinePreviewText(transcript)
+    tryAsciiBackwardsPreview(transcript, limit)?.let { return it }
+    val windowChars = (limit.toLong().coerceAtMost(4096L) * 12L + 512L)
+        .coerceAtMost(transcript.length.toLong())
+        .toInt()
+    if (windowChars < transcript.length) {
+        val tail = normalizeTail(transcript, windowChars)
+        snippetFromNormalized(tail.text, limit, tail.reachedStart)?.let { return it }
+    }
+    val full = singleLinePreviewText(transcript)
+    return snippetFromNormalized(full, limit, reachedStart = true) ?: ""
+}
+
+private fun tryAsciiBackwardsPreview(transcript: String, limit: Int): String? {
+    var i = transcript.length - 1
+    while (i >= 0) {
+        val c = transcript[i]
+        if (c.code >= 0x80) return null
+        if (!c.isWhitespace()) break
+        i--
+    }
+    if (i < 0) return ""
+
+    val capacity = minOf(limit, i + 1)
+    val reversed = CharArray(capacity)
+    var count = 0
+    var pendingSpace = false
+
+    while (i >= 0 && count < limit) {
+        val c = transcript[i]
+        if (c.code >= 0x80) return null
+        if (c.isWhitespace()) {
+            pendingSpace = true
+            i--
+        } else {
+            if (pendingSpace) {
+                reversed[count++] = ' '
+                pendingSpace = false
+                if (count == limit) break
+            }
+            reversed[count++] = c
+            i--
+        }
+    }
+
+    val truncated = when {
+        count < limit || i < 0 -> false
+        else -> {
+            val prev = transcript[i]
+            if (prev.code >= 0x80) return null
+            if (!prev.isWhitespace()) {
+                true
+            } else {
+                var j = i - 1
+                while (j >= 0 && transcript[j].isWhitespace()) j--
+                j >= 0
+            }
+        }
+    }
+
+    if (!truncated) {
+        val out = CharArray(count)
+        for (k in 0 until count) out[k] = reversed[count - 1 - k]
+        return String(out)
+    }
+    var firstSpaceForward = -1
+    for (k in count - 1 downTo 0) {
+        if (reversed[k] == ' ') {
+            firstSpaceForward = count - 1 - k
+            break
+        }
+    }
+    val startForward = if (firstSpaceForward < 0) 0 else firstSpaceForward + 1
+    val outLen = count - startForward
+    val out = CharArray(outLen)
+    for (k in 0 until outLen) out[k] = reversed[count - 1 - startForward - k]
+    return String(out)
+}
+
+private class NormalizedTail(val text: String, val reachedStart: Boolean)
+
+private fun normalizeTail(transcript: String, maxChars: Int): NormalizedTail {
+    var i = transcript.length - 1
+    while (i >= 0 && transcript[i].isWhitespace()) i--
+    if (i < 0) return NormalizedTail("", reachedStart = true)
+
+    val capacity = minOf(maxChars, i + 1)
+    val reversed = CharArray(capacity)
+    var count = 0
+    var pendingSpace = false
+
+    while (i >= 0 && count < capacity) {
+        val c = transcript[i]
+        if (c.isWhitespace()) {
+            pendingSpace = true
+            i--
+        } else {
+            if (pendingSpace) {
+                reversed[count++] = ' '
+                pendingSpace = false
+                if (count == capacity) break
+            }
+            reversed[count++] = c
+            i--
+        }
+    }
+
+    val reachedStart = if (i < 0) {
+        true
+    } else {
+        var j = i
+        while (j >= 0 && transcript[j].isWhitespace()) j--
+        j < 0
+    }
+
+    val out = CharArray(count)
+    for (k in 0 until count) out[k] = reversed[count - 1 - k]
+    return NormalizedTail(String(out), reachedStart)
+}
+
+private fun snippetFromNormalized(
+    normalized: String,
+    limit: Int,
+    reachedStart: Boolean,
+): String? {
     if (normalized.isEmpty()) return ""
     val iterator = BreakIterator.getCharacterInstance()
     iterator.setText(normalized)
     var cursor = iterator.last()
-    val starts = ArrayList<Int>()
+    var earliestStart = cursor
+    var count = 0
     var truncated = false
-    while (starts.size < limit && cursor != BreakIterator.DONE) {
+    while (count < limit && cursor != BreakIterator.DONE) {
         val start = iterator.previous()
         if (start == BreakIterator.DONE) break
         if (cursor - start > MAX_PREVIEW_CLUSTER_CODE_UNITS) {
             truncated = true
             break
         }
-        starts.add(start)
+        earliestStart = start
+        count++
         cursor = start
     }
-    if (starts.isEmpty()) return ""
-    if (!truncated && cursor == 0) return normalized
-    return dropLeadingPreviewWord(normalized.substring(starts.last()))
+    if (!reachedStart && !truncated) {
+        if (count < limit || !hasSafeGraphemeBarrier(normalized, earliestStart)) return null
+    }
+    if (count == 0) return ""
+    if (!truncated && reachedStart && cursor == 0) return normalized
+    return dropLeadingPreviewWord(normalized.substring(earliestStart))
 }
+
+private fun hasSafeGraphemeBarrier(text: String, beforeIndex: Int): Boolean {
+    for (i in beforeIndex downTo 1) {
+        val curr = text[i]
+        if (curr.code >= 0x80) continue
+        val prev = text[i - 1]
+        if (prev.code < 0x0600) return true
+        if (curr == ' ') {
+            if (!Character.isSurrogate(prev)) {
+                if (!isPrependCodePoint(prev.code)) return true
+            } else if (prev.isLowSurrogate() && i >= 2 && text[i - 2].isHighSurrogate()) {
+                val cp = Character.toCodePoint(text[i - 2], prev)
+                if (!isPrependCodePoint(cp)) return true
+            }
+        }
+    }
+    return false
+}
+
+private fun isPrependCodePoint(cp: Int): Boolean =
+    cp in 0x0600..0x0605 ||
+        cp == 0x06DD ||
+        cp == 0x070F ||
+        cp in 0x0890..0x0891 ||
+        cp == 0x08E2 ||
+        cp == 0x0D4E ||
+        cp == 0x110BD ||
+        cp == 0x110CD ||
+        cp in 0x111C2..0x111C3 ||
+        cp == 0x1193F ||
+        cp == 0x11941 ||
+        cp == 0x11A3A ||
+        cp in 0x11A84..0x11A89 ||
+        cp == 0x11D46 ||
+        cp == 0x11F02
 
 private fun singleLinePreviewText(transcript: String): String {
     val builder = StringBuilder(transcript.length)

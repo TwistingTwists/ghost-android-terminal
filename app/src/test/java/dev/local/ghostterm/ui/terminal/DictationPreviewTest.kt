@@ -164,6 +164,84 @@ class DictationPreviewTest {
         assertTrue(dictationSlideResets(openKey = 3, seenOpenKey = 2))
     }
 
+    @Test
+    fun snippetMatchesReferenceAcrossLargeAsciiUnicodeAndClusterEdges() {
+        val flag = "\uD83C\uDDFA\uD83C\uDDF8"
+        val cases = listOf(
+            "" to 140,
+            "   \t\r\n  " to 140,
+            "   abc" to 3,
+            "x   abc" to 3,
+            "hello a" to 2,
+            "   a   b" to 3,
+            "word ".repeat(2_500) + "final-token" to 140,
+            "  alpha\t\tbeta\r\n  ".repeat(3_500) to 140,
+            "x".repeat(50_000) to 140,
+            "é   abc" to 3,
+            "é   ab c" to 4,
+            ("مرحبا بالعالم " + "hello ").repeat(1_000) to 140,
+            ("prefix " + family + " ").repeat(800) + "tail" to 140,
+            "x" + family.repeat(300) to 140,
+            "a" + "\u0301".repeat(255) + " done" to 140,
+            "a" + "\u0301".repeat(256) + " done" to 140,
+            "z".repeat(5_000) + "a" + "\u0301".repeat(256) + " done" to 140,
+            "z".repeat(5_000) + "a" + "\u0301".repeat(255) + " done" to 140,
+            "z".repeat(5_000) + "a" + "\u0301".repeat(256) + "done" to 140,
+            "prefix " + "\u0600" + "abc" to 3,
+            "prefix " + "\u0600" + " ab" to 3,
+            flag.repeat(200) to 140,
+            "a" + "\u0301".repeat(50_000) to 140,
+            "a" + "\u0301".repeat(50_000) + " done" to 140,
+        )
+        for ((input, limit) in cases) {
+            assertEquals(
+                "Parity mismatch (len=${input.length}, limit=$limit)",
+                referenceDictationPreviewSnippet(input, limit),
+                dictationPreviewSnippet(input, limit),
+            )
+        }
+    }
+
+    private fun referenceDictationPreviewSnippet(transcript: String, limit: Int): String {
+        if (limit <= 0 || transcript.isEmpty()) return ""
+        val builder = StringBuilder(transcript.length)
+        var pendingSpace = false
+        for (character in transcript) {
+            if (character.isWhitespace()) {
+                if (builder.isNotEmpty()) pendingSpace = true
+            } else {
+                if (pendingSpace) {
+                    builder.append(' ')
+                    pendingSpace = false
+                }
+                builder.append(character)
+            }
+        }
+        val normalized = builder.toString()
+        if (normalized.isEmpty()) return ""
+        val iterator = BreakIterator.getCharacterInstance()
+        iterator.setText(normalized)
+        var cursor = iterator.last()
+        val starts = ArrayList<Int>()
+        var truncated = false
+        while (starts.size < limit && cursor != BreakIterator.DONE) {
+            val start = iterator.previous()
+            if (start == BreakIterator.DONE) break
+            if (cursor - start > 256) {
+                truncated = true
+                break
+            }
+            starts.add(start)
+            cursor = start
+        }
+        if (starts.isEmpty()) return ""
+        if (!truncated && cursor == 0) return normalized
+        val bounded = normalized.substring(starts.last())
+        val separator = bounded.indexOfFirst { it.isWhitespace() }
+        if (separator < 0) return bounded
+        return bounded.substring(separator + 1).trimStart()
+    }
+
     private companion object {
         const val LIVE_PREVIEW_LIMIT_FOR_TEST = 140
     }
