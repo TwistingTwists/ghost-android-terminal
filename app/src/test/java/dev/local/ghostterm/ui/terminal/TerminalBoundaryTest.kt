@@ -43,6 +43,14 @@ class TerminalBoundaryTest {
             HardwareKeyAction.Special(TerminalKey.Backspace, KeyModifiers()),
             translateKeyDown(KeyEvent.KEYCODE_DEL, shift = false, ctrl = false, alt = false, unicodeChar = 0),
         )
+        assertEquals(
+            HardwareKeyAction.Special(TerminalKey.Backspace, KeyModifiers(ctrl = true)),
+            translateKeyDown(KeyEvent.KEYCODE_DEL, shift = false, ctrl = true, alt = false, unicodeChar = 0),
+        )
+        assertEquals(
+            HardwareKeyAction.Special(TerminalKey.Backspace, KeyModifiers(alt = true)),
+            translateKeyDown(KeyEvent.KEYCODE_DEL, shift = false, ctrl = false, alt = true, unicodeChar = 0),
+        )
     }
 
     @Test fun selectionGeometryClampsHandlesAndSnapsWideChars() {

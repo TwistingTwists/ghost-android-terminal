@@ -133,4 +133,15 @@ class TerminalCompositionTest {
 
         assertEquals(CompositionEdit(text = "word"), composition.committed("word"))
     }
+
+    @Test
+    fun forgetDropsTrailingCodePointsIncludingSurrogatePairs() {
+        composition.composing("ab\uD83D\uDE00c")
+        composition.forget(2)
+
+        assertEquals(CompositionEdit(text = "x"), composition.composing("abx"))
+
+        composition.forget(100)
+        assertEquals(CompositionEdit(text = "fresh"), composition.composing("fresh"))
+    }
 }

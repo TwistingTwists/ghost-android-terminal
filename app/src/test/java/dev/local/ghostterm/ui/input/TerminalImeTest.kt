@@ -338,4 +338,163 @@ class TerminalImeTest {
         assertEquals(listOf(ImeOutput.Text("again")), wordIme.composing("hello again"))
         assertEquals("hello again", wordIme.beforeCursor(100))
     }
+
+    @Test
+    fun slowRepeatedTappingNeverEscalatesToWordDelete() {
+        for (tapInterval in listOf(250L, 300L, 500L, 600L)) {
+            val ime = TerminalIme()
+            ime.committed("alpha ".repeat(20))
+            for (step in 0..20) {
+                val now = 1_000L + step * tapInterval
+                assertEquals(
+                    "tap every $tapInterval ms at step $step must stay single-char",
+                    listOf(backspace),
+                    ime.delete(before = 1, after = 0, now = now),
+                )
+            }
+        }
+    }
+
+    @Test
+    fun deleteWordMatchesShellPathSegmentsAndStaysLinearOnLongLines() {
+        val mirror = ImeLineMirror()
+        mirror.apply(CompositionEdit(text = "cd /a/b/c"))
+
+        assertEquals(1, mirror.deleteWord())
+        assertEquals("cd /a/b/", mirror.beforeCursor(100))
+        assertEquals(2, mirror.deleteWord())
+        assertEquals("cd /a/", mirror.beforeCursor(100))
+        assertEquals(2, mirror.deleteWord())
+        assertEquals("cd /", mirror.beforeCursor(100))
+        assertEquals(4, mirror.deleteWord())
+        assertEquals("", mirror.beforeCursor(100))
+
+        val huge = ImeLineMirror()
+        huge.apply(CompositionEdit(text = "a ".repeat(12_500)))
+        assertEquals(ImeLineMirror.MAX_MIRROR_CHARS, huge.beforeCursor(25_000).length)
+        var words = 0
+        var removedChars = 0
+        while (true) {
+            val removed = huge.deleteWord()
+            if (removed == 0) break
+            words++
+            removedChars += removed
+        }
+        assertEquals(ImeLineMirror.MAX_MIRROR_CHARS / 2, words)
+        assertEquals(ImeLineMirror.MAX_MIRROR_CHARS, removedChars)
+        assertEquals("", huge.beforeCursor(100))
+
+        // Trimming a long emoji line must stay within MAX_MIRROR_CHARS without splitting a pair.
+        val emojis = ImeLineMirror()
+        emojis.apply(CompositionEdit(text = "x" + "\uD83D\uDE00".repeat(3_000)))
+        val retained = emojis.beforeCursor(10_000)
+        org.junit.Assert.assertTrue(retained.length <= ImeLineMirror.MAX_MIRROR_CHARS)
+        org.junit.Assert.assertFalse(retained.first().isLowSurrogate())
+    }
+
+    @Test
+    fun beforeCursorNeverExceedsRequestedUtf16LengthAndAvoidsOrphanSurrogates() {
+        val mirror = ImeLineMirror()
+        mirror.apply(CompositionEdit(text = "\uD83D\uDE00\uD83D\uDE01"))
+        val slice3 = mirror.beforeCursor(3)
+        assertEquals("\uD83D\uDE01", slice3)
+        org.junit.Assert.assertTrue(slice3.length <= 3)
+
+        val slice1 = mirror.beforeCursor(1)
+        assertEquals(1, slice1.length)
+
+        mirror.clear()
+        mirror.apply(CompositionEdit(text = "\uD83D\uDE00a"))
+        assertEquals("a", mirror.beforeCursor(2))
+    }
+
+    @Test
+    fun deleteCharsMapsTrailingEmojiSurrogatePairToOneBackspace() {
+        val ime = TerminalIme()
+        ime.committed("a\uD83D\uDE00")
+
+        assertEquals(listOf(backspace), ime.deleteChars(beforeChars = 2, afterChars = 0, now = 100))
+        assertEquals("a", ime.beforeCursor(100))
+
+        val plain = TerminalIme()
+        plain.committed("abc")
+        assertEquals(listOf(backspace, backspace), plain.deleteChars(beforeChars = 2, afterChars = 0, now = 100))
+        assertEquals("a", plain.beforeCursor(100))
+
+        val empty = TerminalIme()
+        assertEquals(listOf(backspace, backspace), empty.deleteChars(beforeChars = 2, afterChars = 0, now = 100))
+    }
+
+    @Test
+    fun controlCharactersAndCtrlLatchNeverPolluteTheMirroredLine() {
+        val ime = TerminalIme()
+        ime.committed("echo hello world")
+        ime.hardwareText("\u001bx")
+        assertEquals("echo hello world", ime.beforeCursor(100))
+
+        ime.hardwareText("\u0017")
+        assertEquals("echo hello ", ime.beforeCursor(100))
+
+        ime.hardwareText("\u0003")
+        assertEquals("", ime.beforeCursor(100))
+
+        ime.committed("foo bar")
+        assertEquals(listOf(ImeOutput.Text("\u0015")), ime.committed("\u0015"))
+        assertEquals("", ime.beforeCursor(100))
+
+        ime.composing("one two")
+        assertEquals(listOf(ImeOutput.Text("\u0017")), ime.committed("w", ctrlLatched = true))
+        assertEquals("one ", ime.beforeCursor(100))
+        // Committed Ctrl+W ended the composing span, so fresh composing must not emit spurious backspaces.
+        assertEquals(listOf(ImeOutput.Text("next")), ime.composing("next"))
+        assertEquals("one next", ime.beforeCursor(100))
+
+        assertEquals(listOf(ImeOutput.Text("\u000c")), ime.committed("l", ctrlLatched = true))
+        assertEquals("one next", ime.beforeCursor(100))
+        assertEquals(listOf(ImeOutput.Text("\u0003")), ime.committed("c", ctrlLatched = true))
+        assertEquals("", ime.beforeCursor(100))
+        assertEquals(listOf(ImeOutput.Text("fresh")), ime.composing("fresh"))
+        assertEquals("fresh", ime.beforeCursor(100))
+    }
+
+    @Test
+    fun ctrlLatchedComposingDeletesAndHardwareTextStayInSyncWithMirror() {
+        // Composing append while Ctrl is latched translates the new letter without polluting mirror.
+        val composingIme = TerminalIme()
+        composingIme.composing("ab")
+        assertEquals(listOf(ImeOutput.Text("\u0003")), composingIme.composing("abc", ctrlLatched = true))
+        assertEquals("", composingIme.beforeCursor(100))
+
+        // Composing diff with backspaces while Ctrl is latched never emits diff Backspaces.
+        val diffIme = TerminalIme()
+        diffIme.composing("ab")
+        assertEquals(listOf(ImeOutput.Text("\u0003")), diffIme.committed("ac", ctrlLatched = true))
+        assertEquals("", diffIme.beforeCursor(100))
+
+        // Delete while Ctrl is latched emits Backspace without mutating mirror or advancing BackspaceHold.
+        val deleteIme = TerminalIme()
+        deleteIme.committed("alpha ".repeat(20))
+        for (elapsed in 0L until BackspaceHold.HOLD_TO_WORD_MS step 50L) {
+            assertEquals(listOf(backspace), deleteIme.delete(before = 1, after = 0, now = elapsed))
+        }
+        val beforeCtrlDelete = deleteIme.beforeCursor(400)
+        assertEquals(
+            listOf(backspace),
+            deleteIme.deleteChars(beforeChars = 1, afterChars = 0, now = BackspaceHold.HOLD_TO_WORD_MS, ctrlLatched = true),
+        )
+        assertEquals(beforeCtrlDelete, deleteIme.beforeCursor(400))
+        // Hold was reset by the Ctrl-latched delete, so the next plain delete is single-char, not word.
+        assertEquals(
+            listOf(backspace),
+            deleteIme.delete(before = 1, after = 0, now = BackspaceHold.HOLD_TO_WORD_MS + 50L),
+        )
+
+        // Hardware text with on-screen Ctrl latch applies control hygiene instead of appending literal letter.
+        val hwIme = TerminalIme()
+        hwIme.committed("hello world")
+        hwIme.hardwareText("w", ctrlLatched = true)
+        assertEquals("hello ", hwIme.beforeCursor(100))
+        hwIme.hardwareText("c", ctrlLatched = true)
+        assertEquals("", hwIme.beforeCursor(100))
+    }
 }

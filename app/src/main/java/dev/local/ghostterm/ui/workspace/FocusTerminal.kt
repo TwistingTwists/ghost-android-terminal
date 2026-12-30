@@ -105,8 +105,10 @@ internal fun FocusTerminal(
     val snapshot = pane.snapshot
     val liveFrame = if (snapshot == null) session.frame.collectAsStateWithLifecycle() else null
     val notice = info.local?.let(::sessionOverlay)
-    val keyboardHeight = WindowInsets.ime.getBottom(LocalDensity.current)
-    val keyboardVisible = if (pane.reading) pane.hadKeyboard else keyboardHeight > 0
+    val ime = WindowInsets.ime
+    val density = LocalDensity.current
+    val imeOpen by remember(ime, density) { derivedStateOf { ime.getBottom(density) > 0 } }
+    val keyboardVisible = if (pane.reading) pane.hadKeyboard else imeOpen
     val dictation = binding.dictation
     if (!pane.reading) LifecycleStartEffect(binding) {
         binding.focus()
@@ -128,7 +130,7 @@ internal fun FocusTerminal(
         navigation.copy(context = foregroundLabel(session, visible))
     }
     val immersive = workspace.fullscreen
-    val terminalInsets = terminalInsets(immersive, keyboardHeight > 0)
+    val terminalInsets = terminalInsets(immersive, imeOpen)
     val barRows = remember(configState.config, immersive, keyboardVisible) {
         barModel(
             effectiveBar(configState.config, fullscreen = immersive, keyboardVisible = keyboardVisible),
@@ -220,7 +222,7 @@ internal fun FocusTerminal(
                 dictationState, dictationAction?.trigger, paste, binding.paste.capabilities.images, navigation.inputPaused || notice != null)
         }
         // A custom config can hide the entire shortcut bar, including its sidebar button.
-        if (immersive && !barRows.visible) FullscreenOverlay(workspace.openDrawer, keyboardHeight > 0)
+        if (immersive && !barRows.visible) FullscreenOverlay(workspace.openDrawer, imeOpen)
     }
 }
 

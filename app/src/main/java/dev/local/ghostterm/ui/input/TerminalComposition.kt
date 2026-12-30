@@ -50,8 +50,14 @@ internal class TerminalComposition {
     }
 
     private fun dropLastCodePoints(text: String, count: Int): String {
-        if (count <= 0) return text
-        return text.substring(0, text.offsetByCodePoints(text.length, -count.coerceAtMost(text.codePointCount(0, text.length))))
+        if (count <= 0 || text.isEmpty()) return text
+        var end = text.length
+        var remaining = count
+        while (end > 0 && remaining > 0) {
+            end -= Character.charCount(Character.codePointBefore(text, end))
+            remaining--
+        }
+        return text.substring(0, end)
     }
 
     private companion object {

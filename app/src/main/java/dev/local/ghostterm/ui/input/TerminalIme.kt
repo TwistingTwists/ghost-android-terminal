@@ -22,13 +22,23 @@ internal class TerminalIme {
     private val hold = BackspaceHold()
     private val mirror = ImeLineMirror()
 
-    fun composing(text: String): List<ImeOutput> {
+    fun composing(text: String, ctrlLatched: Boolean = false): List<ImeOutput> {
         hold.reset()
+        if (ctrlLatched) return ctrlEdit(text, commit = false)
+        if (containsControl(text)) {
+            applyControl(text, resetComposition = true)
+            return listOf(ImeOutput.Text(text.replace("\n", "\r")))
+        }
         return send(composition.composing(text))
     }
 
-    fun committed(text: String): List<ImeOutput> {
+    fun committed(text: String, ctrlLatched: Boolean = false): List<ImeOutput> {
         hold.reset()
+        if (ctrlLatched) return ctrlEdit(text, commit = true)
+        if (containsControl(text)) {
+            applyControl(text, resetComposition = true)
+            return listOf(ImeOutput.Text(text.replace("\n", "\r")))
+        }
         return send(composition.committed(text))
     }
 
@@ -37,7 +47,21 @@ internal class TerminalIme {
         composition.reset()
     }
 
-    fun delete(before: Int, after: Int, now: Long): List<ImeOutput> {
+    /** `deleteSurroundingText` counts UTF-16 chars; convert against the mirrored tail. */
+    fun deleteChars(
+        beforeChars: Int,
+        afterChars: Int,
+        now: Long,
+        ctrlLatched: Boolean = false,
+    ): List<ImeOutput> = delete(mirror.codePointsBefore(beforeChars), afterChars, now, ctrlLatched)
+
+    fun delete(before: Int, after: Int, now: Long, ctrlLatched: Boolean = false): List<ImeOutput> {
+        if (ctrlLatched && before > 0 && after == 0) {
+            hold.reset()
+            return List(before.coerceAtMost(MAX_CTRL_DELETES)) {
+                ImeOutput.Key(TerminalKey.Backspace, KeyModifiers())
+            }
+        }
         if (before == 1 && after == 0) {
             return when (hold.action(now)) {
                 BackspaceAction.Single -> send(composition.deleted(1, 0))
@@ -54,8 +78,18 @@ internal class TerminalIme {
     }
 
     /** Hardware text bypasses composing, so append it straight to the mirrored line. */
-    fun hardwareText(text: String) {
+    fun hardwareText(text: String, ctrlLatched: Boolean = false) {
         hold.reset()
+        if (ctrlLatched) {
+            ctrlByte(text)?.let { control ->
+                applyControl(control, resetComposition = false)
+                return
+            }
+        }
+        if (containsControl(text)) {
+            applyControl(text, resetComposition = false)
+            return
+        }
         mirror.apply(CompositionEdit(text = text))
     }
 
@@ -92,6 +126,49 @@ internal class TerminalIme {
         mirror.clear()
     }
 
+    private fun ctrlEdit(text: String, commit: Boolean): List<ImeOutput> {
+        ctrlByte(text)?.let { control ->
+            applyControl(control, resetComposition = true)
+            return listOf(ImeOutput.Text(control))
+        }
+        if (containsControl(text)) {
+            applyControl(text, resetComposition = true)
+            return listOf(ImeOutput.Text(text.replace("\n", "\r")))
+        }
+        val edit = if (commit) composition.committed(text) else composition.composing(text)
+        ctrlByte(edit.text)?.let { control ->
+            applyControl(control, resetComposition = true)
+            return listOf(ImeOutput.Text(control))
+        }
+        if (edit.backspaces > 0) {
+            // Never emit diff backspaces while Ctrl is latched, or TerminalInput turns them into Ctrl+Backspace.
+            composition.reset()
+            return if (edit.text.isEmpty()) emptyList() else send(CompositionEdit(text = edit.text))
+        }
+        return send(edit)
+    }
+
+    private fun ctrlByte(text: String): String? {
+        val letter = text.singleOrNull()?.uppercaseChar() ?: return null
+        if (letter !in 'A'..'Z') return null
+        return (letter.code - 'A'.code + 1).toChar().toString()
+    }
+
+    private fun applyControl(text: String, resetComposition: Boolean) {
+        when {
+            '\u0003' in text || '\u0015' in text -> lineBreak()
+            text == "\u0017" -> {
+                hold.reset()
+                val removed = mirror.deleteWord()
+                if (resetComposition) composition.reset() else composition.forget(removed)
+            }
+            else -> resetInput()
+        }
+    }
+
+    private fun containsControl(text: String): Boolean =
+        text.any { (it < ' ' && it != '\t' && it != '\n' && it != '\r') || it == '\u007f' }
+
     private fun wordDelete(): List<ImeOutput> {
         val removed = mirror.deleteWord()
         composition.forget(removed)
@@ -105,5 +182,9 @@ internal class TerminalIme {
         repeat(edit.deletes) { outputs += ImeOutput.Key(TerminalKey.Delete, KeyModifiers()) }
         if (edit.text.isNotEmpty()) outputs += ImeOutput.Text(edit.text.replace("\n", "\r"))
         return outputs
+    }
+
+    private companion object {
+        const val MAX_CTRL_DELETES = 64
     }
 }

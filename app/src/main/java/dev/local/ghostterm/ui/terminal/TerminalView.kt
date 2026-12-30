@@ -28,50 +28,64 @@ import dev.local.ghostterm.ui.terminal.scroll.TouchScroll
 internal fun tapShowsKeyboard(revealOnTap: Boolean, consumed: Boolean, remote: Boolean = false): Boolean =
     revealOnTap && (!consumed || remote)
 
+private sealed interface DisplayMode {
+    val frame: Frame?
+    val reader: FrozenScreen? get() = null
+    val held: FrozenScreen? get() = null
+    val inputSuspended: Boolean
+
+    data class Live(
+        override val frame: Frame? = null,
+        // Unlike Reader, a held screen keeps the live input connection and keyboard.
+        override val held: FrozenScreen? = null,
+        override val inputSuspended: Boolean = false,
+    ) : DisplayMode
+
+    data class Reader(val screen: FrozenScreen) : DisplayMode {
+        override val frame: Frame get() = screen.frame
+        override val reader: FrozenScreen get() = screen
+        override val inputSuspended: Boolean get() = true
+    }
+}
+
+private data class LastDrawn(
+    val frame: Frame,
+    val renderer: TerminalRenderer,
+    val cursorVisible: Boolean,
+)
+
 internal class TerminalView(context: Context) : View(context) {
     var port: TerminalPort = TerminalPort()
         private set
-    var frame: Frame? = null
-        private set
-    private var painted: Frame? = null
-    private var paintedRenderer: TerminalRenderer? = null
-    private var paintedCursor = false
-    private var frozen: FrozenScreen? = null
-    // Unlike Reader, a held screen keeps the live input connection and keyboard.
-    private var held: FrozenScreen? = null
+    val frame: Frame?
+        get() = mode.frame
+    private var mode: DisplayMode = DisplayMode.Live()
+    private var lastDrawn: LastDrawn? = null
     private var inputGeneration = 0
     private var fontSizeSp = 13f
-    private var inputSuspended = false
     private var renderer = TerminalRenderer(context, fontSizeSp)
     val selection = TerminalSelectionController(
         view = this,
-        cellSize = { frozen?.cellSize() ?: renderer.cellSize() },
-        reader = { frozen },
-        currentFrame = { frozen?.frame ?: frame },
+        cellSize = { mode.reader?.cellSize() ?: renderer.cellSize() },
+        reader = { mode.reader },
+        currentFrame = { mode.frame },
         currentPort = { port },
     )
     private val ime = TerminalIme()
-    private val cursor = CursorBlink(this) { !inputSuspended && frame?.cursor != null && frame?.cursorBlinking == true }
+    private val cursor = CursorBlink(this) { !mode.inputSuspended && mode.frame?.cursor != null && mode.frame?.cursorBlinking == true }
     private val gestures = TerminalGestures(
-        this, selection, TouchScroll(this, ::presentFrame), { renderer }, { frozen }, { held }, { fontSizeSp }, { !inputSuspended },
+        this, selection, TouchScroll(this, ::presentFrame), { renderer }, { mode.reader }, { mode.held }, { fontSizeSp }, { !mode.inputSuspended },
     )
-    var onKeyboardDismissed: (() -> Unit)? = null
     val inputFocus = TerminalInputFocus(this)
 
-    fun captureLastDrawn(): FrozenScreen? {
-        val screen = painted ?: return null
-        return FrozenScreen(screen, paintedRenderer ?: return null, paintedCursor)
-    }
+    fun captureLastDrawn(): FrozenScreen? = lastDrawn?.let { FrozenScreen(it.frame, it.renderer, it.cursorVisible) }
 
     fun read(screen: FrozenScreen, copy: (String) -> Unit) {
-        if (frozen === screen) return
+        if (mode.reader === screen) return
         gestures.scroll.stop()
         selection.clear()
         inputGeneration++
-        held = null
-        frozen = screen
-        frame = screen.frame
-        inputSuspended = true
+        mode = DisplayMode.Reader(screen)
         ime.resetInput()
         hideKeyboard()
         cursor.reset()
@@ -98,7 +112,7 @@ internal class TerminalView(context: Context) : View(context) {
     }
 
     fun clearReaderSelection(): Boolean {
-        if (frozen == null) return false
+        if (mode !is DisplayMode.Reader) return false
         if (!selection.selected) return false
         selection.clear()
         return true
@@ -106,11 +120,12 @@ internal class TerminalView(context: Context) : View(context) {
 
     /** Atomically bind immutable display state and callbacks from Compose. */
     fun bind(display: TerminalDisplay? = null, port: TerminalPort? = null) {
-        if (frozen != null) {
+        if (mode is DisplayMode.Reader) {
             selection.clear()
-            frozen = null
+            mode = DisplayMode.Live()
             inputGeneration++
             ime.resetInput()
+            cursor.reset()
             invalidate()
         }
         val imageSupportChanged = if (port != null) {
@@ -122,28 +137,33 @@ internal class TerminalView(context: Context) : View(context) {
         if (display != null) {
             if (fontSizeSp != display.fontSizeSp) {
                 gestures.scroll.stop()
-                held = null
+                updateLive { it.copy(held = null) }
+                lastDrawn = null
                 renderer.release()
                 fontSizeSp = display.fontSizeSp
                 renderer = TerminalRenderer(context, display.fontSizeSp)
                 invalidate()
             }
-            if (inputSuspended != display.inputSuspended) {
-                inputSuspended = display.inputSuspended
-                if (inputSuspended) {
+            if (mode.inputSuspended != display.inputSuspended) {
+                if (display.inputSuspended) {
                     gestures.scroll.stop()
                     ime.resetInput()
                     selection.stopDrag()
                 }
+                updateLive { it.copy(inputSuspended = display.inputSuspended) }
                 cursor.reset()
             }
-            if (!display.readingSnapshot || display.frame == null) held = null
-            else if (held?.frame !== display.frame) {
-                gestures.stop()
-                selection.clear()
-                held = FrozenScreen(display.frame, renderer, false)
-                invalidate()
+            val nextHeld = when {
+                !display.readingSnapshot || display.frame == null -> null
+                mode.held?.frame === display.frame -> mode.held
+                else -> {
+                    gestures.stop()
+                    selection.clear()
+                    invalidate()
+                    FrozenScreen(display.frame, renderer, false)
+                }
             }
+            updateLive { it.copy(held = nextHeld) }
             if (gestures.scroll.accept(this.port.viewport.history, display.frame)) presentFrame(display.frame)
         }
         if (imageSupportChanged && hasFocus()) {
@@ -151,12 +171,18 @@ internal class TerminalView(context: Context) : View(context) {
         }
     }
 
+    private inline fun updateLive(transform: (DisplayMode.Live) -> DisplayMode.Live) {
+        val current = mode as? DisplayMode.Live ?: return
+        mode = transform(current)
+    }
+
     private fun presentFrame(next: Frame?) {
+        val live = mode as? DisplayMode.Live ?: return
         selection.reconcile()
-        if (frame === next) return
-        val resetBlink = frame?.cursor != next?.cursor || frame?.cursorBlinking != next?.cursorBlinking ||
-            frame?.cursorStyle != next?.cursorStyle
-        frame = next
+        if (live.frame === next) return
+        val resetBlink = live.frame?.cursor != next?.cursor || live.frame?.cursorBlinking != next?.cursorBlinking ||
+            live.frame?.cursorStyle != next?.cursorStyle
+        mode = live.copy(frame = next)
         if (resetBlink) cursor.reset()
         invalidate()
     }
@@ -166,7 +192,6 @@ internal class TerminalView(context: Context) : View(context) {
         isClickable = true
         contentDescription = "Terminal output. Tap links to open them. Tap to interact or swipe to scroll. Long press to select text. Drag either handle to adjust."
     }
-
 
     fun requestKeyboardOnWindowFocus() = inputFocus.requestKeyboardOnWindowFocus()
 
@@ -179,6 +204,7 @@ internal class TerminalView(context: Context) : View(context) {
 
     override fun onDetachedFromWindow() {
         gestures.scroll.close()
+        lastDrawn = null
         renderer.release()
         selection.clear()
         ime.resetLine()
@@ -205,8 +231,8 @@ internal class TerminalView(context: Context) : View(context) {
 
     override fun onSizeChanged(width: Int, height: Int, oldWidth: Int, oldHeight: Int) {
         gestures.scroll.stop()
-        held?.pan(0f, 0f, width, height)
-        frozen?.pan(0f, 0f, width, height) ?: reportGrid()
+        mode.held?.pan(0f, 0f, width, height)
+        mode.reader?.pan(0f, 0f, width, height) ?: reportGrid()
     }
 
     fun stopScroll() = gestures.scroll.stop()
@@ -221,20 +247,23 @@ internal class TerminalView(context: Context) : View(context) {
         val saved = canvas.save()
         try {
             canvas.clipRect(0, 0, width, height)
-            frozen?.let {
-                it.draw(canvas)
-                selection.drawHandles(canvas, it.frame)
-                return
-            }
-            val screen = frame
-            painted = null
-            if (screen != null) {
-                val motion = gestures.scroll
-                held?.draw(canvas) ?: renderer.draw(canvas, screen, cursor.visible, motion.translationY, motion.edge, motion.preview)
-                selection.drawHandles(canvas, screen)
-                painted = screen
-                paintedRenderer = renderer
-                paintedCursor = cursor.visible
+            when (val current = mode) {
+                is DisplayMode.Reader -> {
+                    current.screen.draw(canvas)
+                    selection.drawHandles(canvas, current.screen.frame)
+                }
+                is DisplayMode.Live -> {
+                    val screen = current.frame
+                    lastDrawn = null
+                    if (screen != null) {
+                        val motion = gestures.scroll
+                        current.held?.draw(canvas) ?: renderer.draw(
+                            canvas, screen, cursor.visible, motion.translationY, motion.edge, motion.preview,
+                        )
+                        selection.drawHandles(canvas, screen)
+                        lastDrawn = LastDrawn(screen, renderer, cursor.visible)
+                    }
+                }
             }
         } finally {
             canvas.restoreToCount(saved)
@@ -244,15 +273,15 @@ internal class TerminalView(context: Context) : View(context) {
     override fun onTouchEvent(event: MotionEvent) = gestures.touch(event)
 
     override fun performClick(): Boolean {
-        if (frozen != null) return false
+        if (mode is DisplayMode.Reader) return false
         super.performClick()
         inputFocus.showKeyboard()
         return true
     }
 
-    fun hideKeyboard() = inputFocus.hideKeyboard(!inputSuspended)
+    fun hideKeyboard() = inputFocus.hideKeyboard(!mode.inputSuspended)
 
-    override fun onCheckIsTextEditor() = frozen == null
+    override fun onCheckIsTextEditor() = mode !is DisplayMode.Reader
 
     override fun onCreateInputConnection(info: EditorInfo): BaseInputConnection {
         info.inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
@@ -260,62 +289,13 @@ internal class TerminalView(context: Context) : View(context) {
         info.imeOptions = EditorInfo.IME_FLAG_NO_EXTRACT_UI or EditorInfo.IME_ACTION_NONE
         ime.resetInput()
         val generation = inputGeneration
-        return object : BaseInputConnection(this, true) {
-            private fun active() = generation == inputGeneration && frozen == null
-            override fun sendKeyEvent(event: KeyEvent) = active() && super.sendKeyEvent(event)
-            override fun commitContent(inputContentInfo: InputContentInfo, flags: Int, opts: android.os.Bundle?) =
-                active() && port.input.onImage?.invoke(inputContentInfo, flags) == true
-
-            override fun performContextMenuAction(id: Int): Boolean {
-                if (!active()) return false
-                if (id != android.R.id.paste) return super.performContextMenuAction(id)
-                ime.resetHold()
-                port.input.onPaste()
-                return true
-            }
-
-            override fun setComposingText(text: CharSequence?, newCursorPosition: Int): Boolean {
-                if (!active()) return false
-                if (port.input.isCtrlLatched() && text?.length == 1) return commitText(text, newCursorPosition)
-                sendIme(ime.composing(text?.toString().orEmpty()))
-                return true
-            }
-
-            override fun commitText(text: CharSequence?, newCursorPosition: Int): Boolean {
-                if (!active()) return false
-                sendIme(ime.committed(text?.toString().orEmpty()))
-                return true
-            }
-
-            override fun finishComposingText(): Boolean {
-                if (!active()) return false
-                // The composing text already reached the terminal as it was typed.
-                ime.finishComposing()
-                return true
-            }
-
-            override fun deleteSurroundingText(beforeLength: Int, afterLength: Int): Boolean {
-                if (!active()) return false
-                sendIme(ime.delete(beforeLength, afterLength, SystemClock.uptimeMillis()))
-                return true
-            }
-
-            /** Keyboards that measure deletions in code points skip [deleteSurroundingText]. */
-            override fun deleteSurroundingTextInCodePoints(beforeLength: Int, afterLength: Int): Boolean =
-                deleteSurroundingText(beforeLength, afterLength)
-
-            override fun getTextBeforeCursor(length: Int, flags: Int): CharSequence? =
-                if (active()) ime.beforeCursor(length) else null
-
-            override fun getTextAfterCursor(length: Int, flags: Int): CharSequence? =
-                if (active()) "" else null
-
-            override fun performEditorAction(actionCode: Int): Boolean {
-                if (!active()) return false
-                sendIme(ime.enter())
-                return true
-            }
-        }
+        return TerminalInputConnection(
+            view = this,
+            ime = ime,
+            active = { generation == inputGeneration && !mode.inputSuspended },
+            port = { port },
+            sendIme = ::sendIme,
+        )
     }
 
     private fun sendIme(outputs: List<ImeOutput>) {
@@ -331,24 +311,138 @@ internal class TerminalView(context: Context) : View(context) {
     }
 
     override fun onKeyDown(code: Int, event: KeyEvent): Boolean {
+        if (mode.inputSuspended) return super.onKeyDown(code, event)
         gestures.scroll.stop()
         cursor.reset()
-        if (frozen != null) return super.onKeyDown(code, event)
         return when (val action = translateKeyDown(code, event.isShiftPressed, event.isCtrlPressed, event.isAltPressed, event.unicodeChar)) {
             HardwareKeyAction.Paste -> { ime.resetHold(); port.input.onPaste(); true }
             is HardwareKeyAction.Special -> {
                 when (action.key) {
-                    TerminalKey.Backspace -> ime.hardwareBackspace(word = action.modifiers.alt)
+                    TerminalKey.Backspace -> {
+                        if (action.modifiers.ctrl || port.input.isCtrlLatched()) ime.resetHold()
+                        else ime.hardwareBackspace(word = action.modifiers.alt)
+                    }
                     TerminalKey.Enter -> ime.hardwareEnter()
                     else -> ime.resetHold()
                 }
                 port.input.onKey(action.key, action.modifiers)
                 true
             }
-            is HardwareKeyAction.Text -> { ime.hardwareText(action.text); port.input.onInput(action.text); true }
+            is HardwareKeyAction.Text -> {
+                ime.hardwareText(action.text, ctrlLatched = port.input.isCtrlLatched())
+                port.input.onInput(action.text)
+                true
+            }
             null -> super.onKeyDown(code, event)
         }
     }
+}
+
+private class TerminalInputConnection(
+    view: View,
+    private val ime: TerminalIme,
+    private val active: () -> Boolean,
+    private val port: () -> TerminalPort,
+    private val sendIme: (List<ImeOutput>) -> Unit,
+) : BaseInputConnection(view, true) {
+    private var consumingSoftBackspace = false
+
+    override fun sendKeyEvent(event: KeyEvent): Boolean {
+        if (!active()) {
+            consumingSoftBackspace = false
+            return false
+        }
+        if (event.keyCode == KeyEvent.KEYCODE_DEL) {
+            val plain = !event.isAltPressed && !event.isCtrlPressed && !event.isShiftPressed
+            if (event.action == KeyEvent.ACTION_DOWN) {
+                if (plain && !port().input.isCtrlLatched()) {
+                    consumingSoftBackspace = true
+                    sendIme(ime.delete(1, 0, SystemClock.uptimeMillis()))
+                    return true
+                }
+                consumingSoftBackspace = false
+            } else if (event.action == KeyEvent.ACTION_UP && consumingSoftBackspace) {
+                consumingSoftBackspace = false
+                return true
+            }
+        }
+        return super.sendKeyEvent(event)
+    }
+
+    override fun commitContent(inputContentInfo: InputContentInfo, flags: Int, opts: android.os.Bundle?) =
+        active() && port().input.onImage?.invoke(inputContentInfo, flags) == true
+
+    override fun performContextMenuAction(id: Int): Boolean {
+        if (!active()) return false
+        if (id != android.R.id.paste) return super.performContextMenuAction(id)
+        ime.resetHold()
+        port().input.onPaste()
+        return true
+    }
+
+    override fun setComposingText(text: CharSequence?, newCursorPosition: Int): Boolean {
+        if (!active()) return false
+        sendIme(ime.composing(text?.toString().orEmpty(), ctrlLatched = port().input.isCtrlLatched()))
+        return true
+    }
+
+    override fun commitText(text: CharSequence?, newCursorPosition: Int): Boolean {
+        if (!active()) return false
+        sendIme(ime.committed(text?.toString().orEmpty(), ctrlLatched = port().input.isCtrlLatched()))
+        return true
+    }
+
+    override fun finishComposingText(): Boolean {
+        if (!active()) return false
+        // The composing text already reached the terminal as it was typed.
+        ime.finishComposing()
+        return true
+    }
+
+    override fun deleteSurroundingText(beforeLength: Int, afterLength: Int): Boolean {
+        if (!active()) return false
+        sendIme(ime.deleteChars(beforeLength, afterLength, SystemClock.uptimeMillis(), ctrlLatched = port().input.isCtrlLatched()))
+        return true
+    }
+
+    /** Keyboards that measure deletions in code points skip [deleteSurroundingText]. */
+    override fun deleteSurroundingTextInCodePoints(beforeLength: Int, afterLength: Int): Boolean {
+        if (!active()) return false
+        sendIme(ime.delete(beforeLength, afterLength, SystemClock.uptimeMillis(), ctrlLatched = port().input.isCtrlLatched()))
+        return true
+    }
+
+    override fun getTextBeforeCursor(length: Int, flags: Int): CharSequence? =
+        if (active()) ime.beforeCursor(length) else null
+
+    override fun getTextAfterCursor(length: Int, flags: Int): CharSequence? =
+        if (active()) "" else null
+
+    override fun performEditorAction(actionCode: Int): Boolean {
+        if (!active()) return false
+        sendIme(ime.enter())
+        return true
+    }
+}
+
+internal interface FocusHost {
+    val isAttachedToWindow: Boolean
+    val hasWindowFocus: Boolean
+    fun requestFocus(): Boolean
+    fun post(action: Runnable)
+    fun removeCallbacks(action: Runnable)
+    fun showSoftKeyboard()
+    fun hideSoftKeyboard()
+}
+
+private class ViewFocusHost(private val view: View) : FocusHost {
+    override val isAttachedToWindow: Boolean get() = view.isAttachedToWindow
+    override val hasWindowFocus: Boolean get() = view.hasWindowFocus()
+    override fun requestFocus(): Boolean = view.requestFocus()
+    override fun post(action: Runnable) { view.post(action) }
+    override fun removeCallbacks(action: Runnable) { view.removeCallbacks(action) }
+    override fun showSoftKeyboard() { SoftwareKeyboardControllerCompat(view).show() }
+    override fun hideSoftKeyboard() { SoftwareKeyboardControllerCompat(view).hide() }
 }
 
 /**
@@ -357,62 +451,79 @@ internal class TerminalView(context: Context) : View(context) {
  * Requests made while the view is detached or its window is unfocused stay pending until it can
  * satisfy them. Restoring hardware focus never asks for the soft keyboard.
  */
-internal class TerminalInputFocus(private val view: View) {
-    var onKeyboardDismissed: (() -> Unit)? = null
-    private var keyboardRequested = false
-    private var focusRestorePending = false
+internal class TerminalInputFocus internal constructor(private val host: FocusHost) {
+    private enum class PendingFocus { None, HardwareOnly, SoftKeyboard }
 
-    private val showRequestedKeyboard = Runnable {
-        if (keyboardRequested && view.isAttachedToWindow && view.hasWindowFocus()) {
-            keyboardRequested = false
-            showKeyboard()
-        }
-    }
-    private val restoreFocus = Runnable {
-        if (focusRestorePending && view.isAttachedToWindow && view.hasWindowFocus() && view.requestFocus()) {
-            focusRestorePending = false
+    constructor(view: View) : this(ViewFocusHost(view))
+
+    var onKeyboardDismissed: (() -> Unit)? = null
+    private var pending = PendingFocus.None
+
+    private val applyPending = Runnable {
+        if (!host.isAttachedToWindow || !host.hasWindowFocus) return@Runnable
+        when (pending) {
+            PendingFocus.None -> Unit
+            PendingFocus.HardwareOnly -> if (host.requestFocus()) pending = PendingFocus.None
+            PendingFocus.SoftKeyboard -> {
+                pending = PendingFocus.None
+                showKeyboard()
+            }
         }
     }
 
     fun showKeyboard() {
-        if (view.requestFocus()) SoftwareKeyboardControllerCompat(view).show()
+        if (host.requestFocus()) host.showSoftKeyboard()
     }
 
     fun requestKeyboardOnWindowFocus() {
-        keyboardRequested = true
-        if (view.hasWindowFocus()) view.post(showRequestedKeyboard)
+        pending = PendingFocus.SoftKeyboard
+        scheduleIfReady()
     }
 
     fun hideKeyboard(notifyDismissed: Boolean) {
-        keyboardRequested = false
+        pending = PendingFocus.None
+        host.removeCallbacks(applyPending)
         if (notifyDismissed) onKeyboardDismissed?.invoke()
-        SoftwareKeyboardControllerCompat(view).hide()
+        host.hideSoftKeyboard()
     }
 
     fun requestHardwareFocus() {
-        focusRestorePending = true
-        if (!view.isAttachedToWindow || !view.hasWindowFocus()) return
-        if (!view.requestFocus()) view.post(restoreFocus)
+        if (pending == PendingFocus.SoftKeyboard) {
+            if (host.isAttachedToWindow && host.hasWindowFocus) host.requestFocus()
+            return
+        }
+        if (host.isAttachedToWindow && host.hasWindowFocus && host.requestFocus()) {
+            pending = PendingFocus.None
+            host.removeCallbacks(applyPending)
+            return
+        }
+        pending = PendingFocus.HardwareOnly
+        scheduleIfReady()
     }
 
     fun cancelHardwareFocus() {
-        focusRestorePending = false
-        view.removeCallbacks(restoreFocus)
+        if (pending == PendingFocus.HardwareOnly) {
+            pending = PendingFocus.None
+            host.removeCallbacks(applyPending)
+        }
     }
 
-    fun onAttachedToWindow() {
-        if (keyboardRequested && view.hasWindowFocus()) view.post(showRequestedKeyboard)
-        if (focusRestorePending && view.hasWindowFocus()) view.post(restoreFocus)
-    }
+    fun onAttachedToWindow() = scheduleIfReady()
 
     fun onDetachedFromWindow() {
-        view.removeCallbacks(showRequestedKeyboard)
-        view.removeCallbacks(restoreFocus)
+        pending = PendingFocus.None
+        host.removeCallbacks(applyPending)
     }
 
     fun onWindowFocusChanged(hasWindowFocus: Boolean) {
-        if (hasWindowFocus && keyboardRequested) view.post(showRequestedKeyboard)
-        if (hasWindowFocus && focusRestorePending) view.post(restoreFocus)
+        if (hasWindowFocus) scheduleIfReady()
+    }
+
+    private fun scheduleIfReady() {
+        if (pending != PendingFocus.None && host.isAttachedToWindow && host.hasWindowFocus) {
+            host.removeCallbacks(applyPending)
+            host.post(applyPending)
+        }
     }
 }
 
