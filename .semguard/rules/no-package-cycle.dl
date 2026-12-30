@@ -1,10 +1,24 @@
 % Kotlin production packages must not import each other in a cycle.
 
-% dep stays inside a module. Import refs point directly to the target package.
+% Scope edges to the owning Gradle subproject (`:core` or `:app`): Gradle already
+% forbids `:core -> :app`, and scoping filters suffix-matched stdlib imports such
+% as `java.io.*` in `:core` resolving to `:app`'s `dev/local/ghostterm/io`.
+pkg_in(Pkg, "core") :-
+  module_of(File, Pkg), contains(File, "core/src/main/").
+pkg_in(Pkg, "app") :-
+  module_of(File, Pkg), contains(File, "app/src/main/").
+
+% dep stays inside a module. Import refs point directly to the target package,
+% except imports of `dev.local.ghostterm.core`, which semguard resolves to the
+% root module `"kotlin:core"` while `module_of` uses `"kotlin:dev/local/ghostterm/core"`.
 % Exclude same-package imports and project away duplicate import sites.
 package_edge(A, B) :-
   ref(File, B, "use", File, _), contains(File, "/src/main/"),
-  module_of(File, A), !module_of(File, B).
+  module_of(File, A), !module_of(File, B),
+  pkg_in(A, Sub), pkg_in(B, Sub).
+package_edge(A, "kotlin:dev/local/ghostterm/core") :-
+  ref(File, "kotlin:core", "use", File, _), contains(File, "core/src/main/"),
+  module_of(File, A), !module_of(File, "kotlin:dev/local/ghostterm/core").
 
 package_path(A, B) :- package_edge(A, B).
 package_path(A, C) :- package_path(A, B), package_edge(B, C).

@@ -6,6 +6,7 @@ import dev.local.ghostterm.async.NoticeReceipt
 import dev.local.ghostterm.async.NoticeScheduler
 import dev.local.ghostterm.async.PresentationToken
 import dev.local.ghostterm.async.monotonicMillis
+import dev.local.ghostterm.core.PasteTarget
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.sync.Mutex

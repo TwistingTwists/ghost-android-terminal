@@ -1,12 +1,12 @@
 package dev.local.ghostterm.ui.input
 
+import dev.local.ghostterm.core.PasteTarget
 import dev.local.ghostterm.core.input.ImagePath
 import dev.local.ghostterm.core.input.ImageSource
 import dev.local.ghostterm.core.input.ImageStore
 import dev.local.ghostterm.core.input.PasteCapabilities
 import dev.local.ghostterm.core.input.PasteController
 import dev.local.ghostterm.core.input.PasteState
-import dev.local.ghostterm.core.input.PasteTarget
 import java.io.ByteArrayInputStream
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.runBlocking

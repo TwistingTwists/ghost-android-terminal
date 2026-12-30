@@ -1,6 +1,5 @@
 package dev.local.ghostterm.core
 
-import dev.local.ghostterm.core.input.PasteTarget
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -313,6 +312,11 @@ data class Resync(
 )
 
 data class Foreground(val program: String, val directory: String?)
+
+/** Bound to the original input generation. False means the terminal declined the write. */
+fun interface PasteTarget {
+    fun submit(text: String): Boolean
+}
 
 interface TerminalSession {
     val history: LocalHistory? get() = null

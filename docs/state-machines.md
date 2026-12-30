@@ -14,7 +14,7 @@ Application / ViewModel owners (survive Activity & Compose recreation)
 |   +-- PtyShell
 |   |   +-- PtyPhase          Created -> Running -> Exited <-> Spawning -> Destroyed
 |   |   +-- FrameGate         Live <-> Held -> Revealing -> Live | Held
-|   +-- Supervisor.Phase      (core) process supervision backoff
+|   +-- Supervisor.State      (core) process supervision backoff
 |   +-- ParserState           (core) escape sequence boundary scanner
 |   +-- DictationController   (core)
 |   |   +-- DictationState    Idle / Inserted -> Starting -> Recording -> Review(Decoding | ArmedInsert | Ready) -> Inserted -> Idle | Saving(failed) | Failure

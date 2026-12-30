@@ -593,4 +593,127 @@ class SupervisorTest {
             workers.shutdownNow()
         }
     }
+
+    @Test
+    fun cleanExitDuringBlockingResyncImmediatelyCancelsTheRevealJob() {
+        val workers = Executors.newFixedThreadPool(1)
+        val io = workers.asCoroutineDispatcher()
+        val scopeJob = SupervisorJob()
+        try {
+            val resyncEntered = CountDownLatch(1)
+            val resyncInterrupted = CountDownLatch(1)
+            val resyncFinished = CountDownLatch(1)
+            val neverReleased = CountDownLatch(1)
+            val localReports = mutableListOf<Supervision>()
+            val localGate = InputGate()
+            val localTimers = FakeTimers()
+            val blockingShell = object : Shell {
+                private var exitCb: ((Int) -> Unit)? = null
+                override val frame = MutableStateFlow(Frame(emptyList(), 0, null))
+                override val frames = 0L
+                override val selection: SessionSelection get() = error("unused")
+                override fun start(onExit: (Int) -> Unit) { exitCb = onExit }
+                override fun restart(onExit: (Int) -> Unit) { exitCb = onExit }
+                override fun resync(): Resync {
+                    resyncEntered.countDown()
+                    try {
+                        neverReleased.await(5, TimeUnit.SECONDS)
+                        return Resync(ready = Readiness.Timeout)
+                    } catch (interrupted: InterruptedException) {
+                        resyncInterrupted.countDown()
+                        throw interrupted
+                    } finally {
+                        resyncFinished.countDown()
+                    }
+                }
+                override fun hold() = Unit
+                override fun close() = Unit
+                override fun send(bytes: ByteArray) = Unit
+                override fun key(key: TerminalKey, modifiers: KeyModifiers) = Unit
+                override fun paste(text: String) = true
+                override fun resize(grid: Grid) = Unit
+                override fun scroll(lines: Int) = Unit
+                override fun scrollAt(lines: Int, x: Float, y: Float) = Unit
+                override fun tap(x: Float, y: Float, modifiers: KeyModifiers) = false
+                fun exit(code: Int) = requireNotNull(exitCb).invoke(code)
+            }
+
+            val supervised = Supervisor(
+                shell = blockingShell,
+                gate = localGate,
+                timers = localTimers,
+                scope = CoroutineScope(scopeJob + io),
+                report = { synchronized(localReports) { localReports += it } },
+                endsOnCleanExit = true,
+            )
+            supervised.start()
+            blockingShell.exit(255)
+            assertTrue(localTimers.fire())
+            assertTrue(resyncEntered.await(5, TimeUnit.SECONDS))
+
+            blockingShell.exit(Supervisor.ENDED_STATUS)
+
+            assertTrue("end() must interrupt in-flight resync immediately", resyncInterrupted.await(2, TimeUnit.SECONDS))
+            assertTrue("in-flight reveal job must finish promptly", resyncFinished.await(2, TimeUnit.SECONDS))
+            val drained = CountDownLatch(1)
+            workers.execute { drained.countDown() }
+            assertTrue(drained.await(2, TimeUnit.SECONDS))
+
+            assertTrue("ended supervisor must not leak child jobs", scopeJob.children.none())
+            assertFalse(localGate.isOpen)
+            assertFalse(localTimers.fire())
+            assertEquals(
+                Supervision(disconnected = false, attempt = 1, exitCode = Supervisor.ENDED_STATUS),
+                synchronized(localReports) { localReports.last() },
+            )
+        } finally {
+            scopeJob.cancel()
+            io.close()
+            workers.shutdownNow()
+        }
+    }
+
+    @Test
+    fun exitDuringRevealTimeoutReportDoesNotSkipBackoffOrArmDuplicateTimer() {
+        var triggeredExit = false
+        val supervised = Supervisor(
+            shell = shell,
+            gate = gate,
+            timers = timers,
+            scope = CoroutineScope(Dispatchers.Unconfined),
+            report = { state ->
+                reports += state
+                if (!triggeredExit && state.disconnected && state.lastError == "The screen did not come back.") {
+                    triggeredExit = true
+                    shell.exit(255)
+                }
+            },
+        )
+        shell.ready = false
+        supervised.start()
+
+        shell.exit(255)
+        assertEquals(500L, timers.waiting)
+
+        // First retry spawns and resync times out; during that timeout report, the child exits
+        // and arms the 1_000 ms retry timer. Returning from report() must not arm a second timer
+        // or consume the 2_000 ms backoff rung.
+        assertTrue(timers.fire())
+        assertTrue(triggeredExit)
+        assertEquals(1, shell.restarts)
+        assertEquals(1, shell.resyncs)
+        assertEquals(1_000L, timers.waiting)
+        assertEquals(Supervision(disconnected = true, attempt = 1, lastError = "exited (255)"), reports.last())
+
+        // The armed 1_000 ms timer respawns the exited child and reconnects without skipping 1_000 ms
+        // or leaving any duplicate retry timer pending behind it.
+        shell.ready = true
+        assertTrue(timers.fire())
+        assertEquals(listOf(500L, 1_000L), timers.fired)
+        assertEquals(2, shell.restarts)
+        assertEquals(2, shell.resyncs)
+        assertTrue(gate.isOpen)
+        assertEquals(Supervision(disconnected = false), reports.last())
+        assertEquals(Supervisor.HEALTHY_RUN_MS, timers.waiting)
+    }
 }

@@ -2,13 +2,13 @@ package dev.local.ghostterm.ui.input
 
 import dev.local.ghostterm.async.NoticeScheduler
 import dev.local.ghostterm.async.PresentationToken
+import dev.local.ghostterm.core.PasteTarget
 import dev.local.ghostterm.core.input.ImagePath
 import dev.local.ghostterm.core.input.ImageStore
 import dev.local.ghostterm.core.input.PasteCapabilities
 import dev.local.ghostterm.core.input.PasteContent
 import dev.local.ghostterm.core.input.PasteController
 import dev.local.ghostterm.core.input.PasteState
-import dev.local.ghostterm.core.input.PasteTarget
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.*

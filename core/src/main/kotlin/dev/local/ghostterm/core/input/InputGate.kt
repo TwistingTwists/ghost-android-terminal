@@ -1,7 +1,5 @@
 package dev.local.ghostterm.core
 
-import dev.local.ghostterm.core.input.PasteTarget
-
 /**
  * The gate in front of one session's pty.
  *

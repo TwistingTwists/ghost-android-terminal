@@ -5,6 +5,7 @@ import dev.local.ghostterm.async.coroutineNoticeScheduler
 import dev.local.ghostterm.async.monotonicMillis
 import dev.local.ghostterm.core.Environment
 import dev.local.ghostterm.core.Feedback
+import dev.local.ghostterm.core.PasteTarget
 import dev.local.ghostterm.core.SessionInfo
 import dev.local.ghostterm.core.SessionId
 import dev.local.ghostterm.core.Sessions

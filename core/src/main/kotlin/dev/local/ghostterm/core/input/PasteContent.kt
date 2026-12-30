@@ -35,8 +35,3 @@ fun interface ImageStore {
     /** Borrow the stream until return. Report cumulative bytes and return only a committed path. */
     suspend fun store(image: OpenImage, copied: ImageProgress): ImagePath
 }
-
-/** Bound to the original input generation. False means the terminal declined the write. */
-fun interface PasteTarget {
-    fun submit(text: String): Boolean
-}

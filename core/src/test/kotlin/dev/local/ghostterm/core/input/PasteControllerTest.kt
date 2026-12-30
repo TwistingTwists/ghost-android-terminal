@@ -2,6 +2,7 @@ package dev.local.ghostterm.core.input
 
 import dev.local.ghostterm.async.NoticeScheduler
 import dev.local.ghostterm.async.PresentationToken
+import dev.local.ghostterm.core.PasteTarget
 import java.io.IOException
 import kotlinx.coroutines.*
 import org.junit.Assert.*

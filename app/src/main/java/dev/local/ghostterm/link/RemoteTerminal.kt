@@ -1,7 +1,6 @@
 package dev.local.ghostterm.link
 
 import dev.local.ghostterm.core.*
-import dev.local.ghostterm.core.input.PasteTarget
 import dev.local.ghostterm.link.model.Host
 import dev.local.ghostterm.link.model.Remote
 import dev.local.ghostterm.link.transport.CommittedSync
