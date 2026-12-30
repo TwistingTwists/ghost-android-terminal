@@ -28,6 +28,12 @@ internal class TerminalComposition {
         return CompositionEdit(backspaces = backspaces, deletes = after.coerceIn(0, MAX_KEYS))
     }
 
+    /** Drop staged characters the terminal already lost without producing key presses. */
+    fun forget(count: Int) {
+        if (count <= 0) return
+        sent = dropLastCodePoints(sent, count)
+    }
+
     /** A new composition starts from what the terminal already holds. */
     fun reset() {
         sent = ""

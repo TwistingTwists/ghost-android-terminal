@@ -49,15 +49,36 @@ internal class TerminalIme {
     }
 
     fun enter(): List<ImeOutput> {
-        hold.reset()
-        composition.reset()
-        mirror.clear()
+        lineBreak()
         return listOf(ImeOutput.Key(TerminalKey.Enter, KeyModifiers()))
     }
 
-    fun reset() {
+    /** Hardware text bypasses composing, so append it straight to the mirrored line. */
+    fun hardwareText(text: String) {
+        hold.reset()
+        mirror.apply(CompositionEdit(text = text))
+    }
+
+    /** Hardware Backspace or Alt+Backspace already sent its key; mirror the deletion. */
+    fun hardwareBackspace(word: Boolean = false) {
+        hold.reset()
+        val removed = if (word) mirror.deleteWord() else mirror.deleteBefore(1)
+        composition.forget(removed)
+    }
+
+    fun hardwareEnter() {
+        lineBreak()
+    }
+
+    /** Suspend or reopen the keyboard, or start a new input connection: text stays on the line. */
+    fun resetInput() {
         hold.reset()
         composition.reset()
+    }
+
+    /** The view's line is gone, such as when the view is torn down. */
+    fun resetLine() {
+        resetInput()
         mirror.clear()
     }
 
@@ -65,9 +86,15 @@ internal class TerminalIme {
 
     fun beforeCursor(length: Int): String = mirror.beforeCursor(length)
 
+    private fun lineBreak() {
+        hold.reset()
+        composition.reset()
+        mirror.clear()
+    }
+
     private fun wordDelete(): List<ImeOutput> {
-        composition.deleted(1, 0)
-        mirror.deleteWord()
+        val removed = mirror.deleteWord()
+        composition.forget(removed)
         return listOf(ImeOutput.Key(TerminalKey.Backspace, KeyModifiers(alt = true)))
     }
 

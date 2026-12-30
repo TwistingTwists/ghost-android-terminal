@@ -72,7 +72,7 @@ internal class TerminalView(context: Context) : View(context) {
         frozen = screen
         frame = screen.frame
         inputSuspended = true
-        ime.reset()
+        ime.resetInput()
         hideKeyboard()
         cursor.reset()
         port = TerminalPort(selection = TerminalPort.Selection(
@@ -110,7 +110,7 @@ internal class TerminalView(context: Context) : View(context) {
             selection.clear()
             frozen = null
             inputGeneration++
-            ime.reset()
+            ime.resetInput()
             invalidate()
         }
         val imageSupportChanged = if (port != null) {
@@ -132,7 +132,7 @@ internal class TerminalView(context: Context) : View(context) {
                 inputSuspended = display.inputSuspended
                 if (inputSuspended) {
                     gestures.scroll.stop()
-                    ime.reset()
+                    ime.resetInput()
                     selection.stopDrag()
                 }
                 cursor.reset()
@@ -181,6 +181,7 @@ internal class TerminalView(context: Context) : View(context) {
         gestures.scroll.close()
         renderer.release()
         selection.clear()
+        ime.resetLine()
         removeCallbacks(cursor)
         inputFocus.onDetachedFromWindow()
         super.onDetachedFromWindow()
@@ -257,7 +258,7 @@ internal class TerminalView(context: Context) : View(context) {
         info.inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
         info.contentMimeTypes = if (port.input.onImage != null) arrayOf("image/*") else emptyArray()
         info.imeOptions = EditorInfo.IME_FLAG_NO_EXTRACT_UI or EditorInfo.IME_ACTION_NONE
-        ime.resetHold()
+        ime.resetInput()
         val generation = inputGeneration
         return object : BaseInputConnection(this, true) {
             private fun active() = generation == inputGeneration && frozen == null
@@ -268,6 +269,7 @@ internal class TerminalView(context: Context) : View(context) {
             override fun performContextMenuAction(id: Int): Boolean {
                 if (!active()) return false
                 if (id != android.R.id.paste) return super.performContextMenuAction(id)
+                ime.resetHold()
                 port.input.onPaste()
                 return true
             }
@@ -333,9 +335,17 @@ internal class TerminalView(context: Context) : View(context) {
         cursor.reset()
         if (frozen != null) return super.onKeyDown(code, event)
         return when (val action = translateKeyDown(code, event.isShiftPressed, event.isCtrlPressed, event.isAltPressed, event.unicodeChar)) {
-            HardwareKeyAction.Paste -> { port.input.onPaste(); true }
-            is HardwareKeyAction.Special -> { port.input.onKey(action.key, action.modifiers); true }
-            is HardwareKeyAction.Text -> { port.input.onInput(action.text); true }
+            HardwareKeyAction.Paste -> { ime.resetHold(); port.input.onPaste(); true }
+            is HardwareKeyAction.Special -> {
+                when (action.key) {
+                    TerminalKey.Backspace -> ime.hardwareBackspace(word = action.modifiers.alt)
+                    TerminalKey.Enter -> ime.hardwareEnter()
+                    else -> ime.resetHold()
+                }
+                port.input.onKey(action.key, action.modifiers)
+                true
+            }
+            is HardwareKeyAction.Text -> { ime.hardwareText(action.text); port.input.onInput(action.text); true }
             null -> super.onKeyDown(code, event)
         }
     }

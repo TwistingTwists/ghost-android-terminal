@@ -16,8 +16,9 @@ internal class ImeLineMirror {
         line.append(edit.text, lineBreak + 1, edit.text.length)
     }
 
-    /** Mirrors a backward-kill-word: drop trailing spaces plus the word before them. */
-    fun deleteWord() {
+    /** Mirrors a backward-kill-word and returns how many code points were removed. */
+    fun deleteWord(): Int {
+        val before = line.codePointCount(0, line.length)
         var end = line.length
         while (end > 0 && Character.isWhitespace(Character.codePointBefore(line, end))) {
             end -= Character.charCount(Character.codePointBefore(line, end))
@@ -26,7 +27,11 @@ internal class ImeLineMirror {
             end -= Character.charCount(Character.codePointBefore(line, end))
         }
         line.setLength(end)
+        return before - line.codePointCount(0, line.length)
     }
+
+    /** Removes up to [count] trailing code points and returns how many were removed. */
+    fun deleteBefore(count: Int): Int = dropLast(count)
 
     fun clear() {
         line.setLength(0)
@@ -39,13 +44,16 @@ internal class ImeLineMirror {
         return line.substring(start)
     }
 
-    private fun dropLast(count: Int) {
+    private fun dropLast(count: Int): Int {
         var end = line.length
+        var removed = 0
         var remaining = count
         while (end > 0 && remaining > 0) {
             end -= Character.charCount(Character.codePointBefore(line, end))
             remaining--
+            removed++
         }
         line.setLength(end)
+        return removed
     }
 }
