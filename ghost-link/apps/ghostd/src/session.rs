@@ -20,6 +20,7 @@ struct Screen {
 }
 const HISTORY: usize = 2000;
 const DATA_CHUNK: usize = 65536;
+const OUTPUT_COALESCE_WINDOW: Duration = Duration::from_millis(2);
 
 /// Mutex wrapper preventing the tight PTY reader loop from starving async
 /// control-plane and stream-drain callers (`RESIZE`, `REFRESH`, `attach`, and
@@ -33,6 +34,8 @@ struct ScreenLock {
     waiters: AtomicUsize,
     gate: Mutex<()>,
     gate_cv: Condvar,
+    #[cfg(test)]
+    priority_locks: AtomicUsize,
 }
 
 struct WaiterToken<'a>(&'a ScreenLock);
@@ -52,6 +55,8 @@ impl ScreenLock {
             waiters: AtomicUsize::new(0),
             gate: Mutex::new(()),
             gate_cv: Condvar::new(),
+            #[cfg(test)]
+            priority_locks: AtomicUsize::new(0),
         }
     }
 
@@ -66,6 +71,8 @@ impl ScreenLock {
     }
 
     fn lock_priority(&self) -> MutexGuard<'_, Screen> {
+        #[cfg(test)]
+        self.priority_locks.fetch_add(1, Ordering::Relaxed);
         self.waiters.fetch_add(1, Ordering::AcqRel);
         let _token = WaiterToken(self);
         self.screen.lock().unwrap()
@@ -437,12 +444,24 @@ impl Session {
         out: &mut Writer,
         mode: AttachMode<'_>,
     ) -> Result<()> {
+        self.interact_with_coalesce(input, out, mode, OUTPUT_COALESCE_WINDOW)
+            .await
+    }
+
+    async fn interact_with_coalesce(
+        &self,
+        input: &mut Reader,
+        out: &mut Writer,
+        mode: AttachMode<'_>,
+        coalesce_window: Duration,
+    ) -> Result<()> {
         ensure!(!self.ended.load(Ordering::Acquire), "Session ended");
         let (kind, snapshot, mut cursor) =
             self.screen.lock_priority().initial(&self.generation, mode);
         write(out, OK, self.generation.as_bytes()).await?;
         write(out, kind, &snapshot).await?;
         let (actions, mut events) = mpsc::channel(8);
+        let (flush_tx, mut flush_rx) = watch::channel(0u64);
         // Never cancel a partially read length prefix when terminal output arrives.
         let incoming = async {
             loop {
@@ -451,9 +470,13 @@ impl Session {
                 match kind {
                     DATA => {
                         self.activity.input();
-                        self.writer.send(b).await?
+                        self.writer.send(b).await?;
+                        flush_tx.send_modify(|n| *n = n.wrapping_add(1));
                     }
-                    RESIZE => self.resize(&b)?,
+                    RESIZE => {
+                        self.resize(&b)?;
+                        flush_tx.send_modify(|n| *n = n.wrapping_add(1));
+                    }
                     REFRESH | PING => actions.send(kind).await?,
                     DETACH => return Ok::<(), anyhow::Error>(()),
                     _ => anyhow::bail!("invalid input"),
@@ -461,10 +484,21 @@ impl Session {
             }
         };
         let outgoing = async {
+            let mut last_data_send: Option<tokio::time::Instant> = None;
             loop {
                 // Prioritize pending control replies (PING/REFRESH) even under a continuous flood.
                 while let Ok(kind) = events.try_recv() {
                     self.handle_control(out, mode, kind, &mut cursor).await?;
+                    if kind == REFRESH {
+                        last_data_send = None;
+                    }
+                }
+
+                // Interactive input or resize clears any active follow-up batching window
+                // so keystroke echoes and post-resize redraws go out with 0 ms delay.
+                if flush_rx.has_changed().unwrap_or(false) {
+                    let _ = flush_rx.borrow_and_update();
+                    last_data_send = None;
                 }
 
                 // Register before inspecting journal_head/ended so no concurrent
@@ -473,18 +507,85 @@ impl Session {
                 tokio::pin!(notified);
                 notified.as_mut().enable();
 
-                if cursor != self.journal_head.load(Ordering::Acquire) {
-                    let frame =
-                        self.screen
-                            .lock_priority()
-                            .next_frame(&self.generation, mode, &mut cursor);
-                    if let Some((kind, payload)) = frame {
-                        write(out, kind, &payload).await?;
-                        continue;
+                let head = self.journal_head.load(Ordering::Acquire);
+                let available = head.saturating_sub(cursor);
+                let ended = self.ended.load(Ordering::Acquire);
+
+                if available > 0 {
+                    // Send immediately when idle (>= coalesce_window since previous send or
+                    // first frame), when a full DATA_CHUNK is already buffered, or on PTY EOF.
+                    let coalesce_until = if !coalesce_window.is_zero()
+                        && available < DATA_CHUNK as u64
+                        && !ended
+                    {
+                        last_data_send
+                            .map(|last| last + coalesce_window)
+                            .filter(|&deadline| deadline > tokio::time::Instant::now())
+                    } else {
+                        None
+                    };
+
+                    if let Some(deadline) = coalesce_until {
+                        let sleep = tokio::time::sleep_until(deadline);
+                        tokio::pin!(sleep);
+                        let mut handled_control = false;
+                        loop {
+                            tokio::select! {
+                                biased;
+                                Some(kind) = events.recv() => {
+                                    self.handle_control(out, mode, kind, &mut cursor).await?;
+                                    if kind == REFRESH {
+                                        last_data_send = None;
+                                    }
+                                    handled_control = true;
+                                    break;
+                                }
+                                Ok(()) = flush_rx.changed() => {
+                                    let _ = flush_rx.borrow_and_update();
+                                    last_data_send = None;
+                                    break;
+                                }
+                                _ = &mut sleep => break,
+                                _ = &mut notified => {
+                                    notified.set(self.notify.notified());
+                                    notified.as_mut().enable();
+                                    let head = self.journal_head.load(Ordering::Acquire);
+                                    if head.saturating_sub(cursor) >= DATA_CHUNK as u64
+                                        || self.ended.load(Ordering::Acquire)
+                                    {
+                                        break;
+                                    }
+                                }
+                            }
+                        }
+                        if handled_control {
+                            continue;
+                        }
                     }
+
+                    while let Ok(kind) = events.try_recv() {
+                        self.handle_control(out, mode, kind, &mut cursor).await?;
+                        if kind == REFRESH {
+                            last_data_send = None;
+                        }
+                    }
+
+                    if cursor != self.journal_head.load(Ordering::Acquire) {
+                        let frame = self.screen.lock_priority().next_frame(
+                            &self.generation,
+                            mode,
+                            &mut cursor,
+                        );
+                        if let Some((kind, payload)) = frame {
+                            write(out, kind, &payload).await?;
+                            last_data_send = Some(tokio::time::Instant::now());
+                            continue;
+                        }
+                    }
+                    continue;
                 }
 
-                if self.ended.load(Ordering::Acquire) {
+                if ended {
                     // Re-check journal_head after observing ended=true to guarantee
                     // any bytes written immediately prior to EOF are drained first.
                     if cursor != self.journal_head.load(Ordering::Acquire) {
@@ -498,6 +599,9 @@ impl Session {
                     biased;
                     Some(kind) = events.recv() => {
                         self.handle_control(out, mode, kind, &mut cursor).await?;
+                        if kind == REFRESH {
+                            last_data_send = None;
+                        }
                     }
                     _ = &mut notified => {}
                 }
@@ -1177,6 +1281,228 @@ mod sync_tests {
         write(&mut cw2, DETACH, &[]).await?;
         tokio::time::timeout(Duration::from_secs(2), server2).await???;
         session.terminate()?;
+        Ok(())
+    }
+
+    fn inject_pty_bytes(session: &Session, bytes: &[u8]) {
+        {
+            let mut state = session.screen.lock_reader();
+            state.process(bytes);
+            session
+                .journal_head
+                .store(state.journal.head(), Ordering::Release);
+        }
+        session.notify.notify_waiters();
+    }
+
+    #[tokio::test]
+    async fn interactive_single_keystroke_sends_immediately_without_coalesce_delay() -> Result<()> {
+        let session = sh_session("exec cat >/dev/null")?;
+        let (client_io, server_io) = tokio::io::duplex(16384);
+        let (mut cr, mut cw) = tokio::io::split(client_io);
+        let (sr, sw) = tokio::io::split(server_io);
+        let s2 = session.clone();
+        // Use a large coalesce window (500 ms) so any unintended wait is unmistakably visible.
+        let server = tokio::spawn(async move {
+            let mut r: Reader = Box::new(sr);
+            let mut w: Writer = Box::new(sw);
+            s2.interact_with_coalesce(
+                &mut r,
+                &mut w,
+                AttachMode::Sync(None, true),
+                Duration::from_millis(500),
+            )
+            .await
+        });
+
+        assert_eq!(read(&mut cr).await?.0, OK);
+        assert_eq!(read(&mut cr).await?.0, FULL);
+
+        // First output after attach (idle) must send immediately without waiting 500 ms.
+        let started = tokio::time::Instant::now();
+        inject_pty_bytes(&session, b"a");
+        let (kind, payload) = tokio::time::timeout(Duration::from_millis(100), read(&mut cr)).await??;
+        assert_eq!(kind, DATA);
+        assert_eq!(payload, b"a");
+        assert!(
+            started.elapsed() < Duration::from_millis(100),
+            "idle interactive keystroke waited {:?}",
+            started.elapsed()
+        );
+
+        // Sending client input (DATA) also clears any active coalesce window so an immediate
+        // keystroke echo does not wait for the 500 ms follow-up window.
+        write(&mut cw, DATA, b"b").await?;
+        tokio::time::sleep(Duration::from_millis(5)).await;
+        let started2 = tokio::time::Instant::now();
+        inject_pty_bytes(&session, b"b");
+        let (kind2, payload2) =
+            tokio::time::timeout(Duration::from_millis(100), read(&mut cr)).await??;
+        assert_eq!(kind2, DATA);
+        assert_eq!(payload2, b"b");
+        assert!(
+            started2.elapsed() < Duration::from_millis(100),
+            "post-input keystroke echo waited {:?}",
+            started2.elapsed()
+        );
+
+        write(&mut cw, DETACH, &[]).await?;
+        tokio::time::timeout(Duration::from_secs(2), server).await???;
+        session.terminate()?;
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn small_write_burst_coalesces_wire_frames_and_screen_locks() -> Result<()> {
+        let session = sh_session("exec cat >/dev/null")?;
+        let (client_io, server_io) = tokio::io::duplex(262144);
+        let (mut cr, mut cw) = tokio::io::split(client_io);
+        let (sr, sw) = tokio::io::split(server_io);
+        let s2 = session.clone();
+        let server = tokio::spawn(async move {
+            let mut r: Reader = Box::new(sr);
+            let mut w: Writer = Box::new(sw);
+            s2.attach("phone", &mut r, &mut w, AttachMode::Sync(None, true))
+                .await
+        });
+
+        assert_eq!(read(&mut cr).await?.0, OK);
+        assert_eq!(read(&mut cr).await?.0, FULL);
+
+        let locks_before = session.screen.priority_locks.load(Ordering::Relaxed);
+        let writes = 2_000usize;
+        let chunk_len = 64usize;
+        let total_expected = writes * chunk_len;
+
+        // Feed 2,000 x 64 B writes (128 KiB) paced across several coalesce windows while the client drains.
+        let producer_session = session.clone();
+        let producer = tokio::spawn(async move {
+            let payload = vec![b'x'; chunk_len];
+            for i in 0..writes {
+                inject_pty_bytes(&producer_session, &payload);
+                if i % 250 == 249 {
+                    tokio::time::sleep(Duration::from_millis(1)).await;
+                } else {
+                    tokio::task::yield_now().await;
+                }
+            }
+        });
+
+        let mut data_frames = 0usize;
+        let mut received = 0usize;
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while received < total_expected {
+                let (kind, payload) = read(&mut cr).await?;
+                assert_eq!(kind, DATA);
+                data_frames += 1;
+                received += payload.len();
+            }
+            Ok::<_, anyhow::Error>(())
+        })
+        .await??;
+        producer.await?;
+
+        let locks_used = session.screen.priority_locks.load(Ordering::Relaxed) - locks_before;
+        assert_eq!(received, total_expected);
+        // 2,000 tiny writes should coalesce into dramatically fewer wire frames & locks (>30x reduction).
+        assert!(
+            data_frames <= 60,
+            "expected <= 60 coalesced wire DATA frames for 2,000 x 64 B writes, got {data_frames}"
+        );
+        assert!(
+            locks_used <= 65,
+            "expected <= 65 priority ScreenLock acquisitions, got {locks_used}"
+        );
+
+        write(&mut cw, DETACH, &[]).await?;
+        tokio::time::timeout(Duration::from_secs(2), server).await???;
+        session.terminate()?;
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn coalesce_wait_interrupted_immediately_by_control_chunk_and_session_end() -> Result<()> {
+        let session = sh_session("exec cat >/dev/null")?;
+        let (client_io, server_io) = tokio::io::duplex(262144);
+        let (mut cr, mut cw) = tokio::io::split(client_io);
+        let (sr, sw) = tokio::io::split(server_io);
+        let s2 = session.clone();
+        // Large 500 ms window makes any un-interrupted sleep immediately fail the 100 ms timeouts.
+        let server = tokio::spawn(async move {
+            let mut r: Reader = Box::new(sr);
+            let mut w: Writer = Box::new(sw);
+            s2.interact_with_coalesce(
+                &mut r,
+                &mut w,
+                AttachMode::Sync(None, true),
+                Duration::from_millis(500),
+            )
+            .await
+        });
+
+        assert_eq!(read(&mut cr).await?.0, OK);
+        assert_eq!(read(&mut cr).await?.0, FULL);
+
+        // 1. Prime last_data_send with an immediate idle write, then enqueue a small follow-up
+        //    that enters the 500 ms coalesce wait.
+        inject_pty_bytes(&session, b"first");
+        assert_eq!(read(&mut cr).await?, (DATA, b"first".to_vec()));
+        inject_pty_bytes(&session, b"pending-1");
+        tokio::task::yield_now().await;
+
+        // 2. PING must interrupt the 500 ms coalesce wait immediately and reply with HEAD + PONG.
+        write(&mut cw, PING, &[]).await?;
+        let (k_head, _) = tokio::time::timeout(Duration::from_millis(100), read(&mut cr)).await??;
+        let (k_pong, _) = tokio::time::timeout(Duration::from_millis(100), read(&mut cr)).await??;
+        assert_eq!(k_head, HEAD);
+        assert_eq!(k_pong, PONG);
+
+        // 3. REFRESH must interrupt the 500 ms coalesce wait immediately and reply with FULL.
+        write(&mut cw, REFRESH, &[]).await?;
+        let (k_full, _) = tokio::time::timeout(Duration::from_millis(100), read(&mut cr)).await??;
+        assert_eq!(k_full, FULL);
+
+        // 4. Re-enter the 500 ms coalesce wait, then push >= DATA_CHUNK (64 KiB): must flush immediately.
+        inject_pty_bytes(&session, b"prime-chunk");
+        assert_eq!(read(&mut cr).await?, (DATA, b"prime-chunk".to_vec()));
+        inject_pty_bytes(&session, b"small");
+        tokio::task::yield_now().await;
+        inject_pty_bytes(&session, &vec![b'B'; DATA_CHUNK]);
+        let (k_big, big_payload) =
+            tokio::time::timeout(Duration::from_millis(100), read(&mut cr)).await??;
+        assert_eq!(k_big, DATA);
+        assert_eq!(big_payload.len(), DATA_CHUNK);
+
+        // 5. Remaining 5 bytes ("B"*5) are now inside the 500 ms coalesce wait; RESIZE must interrupt
+        //    and flush immediately.
+        write(&mut cw, RESIZE, &[0, 90, 0, 30]).await?;
+        let (k_tail, tail_payload) =
+            tokio::time::timeout(Duration::from_millis(100), read(&mut cr)).await??;
+        assert_eq!(k_tail, DATA);
+        assert_eq!(tail_payload, b"BBBBB");
+
+        // 6. Re-enter the 500 ms coalesce wait, then terminate the session: must interrupt immediately,
+        //    drain the pending tail bytes, and send DETACH.
+        inject_pty_bytes(&session, b"prime-end");
+        assert_eq!(read(&mut cr).await?, (DATA, b"prime-end".to_vec()));
+        inject_pty_bytes(&session, b"final-tail");
+        tokio::task::yield_now().await;
+        session.terminate()?;
+
+        let mut tail_after_end = Vec::new();
+        tokio::time::timeout(Duration::from_millis(150), async {
+            loop {
+                let (kind, payload) = read(&mut cr).await?;
+                match kind {
+                    DATA => tail_after_end.extend_from_slice(&payload),
+                    DETACH => break Ok::<_, anyhow::Error>(()),
+                    other => anyhow::bail!("unexpected frame {other}"),
+                }
+            }
+        })
+        .await??;
+        assert_eq!(tail_after_end, b"final-tail");
+        tokio::time::timeout(Duration::from_secs(2), server).await???;
         Ok(())
     }
 }

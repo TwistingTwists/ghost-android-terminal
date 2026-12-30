@@ -88,7 +88,7 @@ class LinkReadingAnchorStabilityTest {
     }
 
     private class FakeTransport : ScreenTransport {
-        @Volatile var onFrame: ((Int, ByteArray, Boolean) -> Unit)? = null
+        @Volatile var onFrame: ((Int, ByteArray) -> Unit)? = null
         @Volatile var onDrop: ((LinkStatus, FailureKind?) -> Unit)? = null
 
         override fun start(
@@ -98,7 +98,7 @@ class LinkReadingAnchorStabilityTest {
             create: Boolean,
             dropped: (LinkStatus, FailureKind?) -> Unit,
             onStreamEnd: () -> Unit,
-            receive: (Int, ByteArray, Boolean) -> Unit,
+            receive: (Int, ByteArray) -> Unit,
         ) {
             this.onDrop = dropped
             this.onFrame = receive
@@ -116,7 +116,7 @@ class LinkReadingAnchorStabilityTest {
                 .putShort(80)
                 .putShort(24)
                 .array()
-            checkNotNull(onFrame).invoke(11, payload, false)
+            checkNotNull(onFrame).invoke(11, payload)
         }
 
         fun drop(status: LinkStatus) {

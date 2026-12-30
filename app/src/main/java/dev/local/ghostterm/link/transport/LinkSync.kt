@@ -1,6 +1,9 @@
 package dev.local.ghostterm.link.transport
 
 import dev.local.ghostterm.core.Grid
+import dev.local.ghostterm.core.Scheduler
+import dev.local.ghostterm.core.ThreadTimers
+import dev.local.ghostterm.core.Timer
 import dev.local.ghostterm.runtime.NativeVtBackend
 import dev.local.ghostterm.vt.DetachedVt
 import dev.local.ghostterm.vt.LiveVt
@@ -156,50 +159,229 @@ internal sealed interface ScreenSync {
 }
 
 private const val FRAME_COALESCE_NANOS = 16_000_000L
+private const val QUIET_FLUSH_NANOS = 2_000_000L
+
+internal object RemoteFlushTimers : Scheduler {
+    private val timers by lazy { ThreadTimers() }
+    override fun after(delayMs: Long, action: () -> Unit): Timer = timers.after(delayMs, action)
+}
 
 /**
  * Burst output coalescer for a remote screen stream.
  *
+ * Keeps interactive output immediate while coalescing network-paced and buffered bursts to ~60 Hz
+ * (16 ms) with a 2 ms trailing quiet flush:
+ * - First output after an idle gap (>= [intervalNanos]) publishes immediately (0 ms).
+ * - Follow-up output within [intervalNanos] enters [State.Pending] and arms a single trailing
+ *   timer; if the stream goes quiet for [quietFlushNanos], one quiet flush publishes the tail
+ *   without waiting the full 16 ms.
+ * - Sustained bursts never stay quiet long enough to trigger repeated quiet flushes, so they
+ *   publish at most once per [intervalNanos] (~60 Hz).
+ * - Snapshots, control tags, resize, scroll, user actions, stream end, and disconnect drain
+ *   pending bytes and cancel any armed timer immediately.
+ * - [close] transitions to terminal [State.Closed], cancelling any pending timer and ignoring
+ *   late callbacks.
+ *
  * ```
- *   Idle --[record(n, more=true, dt<16ms)]--> Pending(bytes)
- *     ^                                         |         |
- *     |<---[drainPending() on dt>=16ms,         |<-[record(n, more=true, dt<16ms)]
- *     |     more=false, control tag, or user]---+
- *     |<---[reset() on close/no-vt drop]--------+
+ *   Idle(lastPublish, quietFlushed)
+ *     |--[record(n) when due]-----------> Idle(now, quietFlushed=false) [publish n]
+ *     |--[record(n) when coalescing]----> Pending(n, lastPublish, lastData=now, quietFlushed, timer, token)
+ *     |--[markPublished()]--------------> Idle(now, quietFlushed=false)
+ *     |--[close()]----------------------> Closed
+ *
+ *   Pending(bytes, lastPublish, lastData, quietFlushed, timer, token)
+ *     |--[record(n) when dt >= 16ms]----> cancel timer -> Idle(now, quietFlushed=false) [publish bytes+n]
+ *     |--[record(n) when dt < 16ms]-----> Pending(bytes+n, lastPublish, lastData=now, quietFlushed, timer, token)
+ *     |--[onTimer(token) when frame due]-> Idle(now, quietFlushed=false) [publish bytes]
+ *     |--[onTimer(token) when quiet due]-> Idle(now, quietFlushed=true)  [publish bytes]
+ *     |--[onTimer(token) when not due]---> Pending(..., timer=newTimer, token=newToken)
+ *     |--[onTimer(stale token)]----------> unchanged
+ *     |--[drainPending() / reset()]------> cancel timer -> Idle(lastPublish, quietFlushed=false)
+ *     |--[close()]-----------------------> cancel timer -> Closed
  * ```
  */
 internal class OutputCoalescer(
     private val clockNanos: () -> Long = System::nanoTime,
+    private val scheduler: Scheduler = RemoteFlushTimers,
     private val intervalNanos: Long = FRAME_COALESCE_NANOS,
+    private val quietFlushNanos: Long = QUIET_FLUSH_NANOS,
 ) {
-    private var pendingBytes = 0L
-    private var hasPending = false
-    private var hasPublished = false
-    private var lastPublishNanos = 0L
+    private class TimerSlot {
+        private var handle: Timer? = null
+        private var cancelled = false
 
-    fun markPublished() {
-        hasPublished = true
-        lastPublishNanos = clockNanos()
+        fun attach(timer: Timer) {
+            if (cancelled) timer.cancel() else handle = timer
+        }
+
+        fun cancel() {
+            cancelled = true
+            handle?.cancel()
+            handle = null
+        }
     }
 
-    fun record(byteCount: Int, moreBuffered: Boolean): Boolean {
-        pendingBytes += byteCount
-        hasPending = true
+    private sealed interface State {
+        data class Idle(
+            val lastPublishNanos: Long? = null,
+            val quietFlushed: Boolean = false,
+        ) : State
+
+        data class Pending(
+            val bytes: Long,
+            val lastPublishNanos: Long?,
+            val lastDataNanos: Long,
+            val quietFlushed: Boolean,
+            val timer: TimerSlot,
+            val token: Long,
+            val onTimerFire: (Long) -> Unit,
+        ) : State
+
+        data object Closed : State
+    }
+
+    private var state: State = State.Idle()
+    private var nextToken = 0L
+
+    fun markPublished() {
         val now = clockNanos()
-        return !moreBuffered || !hasPublished || now - lastPublishNanos >= intervalNanos
+        when (val current = state) {
+            State.Closed -> return
+            is State.Idle -> state = State.Idle(lastPublishNanos = now, quietFlushed = false)
+            is State.Pending -> state = current.copy(lastPublishNanos = now, quietFlushed = false)
+        }
+    }
+
+    /**
+     * Records [byteCount] newly fed output bytes. Returns total bytes to publish immediately, or
+     * `null` when coalescing in [State.Pending] with a trailing flush timer armed.
+     */
+    fun record(byteCount: Int, onTimerFire: (Long) -> Unit): Long? {
+        val now = clockNanos()
+        return when (val current = state) {
+            State.Closed -> null
+            is State.Idle -> {
+                val lastPublish = current.lastPublishNanos
+                if (lastPublish == null || now - lastPublish >= intervalNanos) {
+                    state = State.Idle(lastPublishNanos = now, quietFlushed = false)
+                    byteCount.toLong()
+                } else {
+                    armPending(
+                        bytes = byteCount.toLong(),
+                        lastPublishNanos = lastPublish,
+                        lastDataNanos = now,
+                        quietFlushed = current.quietFlushed,
+                        now = now,
+                        onTimerFire = onTimerFire,
+                    )
+                    null
+                }
+            }
+            is State.Pending -> {
+                val total = current.bytes + byteCount
+                val lastPublish = current.lastPublishNanos
+                if (lastPublish == null || now - lastPublish >= intervalNanos) {
+                    current.timer.cancel()
+                    state = State.Idle(lastPublishNanos = now, quietFlushed = false)
+                    total
+                } else {
+                    state = current.copy(bytes = total, lastDataNanos = now)
+                    null
+                }
+            }
+        }
+    }
+
+    /**
+     * Handles a trailing flush timer callback for [token]. Returns pending bytes when due, or
+     * `null` if [token] is stale, idle/closed, or more data arrived recently and the timer was
+     * re-armed for the remaining window.
+     */
+    fun onTimer(token: Long): Long? {
+        val current = state as? State.Pending ?: return null
+        if (current.token != token) return null
+        val now = clockNanos()
+        val lastPublish = current.lastPublishNanos
+        if (lastPublish == null || now - lastPublish >= intervalNanos) {
+            current.timer.cancel()
+            state = State.Idle(lastPublishNanos = now, quietFlushed = false)
+            return current.bytes
+        }
+        if (!current.quietFlushed && now - current.lastDataNanos >= quietFlushNanos) {
+            current.timer.cancel()
+            state = State.Idle(lastPublishNanos = now, quietFlushed = true)
+            return current.bytes
+        }
+        current.timer.cancel()
+        armPending(
+            bytes = current.bytes,
+            lastPublishNanos = lastPublish,
+            lastDataNanos = current.lastDataNanos,
+            quietFlushed = current.quietFlushed,
+            now = now,
+            onTimerFire = current.onTimerFire,
+        )
+        return null
     }
 
     fun drainPending(): Long? {
-        if (!hasPending) return null
-        val bytes = pendingBytes
-        pendingBytes = 0L
-        hasPending = false
-        return bytes
+        val current = state as? State.Pending ?: return null
+        current.timer.cancel()
+        state = State.Idle(lastPublishNanos = current.lastPublishNanos, quietFlushed = false)
+        return current.bytes
     }
 
     fun reset() {
-        pendingBytes = 0L
-        hasPending = false
+        when (val current = state) {
+            State.Closed -> return
+            is State.Idle -> state = current.copy(quietFlushed = false)
+            is State.Pending -> {
+                current.timer.cancel()
+                state = State.Idle(lastPublishNanos = current.lastPublishNanos, quietFlushed = false)
+            }
+        }
+    }
+
+    fun close() {
+        val current = state
+        state = State.Closed
+        if (current is State.Pending) current.timer.cancel()
+    }
+
+    private fun armPending(
+        bytes: Long,
+        lastPublishNanos: Long?,
+        lastDataNanos: Long,
+        quietFlushed: Boolean,
+        now: Long,
+        onTimerFire: (Long) -> Unit,
+    ) {
+        val delayMs = nextDelayMs(lastPublishNanos, lastDataNanos, quietFlushed, now)
+        val token = ++nextToken
+        val slot = TimerSlot()
+        state = State.Pending(
+            bytes = bytes,
+            lastPublishNanos = lastPublishNanos,
+            lastDataNanos = lastDataNanos,
+            quietFlushed = quietFlushed,
+            timer = slot,
+            token = token,
+            onTimerFire = onTimerFire,
+        )
+        slot.attach(scheduler.after(delayMs) { onTimerFire(token) })
+    }
+
+    private fun nextDelayMs(
+        lastPublishNanos: Long?,
+        lastDataNanos: Long,
+        quietFlushed: Boolean,
+        now: Long,
+    ): Long {
+        val frameLeft = if (lastPublishNanos == null) 0L else intervalNanos - (now - lastPublishNanos)
+        val quietLeft = if (!quietFlushed) quietFlushNanos - (now - lastDataNanos) else Long.MAX_VALUE
+        val waitNs = minOf(frameLeft, quietLeft)
+        if (waitNs <= 0L) return 1L
+        return ((waitNs + 999_999L) / 1_000_000L).coerceAtLeast(1L)
     }
 }
 

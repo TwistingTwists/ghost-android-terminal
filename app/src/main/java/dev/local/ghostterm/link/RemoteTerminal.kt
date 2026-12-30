@@ -11,6 +11,7 @@ import dev.local.ghostterm.link.transport.LinkEvent
 import dev.local.ghostterm.link.transport.LinkRecorder
 import dev.local.ghostterm.link.transport.LinkSockets
 import dev.local.ghostterm.link.transport.LinkStatus
+import dev.local.ghostterm.link.transport.RemoteFlushTimers
 import dev.local.ghostterm.link.transport.ResumeScreen
 import dev.local.ghostterm.link.transport.ScreenTransport
 import dev.local.ghostterm.runtime.NativeVtBackend
@@ -26,10 +27,11 @@ internal class RemoteTerminal(
     private val cache: java.io.File? = null,
     private val onCommittedSync: (RemoteTerminal, CommittedSync) -> Unit = { _, _ -> },
     clockNanos: () -> Long = System::nanoTime,
+    scheduler: Scheduler = RemoteFlushTimers,
     createEngine: (Int, Int) -> DetachedVt = { columns, rows ->
         DetachedVt.create(columns, rows, NativeVtBackend)
     },
-) : RemoteDisplay(resume, previous, clockNanos, createEngine), AutoCloseable {
+) : RemoteDisplay(resume, previous, clockNanos, scheduler, createEngine), AutoCloseable {
     private var sockets: ScreenTransport? = null
     private val images = kotlinx.coroutines.flow.MutableStateFlow<GhostLinkImageStore?>(null)
     fun observeImages(): StateFlow<GhostLinkImageStore?> = images
@@ -75,9 +77,9 @@ internal class RemoteTerminal(
             create,
             ::dropped,
             onStreamEnd = { synchronized(this) { if (!closed) flushPendingLocked() } },
-        ) { tag, bytes, moreBuffered ->
+        ) { tag, bytes ->
             when (tag) {
-                2 -> output(bytes, moreBuffered)
+                2 -> output(bytes)
                 4, 11, 12 -> snapshot(tag, bytes, access, host, remote)
                 13, 14 -> {
                     synchronized(this) {
@@ -184,14 +186,22 @@ internal class RemoteTerminal(
         committedSync?.let { onCommittedSync(this, it) }
     }
 
-    @Synchronized private fun output(bytes: ByteArray, moreBuffered: Boolean) {
+    @Synchronized private fun output(bytes: ByteArray) {
         val live = vt ?: return
         if (closed) return
         live.feed(bytes)
         if (recorder?.recording == true) recorder?.output()
-        if (coalescer.record(bytes.size, moreBuffered)) {
-            flushPendingLocked(live)
-        }
+        val readyBytes = coalescer.record(bytes.size) { token ->
+            synchronized(this) {
+                val active = vt ?: return@synchronized
+                if (!live()) return@synchronized
+                val flushed = coalescer.onTimer(token) ?: return@synchronized
+                progress.advance(flushed)
+                if (active.isOpen) publish(active, recordPublish = false)
+            }
+        } ?: return
+        progress.advance(readyBytes)
+        if (live.isOpen) publish(live, recordPublish = false)
     }
 
     private fun flushPendingLocked(live: LiveVt? = vt) {
@@ -200,9 +210,13 @@ internal class RemoteTerminal(
         if (live != null && live.isOpen) publish(live)
     }
 
-    private fun publish(live: LiveVt, observeSelection: Boolean = true) {
+    private fun publish(
+        live: LiveVt,
+        observeSelection: Boolean = true,
+        recordPublish: Boolean = true,
+    ) {
         frames++
-        coalescer.markPublished()
+        if (recordPublish) coalescer.markPublished()
         val next = live.frame() ?: return
         latest.value = next
         if (preview.observeEnabled().value && preview.hasPending()) {
@@ -370,7 +384,7 @@ internal class RemoteTerminal(
     @Synchronized override fun close() {
         if (closed) return
         closed = true
-        coalescer.reset()
+        coalescer.close()
         selection.invalidate()
         vt?.close()
         vt = null

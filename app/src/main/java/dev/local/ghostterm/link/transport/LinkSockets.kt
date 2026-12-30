@@ -5,7 +5,6 @@ import dev.local.ghostterm.link.model.Host
 import java.io.BufferedInputStream
 import java.io.DataInputStream
 import java.io.DataOutputStream
-import java.io.IOException
 import java.io.InputStream
 import kotlin.concurrent.thread
 
@@ -23,31 +22,16 @@ internal interface ScreenTransport : AutoCloseable {
         create: Boolean,
         dropped: (LinkStatus, FailureKind?) -> Unit,
         onStreamEnd: () -> Unit = {},
-        receive: (Int, ByteArray, Boolean) -> Unit,
+        receive: (Int, ByteArray) -> Unit,
     )
-}
-
-private class PeekableBufferedInputStream(
-    input: InputStream,
-    size: Int,
-) : BufferedInputStream(input, size) {
-    /** Fast-path user-space check avoids an FIONREAD syscall per packet during bursts. */
-    fun hasMore(): Boolean {
-        if (count > pos) return true
-        return try {
-            available() > 0
-        } catch (_: IOException) {
-            false
-        }
-    }
 }
 
 internal fun readScreenFrames(
     raw: InputStream,
     onStreamEnd: () -> Unit = {},
-    receive: (tag: Int, bytes: ByteArray, moreBuffered: Boolean) -> Unit,
+    receive: (tag: Int, bytes: ByteArray) -> Unit,
 ) {
-    val buffered = PeekableBufferedInputStream(raw, SCREEN_READ_BUFFER_BYTES)
+    val buffered = BufferedInputStream(raw, SCREEN_READ_BUFFER_BYTES)
     val input = DataInputStream(buffered)
     val header = ByteArray(5)
     try {
@@ -60,7 +44,7 @@ internal fun readScreenFrames(
                 (header[4].toInt() and 0xFF)
             require(size in 0..MAX_SCREEN_FRAME_BYTES)
             val bytes = if (size == 0) EMPTY_FRAME_BYTES else ByteArray(size).also { input.readFully(it) }
-            receive(tag, bytes, buffered.hasMore())
+            receive(tag, bytes)
         }
     } finally {
         onStreamEnd()
@@ -91,7 +75,7 @@ internal class LinkSockets : ScreenTransport {
         access: LinkAccess, host: Host, request: String, create: Boolean,
         dropped: (LinkStatus, FailureKind?) -> Unit,
         onStreamEnd: () -> Unit,
-        receive: (Int, ByteArray, Boolean) -> Unit,
+        receive: (Int, ByteArray) -> Unit,
     ) {
         val remoteData = data.claimRemote() ?: return
         val remoteControl = control.claimRemote() ?: run {
