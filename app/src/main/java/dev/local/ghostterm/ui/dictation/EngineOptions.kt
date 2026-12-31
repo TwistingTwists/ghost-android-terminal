@@ -263,7 +263,7 @@ private fun EngineOption(
                 if (engine.info.optional) {
                     Spacer(Modifier.width(8.dp))
                     Text(
-                        "Optional",
+                        if (engine.info.downloadSize == null) "Built-in" else "Optional",
                         style = MaterialTheme.typography.labelSmall,
                         color = if (selected) SelectedInk else MaterialTheme.colorScheme.primary,
                     )

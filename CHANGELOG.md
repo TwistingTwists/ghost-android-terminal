@@ -6,6 +6,7 @@ IDs, and notes. This file is only the index; write the entry before you release 
 <!-- changelog:index:start -->
 | Version | Released | Code | Notes |
 | --- | --- | --- | --- |
+| [0.30.3](changelog/0.30.3.md) | 2026-12-31 | 112 | Dictate in English offline with the built-in Miskal EN-LM model. |
 | [0.30.2](changelog/0.30.2.md) | 2026-12-31 | 111 | Phonon 2.5 is now the only dictation engine. |
 | [0.30.1](changelog/0.30.1.md) | 2026-12-31 | 110 | Ghost Link keeps active file transfers when a paired host refreshes its ticket. |
 | [0.30.0](changelog/0.30.0.md) | 2026-12-31 | 109 | Major performance wins across rendering, Vault, Ghost Link, and dictation. |

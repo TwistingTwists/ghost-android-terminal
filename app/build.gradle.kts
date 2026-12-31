@@ -21,7 +21,16 @@ val phononZig by tasks.registering(Exec::class) {
     })
     outputs.file(phononDir.resolve("build/jniLibs/arm64-v8a/libphonon_zig.so"))
 }
-tasks.named("preBuild") { dependsOn(ghostAndroid, phononZig) }
+val miskalDir = rootProject.file("vendor/miskal")
+val miskalAndroid by tasks.registering(Exec::class) {
+    workingDir(miskalDir)
+    commandLine("bash", "build-android.sh")
+    inputs.files(fileTree(miskalDir) {
+        include("Cargo.toml", "Cargo.lock", "build-android.sh", "src/**")
+    })
+    outputs.file(miskalDir.resolve("build/aarch64-linux-android/release/liblct_engine.a"))
+}
+tasks.named("preBuild") { dependsOn(ghostAndroid, phononZig, miskalAndroid) }
 
 android {
     namespace = "dev.local.ghostterm"
@@ -37,6 +46,7 @@ android {
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         ndk { abiFilters += "arm64-v8a" }
         externalNativeBuild.cmake {
+            arguments += "-DMISKAL_HOME=$miskalDir"
             arguments += "-DGHOSTTY_HOME=${rootProject.file("native-deps/ghostty")}"
             arguments += "-DPHONON25_HOME=${rootProject.file("native-deps/phonon25")}"
         }

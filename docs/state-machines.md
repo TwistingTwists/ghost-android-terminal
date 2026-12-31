@@ -144,6 +144,7 @@ Application / ViewModel owners (survive Activity & Compose recreation)
 | `ReaderPrivacy.Mode`, `HistoryCheckpoints` | `Vault` / `HistoryPrivacy` | `app/src/main/java/dev/local/ghostterm/reader/{HistoryStore,HistoryPrivacy,HistoryCheckpoints}.kt` |
 | `ModelInstallation` | `ModelInstaller` | `app/src/main/java/dev/local/ghostterm/runtime/dictation/ModelInstaller.kt` |
 | `PhononWorker.Session` | `PhononModel` | `app/src/main/java/dev/local/ghostterm/runtime/dictation/PhononWorker.kt` |
+| `MiskalModel.Session` (closed or open while selected or held) | `MiskalModel` | `app/src/main/java/dev/local/ghostterm/runtime/dictation/MiskalModel.kt` |
 | `TakeArchive` | `DictationController` | `core/src/main/kotlin/dev/local/ghostterm/core/dictation/TakeArchive.kt` |
 | `DictationState`, `ControllerPhase` | `DictationController` | `core/src/main/kotlin/dev/local/ghostterm/core/dictation/DictationController.kt` |
 | `ChunkPhase` | `DictationChunks` | `app/src/main/java/dev/local/ghostterm/runtime/dictation/DictationChunks.kt` |

@@ -34,12 +34,18 @@ foreach(runtime phonon25 phonon25_dotprod)
 endforeach()
 target_compile_definitions(phonon25_dotprod PRIVATE GHOSTTERM_PHONON_DOTPROD)
 target_compile_options(phonon25_dotprod PRIVATE -march=armv8-a+dotprod)
+add_library(miskal STATIC IMPORTED)
+set_target_properties(miskal PROPERTIES
+    IMPORTED_LOCATION "${MISKAL_HOME}/build/aarch64-linux-android/release/liblct_engine.a"
+    INTERFACE_INCLUDE_DIRECTORIES "${MISKAL_HOME}/include")
 add_library(ghostterm SHARED
     bridge.cpp
     command_selection.cpp
+    miskal_android.cpp
     phonon_android.cpp
     phonon_english.cpp
 )
 target_include_directories(ghostterm PRIVATE "${GHOSTTY_HOME}/include")
-target_link_libraries(ghostterm PRIVATE ghostty phonon25)
+target_link_libraries(ghostterm PRIVATE ghostty phonon25 miskal dl log)
+target_link_options(ghostterm PRIVATE -Wl,--exclude-libs,liblct_engine.a)
 target_compile_options(ghostterm PRIVATE -Wall -Wextra)

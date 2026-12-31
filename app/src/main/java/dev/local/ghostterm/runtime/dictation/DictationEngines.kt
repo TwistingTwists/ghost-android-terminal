@@ -7,7 +7,9 @@ import dev.local.ghostterm.core.dictation.DictationEngineTag
 import dev.local.ghostterm.core.dictation.DictationLanguage
 import dev.local.ghostterm.core.dictation.Transcriber
 import dev.local.ghostterm.core.dictation.resolveDictationLanguage
+import dev.local.ghostterm.runtime.BundledMiskal
 import dev.local.ghostterm.runtime.DictationModel
+import dev.local.ghostterm.runtime.MiskalModel
 import dev.local.ghostterm.runtime.ModelInstallation
 import dev.local.ghostterm.runtime.PhononModel
 import java.io.File
@@ -27,7 +29,7 @@ internal data class DictationEngineInfo(
     val label: String,
     val shortLabel: String,
     val summary: String,
-    /** True for an engine the user has to install before it can be selected. */
+    /** Optional engines can be selected only when their weights are available. */
     val optional: Boolean,
     /** The download size, shown on the action that starts the download. */
     val downloadSize: String? = null,
@@ -58,6 +60,14 @@ internal object DictationEngineCatalog {
         summary = "Offline default. English-only or multilingual.",
         optional = false,
         downloadSize = "183 MB",
+    )
+
+    val miskal = DictationEngineInfo(
+        id = "miskal-en-lm",
+        label = "Miskal EN-LM",
+        shortLabel = "Miskal",
+        summary = "English only. Runs offline on the CPU without a download.",
+        optional = true,
     )
 }
 
@@ -334,7 +344,10 @@ internal fun newDictationEngines(
         englishOnly = { language.get() == DictationLanguage.English },
     )
     val engines = DictationEngines(
-        engines = listOf(DictationEngine(DictationEngineCatalog.phonon, phonon)),
+        engines = listOf(
+            DictationEngine(DictationEngineCatalog.phonon, phonon),
+            DictationEngine(DictationEngineCatalog.miskal, MiskalModel(scope, ioDispatcher, BundledMiskal(context)::open)),
+        ),
         scope = scope,
         zigSupported = Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q,
         savedBackend = preferences.all[DictationEngines.PREFERENCE_BACKEND] as? String,

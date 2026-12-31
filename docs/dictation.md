@@ -1,6 +1,8 @@
 # Dictate into a terminal
 
-Tap the microphone in the terminal shortcut bar. On first use, download Phonon 2.5 (183 MB), then tap the microphone again and grant microphone access. Phonon is the default and runs offline in 25 languages.
+**For English without a download**, open **Terminal options → Dictation settings → Miskal EN-LM**. Tap the microphone in the terminal shortcut bar and grant microphone access. Ghost Terminal remembers your choice. The built-in Rust engine runs on the CPU, using the English acoustic model and its external language model. It writes lowercase text without punctuation and spells out numbers. Review commands carefully, especially short ones.
+
+**Phonon 2.5** remains the default and runs offline in 25 languages. With Phonon selected, tap the microphone to download its weights (183 MB), then tap again and grant microphone access.
 
 Open **Terminal options → Dictation settings → Phonon backend** to choose how Phonon runs. **C++ (default)** uses the CPU. On Android 10 and later, **Zig / Vulkan (experimental)** uses the GPU when available and falls back to the CPU. Speed and wording can vary by device. Both options use the same installed model and language setting. Wait until transcription finishes before switching. The app remembers your choice across restarts.
 

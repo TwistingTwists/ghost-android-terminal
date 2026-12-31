@@ -1,0 +1,27 @@
+[package]
+name = "lct-engine"
+version = "0.2.1"
+edition = "2021"
+description = "Standalone CPU inference engine for loopctc v2 (.fry) models"
+
+[dependencies]
+constriction = "0.5.0"
+ruzstd = "0.9"
+serde_json = "1"
+
+[profile.release]
+opt-level = 3
+lto = "fat"
+codegen-units = 1
+panic = "abort"
+debug = false
+
+[lib]
+crate-type = ["rlib", "cdylib", "staticlib"]
+
+[[bin]]
+name = "lct"
+path = "src/main.rs"
+
+[target.'cfg(target_os = "linux")'.dependencies]
+libloading = "0.8"
