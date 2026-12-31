@@ -166,7 +166,7 @@ class DictationEnginesTest {
             val kept = listOf("phonon-v1/weights", "whistle-v1/unrelated", "whistle.cact")
             for (path in retired + kept) {
                 val file = File(root, path)
-                file.parentFile!!.mkdirs()
+                requireNotNull(file.parentFile).mkdirs()
                 file.writeText("model")
             }
             repeat(2) { removeRetiredDictationWeights(root) }
