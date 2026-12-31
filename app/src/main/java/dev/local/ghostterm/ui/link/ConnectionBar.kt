@@ -7,6 +7,7 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import dev.local.ghostterm.link.PathWarning
 import dev.local.ghostterm.link.RemoteTerminal
 import dev.local.ghostterm.link.model.Host
 import dev.local.ghostterm.link.transport.LinkStatus
@@ -17,9 +18,12 @@ internal fun ConnectionBar(session: RemoteTerminal, debug: Boolean, attempts: In
     if (!debug) return
     val status by key(session) { session.observe().collectAsStateWithLifecycle() }
     val slow by key(session) { session.observeSlow().collectAsStateWithLifecycle() }
+    val pathWarning by key(session) { session.observePathWarning().collectAsStateWithLifecycle() }
     val label = when {
         status != LinkStatus.Live -> status.message
         slow -> "Delayed reply"
+        pathWarning == PathWarning.Stalled -> "Recovering path"
+        pathWarning == PathWarning.SlowReply -> "Slow reply"
         else -> "Live"
     }
     val stats by key(session) { session.observeMetrics().collectAsStateWithLifecycle() }

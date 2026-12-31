@@ -25,6 +25,7 @@ import dev.local.ghostterm.link.LinkConnection
 import dev.local.ghostterm.link.LinkGapNotice
 import dev.local.ghostterm.link.LinkTools
 import dev.local.ghostterm.link.LinkedView
+import dev.local.ghostterm.link.PathWarning
 import dev.local.ghostterm.link.RecoveryTools
 import dev.local.ghostterm.link.RemoteTerminal
 import dev.local.ghostterm.link.Vault
@@ -108,6 +109,7 @@ private fun LinkedAttachment(
     val session = connection.session
     val unread by key(session) { session.observeUnread().collectAsStateWithLifecycle() }
     val status by key(session) { session.observe().collectAsStateWithLifecycle() }
+    val pathWarning by key(session) { session.observePathWarning().collectAsStateWithLifecycle() }
     val page by key(session) { session.history.observe().collectAsStateWithLifecycle() }
     val title by rememberUpdatedState("${remote.label} · ${host.label}")
     var keyboard by remember { mutableStateOf(true) }
@@ -122,6 +124,7 @@ private fun LinkedAttachment(
         hasFrame = session.frame.value.rows.isNotEmpty(),
         hasLivePage = page != null,
         reading = reading,
+        pathWarning = pathWarning,
     )
     LifecycleStartEffect(connection) {
         connection.visible(true)
@@ -458,16 +461,35 @@ internal fun linkedConnectionChip(
     onResume: (() -> Unit)? = null,
 ): LiveChip? {
     if (view !is LinkedView.Live) return null
-    val paused = view.paused ?: return null
-    val initialConnect = view.message == LinkStatus.Connecting.message
-    val text = if (initialConnect) LinkStatus.Connecting.message else paused
-    val retry = if (initialConnect) null else onRetry
-    return LiveChip(
-        key = if (initialConnect) "link-connecting" else "link-reconnecting",
-        text = text,
-        progress = null,
-        tone = if (retry == null) NoticeTone.Progress else NoticeTone.Warning,
-        action = retry?.let { NoticeAction("Retry", it) },
-        source = NoticeSourceOrder.CONNECTION,
-    )
+    val paused = view.paused
+    if (paused != null) {
+        val initialConnect = view.message == LinkStatus.Connecting.message
+        val text = if (initialConnect) LinkStatus.Connecting.message else paused
+        val retry = if (initialConnect) null else onRetry
+        return LiveChip(
+            key = if (initialConnect) "link-connecting" else "link-reconnecting",
+            text = text,
+            progress = null,
+            tone = if (retry == null) NoticeTone.Progress else NoticeTone.Warning,
+            action = retry?.let { NoticeAction("Retry", it) },
+            source = NoticeSourceOrder.CONNECTION,
+        )
+    }
+    return when (view.pathWarning) {
+        PathWarning.None -> null
+        PathWarning.SlowReply -> LiveChip(
+            key = "link-path-slow",
+            text = "Slow reply",
+            progress = null,
+            tone = NoticeTone.Progress,
+            source = NoticeSourceOrder.CONNECTION,
+        )
+        PathWarning.Stalled -> LiveChip(
+            key = "link-path-stalled",
+            text = "Recovering path",
+            progress = null,
+            tone = NoticeTone.Warning,
+            source = NoticeSourceOrder.CONNECTION,
+        )
+    }
 }

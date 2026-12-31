@@ -100,6 +100,33 @@ class LinkRecorderTest {
         assertFalse(recorder.report().contains("Input to next output"))
     }
 
+    @Test fun adaptivePathEventsAreFixedLabelsAndCoverPingAndTransitions() {
+        recorder.start()
+        now += 10
+        recorder.ping(42, 3_000)
+        now += 5
+        recorder.ping(0, 6_000)
+        recorder.event(LinkEvent.PathSlow)
+        recorder.event(LinkEvent.PathStalled)
+        recorder.event(LinkEvent.PathCoalesced)
+        recorder.event(LinkEvent.PathCleared)
+        recorder.event(LinkEvent.InboundResumed)
+        val report = recorder.report()
+        assertTrue(report.contains("+10ms PingSent rtt=42ms deadline=3000ms"))
+        assertTrue(report.contains("+15ms PingSent rtt=unknown deadline=6000ms"))
+        for (event in listOf("PathSlow", "PathStalled", "PathCoalesced", "PathCleared", "InboundResumed")) {
+            assertTrue("Expected $event in report:\n$report", report.contains("+15ms $event"))
+        }
+        // Off by default and after clear: ping does not record free text or values.
+        recorder.clear()
+        recorder.ping(42, 3_000)
+        assertEquals("", recorder.report())
+        recorder.start()
+        recorder.stop()
+        recorder.ping(42, 3_000)
+        assertFalse(recorder.report().contains("PingSent"))
+    }
+
     @Test fun stopAndClearDropPendingEchoTransferFlagAndOutageState() {
         recorder.start()
         recorder.transfer(true)

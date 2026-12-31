@@ -86,6 +86,7 @@ internal class RemoteTerminal(
         transport: ScreenTransport? = null,
     ) {
         val (activeSockets, previousSockets, previousVt) = synchronized(this) {
+            pathWarning.value = PathWarning.None
             when (val current = lifecycle) {
                 is Lifecycle.Dropped, is Lifecycle.Closed -> return
                 is Lifecycle.New -> {
@@ -150,6 +151,39 @@ internal class RemoteTerminal(
                         if (slow.value) preview.clear()
                     }
                 }
+                16 -> {
+                    synchronized(this) {
+                        if (lifecycle.activeSockets !== activeSockets) return@synchronized
+                        flushPendingLocked()
+                        val status = bytes.firstOrNull()?.toInt()?.and(0xff) ?: return@synchronized
+                        val next = when (status) {
+                            0 -> PathWarning.None
+                            1 -> PathWarning.SlowReply
+                            2, 3 -> PathWarning.Stalled
+                            else -> return@synchronized
+                        }
+                        if (pathWarning.value != next) {
+                            val event = when {
+                                next == PathWarning.None -> LinkEvent.PathCleared
+                                next == PathWarning.SlowReply -> LinkEvent.PathSlow
+                                status == 3 -> LinkEvent.PathCoalesced
+                                else -> LinkEvent.PathStalled
+                            }
+                            recorder?.event(event)
+                            pathWarning.value = next
+                        }
+                    }
+                }
+                17 -> {
+                    synchronized(this) {
+                        if (lifecycle.activeSockets !== activeSockets) return@synchronized
+                        flushPendingLocked()
+                        if (bytes.size < 4) return@synchronized
+                        val rttMs = ((bytes[0].toInt() and 0xff) shl 8) or (bytes[1].toInt() and 0xff)
+                        val deadlineMs = ((bytes[2].toInt() and 0xff) shl 8) or (bytes[3].toInt() and 0xff)
+                        recorder?.ping(rttMs, deadlineMs)
+                    }
+                }
                 else -> {
                     val matches = synchronized(this) {
                         if (lifecycle.activeSockets !== activeSockets) return@synchronized false
@@ -203,6 +237,7 @@ internal class RemoteTerminal(
             coalescer.reset()
         }
         preview.clear()
+        pathWarning.value = PathWarning.None
         if (reason != LinkStatus.Offline) recorder?.failed(reason, cause)
         images.value = null
         lifecycle = Lifecycle.Dropped(reason, shouldKeepReading, current.activeSockets, remainingVt)
@@ -269,6 +304,7 @@ internal class RemoteTerminal(
                     scrolled = currentLive?.scrolled == true,
                 )
                 committed = true
+                clearPathWarningLocked()
                 previous?.close()
                 preview.clear()
                 selection.invalidate()
@@ -303,6 +339,7 @@ internal class RemoteTerminal(
     @Synchronized private fun output(expectedSockets: ScreenTransport, bytes: ByteArray) {
         val state = liveState() ?: return
         if (state.sockets !== expectedSockets) return
+        clearPathWarningLocked()
         val live = state.vt
         live.feed(bytes)
         if (recorder?.recording == true) recorder?.output()
@@ -372,6 +409,12 @@ internal class RemoteTerminal(
     }
 
     private fun liveState(): Lifecycle.Live? = lifecycle as? Lifecycle.Live
+
+    @Synchronized private fun clearPathWarningLocked() {
+        if (pathWarning.value == PathWarning.None) return
+        pathWarning.value = PathWarning.None
+        recorder?.event(LinkEvent.InboundResumed)
+    }
 
     @Synchronized fun insertDraft(text: String): Boolean {
         if (liveState() == null || !validDraft(text)) return false
@@ -496,6 +539,7 @@ internal class RemoteTerminal(
         if (current is Lifecycle.Closed) return
         val keep = (current as? Lifecycle.Dropped)?.keepReading == true
         lifecycle = Lifecycle.Closed(keep)
+        pathWarning.value = PathWarning.None
         coalescer.close()
         selection.invalidate()
         when (current) {

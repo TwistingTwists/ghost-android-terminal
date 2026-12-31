@@ -14,6 +14,9 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 
+/** Advisory path health reported by the host; never drops the session. */
+internal enum class PathWarning { None, SlowReply, Stalled }
+
 /** Only confirmed frames are exposed to selection, copying and saved history. */
 internal abstract class RemoteDisplay(
     resume: ResumeScreen?,
@@ -27,6 +30,7 @@ internal abstract class RemoteDisplay(
     protected val latest = MutableStateFlow(previous ?: Frame(emptyList(), 0xff101214.toInt(), null))
     protected val status = MutableStateFlow(LinkStatus.Connecting)
     protected val slow = MutableStateFlow(false)
+    protected val pathWarning = MutableStateFlow(PathWarning.None)
     protected val offlineScroll = MutableStateFlow(false)
     protected val progress = LinkProgress(resume, createEngine)
     protected val coalescer = OutputCoalescer(clockNanos, scheduler)
@@ -37,6 +41,7 @@ internal abstract class RemoteDisplay(
 
     fun observe(): StateFlow<LinkStatus> = status
     fun observeSlow(): StateFlow<Boolean> = slow
+    fun observePathWarning(): StateFlow<PathWarning> = pathWarning
     fun observeScroll(): StateFlow<Boolean> = offlineScroll
     fun observeMetrics() = progress.observeMetrics()
     fun observeUnread() = progress.observeUnread()

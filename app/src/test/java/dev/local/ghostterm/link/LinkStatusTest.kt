@@ -365,6 +365,31 @@ class LinkStatusTest {
         assertNull(linkedConnectionChip(healthy, onRetry = onRetry))
     }
 
+    @Test fun linkedConnectionChipSurfacesAdvisoryPathWarningsWithoutChangingRecoveryChips() {
+        val slow = resolveLinkedView(LinkStatus.Live, false, 0, false, false, true, false, null, PathWarning.SlowReply)
+        val slowChip = requireNotNull(linkedConnectionChip(slow))
+        assertEquals("link-path-slow", slowChip.key)
+        assertEquals("Slow reply", slowChip.text)
+        assertEquals(NoticeTone.Progress, slowChip.tone)
+        assertNull(slowChip.action)
+        assertEquals(NoticeSourceOrder.CONNECTION, slowChip.source)
+
+        val stalled = resolveLinkedView(LinkStatus.Live, false, 0, false, false, true, false, null, PathWarning.Stalled)
+        val stalledChip = requireNotNull(linkedConnectionChip(stalled))
+        assertEquals("link-path-stalled", stalledChip.key)
+        assertEquals("Recovering path", stalledChip.text)
+        assertEquals(NoticeTone.Warning, stalledChip.tone)
+        assertNull(stalledChip.action)
+
+        assertNull(linkedConnectionChip(resolveLinkedView(LinkStatus.Live, false, 0, false, false, true, false, null)))
+
+        // Existing reconnect chip still takes priority while a path warning is set.
+        val reconnecting = resolveLinkedView(LinkStatus.Interrupted, false, 2, false, false, true, false, null, PathWarning.Stalled)
+        val chip = requireNotNull(linkedConnectionChip(reconnecting))
+        assertEquals("link-reconnecting", chip.key)
+        assertEquals("Reconnecting…", chip.text)
+    }
+
     @Test fun manualRetryRejectsConnectingStaleAndClosedTerminals() {
         val tempDir = Files.createTempDirectory("link-retry-test").toFile()
         val scope = CoroutineScope(SupervisorJob())

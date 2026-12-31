@@ -8,6 +8,7 @@ use std::{
         Arc, LazyLock, Mutex, OnceLock,
         atomic::{AtomicI64, Ordering},
     },
+    time::Duration,
 };
 use tokio::{
     runtime::Runtime,
@@ -17,6 +18,8 @@ use tokio::{
 static RUNTIME: OnceLock<Runtime> = OnceLock::new();
 static CLIENTS: LazyLock<Mutex<HashMap<i64, Arc<Client>>>> = LazyLock::new(Default::default);
 static NEXT: AtomicI64 = AtomicI64::new(1);
+
+pub const REFRESH_COALESCE: Duration = Duration::from_secs(6);
 
 pub fn runtime() -> &'static Runtime {
     RUNTIME.get_or_init(|| {
@@ -35,6 +38,7 @@ pub struct Client {
     emulator: OnceCell<Node>,
     pub closed: watch::Sender<bool>,
     changed: watch::Sender<u64>,
+    refresh_gate: Mutex<Option<tokio::time::Instant>>,
 }
 impl Client {
     pub fn new(key: &[u8; 32]) -> Arc<Self> {
@@ -45,6 +49,7 @@ impl Client {
             emulator: OnceCell::new(),
             closed: watch::channel(false).0,
             changed: watch::channel(0).0,
+            refresh_gate: Mutex::new(None),
         })
     }
     pub fn register(key: &[u8; 32]) -> i64 {
@@ -90,8 +95,37 @@ impl Client {
     ) -> Result<String> {
         super::files_io::run(node, addr, op, arg, data, ctrl, &self.activity).await
     }
+    fn stamp_refresh(&self) {
+        *self.refresh_gate.lock().unwrap() = Some(tokio::time::Instant::now());
+    }
+    fn claim_refresh(&self) -> bool {
+        let now = tokio::time::Instant::now();
+        let mut last = self.refresh_gate.lock().unwrap();
+        if let Some(at) = *last
+            && now.duration_since(at) < REFRESH_COALESCE
+        {
+            return false;
+        }
+        *last = Some(now);
+        true
+    }
+    // A stall refresh touches only the internet node and never bumps the
+    // network watch, so it cannot feed back into the ping loop.
+    pub fn refresh_for_stall(&self) -> bool {
+        let Some(node) = self.internet.get().cloned() else {
+            return false;
+        };
+        if !self.claim_refresh() {
+            return false;
+        }
+        runtime().spawn(async move {
+            node.network_change().await;
+        });
+        true
+    }
     pub fn network_changed(self: Arc<Self>) {
         self.changed.send_modify(|v| *v = v.wrapping_add(1));
+        self.stamp_refresh();
         runtime().spawn(async move {
             if let Some(node) = self.internet.get() {
                 node.network_change().await;
@@ -119,6 +153,18 @@ impl Client {
         };
         slot.get_or_try_init(|| Node::client(key, addr)).await
     }
+    #[cfg(test)]
+    pub(crate) async fn with_internet(key: &[u8; 32]) -> Arc<Self> {
+        let client = Self::new(key);
+        let key = *key;
+        let node = runtime()
+            .spawn(async move { Node::bind(&key, true).await })
+            .await
+            .expect("test node task")
+            .expect("local test node");
+        assert!(client.internet.set(node).is_ok(), "internet node");
+        client
+    }
 }
 
 #[cfg(test)]
@@ -138,5 +184,39 @@ mod tests {
         assert!(!*second.closed.borrow());
         assert!(Client::get(a).is_err());
         Client::release(b);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn stall_refresh_without_internet_node_leaves_gate_unstamped() {
+        let key = [9; 32];
+        let client = Client::new(&key);
+        assert!(!client.refresh_for_stall());
+        assert!(client.refresh_gate.lock().unwrap().is_none());
+        tokio::time::advance(Duration::from_secs(2)).await;
+        assert!(!client.refresh_for_stall());
+        assert!(client.refresh_gate.lock().unwrap().is_none());
+
+        let node = runtime()
+            .spawn(async move { Node::bind(&key, true).await })
+            .await
+            .expect("test node task")
+            .expect("local test node");
+        assert!(client.internet.set(node).is_ok(), "internet node");
+        assert!(client.refresh_for_stall());
+        assert!(client.refresh_gate.lock().unwrap().is_some());
+        assert!(!client.refresh_for_stall());
+
+        let android = Client::new(&[11; 32]);
+        android.clone().network_changed();
+        tokio::time::advance(Duration::from_secs(3)).await;
+        let node = runtime()
+            .spawn(async move { Node::bind(&[11; 32], true).await })
+            .await
+            .expect("test node task")
+            .expect("local test node");
+        assert!(android.internet.set(node).is_ok(), "internet node");
+        assert!(!android.refresh_for_stall());
+        tokio::time::advance(Duration::from_secs(4)).await;
+        assert!(android.refresh_for_stall());
     }
 }

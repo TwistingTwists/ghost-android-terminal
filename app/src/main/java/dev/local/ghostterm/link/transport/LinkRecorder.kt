@@ -6,6 +6,7 @@ internal enum class NetworkKind { Unknown, NoDefault, Wifi, Cellular, Ethernet, 
 internal enum class LinkEvent {
     Foreground, Background, AddressChanged, RouteChanged, Creating, Attaching, Live,
     HeartbeatLate, HeartbeatBack, ManualRetry, Detached, InputPaused, InputResumed,
+    PingSent, PathSlow, PathStalled, PathCoalesced, PathCleared, InboundResumed,
 }
 
 internal enum class FailureKind {
@@ -139,6 +140,12 @@ internal class LinkRecorder(private val clock: () -> Long = { SystemClock.elapse
         val current = phase as? RecorderPhase.Recording ?: return
         retries++
         append(current, "Retry scheduled after ${delayMs}ms")
+    }
+
+    @Synchronized fun ping(rttMs: Int, deadlineMs: Int) {
+        val current = phase as? RecorderPhase.Recording ?: return
+        val rtt = if (rttMs > 0) "${rttMs}ms" else "unknown"
+        append(current, "${LinkEvent.PingSent.name} rtt=$rtt deadline=${deadlineMs}ms")
     }
 
     @Synchronized fun path(metrics: LinkMetrics) {

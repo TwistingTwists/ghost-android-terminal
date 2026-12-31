@@ -1193,4 +1193,131 @@ class RemoteTerminalBurstTest {
             access.close()
         }
     }
+
+    @Test fun pathWarningTracksHostStatusClearsOnInboundTrafficAndIgnoresStaleSockets() {
+        val nowNanos = AtomicLong(1_000_000_000L)
+        val scheduler = FakeScheduler(nowNanos)
+        val recorder = LinkRecorder { 1_000L }
+        recorder.start()
+        val backend = RecordingVtBackend()
+        val transport = FakeTransport()
+        val (terminal, access) = openLiveTerminal(backend, transport, nowNanos, scheduler, recorder = recorder)
+        try {
+            assertEquals(PathWarning.None, terminal.observePathWarning().value)
+
+            transport.deliver(16, byteArrayOf(1))
+            assertEquals(PathWarning.SlowReply, terminal.observePathWarning().value)
+            transport.deliver(16, byteArrayOf(2))
+            assertEquals(PathWarning.Stalled, terminal.observePathWarning().value)
+            transport.deliver(16, byteArrayOf(0))
+            assertEquals(PathWarning.None, terminal.observePathWarning().value)
+
+            // Coalesced stalled status (3) maps to Stalled; repeated statuses do not log spam.
+            transport.deliver(16, byteArrayOf(1))
+            transport.deliver(16, byteArrayOf(3))
+            assertEquals(PathWarning.Stalled, terminal.observePathWarning().value)
+            transport.deliver(16, byteArrayOf(3))
+
+            // Malformed or unknown advisory payloads never drop the session.
+            transport.deliver(16, byteArrayOf())
+            transport.deliver(16, byteArrayOf(9))
+            assertEquals(PathWarning.Stalled, terminal.observePathWarning().value)
+            assertEquals(LinkStatus.Live, terminal.observe().value)
+
+            // Renewed inbound traffic clears the warning.
+            transport.deliver(2, "fresh".encodeToByteArray())
+            assertEquals(PathWarning.None, terminal.observePathWarning().value)
+            assertEquals(LinkStatus.Live, terminal.observe().value)
+
+            val report = recorder.report()
+            for (event in listOf("PathSlow", "PathStalled", "PathCoalesced", "PathCleared", "InboundResumed")) {
+                assertTrue("Expected $event in report:\n$report", report.contains(event))
+            }
+            assertEquals(1, report.lines().count { it.contains("PathStalled") })
+            assertEquals(1, report.lines().count { it.contains("PathCoalesced") })
+            assertEquals(1, report.lines().count { it.contains("InboundResumed") })
+
+            // Stale socket frames after reattach are ignored for state and recorder.
+            val next = FakeTransport()
+            terminal.start(access, host, remote, create = false, transport = next)
+            next.deliver(11, syncFrame(offset = 50L, payload = "next".encodeToByteArray()))
+            next.deliver(16, byteArrayOf(2))
+            assertEquals(PathWarning.Stalled, terminal.observePathWarning().value)
+            transport.deliver(16, byteArrayOf(0))
+            assertEquals(PathWarning.Stalled, terminal.observePathWarning().value)
+            transport.deliver(17, ByteBuffer.allocate(4).putShort(55).putShort(3000).array())
+            assertFalse(recorder.report().contains("rtt=55ms"))
+        } finally {
+            terminal.close()
+            access.close()
+        }
+    }
+
+    @Test fun pingSentTagParsesRttAndDeadlineFlushesPendingAndNeverDrops() {
+        val nowNanos = AtomicLong(1_000_000_000L)
+        val scheduler = FakeScheduler(nowNanos)
+        val recorder = LinkRecorder { 1_000L }
+        recorder.start()
+        val backend = RecordingVtBackend()
+        val transport = FakeTransport()
+        val (terminal, access) = openLiveTerminal(backend, transport, nowNanos, scheduler, recorder = recorder, initialOffset = 100L)
+        try {
+            nowNanos.addAndGet(1_000_000L)
+            transport.deliver(2, "pending".encodeToByteArray())
+            transport.deliver(17, ByteBuffer.allocate(4).putShort(42).putShort(3000).array())
+            assertEquals(107L, terminal.observeMetrics().value.local)
+            assertTrue(recorder.report().contains("PingSent rtt=42ms deadline=3000ms"))
+
+            nowNanos.addAndGet(1_000_000L)
+            transport.deliver(17, ByteBuffer.allocate(4).putShort(0).putShort(6000).array())
+            assertTrue(recorder.report().contains("PingSent rtt=unknown deadline=6000ms"))
+
+            // Unsigned u16 values above Short.MAX_VALUE decode correctly.
+            transport.deliver(17, byteArrayOf(0x9c.toByte(), 0x40, 0x0b, 0xb8.toByte()))
+            assertTrue(recorder.report().contains("PingSent rtt=40000ms deadline=3000ms"))
+
+            // Short advisory payload is ignored without dropping or throwing.
+            transport.deliver(17, byteArrayOf(1, 2))
+            assertEquals(LinkStatus.Live, terminal.observe().value)
+        } finally {
+            terminal.close()
+            access.close()
+        }
+    }
+
+    @Test fun pathWarningClearedOnDropReattachAndClose() {
+        val nowNanos = AtomicLong(1_000_000_000L)
+        val scheduler = FakeScheduler(nowNanos)
+        val backend = RecordingVtBackend()
+        val transport = FakeTransport()
+        val (terminal, access) = openLiveTerminal(backend, transport, nowNanos, scheduler)
+        try {
+            transport.deliver(16, byteArrayOf(2))
+            assertEquals(PathWarning.Stalled, terminal.observePathWarning().value)
+            val next = FakeTransport()
+            terminal.start(access, host, remote, create = false, transport = next)
+            assertEquals(PathWarning.None, terminal.observePathWarning().value)
+            next.deliver(11, syncFrame(offset = 60L, payload = "reattached".encodeToByteArray()))
+            next.deliver(16, byteArrayOf(1))
+            assertEquals(PathWarning.SlowReply, terminal.observePathWarning().value)
+            terminal.close()
+            assertEquals(PathWarning.None, terminal.observePathWarning().value)
+        } finally {
+            access.close()
+        }
+
+        run {
+            val transport2 = FakeTransport()
+            val (terminal2, access2) = openLiveTerminal(RecordingVtBackend(), transport2)
+            try {
+                transport2.deliver(16, byteArrayOf(1))
+                assertEquals(PathWarning.SlowReply, terminal2.observePathWarning().value)
+                transport2.droppedCb(LinkStatus.Interrupted, FailureKind.Reset)
+                assertEquals(PathWarning.None, terminal2.observePathWarning().value)
+            } finally {
+                terminal2.close()
+                access2.close()
+            }
+        }
+    }
 }

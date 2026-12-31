@@ -18,6 +18,10 @@ use std::{
         fd::{BorrowedFd, RawFd},
         unix::net::UnixStream,
     },
+    sync::{
+        Arc,
+        atomic::{AtomicU64, Ordering},
+    },
     time::Duration,
 };
 use tokio::{io::AsyncReadExt, time::timeout};
@@ -122,7 +126,12 @@ async fn bridge(
     let (ops, mut display) = socket(ctrl)?.into_split();
     let mut ops = tokio::io::BufReader::new(ops);
     let (probe, pending) = tokio::sync::watch::channel(None);
-    let (updates, mut health) = tokio::sync::watch::channel(0u8);
+    let inbound = Arc::new(AtomicU64::new(0));
+    let (status, mut status_rx) = tokio::sync::watch::channel(health::Status::default());
+    let (local, mut local_rx) = tokio::sync::mpsc::channel::<health::Local>(16);
+    let render_inbound = inbound.clone();
+    let monitor_inbound = inbound.clone();
+    let send_local = local;
     let mut network = client.subscribe_network();
     let mut paths = link.path_events();
     let render = async {
@@ -137,10 +146,14 @@ async fn bridge(
                     Some(_)=paths.next()=>{
                         write(&mut display, METRICS, &health::metrics(link)).await?;
                     }
-                    result=health.changed()=>{
+                    Some((tag, body))=local_rx.recv()=>{
+                        write(&mut display, tag, &body).await?;
+                    }
+                    result=status_rx.changed()=>{
                         result?;
-                        let code=*health.borrow_and_update();
-                        write(&mut display,health::HEALTH,&[code]).await?;
+                        let status=*status_rx.borrow_and_update();
+                        write(&mut display, health::HEALTH, &[u8::from(status.delayed)]).await?;
+                        write(&mut display, health::PATH, &[status.path]).await?;
                     }
                 }
             };
@@ -151,7 +164,10 @@ async fn bridge(
                 }
                 ERROR => anyhow::bail!("{}", String::from_utf8_lossy(&b)),
                 DETACH => return Ok::<(), anyhow::Error>(()),
-                DATA | SNAPSHOT | FULL | DELTA | HEAD => write(&mut display, kind, &b).await?,
+                DATA | SNAPSHOT | FULL | DELTA | HEAD => {
+                    render_inbound.fetch_add(b.len() as u64, Ordering::SeqCst);
+                    write(&mut display, kind, &b).await?;
+                }
                 _ => anyhow::bail!("Session ended"),
             }
         }
@@ -188,13 +204,24 @@ async fn bridge(
                     false
                 }
             };
-            if ping && health::begin(&probe) {
-                write(&mut out, PING, &[]).await?;
+            if ping {
+                if let Some(claimed) = health::begin(&probe) {
+                    let rtt_ms = link.metrics().0.rtt_ms;
+                    write(&mut out, PING, &[]).await?;
+                    if let Some(sent) = health::mark_sent(&probe, &claimed, rtt_ms, &inbound) {
+                        let _ = send_local.try_send(health::ping_sent(&sent));
+                    }
+                }
             }
         }
         Ok::<(), anyhow::Error>(())
     };
-    tokio::select! {r=render=>r,r=controls=>r,r=send=>r,r=health::monitor(pending, updates)=>r}
+    tokio::select! {
+        r=render=>r,
+        r=controls=>r,
+        r=send=>r,
+        r=health::monitor(pending, monitor_inbound, status, || client.refresh_for_stall())=>r,
+    }
 }
 async fn run(
     client: &Client,

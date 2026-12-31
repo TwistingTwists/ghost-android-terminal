@@ -163,6 +163,7 @@ internal sealed interface LinkedView {
         override val message: String,
         val paused: String?,
         val recoveryCopy: SavedPage?,
+        val pathWarning: PathWarning = PathWarning.None,
     ) : LinkedView {
         override val holding: Boolean get() = false
     }
@@ -193,6 +194,7 @@ internal fun resolveLinkedView(
     hasFrame: Boolean,
     hasLivePage: Boolean,
     reading: SavedPage?,
+    pathWarning: PathWarning = PathWarning.None,
 ): LinkedView {
     val live = status == LinkStatus.Live
     val busy = status == LinkStatus.Connecting
@@ -223,6 +225,7 @@ internal fun resolveLinkedView(
             message = message,
             paused = if (live) null else "Reconnecting…",
             recoveryCopy = if (stayOnScreen) reading else null,
+            pathWarning = if (live) pathWarning else PathWarning.None,
         )
     }
 }
