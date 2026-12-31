@@ -27,12 +27,13 @@ private data class PendingEcho(
     val duringTransfer: Boolean,
 )
 
+private const val MAX_PENDING_ECHOES = 64
+
 private sealed interface RecorderPhase {
     data object Idle : RecorderPhase
     data class Recording(
         val startedAt: Long,
         val outageSince: Long? = null,
-        val pending: PendingEcho? = null,
     ) : RecorderPhase
     data object Stopped : RecorderPhase
 }
@@ -53,6 +54,8 @@ internal class LinkRecorder(private val clock: () -> Long = { SystemClock.elapse
     private var transfers = 0
     private val transferDelays = LongArray(256)
     private var transferSamples = 0
+    private val pending = LinkedHashMap<Long, PendingEcho>()
+    private var nextTicket = 0L
 
     @Synchronized fun transfer(active: Boolean) {
         transfers = (transfers + if (active) 1 else -1).coerceAtLeast(0)
@@ -75,6 +78,7 @@ internal class LinkRecorder(private val clock: () -> Long = { SystemClock.elapse
     @Synchronized fun stop() {
         val current = phase as? RecorderPhase.Recording ?: return
         append(current, "Stopped")
+        pending.clear()
         phase = RecorderPhase.Stopped
     }
 
@@ -88,6 +92,7 @@ internal class LinkRecorder(private val clock: () -> Long = { SystemClock.elapse
         samples = 0
         transferSamples = 0
         transferDelays.fill(0)
+        pending.clear()
     }
 
     private fun append(current: RecorderPhase.Recording, line: String, now: Long = clock()) {
@@ -113,7 +118,7 @@ internal class LinkRecorder(private val clock: () -> Long = { SystemClock.elapse
             current = current.copy(outageSince = null)
         }
         if (event == LinkEvent.ManualRetry || event == LinkEvent.Detached) {
-            current = current.copy(pending = null)
+            pending.clear()
         }
         if (event == LinkEvent.Detached) {
             current = current.copy(outageSince = null)
@@ -131,7 +136,8 @@ internal class LinkRecorder(private val clock: () -> Long = { SystemClock.elapse
         } else {
             current.outageSince
         }
-        phase = current.copy(outageSince = nextOutage, pending = null)
+        pending.clear()
+        phase = current.copy(outageSince = nextOutage)
         val detail = cause?.let { " · $it" }.orEmpty()
         append(current, "${status.name}$detail", now)
     }
@@ -142,7 +148,7 @@ internal class LinkRecorder(private val clock: () -> Long = { SystemClock.elapse
         append(current, "Retry scheduled after ${delayMs}ms")
     }
 
-    @Synchronized fun ping(rttMs: Int, deadlineMs: Int) {
+    @Synchronized fun ping(rttMs: Long, deadlineMs: Long) {
         val current = phase as? RecorderPhase.Recording ?: return
         val rtt = if (rttMs > 0) "${rttMs}ms" else "unknown"
         append(current, "${LinkEvent.PingSent.name} rtt=$rtt deadline=${deadlineMs}ms")
@@ -156,21 +162,32 @@ internal class LinkRecorder(private val clock: () -> Long = { SystemClock.elapse
             "sent=${metrics.packets} lost=${metrics.lost}")
     }
 
-    // Aggregate response times only. Background output may arrive before a real echo.
-    @Synchronized fun input() {
-        val current = phase as? RecorderPhase.Recording ?: return
-        if (current.pending == null) {
-            phase = current.copy(pending = PendingEcho(sentAt = clock(), duringTransfer = transfers > 0))
+    /**
+     * Starts timing one input character and returns its ticket, or null when not recording.
+     * The caller matches the echo locally and calls [echo] only for a verified echo.
+     */
+    @Synchronized fun input(): Long? {
+        if (phase !is RecorderPhase.Recording) return null
+        val ticket = nextTicket++
+        pending[ticket] = PendingEcho(sentAt = clock(), duringTransfer = transfers > 0)
+        while (pending.size > MAX_PENDING_ECHOES) {
+            pending.remove(pending.keys.first())
         }
+        return ticket
     }
 
-    @Synchronized fun output() {
-        val current = phase as? RecorderPhase.Recording ?: return
-        val pending = current.pending ?: return
-        phase = current.copy(pending = null)
-        val elapsed = clock() - pending.sentAt
-        if (pending.duringTransfer) transferDelays[transferSamples++ % transferDelays.size] = elapsed
+    /** Completes exactly [ticket]'s echo sample; no content or keys are retained here. */
+    @Synchronized fun echo(ticket: Long) {
+        if (phase !is RecorderPhase.Recording) return
+        val match = pending.remove(ticket) ?: return
+        val elapsed = clock() - match.sentAt
+        if (match.duringTransfer) transferDelays[transferSamples++ % transferDelays.size] = elapsed
         else delays[samples++ % delays.size] = elapsed
+    }
+
+    /** Drops an outstanding echo ticket without recording a sample. */
+    @Synchronized fun abandon(ticket: Long) {
+        pending.remove(ticket)
     }
 
     @Synchronized fun report(): String {
@@ -180,12 +197,12 @@ internal class LinkRecorder(private val clock: () -> Long = { SystemClock.elapse
             appendLine("Ghost Link · Outages $drops · Retries scheduled $retries")
             if (recent.isNotEmpty()) {
                 fun percentile(p: Int) = recent[(recent.size * p - 1) / 100]
-                appendLine("Input to next output (approx, n=${recent.size}) " +
+                appendLine("Input to echo (n=${recent.size}) " +
                     "p50=${percentile(50)}ms p95=${percentile(95)}ms max=${recent.last()}ms")
             }
             if (transferSamples > 0) {
                 val times = transferDelays.copyOf(minOf(transferSamples, transferDelays.size)).sorted()
-                appendLine("During transfer, input to next output (approx, n=${times.size}) " +
+                appendLine("During transfer, input to echo (n=${times.size}) " +
                     "p50=${times[(times.size - 1) / 2]}ms p95=${times[(times.size * 95 - 1) / 100]}ms")
             }
             if (omitted > 0) appendLine("$omitted older events omitted")

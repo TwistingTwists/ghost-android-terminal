@@ -115,23 +115,24 @@ fn socket(fd: RawFd) -> Result<tokio::net::UnixStream> {
     Ok(tokio::net::UnixStream::from_std(stream)?)
 }
 async fn bridge(
-    client: &Client,
+    client: Arc<Client>,
     link: &transport::Link,
     (input, mut out): (Reader, Writer),
     data: i32,
     ctrl: i32,
+    timing: health::Timing,
 ) -> Result<()> {
     let mut input = tokio::io::BufReader::with_capacity(16 * 1024, input);
     let mut keys = socket(data)?;
     let (ops, mut display) = socket(ctrl)?.into_split();
     let mut ops = tokio::io::BufReader::new(ops);
-    let (probe, pending) = tokio::sync::watch::channel(None);
+    let (probe, _) = tokio::sync::watch::channel(None);
     let inbound = Arc::new(AtomicU64::new(0));
-    let (status, mut status_rx) = tokio::sync::watch::channel(health::Status::default());
-    let (local, mut local_rx) = tokio::sync::mpsc::channel::<health::Local>(16);
+    let (local, mut local_rx) = tokio::sync::mpsc::unbounded_channel::<health::Local>();
     let render_inbound = inbound.clone();
     let monitor_inbound = inbound.clone();
-    let send_local = local;
+    let send_local = local.clone();
+    let monitor_local = local;
     let mut network = client.subscribe_network();
     let mut paths = link.path_events();
     let render = async {
@@ -149,23 +150,21 @@ async fn bridge(
                     Some((tag, body))=local_rx.recv()=>{
                         write(&mut display, tag, &body).await?;
                     }
-                    result=status_rx.changed()=>{
-                        result?;
-                        let status=*status_rx.borrow_and_update();
-                        write(&mut display, health::HEALTH, &[u8::from(status.delayed)]).await?;
-                        write(&mut display, health::PATH, &[status.path]).await?;
-                    }
                 }
             };
             match kind {
                 PONG => {
                     probe.send_replace(None);
+                    client.pong_received();
                     write(&mut display, METRICS, &health::metrics(link)).await?;
                 }
                 ERROR => anyhow::bail!("{}", String::from_utf8_lossy(&b)),
                 DETACH => return Ok::<(), anyhow::Error>(()),
-                DATA | SNAPSHOT | FULL | DELTA | HEAD => {
-                    render_inbound.fetch_add(b.len() as u64, Ordering::SeqCst);
+                DATA | SNAPSHOT | FULL | DELTA => {
+                    health::record_inbound(kind, b.len(), &render_inbound);
+                    write(&mut display, kind, &b).await?;
+                }
+                HEAD => {
                     write(&mut display, kind, &b).await?;
                 }
                 _ => anyhow::bail!("Session ended"),
@@ -205,26 +204,45 @@ async fn bridge(
                 }
             };
             if ping {
-                if let Some(claimed) = health::begin(&probe) {
-                    let rtt_ms = link.metrics().0.rtt_ms;
+                let (path, _, down, _, _) = link.metrics();
+                let claim = health::Claim {
+                    rtt_ms: path.rtt_ms,
+                    app: inbound.load(Ordering::SeqCst),
+                    udp: down,
+                    epoch: client.epoch(),
+                    covered: client.handoff_open(),
+                };
+                if let Some(claimed) = health::begin(&probe, claim, timing) {
                     write(&mut out, PING, &[]).await?;
-                    if let Some(sent) = health::mark_sent(&probe, &claimed, rtt_ms, &inbound) {
-                        let _ = send_local.try_send(health::ping_sent(&sent));
+                    let app = inbound.load(Ordering::SeqCst);
+                    let udp = link.metrics().2;
+                    if let Some(sent) = health::mark_sent(&probe, &claimed, app, udp) {
+                        let _ = send_local.send(health::ping_sent(&sent));
                     }
                 }
             }
         }
         Ok::<(), anyhow::Error>(())
     };
+    let monitor_client = client.clone();
+    let monitor_link = link;
+    let monitor_probe = probe.clone();
     tokio::select! {
         r=render=>r,
         r=controls=>r,
         r=send=>r,
-        r=health::monitor(pending, monitor_inbound, status, || client.refresh_for_stall())=>r,
+        r=health::monitor(
+            monitor_probe,
+            monitor_inbound,
+            move || monitor_link.metrics().2,
+            monitor_client,
+            monitor_local,
+            timing,
+        )=>r,
     }
 }
 async fn run(
-    client: &Client,
+    client: &Arc<Client>,
     key: &[u8; 32],
     addr: &str,
     op: &str,
@@ -361,7 +379,15 @@ async fn run(
     };
     let result = async {
         if matches!(op, "create" | "attach") {
-            bridge(client, &link, (r, w), data, ctrl).await?
+            bridge(
+                client.clone(),
+                &link,
+                (r, w),
+                data,
+                ctrl,
+                health::Timing::default(),
+            )
+            .await?
         }
         Ok(reply)
     }
@@ -402,6 +428,14 @@ pub extern "system" fn Java_dev_local_ghostterm_link_transport_LinkNative_call(
             }
             "network" => {
                 Client::get(scope)?.network_changed();
+                String::new()
+            }
+            "resume" => {
+                Client::get(scope)?.resume();
+                String::new()
+            }
+            "recovery" => {
+                Client::get(scope)?.set_adaptive(id == "1");
                 String::new()
             }
             _ => {
@@ -482,6 +516,120 @@ mod tests {
             kept.to_string(),
             "Could not claim pairing code: No active pairing code found"
         );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn bridge_stall_refreshes_and_pong_clears_on_real_loopback_link() -> Result<()> {
+        use std::os::{fd::AsRawFd, unix::net::UnixStream as StdUnixStream};
+        use tokio::io::AsyncWriteExt;
+
+        let key = [41; 32];
+        let client = Client::with_internet(&key).await;
+        client.set_adaptive(true);
+        let host = transport::Node::host(&[42; 32], true).await?;
+        let ticket = host.loopback_ticket()?;
+        let node = client.node(&key, &ticket).await?;
+        let (client_link, host_link) = timeout(Duration::from_secs(5), async {
+            tokio::try_join!(
+                node.connect(&ticket, transport::Protocol::Terminal),
+                host.accept()
+            )
+        })
+        .await
+        .context("connect timeout")??;
+        let (input, output) = timeout(Duration::from_secs(5), client_link.outgoing())
+            .await
+            .context("outgoing timeout")??;
+
+        let (bridge_data, data_test) = StdUnixStream::pair()?;
+        let (bridge_ctrl, ctrl_test) = StdUnixStream::pair()?;
+        data_test.set_nonblocking(true)?;
+        ctrl_test.set_nonblocking(true)?;
+        let data_fd = bridge_data.as_raw_fd();
+        let ctrl_fd = bridge_ctrl.as_raw_fd();
+        let mut keys = tokio::net::UnixStream::from_std(data_test)?;
+        let ctrl = tokio::net::UnixStream::from_std(ctrl_test)?;
+        let (mut ctrl_rx, ctrl_keep) = ctrl.into_split();
+
+        let timing = health::Timing {
+            interval: Duration::from_millis(400),
+            min_deadline: Duration::from_millis(250),
+        };
+        let bridge_client = client.clone();
+        let bridge_task = tokio::spawn(async move {
+            let result = bridge(
+                bridge_client,
+                &client_link,
+                (input, output),
+                data_fd,
+                ctrl_fd,
+                timing,
+            )
+            .await;
+            let _keep = (bridge_data, bridge_ctrl);
+            result
+        });
+
+        let (mut host_rx, mut host_tx) = timeout(Duration::from_secs(5), host_link.incoming())
+            .await
+            .context("incoming timeout")??;
+        let frame = timeout(Duration::from_secs(5), read(&mut host_rx)).await??;
+        assert_eq!(frame, (PING, Vec::new()));
+
+        let mut ping_sent = false;
+        let mut health_on = false;
+        loop {
+            let (tag, body) = timeout(Duration::from_secs(5), read(&mut ctrl_rx)).await??;
+            match tag {
+                health::PING_SENT => {
+                    assert!(!ping_sent);
+                    assert_eq!(body.len(), 8);
+                    let deadline = u32::from_be_bytes(body[4..8].try_into().unwrap());
+                    assert!(deadline >= 250);
+                    ping_sent = true;
+                }
+                health::HEALTH => health_on = body.first() == Some(&1),
+                health::PATH if body == [health::PATH_STALLED] => break,
+                health::PATH => {}
+                METRICS => {}
+                other => anyhow::bail!("unexpected bridge frame {other}"),
+            }
+        }
+        assert!(ping_sent);
+        assert!(health_on);
+        assert_eq!(client.epoch(), 1);
+
+        write(&mut host_tx, PONG, &[]).await?;
+        loop {
+            let (tag, body) = timeout(Duration::from_secs(5), read(&mut ctrl_rx)).await??;
+            if tag == health::PATH && body == [health::PATH_CLEARED] {
+                break;
+            }
+        }
+        assert_eq!(client.epoch(), 1);
+
+        keys.write_all(b"x").await?;
+        loop {
+            let (kind, body) = timeout(Duration::from_secs(5), read(&mut host_rx)).await??;
+            match kind {
+                DATA => {
+                    assert_eq!(body, b"x");
+                    break;
+                }
+                PING => {}
+                other => anyhow::bail!("unexpected host frame {other}"),
+            }
+        }
+        assert!(!bridge_task.is_finished());
+
+        write(&mut host_tx, DETACH, &[]).await?;
+        let outcome = timeout(Duration::from_secs(5), bridge_task)
+            .await
+            .context("bridge timeout")?;
+        outcome.map_err(|err| anyhow::anyhow!("bridge join: {err}"))??;
+        drop(ctrl_keep);
+        host_link.close();
         Ok(())
     }
 }

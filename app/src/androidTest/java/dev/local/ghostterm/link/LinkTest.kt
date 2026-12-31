@@ -247,7 +247,7 @@ class LinkTest {
             }
             owner.recorder.stop()
             val recording = owner.recorder.report()
-            assertTrue(recording.contains("Input to next output"))
+            assertTrue(recording.contains("Input to echo"))
             assertTrue(recording.contains("Network NoDefault"))
             assertTrue(recording.contains(" rtt="))
             for (privateText in listOf(device, host.ticket, remote.id, "SHELL-", "ROUTE-", "echo", "stty")) {

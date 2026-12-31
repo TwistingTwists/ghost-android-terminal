@@ -344,7 +344,7 @@ internal class ConfigEngine(
 
     /** Settings that the editor can safely address by dotted key. */
     private fun isSettableKey(key: String): Boolean =
-        key == "version" || key == "link.debug" ||
+        key == "version" || key == "link.debug" || key == "link.adaptiveRecovery" ||
             key in SETTABLE_BAR_KEYS ||
             key in SETTABLE_TERMINAL_KEYS ||
             key.startsWith("bar.labels.") ||

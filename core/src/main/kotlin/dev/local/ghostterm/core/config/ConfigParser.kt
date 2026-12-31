@@ -27,15 +27,31 @@ fun parseConfig(text: String): ConfigResult {
     val terminal = readTerminal(document, problems)
     val devices = readDevices(document, problems)
     var debug = true
+    var adaptiveRecovery = false
     for (entry in document.entries) {
         val table = entry.table ?: continue
         if (table.array || table.path != linkPath) continue
-        if (entry.key == "debug") debug = readBoolean(entry, "link.debug", debug, problems)
-        else problems.warn(entry.line, "unknown setting `link.${entry.key}`")
+        when (entry.key) {
+            "debug" -> debug = readBoolean(entry, "link.debug", debug, problems)
+            "adaptiveRecovery" -> adaptiveRecovery = readBoolean(
+                entry, "link.adaptiveRecovery", adaptiveRecovery, problems,
+            )
+            else -> problems.warn(entry.line, "unknown setting `link.${entry.key}`")
+        }
     }
     // A known setting with an unusable value rejects the file as a whole.
     if (problems.hasError) return ConfigResult(TerminalConfig(), problems.all())
-    return ConfigResult(TerminalConfig(version, bar, terminal, debug, devices), problems.all())
+    return ConfigResult(
+        TerminalConfig(
+            version = version,
+            bar = bar,
+            terminal = terminal,
+            linkDebug = debug,
+            linkAdaptiveRecovery = adaptiveRecovery,
+            devices = devices,
+        ),
+        problems.all(),
+    )
 }
 
 /**

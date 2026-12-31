@@ -336,7 +336,7 @@ internal class ControlServer(
 
     private fun TerminalConfig.json(): JSONObject = JSONObject()
         .put("version", version)
-        .put("link", JSONObject().put("debug", linkDebug))
+        .put("link", JSONObject().put("debug", linkDebug).put("adaptiveRecovery", linkAdaptiveRecovery))
         .put("devices", JSONObject().put("names", JSONObject().apply {
             devices.names.forEach { (id, name) -> put(id, name) }
         }))

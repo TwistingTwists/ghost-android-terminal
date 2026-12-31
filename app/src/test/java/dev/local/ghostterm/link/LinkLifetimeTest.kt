@@ -226,4 +226,173 @@ class LinkLifetimeTest {
             ioExecutor.shutdownNow()
         }
     }
+
+    @Test fun linkAccessPushesRecoveryOnOpenAndChangeAndResumeOnlyWhenOpen() {
+        val ioExecutor = Executors.newSingleThreadExecutor { r -> Thread(r, "test-link-local").apply { isDaemon = true } }
+        val io = ioExecutor.asCoroutineDispatcher()
+        val calls = java.util.Collections.synchronizedList(mutableListOf<Triple<LinkOp, String, Long>>())
+        val openedRecovery = CountDownLatch(1)
+        val disabledRecovery = CountDownLatch(1)
+        val resumed = CountDownLatch(1)
+        val attachEntered = CountDownLatch(1)
+        val releaseAttach = CountDownLatch(1)
+        val access = LinkAccess(
+            seed = ByteArray(32) { 2 },
+            io = io,
+            invokeNative = { _, _, op, argument, _, _, scope ->
+                calls += Triple(op, argument, scope)
+                when (op) {
+                    LinkOp.Open -> "9"
+                    LinkOp.Attach -> {
+                        attachEntered.countDown()
+                        check(releaseAttach.await(5, TimeUnit.SECONDS))
+                        ""
+                    }
+                    LinkOp.Recovery -> {
+                        if (argument == "1") openedRecovery.countDown()
+                        if (argument == "0") disabledRecovery.countDown()
+                        ""
+                    }
+                    LinkOp.Resume -> {
+                        resumed.countDown()
+                        ""
+                    }
+                    else -> ""
+                }
+            },
+        )
+        fun drain() {
+            val idle = CountDownLatch(1)
+            ioExecutor.execute { idle.countDown() }
+            assertTrue(idle.await(5, TimeUnit.SECONDS))
+        }
+        var activeCall: Thread? = null
+        try {
+            // Before Open, both settings are remembered and local ops are no-ops on the wire.
+            access.recovery(true)
+            access.resume()
+            drain()
+            assertTrue("No local op may run before Open: $calls", calls.isEmpty())
+
+            activeCall = Thread {
+                runCatching { access.call("ticket", LinkOp.Attach, "arg") }
+            }.apply { start() }
+            assertTrue(attachEntered.await(5, TimeUnit.SECONDS))
+            assertTrue("Open must push stored adaptive recovery=1", openedRecovery.await(5, TimeUnit.SECONDS))
+            assertEquals(LinkOp.Open, calls.first().first)
+            val recovery = calls.first { it.first == LinkOp.Recovery }
+            assertEquals("1", recovery.second)
+            assertEquals(9L, recovery.third)
+
+            access.recovery(false)
+            assertTrue(disabledRecovery.await(5, TimeUnit.SECONDS))
+            assertTrue(calls.any { it.first == LinkOp.Recovery && it.second == "0" && it.third == 9L })
+
+            access.resume()
+            assertTrue(resumed.await(5, TimeUnit.SECONDS))
+            assertTrue(calls.any { it.first == LinkOp.Resume && it.third == 9L })
+
+            val beforeClose = calls.size
+            access.close()
+            access.recovery(true)
+            access.resume()
+            drain()
+            assertEquals(beforeClose + 1, calls.size)
+            assertEquals(LinkOp.Close, calls.last().first)
+        } finally {
+            access.close()
+            releaseAttach.countDown()
+            activeCall?.join(5_000)
+            io.close()
+            ioExecutor.shutdownNow()
+        }
+    }
+
+    @Test fun linkAccessCoalescesResumeAndRecoveryOnSerializedDispatcher() {
+        val ioExecutor = Executors.newSingleThreadExecutor { r -> Thread(r, "test-link-coalesce").apply { isDaemon = true } }
+        val io = ioExecutor.asCoroutineDispatcher()
+        val attachEntered = CountDownLatch(1)
+        val releaseAttach = CountDownLatch(1)
+        val resumeEntered = CountDownLatch(1)
+        val releaseResume = CountDownLatch(1)
+        val recoveryEntered = CountDownLatch(1)
+        val releaseRecovery = CountDownLatch(1)
+        val openedRecovery = CountDownLatch(1)
+        val blockNextRecovery = AtomicBoolean(false)
+        val resumes = AtomicInteger(0)
+        val recoveries = java.util.Collections.synchronizedList(mutableListOf<String>())
+        val access = LinkAccess(
+            seed = ByteArray(32) { 4 },
+            io = io,
+            invokeNative = { _, _, op, argument, _, _, _ ->
+                when (op) {
+                    LinkOp.Open -> "12"
+                    LinkOp.Attach -> {
+                        attachEntered.countDown()
+                        check(releaseAttach.await(5, TimeUnit.SECONDS))
+                        ""
+                    }
+                    LinkOp.Resume -> {
+                        if (resumes.incrementAndGet() == 1) {
+                            resumeEntered.countDown()
+                            check(releaseResume.await(5, TimeUnit.SECONDS))
+                        }
+                        ""
+                    }
+                    LinkOp.Recovery -> {
+                        recoveries += argument
+                        openedRecovery.countDown()
+                        if (blockNextRecovery.getAndSet(false)) {
+                            recoveryEntered.countDown()
+                            check(releaseRecovery.await(5, TimeUnit.SECONDS))
+                        }
+                        ""
+                    }
+                    else -> ""
+                }
+            },
+        )
+        fun drain() {
+            val idle = CountDownLatch(1)
+            ioExecutor.execute { idle.countDown() }
+            assertTrue(idle.await(5, TimeUnit.SECONDS))
+        }
+        val activeCall = Thread {
+            runCatching { access.call("ticket", LinkOp.Attach, "arg") }
+        }.apply { start() }
+        try {
+            assertTrue(attachEntered.await(5, TimeUnit.SECONDS))
+            assertTrue("Open pushes the initial recovery value", openedRecovery.await(5, TimeUnit.SECONDS))
+            drain()
+
+            // 20 resumes while the first is blocked coalesce into the first and one trailing call.
+            access.resume()
+            assertTrue(resumeEntered.await(5, TimeUnit.SECONDS))
+            repeat(19) { access.resume() }
+            releaseResume.countDown()
+            drain()
+            assertEquals("Burst resumes must coalesce to first + one trailing", 2, resumes.get())
+
+            // Recovery toggles while one is blocked also coalesce, keeping the latest value.
+            val before = recoveries.size
+            blockNextRecovery.set(true)
+            access.recovery(true)
+            assertTrue(recoveryEntered.await(5, TimeUnit.SECONDS))
+            access.recovery(false)
+            access.recovery(true)
+            access.recovery(false)
+            releaseRecovery.countDown()
+            drain()
+            assertEquals(2, recoveries.size - before)
+            assertEquals("0", recoveries.last())
+        } finally {
+            releaseResume.countDown()
+            releaseRecovery.countDown()
+            access.close()
+            releaseAttach.countDown()
+            activeCall.join(5_000)
+            io.close()
+            ioExecutor.shutdownNow()
+        }
+    }
 }

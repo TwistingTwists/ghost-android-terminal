@@ -6,9 +6,8 @@ use std::{
     collections::HashMap,
     sync::{
         Arc, LazyLock, Mutex, OnceLock,
-        atomic::{AtomicI64, Ordering},
+        atomic::{AtomicBool, AtomicI64, AtomicU64, Ordering},
     },
-    time::Duration,
 };
 use tokio::{
     runtime::Runtime,
@@ -18,8 +17,6 @@ use tokio::{
 static RUNTIME: OnceLock<Runtime> = OnceLock::new();
 static CLIENTS: LazyLock<Mutex<HashMap<i64, Arc<Client>>>> = LazyLock::new(Default::default);
 static NEXT: AtomicI64 = AtomicI64::new(1);
-
-pub const REFRESH_COALESCE: Duration = Duration::from_secs(6);
 
 pub fn runtime() -> &'static Runtime {
     RUNTIME.get_or_init(|| {
@@ -31,6 +28,13 @@ pub fn runtime() -> &'static Runtime {
     })
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Refresh {
+    Fired,
+    Coalesced,
+    Unavailable,
+}
+
 pub struct Client {
     owner: String,
     activity: ghost_link::files::Activity,
@@ -38,7 +42,11 @@ pub struct Client {
     emulator: OnceCell<Node>,
     pub closed: watch::Sender<bool>,
     changed: watch::Sender<u64>,
-    refresh_gate: Mutex<Option<tokio::time::Instant>>,
+    epoch: AtomicU64,
+    handoff_open: AtomicBool,
+    handoff_dirty: AtomicBool,
+    adaptive: AtomicBool,
+    resume: watch::Sender<u64>,
 }
 impl Client {
     pub fn new(key: &[u8; 32]) -> Arc<Self> {
@@ -49,7 +57,11 @@ impl Client {
             emulator: OnceCell::new(),
             closed: watch::channel(false).0,
             changed: watch::channel(0).0,
-            refresh_gate: Mutex::new(None),
+            epoch: AtomicU64::new(0),
+            handoff_open: AtomicBool::new(false),
+            handoff_dirty: AtomicBool::new(false),
+            adaptive: AtomicBool::new(false),
+            resume: watch::channel(0).0,
         })
     }
     pub fn register(key: &[u8; 32]) -> i64 {
@@ -84,6 +96,28 @@ impl Client {
     pub fn note_input(&self) {
         self.activity.input();
     }
+    pub fn epoch(&self) -> u64 {
+        self.epoch.load(Ordering::SeqCst)
+    }
+    pub fn handoff_open(&self) -> bool {
+        self.handoff_open.load(Ordering::SeqCst)
+    }
+    pub fn adaptive(&self) -> bool {
+        self.adaptive.load(Ordering::SeqCst)
+    }
+    pub fn set_adaptive(&self, on: bool) {
+        if on {
+            self.adaptive.store(true, Ordering::SeqCst);
+        } else {
+            self.adaptive.store(false, Ordering::SeqCst);
+        }
+    }
+    pub fn resume(&self) {
+        self.resume.send_modify(|v| *v = v.wrapping_add(1));
+    }
+    pub fn subscribe_resume(&self) -> watch::Receiver<u64> {
+        self.resume.subscribe()
+    }
     pub async fn transfer(
         &self,
         node: &Node,
@@ -95,42 +129,65 @@ impl Client {
     ) -> Result<String> {
         super::files_io::run(node, addr, op, arg, data, ctrl, &self.activity).await
     }
-    fn stamp_refresh(&self) {
-        *self.refresh_gate.lock().unwrap() = Some(tokio::time::Instant::now());
-    }
-    fn claim_refresh(&self) -> bool {
-        let now = tokio::time::Instant::now();
-        let mut last = self.refresh_gate.lock().unwrap();
-        if let Some(at) = *last
-            && now.duration_since(at) < REFRESH_COALESCE
-        {
-            return false;
-        }
-        *last = Some(now);
-        true
-    }
     // A stall refresh touches only the internet node and never bumps the
     // network watch, so it cannot feed back into the ping loop.
-    pub fn refresh_for_stall(&self) -> bool {
+    pub async fn refresh_for_stall(self: &Arc<Self>, epoch_seen: u64) -> Refresh {
+        if self.epoch.load(Ordering::SeqCst) != epoch_seen {
+            return Refresh::Coalesced;
+        }
         let Some(node) = self.internet.get().cloned() else {
-            return false;
+            return Refresh::Unavailable;
         };
-        if !self.claim_refresh() {
-            return false;
+        if self
+            .epoch
+            .compare_exchange(
+                epoch_seen,
+                epoch_seen.wrapping_add(1),
+                Ordering::SeqCst,
+                Ordering::SeqCst,
+            )
+            .is_err()
+        {
+            return Refresh::Coalesced;
+        }
+        node.force_network_change().await;
+        Refresh::Fired
+    }
+    pub fn network_changed(self: Arc<Self>) {
+        self.changed.send_modify(|v| *v = v.wrapping_add(1));
+        self.epoch.fetch_add(1, Ordering::SeqCst);
+        if self.handoff_open.load(Ordering::SeqCst) {
+            self.handoff_dirty.store(true, Ordering::SeqCst);
+            return;
+        }
+        let Some(node) = self.internet.get().cloned() else {
+            return;
+        };
+        if self
+            .handoff_open
+            .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
+            .is_err()
+        {
+            self.handoff_dirty.store(true, Ordering::SeqCst);
+            return;
         }
         runtime().spawn(async move {
             node.network_change().await;
         });
-        true
     }
-    pub fn network_changed(self: Arc<Self>) {
-        self.changed.send_modify(|v| *v = v.wrapping_add(1));
-        self.stamp_refresh();
-        runtime().spawn(async move {
-            if let Some(node) = self.internet.get() {
-                node.network_change().await;
-            }
-        });
+    pub fn pong_received(self: &Arc<Self>) {
+        if self.handoff_dirty.swap(false, Ordering::SeqCst) {
+            self.handoff_open.store(true, Ordering::SeqCst);
+            self.epoch.fetch_add(1, Ordering::SeqCst);
+            let node = self.internet.get().cloned();
+            runtime().spawn(async move {
+                if let Some(node) = node {
+                    node.force_network_change().await;
+                }
+            });
+        } else {
+            self.handoff_open.store(false, Ordering::SeqCst);
+        }
     }
     pub async fn internet_node(&self, key: &[u8; 32]) -> Result<&Node> {
         ensure!(
@@ -170,6 +227,7 @@ impl Client {
 #[cfg(test)]
 mod tests {
     use super::*;
+
     #[test]
     fn closing_one_unlock_only_cancels_its_own_calls() {
         let a = Client::register(&[1; 32]);
@@ -187,36 +245,125 @@ mod tests {
     }
 
     #[tokio::test(start_paused = true)]
-    async fn stall_refresh_without_internet_node_leaves_gate_unstamped() {
-        let key = [9; 32];
-        let client = Client::new(&key);
-        assert!(!client.refresh_for_stall());
-        assert!(client.refresh_gate.lock().unwrap().is_none());
-        tokio::time::advance(Duration::from_secs(2)).await;
-        assert!(!client.refresh_for_stall());
-        assert!(client.refresh_gate.lock().unwrap().is_none());
+    async fn stall_refresh_without_internet_node_is_unavailable_and_leaves_epoch() {
+        let client = Client::new(&[9; 32]);
+        assert_eq!(client.epoch(), 0);
+        assert_eq!(client.refresh_for_stall(0).await, Refresh::Unavailable);
+        assert_eq!(client.epoch(), 0);
+        assert_eq!(client.refresh_for_stall(5).await, Refresh::Coalesced);
+        assert_eq!(client.epoch(), 0);
+    }
 
-        let node = runtime()
-            .spawn(async move { Node::bind(&key, true).await })
-            .await
-            .expect("test node task")
-            .expect("local test node");
-        assert!(client.internet.set(node).is_ok(), "internet node");
-        assert!(client.refresh_for_stall());
-        assert!(client.refresh_gate.lock().unwrap().is_some());
-        assert!(!client.refresh_for_stall());
+    #[tokio::test(start_paused = true)]
+    async fn first_stall_refresh_fires_and_advances_epoch() {
+        let client = Client::with_internet(&[7; 32]).await;
+        assert_eq!(client.epoch(), 0);
+        assert_eq!(client.refresh_for_stall(0).await, Refresh::Fired);
+        assert_eq!(client.epoch(), 1);
+    }
 
-        let android = Client::new(&[11; 32]);
-        android.clone().network_changed();
-        tokio::time::advance(Duration::from_secs(3)).await;
-        let node = runtime()
-            .spawn(async move { Node::bind(&[11; 32], true).await })
-            .await
-            .expect("test node task")
-            .expect("local test node");
-        assert!(android.internet.set(node).is_ok(), "internet node");
-        assert!(!android.refresh_for_stall());
-        tokio::time::advance(Duration::from_secs(4)).await;
-        assert!(android.refresh_for_stall());
+    #[tokio::test(start_paused = true)]
+    async fn second_session_with_stale_epoch_is_coalesced() {
+        let client = Client::with_internet(&[6; 32]).await;
+        assert_eq!(client.refresh_for_stall(0).await, Refresh::Fired);
+        let a = client.clone();
+        let b = client.clone();
+        let (first, second) = tokio::join!(a.refresh_for_stall(1), b.refresh_for_stall(1));
+        assert_eq!([first, second], [Refresh::Fired, Refresh::Coalesced]);
+        assert_eq!(client.epoch(), 2);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn android_network_changed_opens_handoff_once_then_marks_dirty() {
+        let client = Client::with_internet(&[3; 32]).await;
+        assert!(!client.handoff_open());
+        client.clone().network_changed();
+        assert_eq!(client.epoch(), 1);
+        assert!(client.handoff_open());
+        assert!(!client.handoff_dirty.load(Ordering::SeqCst));
+        client.clone().network_changed();
+        client.clone().network_changed();
+        assert_eq!(client.epoch(), 3);
+        assert!(client.handoff_open());
+        assert!(client.handoff_dirty.load(Ordering::SeqCst));
+        assert_eq!(*client.subscribe_network().borrow(), 3);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn pong_with_dirty_handoff_forces_one_refresh_and_keeps_handoff_open() {
+        let client = Client::with_internet(&[4; 32]).await;
+        client.clone().network_changed();
+        client.clone().network_changed();
+        assert_eq!(client.epoch(), 2);
+        client.pong_received();
+        assert_eq!(client.epoch(), 3);
+        assert!(client.handoff_open());
+        assert!(!client.handoff_dirty.load(Ordering::SeqCst));
+        client.pong_received();
+        assert_eq!(client.epoch(), 3);
+        assert!(!client.handoff_open());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn pong_without_dirty_closes_handoff() {
+        let client = Client::with_internet(&[8; 32]).await;
+        client.clone().network_changed();
+        assert!(client.handoff_open());
+        assert_eq!(client.epoch(), 1);
+        client.pong_received();
+        assert!(!client.handoff_open());
+        assert_eq!(client.epoch(), 1);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn pong_with_dirty_without_internet_node_does_not_panic() {
+        let client = Client::new(&[12; 32]);
+        client.clone().network_changed();
+        assert_eq!(client.epoch(), 1);
+        assert!(!client.handoff_open());
+        // Open handoff bookkeeping then mark dirty without a node.
+        client.handoff_open.store(true, Ordering::SeqCst);
+        client.clone().network_changed();
+        assert!(client.handoff_dirty.load(Ordering::SeqCst));
+        client.pong_received();
+        assert_eq!(client.epoch(), 3);
+        assert!(client.handoff_open());
+        assert!(!client.handoff_dirty.load(Ordering::SeqCst));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn stall_refresh_never_bumps_changed_watch() {
+        let client = Client::with_internet(&[5; 32]).await;
+        let mut changed = client.subscribe_network();
+        assert_eq!(client.refresh_for_stall(0).await, Refresh::Fired);
+        assert!(!changed.has_changed().unwrap());
+        assert_eq!(*changed.borrow_and_update(), 0);
+        assert_eq!(client.refresh_for_stall(1).await, Refresh::Fired);
+        assert!(!changed.has_changed().unwrap());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn resume_bumps_only_resume_watch() {
+        let client = Client::with_internet(&[2; 32]).await;
+        let mut resume = client.subscribe_resume();
+        let changed = client.subscribe_network();
+        assert_eq!(*resume.borrow(), 0);
+        client.resume();
+        assert!(resume.has_changed().unwrap());
+        assert_eq!(*resume.borrow_and_update(), 1);
+        assert!(!changed.has_changed().unwrap());
+        assert_eq!(client.epoch(), 0);
+        client.resume();
+        assert_eq!(*resume.borrow_and_update(), 2);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn adaptive_round_trips() {
+        let client = Client::with_internet(&[10; 32]).await;
+        assert!(!client.adaptive());
+        client.set_adaptive(true);
+        assert!(client.adaptive());
+        client.set_adaptive(false);
+        assert!(!client.adaptive());
     }
 }

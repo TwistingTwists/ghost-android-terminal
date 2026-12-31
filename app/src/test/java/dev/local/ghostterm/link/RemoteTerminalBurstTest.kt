@@ -758,7 +758,7 @@ class RemoteTerminalBurstTest {
         }
     }
 
-    @Test fun recorderTimestampsFirstBurstChunkArrivalEvenWhenFrameCoalesces() {
+    @Test fun backgroundDataBetweenKeypressAndEchoDoesNotCompleteEcho() {
         val nowNanos = AtomicLong(1_000_000_000L)
         val scheduler = FakeScheduler(nowNanos)
         val recorderMs = AtomicLong(1_000L)
@@ -768,27 +768,71 @@ class RemoteTerminalBurstTest {
         val transport = FakeTransport()
         val (terminal, access) = openLiveTerminal(backend, transport, nowNanos, scheduler, recorder = recorder)
         try {
-            // User sends input at t = 1000 ms.
+            // User sends 'l' at t = 1000 ms.
             terminal.send("l".encodeToByteArray())
 
-            // First chunk arrives at t = 1012 ms (coalesced, frame not published yet).
+            // Background DATA arrives at t = 1012 ms; it must not count as the echo.
             recorderMs.set(1_012L)
             nowNanos.addAndGet(2_000_000L)
-            val framesBefore = backend.frameCalls.get()
             transport.deliver(2, "chunk-0".encodeToByteArray())
-            assertEquals(framesBefore, backend.frameCalls.get())
+            assertFalse("Background DATA must not record an echo:\n${recorder.report()}", recorder.report().contains("Input to echo"))
 
-            // Remaining chunks arrive and quiet flush finishes at t = 1040 ms.
-            recorderMs.set(1_040L)
+            // The actual echoed prompt arrives at t = 1035 ms.
+            recorderMs.set(1_035L)
             nowNanos.addAndGet(2_000_000L)
-            transport.deliver(2, "chunk-1".encodeToByteArray())
-            scheduler.advanceByNanos(2_000_000L)
-            assertEquals(framesBefore + 1, backend.frameCalls.get())
-
+            transport.deliver(2, "$ l".encodeToByteArray())
             val report = recorder.report()
-            assertTrue("Expected 12ms first-chunk latency in report, got:\n$report", report.contains("p50=12ms p95=12ms max=12ms"))
+            assertTrue("Expected 35ms echo latency in report, got:\n$report", report.contains("n=1) p50=35ms p95=35ms max=35ms"))
         } finally {
             terminal.close()
+            access.close()
+        }
+    }
+
+    @Test fun multipleQueuedKeysEachRecordTheirOwnEchoAndCloseClearsPending() {
+        val nowNanos = AtomicLong(1_000_000_000L)
+        val scheduler = FakeScheduler(nowNanos)
+        val recorderMs = AtomicLong(1_000L)
+        val recorder = LinkRecorder { recorderMs.get() }
+        recorder.start()
+        val backend = RecordingVtBackend()
+        val transport = FakeTransport()
+        val (terminal, access) = openLiveTerminal(backend, transport, nowNanos, scheduler, recorder = recorder)
+        try {
+            recorderMs.set(1_000L)
+            terminal.send("a".encodeToByteArray())
+            recorderMs.set(1_010L)
+            terminal.send("b".encodeToByteArray())
+            recorderMs.set(1_030L)
+            transport.deliver(2, "$ ab".encodeToByteArray())
+            val report = recorder.report()
+            assertTrue("Expected both queued keys echoed, got:\n$report", report.contains("Input to echo (n=2) p50=20ms p95=30ms max=30ms"))
+
+            // Close drops the pending typed key; a later matching frame must not create a sample.
+            recorderMs.set(2_000L)
+            terminal.send("c".encodeToByteArray())
+            terminal.close()
+            val laterBackend = RecordingVtBackend(initialText = "$ ")
+            val laterTransport = FakeTransport()
+            val later = RemoteTerminal(
+                clockNanos = { nowNanos.get() },
+                scheduler = scheduler,
+                createEngine = { cols, rows -> DetachedVt.create(cols, rows, laterBackend) },
+            )
+            try {
+                later.start(access, host, remote, create = false, transport = laterTransport)
+                laterTransport.deliver(11, syncFrame(offset = 50L))
+                recorderMs.set(2_500L)
+                later.send("d".encodeToByteArray())
+                recorderMs.set(2_525L)
+                laterTransport.deliver(2, "$ d".encodeToByteArray())
+                val after = recorder.report()
+                assertTrue("Replacement echo should record once, got:\n$after", after.contains("Input to echo (n=3)"))
+                assertFalse(after.contains("n=4)"))
+            } finally {
+                later.close()
+            }
+        } finally {
             access.close()
         }
     }
@@ -1245,7 +1289,7 @@ class RemoteTerminalBurstTest {
             assertEquals(PathWarning.Stalled, terminal.observePathWarning().value)
             transport.deliver(16, byteArrayOf(0))
             assertEquals(PathWarning.Stalled, terminal.observePathWarning().value)
-            transport.deliver(17, ByteBuffer.allocate(4).putShort(55).putShort(3000).array())
+            transport.deliver(17, ByteBuffer.allocate(8).putInt(55).putInt(3000).array())
             assertFalse(recorder.report().contains("rtt=55ms"))
         } finally {
             terminal.close()
@@ -1264,21 +1308,45 @@ class RemoteTerminalBurstTest {
         try {
             nowNanos.addAndGet(1_000_000L)
             transport.deliver(2, "pending".encodeToByteArray())
-            transport.deliver(17, ByteBuffer.allocate(4).putShort(42).putShort(3000).array())
+            transport.deliver(17, ByteBuffer.allocate(8).putInt(42).putInt(3000).array())
             assertEquals(107L, terminal.observeMetrics().value.local)
             assertTrue(recorder.report().contains("PingSent rtt=42ms deadline=3000ms"))
 
             nowNanos.addAndGet(1_000_000L)
-            transport.deliver(17, ByteBuffer.allocate(4).putShort(0).putShort(6000).array())
+            transport.deliver(17, ByteBuffer.allocate(8).putInt(0).putInt(6000).array())
             assertTrue(recorder.report().contains("PingSent rtt=unknown deadline=6000ms"))
 
-            // Unsigned u16 values above Short.MAX_VALUE decode correctly.
-            transport.deliver(17, byteArrayOf(0x9c.toByte(), 0x40, 0x0b, 0xb8.toByte()))
-            assertTrue(recorder.report().contains("PingSent rtt=40000ms deadline=3000ms"))
+            // Unsigned u32 values above 65535 decode correctly.
+            transport.deliver(17, byteArrayOf(0, 1, 0x11, 0x70, 0, 1, 0xb8.toByte(), 0x50))
+            assertTrue(recorder.report().contains("PingSent rtt=70000ms deadline=112720ms"))
 
-            // Short advisory payload is ignored without dropping or throwing.
+            // Short advisory payloads (under 8 bytes) are ignored without dropping or throwing.
             transport.deliver(17, byteArrayOf(1, 2))
+            transport.deliver(17, byteArrayOf(0, 0, 0, 42))
             assertEquals(LinkStatus.Live, terminal.observe().value)
+        } finally {
+            terminal.close()
+            access.close()
+        }
+    }
+
+    @Test fun headFrameDoesNotClearPathWarningButDataDoes() {
+        val nowNanos = AtomicLong(1_000_000_000L)
+        val scheduler = FakeScheduler(nowNanos)
+        val backend = RecordingVtBackend()
+        val transport = FakeTransport()
+        val (terminal, access) = openLiveTerminal(backend, transport, nowNanos, scheduler)
+        try {
+            transport.deliver(16, byteArrayOf(2))
+            assertEquals(PathWarning.Stalled, terminal.observePathWarning().value)
+
+            // HEAD (tag 14) advances progress but is not inbound application traffic.
+            transport.deliver(14, ByteBuffer.allocate(8).putLong(106L).array())
+            assertEquals(PathWarning.Stalled, terminal.observePathWarning().value)
+
+            // DATA (tag 2) is inbound traffic and clears the warning.
+            transport.deliver(2, "fresh".encodeToByteArray())
+            assertEquals(PathWarning.None, terminal.observePathWarning().value)
         } finally {
             terminal.close()
             access.close()

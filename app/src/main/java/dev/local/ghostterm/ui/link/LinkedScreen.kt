@@ -326,6 +326,7 @@ private fun LiveScreen(
     val config by services.config.observe().collectAsStateWithLifecycle()
     val ports = CurrentPreview.current
     val debug = config.config.linkDebug
+    val adaptiveRecovery = config.config.linkAdaptiveRecovery
     val previewing by key(session) { session.typing().observeEnabled().collectAsStateWithLifecycle() }
     val preview by key(session) { session.typing().observePaint().collectAsStateWithLifecycle() }
     LaunchedEffect(preview) {
@@ -387,6 +388,15 @@ private fun LiveScreen(
                 onOpenFiles?.let { open -> TerminalMenuAction("Files") { open(host.id) } },
                 TerminalMenuAction("Tunnels") { ports.request(host) },
                 TerminalMenuAction("Connection recorder") { recordingDialog = true },
+                TerminalMenuAction(
+                    if (adaptiveRecovery) "Disable adaptive recovery" else "Enable adaptive recovery",
+                ) {
+                    scope.launch(services.dispatchers.io) {
+                        connection.perform {
+                            services.config.set("link.adaptiveRecovery", (!adaptiveRecovery).toString())
+                        }
+                    }
+                },
                 TerminalMenuAction("Draft command") { tools.open() },
                 TerminalMenuAction(if (previewing) "Disable typing preview" else "Enable typing preview") {
                     session.typing().toggle()

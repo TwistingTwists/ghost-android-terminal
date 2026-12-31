@@ -21,9 +21,17 @@ internal class LinkAccess(
     private var closed = false
     private val networkScope = CoroutineScope(SupervisorJob() + io.limitedParallelism(1))
     private val networkPending = AtomicBoolean(false)
+    private val resumePending = AtomicBoolean(false)
+    private val recoveryPending = AtomicBoolean(false)
+    @Volatile private var adaptiveRecovery = false
     private val handler by lazy { android.os.Handler(android.os.Looper.getMainLooper()) }
     private val lifetime = LinkLifetime(
-        open = { invokeNative(seed, "", LinkOp.Open, "", -1, -1, 0L).toLong() },
+        open = {
+            val handle = invokeNative(seed, "", LinkOp.Open, "", -1, -1, 0L).toLong()
+            // A fresh scope starts from the current adaptive-recovery setting.
+            requestRecovery()
+            handle
+        },
         release = { invokeNative(ByteArray(32), "", LinkOp.Close, "", -1, -1, it) },
         schedule = { task, delay -> handler.postDelayed(task, delay) },
         cancel = { handler.removeCallbacks(it) },
@@ -63,15 +71,40 @@ internal class LinkAccess(
      * Dispatches [LinkOp.Network] off the caller (Main) thread on a single-threaded serialized
      * dispatcher, coalescing rapid bursts while an active JNI call is already running.
      */
-    fun networkChanged() {
+    fun networkChanged() = dispatchLocal(networkPending) {
+        lifetime.ifOpen { invokeNative(ByteArray(32), "", LinkOp.Network, "", -1, -1, it) }
+    }
+
+    /**
+     * Tells the transport the link surface became visible again so an outstanding probe restarts
+     * from the resume baseline. Coalesced like [networkChanged] and a no-op before the scope opens.
+     */
+    fun resume() = dispatchLocal(resumePending) {
+        lifetime.ifOpen { invokeNative(ByteArray(32), "", LinkOp.Resume, "", -1, -1, it) }
+    }
+
+    /** Pushes the adaptive stall-recovery switch ("1"/"0") to the active client scope. */
+    fun recovery(enabled: Boolean) {
+        adaptiveRecovery = enabled
+        requestRecovery()
+    }
+
+    private fun requestRecovery() {
+        dispatchLocal(recoveryPending) {
+            val argument = if (adaptiveRecovery) "1" else "0"
+            lifetime.ifOpen {
+                invokeNative(ByteArray(32), "", LinkOp.Recovery, argument, -1, -1, it)
+            }
+        }
+    }
+
+    private fun dispatchLocal(pending: AtomicBoolean, action: () -> Unit) {
         if (synchronized(this) { closed }) return
-        if (!networkPending.compareAndSet(false, true)) return
+        if (!pending.compareAndSet(false, true)) return
         networkScope.launch {
-            while (networkPending.getAndSet(false)) {
+            while (pending.getAndSet(false)) {
                 if (synchronized(this@LinkAccess) { closed }) return@launch
-                lifetime.ifOpen {
-                    invokeNative(ByteArray(32), "", LinkOp.Network, "", -1, -1, it)
-                }
+                action()
             }
         }
     }
@@ -79,6 +112,8 @@ internal class LinkAccess(
     @Synchronized override fun close() {
         closed = true
         networkPending.set(false)
+        resumePending.set(false)
+        recoveryPending.set(false)
         networkScope.cancel()
         recorder.clear()
         lifetime.close()

@@ -50,7 +50,7 @@ internal class RemoteTerminal(
     previous: Frame? = null,
     private val cache: java.io.File? = null,
     private val onCommittedSync: (RemoteTerminal, CommittedSync) -> Unit = { _, _ -> },
-    clockNanos: () -> Long = System::nanoTime,
+    private val clockNanos: () -> Long = System::nanoTime,
     scheduler: Scheduler = RemoteFlushTimers,
     createEngine: (Int, Int) -> DetachedVt = { columns, rows ->
         DetachedVt.create(columns, rows, NativeVtBackend)
@@ -60,6 +60,7 @@ internal class RemoteTerminal(
     private val images = kotlinx.coroutines.flow.MutableStateFlow<GhostLinkImageStore?>(null)
     fun observeImages(): StateFlow<GhostLinkImageStore?> = images
     private var recorder: LinkRecorder? = null
+    private val echoMatcher = LinkEchoMatcher({ recorder }, clockNanos)
     @Volatile private var grid = Grid(80, 24)
     override val history = LocalHistory(::capture, ::refresh)
     override val selection = GuardedSelection(
@@ -87,6 +88,7 @@ internal class RemoteTerminal(
     ) {
         val (activeSockets, previousSockets, previousVt) = synchronized(this) {
             pathWarning.value = PathWarning.None
+            echoMatcher.clear()
             when (val current = lifecycle) {
                 is Lifecycle.Dropped, is Lifecycle.Closed -> return
                 is Lifecycle.New -> {
@@ -178,10 +180,8 @@ internal class RemoteTerminal(
                     synchronized(this) {
                         if (lifecycle.activeSockets !== activeSockets) return@synchronized
                         flushPendingLocked()
-                        if (bytes.size < 4) return@synchronized
-                        val rttMs = ((bytes[0].toInt() and 0xff) shl 8) or (bytes[1].toInt() and 0xff)
-                        val deadlineMs = ((bytes[2].toInt() and 0xff) shl 8) or (bytes[3].toInt() and 0xff)
-                        recorder?.ping(rttMs, deadlineMs)
+                        if (bytes.size < 8) return@synchronized
+                        recorder?.ping(bytes.uint32Be(0), bytes.uint32Be(4))
                     }
                 }
                 else -> {
@@ -238,6 +238,7 @@ internal class RemoteTerminal(
         }
         preview.clear()
         pathWarning.value = PathWarning.None
+        echoMatcher.clear()
         if (reason != LinkStatus.Offline) recorder?.failed(reason, cause)
         images.value = null
         lifecycle = Lifecycle.Dropped(reason, shouldKeepReading, current.activeSockets, remainingVt)
@@ -305,6 +306,7 @@ internal class RemoteTerminal(
                 )
                 committed = true
                 clearPathWarningLocked()
+                echoMatcher.clear()
                 previous?.close()
                 preview.clear()
                 selection.invalidate()
@@ -342,7 +344,7 @@ internal class RemoteTerminal(
         clearPathWarningLocked()
         val live = state.vt
         live.feed(bytes)
-        if (recorder?.recording == true) recorder?.output()
+        if (recorder?.recording == true) echoMatcher.observe { live.frame() }
         val readyBytes = coalescer.record(bytes.size) { token ->
             synchronized(this) {
                 val active = liveState() ?: return@synchronized
@@ -443,13 +445,12 @@ internal class RemoteTerminal(
             flushPendingLocked(state.vt)
             if (state.vt.primary()) preview.input(latest.value, bytes)
         }
-        if (recorder?.recording == true) recorder?.input()
+        if (recorder?.recording == true) echoMatcher.input({ state.vt.frame() }, bytes)
         deliver { state.vt.send(bytes) }
     }
     @Synchronized override fun key(key: TerminalKey, modifiers: KeyModifiers) {
         preview.clear()
         val state = liveState() ?: return
-        if (recorder?.recording == true) recorder?.input()
         deliver { state.vt.key(key, modifiers) }
     }
     override fun captureEdit(write: () -> Unit): () -> Boolean = {
@@ -540,6 +541,7 @@ internal class RemoteTerminal(
         val keep = (current as? Lifecycle.Dropped)?.keepReading == true
         lifecycle = Lifecycle.Closed(keep)
         pathWarning.value = PathWarning.None
+        echoMatcher.clear()
         coalescer.close()
         selection.invalidate()
         when (current) {
@@ -555,4 +557,10 @@ internal class RemoteTerminal(
             is Lifecycle.New, is Lifecycle.Closed -> Unit
         }
     }
+}
+
+private fun ByteArray.uint32Be(offset: Int): Long {
+    var value = 0L
+    for (index in 0 until 4) value = (value shl 8) or (this[offset + index].toLong() and 0xff)
+    return value
 }

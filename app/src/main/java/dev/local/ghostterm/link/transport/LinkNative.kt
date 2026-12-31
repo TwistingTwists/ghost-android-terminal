@@ -4,6 +4,8 @@ internal enum class LinkOp(val wire: String, val transfers: Boolean = false) {
     Open("open"),
     Close("close"),
     Network("network"),
+    Resume("resume"),
+    Recovery("recovery"),
     Device("device"),
     Host("host"),
     ValidateCode("validate-code"),

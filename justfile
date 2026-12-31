@@ -81,6 +81,7 @@ test: _require
     python3 tools/test_benchmark_scroll.py
     python3 tools/test_scroll_trace.py
     python3 tools/test_native_generation.py
+    python3 tools/test_stall_recovery_report.py
 
 # Measure a prepared foreground terminal. Run just benchmark-scroll --help for setup.
 [positional-arguments]
@@ -148,6 +149,7 @@ check: _require
     python3 tools/test_benchmark_scroll.py
     python3 tools/test_scroll_trace.py
     python3 tools/test_native_generation.py
+    python3 tools/test_stall_recovery_report.py
     ./gradlew :core:test :app:testDebugUnitTest --console=plain
     ./gradlew :app:assembleDebugAndroidTest --console=plain
     @just slop

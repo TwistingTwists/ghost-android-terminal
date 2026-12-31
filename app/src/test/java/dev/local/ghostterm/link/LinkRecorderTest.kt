@@ -19,25 +19,25 @@ class LinkRecorderTest {
         recorder.start()
         recorder.battery(4000000, false)
         recorder.network(NetworkKind.Wifi)
-        recorder.input()
+        val normal = requireNotNull(recorder.input())
         now += 10
-        recorder.output()
+        recorder.echo(normal)
         recorder.transfer(true)
         recorder.network(NetworkKind.Cellular)
-        recorder.input()
+        val transfer = requireNotNull(recorder.input())
         now += 22
-        recorder.output()
+        recorder.echo(transfer)
         recorder.transfer(false)
         val report = recorder.report()
         assertTrue(report.contains("4000000 µAh"))
         assertTrue(report.contains("Network Cellular"))
-        assertTrue(report.contains("p95=10ms"))
-        assertTrue(report.contains("During transfer, input to next output (approx, n=1) p50=22ms p95=22ms"))
+        assertTrue(report.contains("Input to echo (n=1) p50=10ms p95=10ms max=10ms"))
+        assertTrue(report.contains("During transfer, input to echo (n=1) p50=22ms p95=22ms"))
     }
 
     @Test fun offByDefaultAndBoundedUntilCleared() {
         recorder.network(NetworkKind.Wifi)
-        recorder.input()
+        assertNull(recorder.input())
         recorder.event(LinkEvent.Live)
         assertEquals("", recorder.report())
         recorder.start()
@@ -56,7 +56,7 @@ class LinkRecorderTest {
 
     @Test fun failedDialsShareOneOutageAndNoInputCrossesIt() {
         recorder.start()
-        recorder.input()
+        val pending = requireNotNull(recorder.input())
         now += 80
         recorder.failed(LinkStatus.Interrupted, FailureKind.Reset)
         recorder.retry(0)
@@ -65,12 +65,12 @@ class LinkRecorderTest {
         recorder.retry(1000)
         now += 1200
         recorder.event(LinkEvent.Live)
-        recorder.output()
+        recorder.echo(pending)
         val report = recorder.report()
         assertTrue(report.contains("Outages 1 · Retries scheduled 2"))
         assertTrue(report.contains("Interrupted · Reset"))
         assertTrue(report.contains("Recovered in 1450ms"))
-        assertFalse(report.contains("Input to next output"))
+        assertFalse(report.contains("Input to echo"))
         recorder.failed(LinkStatus.Interrupted, FailureKind.Closed)
         recorder.event(LinkEvent.Detached)
         recorder.event(LinkEvent.Live)
@@ -82,11 +82,9 @@ class LinkRecorderTest {
         val secret = "alice@host /private/path password"
         recorder.path(LinkMetrics(sync = secret, ms = 20, packets = 80, lost = 3))
         repeat(257) { index ->
-            recorder.input()
+            val ticket = requireNotNull(recorder.input())
             now += if (index == 0) 999L else 10L
-            recorder.input()
-            now += 5
-            recorder.output()
+            recorder.echo(ticket)
         }
         recorder.failed(LinkStatus.Interrupted, FailureKind.classify(LinkFailure(9, secret).linkError()))
         val report = recorder.report()
@@ -94,18 +92,19 @@ class LinkRecorderTest {
         assertFalse(report.contains(secret))
         assertTrue(report.contains("Unknown rtt=20ms"))
         assertTrue(report.contains("sent=80 lost=3"))
-        assertTrue(report.contains("n=256) p50=15ms p95=15ms max=15ms"))
+        assertTrue(report.contains("n=256) p50=10ms p95=10ms max=10ms"))
         assertEquals(3, report.lines().count { it.startsWith("+") })
         recorder.start()
-        assertFalse(recorder.report().contains("Input to next output"))
+        assertFalse(recorder.report().contains("Input to echo"))
     }
 
     @Test fun adaptivePathEventsAreFixedLabelsAndCoverPingAndTransitions() {
         recorder.start()
         now += 10
-        recorder.ping(42, 3_000)
+        recorder.ping(42L, 3_000L)
         now += 5
-        recorder.ping(0, 6_000)
+        recorder.ping(0L, 6_000L)
+        recorder.ping(70_000L, 120_000L)
         recorder.event(LinkEvent.PathSlow)
         recorder.event(LinkEvent.PathStalled)
         recorder.event(LinkEvent.PathCoalesced)
@@ -114,30 +113,56 @@ class LinkRecorderTest {
         val report = recorder.report()
         assertTrue(report.contains("+10ms PingSent rtt=42ms deadline=3000ms"))
         assertTrue(report.contains("+15ms PingSent rtt=unknown deadline=6000ms"))
+        assertTrue(report.contains("+15ms PingSent rtt=70000ms deadline=120000ms"))
         for (event in listOf("PathSlow", "PathStalled", "PathCoalesced", "PathCleared", "InboundResumed")) {
             assertTrue("Expected $event in report:\n$report", report.contains("+15ms $event"))
         }
         // Off by default and after clear: ping does not record free text or values.
         recorder.clear()
-        recorder.ping(42, 3_000)
+        recorder.ping(42L, 3_000L)
         assertEquals("", recorder.report())
         recorder.start()
         recorder.stop()
-        recorder.ping(42, 3_000)
+        recorder.ping(42L, 3_000L)
         assertFalse(recorder.report().contains("PingSent"))
+    }
+
+    @Test fun manualRetryDetachStopAndClearDropPendingEchoes() {
+        recorder.start()
+        val retried = requireNotNull(recorder.input())
+        recorder.event(LinkEvent.ManualRetry)
+        recorder.echo(retried)
+        assertFalse(recorder.report().contains("Input to echo"))
+
+        val detached = requireNotNull(recorder.input())
+        recorder.event(LinkEvent.Detached)
+        recorder.echo(detached)
+        assertFalse(recorder.report().contains("Input to echo"))
+
+        val stopped = requireNotNull(recorder.input())
+        recorder.stop()
+        recorder.echo(stopped)
+        assertFalse(recorder.report().contains("Input to echo"))
+
+        recorder.start()
+        val cleared = requireNotNull(recorder.input())
+        recorder.clear()
+        recorder.echo(cleared)
+        assertEquals("", recorder.report())
     }
 
     @Test fun stopAndClearDropPendingEchoTransferFlagAndOutageState() {
         recorder.start()
         recorder.transfer(true)
-        recorder.input()
+        val ticket = requireNotNull(recorder.input())
         now += 15
         recorder.failed(LinkStatus.Interrupted, FailureKind.Reset)
+        recorder.echo(ticket)
         recorder.stop()
 
         // Late callbacks while Stopped cannot mutate report or leave stale state.
         now += 50
-        recorder.output()
+        recorder.echo(ticket)
         recorder.event(LinkEvent.Live)
         val stopped = recorder.report()
         assertFalse(stopped.contains("Recovered"))
@@ -147,12 +172,12 @@ class LinkRecorderTest {
         recorder.transfer(false)
         recorder.start()
         recorder.event(LinkEvent.Live)
-        recorder.input()
+        val freshTicket = requireNotNull(recorder.input())
         now += 12
-        recorder.output()
+        recorder.echo(freshTicket)
         val fresh = recorder.report()
         assertFalse(fresh.contains("Recovered"))
-        assertTrue(fresh.contains("Input to next output (approx, n=1) p50=12ms"))
+        assertTrue(fresh.contains("Input to echo (n=1) p50=12ms"))
         assertFalse(fresh.contains("During transfer"))
 
         // clear() resets active phase to Idle and drops pending echo & outage.
@@ -160,7 +185,7 @@ class LinkRecorderTest {
         recorder.clear()
         assertFalse(recorder.recording)
         assertEquals("", recorder.report())
-        recorder.output()
+        recorder.echo(freshTicket)
         assertEquals("", recorder.report())
     }
 }

@@ -182,7 +182,9 @@ internal class LinkConnection(
 
     fun visible(value: Boolean) {
         if (closed) return
+        val wasVisible = foreground.value
         foreground.value = value
+        if (value && !wasVisible) access.resume()
         recorder.event(if (value) LinkEvent.Foreground else LinkEvent.Background)
     }
 

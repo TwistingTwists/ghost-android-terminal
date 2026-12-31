@@ -160,6 +160,11 @@ impl Node {
     pub async fn network_change(&self) {
         self.endpoint.network_change().await;
     }
+    /// Force a transport rebind and QUIC local-address change even when the OS
+    /// reports no interface change.
+    pub async fn force_network_change(&self) {
+        self.endpoint.force_network_change().await;
+    }
     pub async fn client(key: &[u8; 32], ticket: &str) -> Result<Self> {
         if emulator_ticket(ticket)? {
             return Ok(Self::new(

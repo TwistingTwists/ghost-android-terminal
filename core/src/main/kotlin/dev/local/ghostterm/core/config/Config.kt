@@ -123,6 +123,8 @@ data class TerminalConfig(
     val bar: BarConfig = BarConfig(),
     val terminal: TerminalLayoutConfig = TerminalLayoutConfig(),
     val linkDebug: Boolean = true,
+    /** Enable adaptive Ghost Link stall recovery; off until paired-device measurements pass. */
+    val linkAdaptiveRecovery: Boolean = false,
     val devices: DevicesConfig = DevicesConfig(),
 )
 

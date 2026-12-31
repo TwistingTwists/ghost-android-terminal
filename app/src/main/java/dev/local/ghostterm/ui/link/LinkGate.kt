@@ -37,6 +37,7 @@ import dev.local.ghostterm.reader.LocalHistoryStore
 import dev.local.ghostterm.ui.components.edgeToEdgeScroll
 import dev.local.ghostterm.ui.notices.AmbientNotices
 import dev.local.ghostterm.ui.notices.LocalAmbientNotices
+import dev.local.ghostterm.ui.terminal.LocalTerminalServices
 import dev.local.ghostterm.ui.theme.GlassRole
 import dev.local.ghostterm.ui.theme.glass
 import dev.local.ghostterm.ui.workspace.OpenLibrary
@@ -68,6 +69,11 @@ internal fun GhostLibrary(window: WorkspaceWindow, workspace: Workspace, links: 
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val access = links.access
+    val services = LocalTerminalServices.current
+    val config by services.config.observe().collectAsStateWithLifecycle()
+    LaunchedEffect(access, config.config.linkAdaptiveRecovery) {
+        access?.recovery(config.config.linkAdaptiveRecovery)
+    }
     val locked = access?.biometric == true
     val identity = links.identity
     val pending = identity as? AccessState.Authorizing
