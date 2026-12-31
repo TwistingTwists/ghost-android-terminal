@@ -95,7 +95,11 @@ impl Access {
                     self.trusted.len() == 1,
                     "Specify a trusted device from ghostctl list"
                 );
-                self.trusted.keys().next().context("Unknown device")?.clone()
+                self.trusted
+                    .keys()
+                    .next()
+                    .context("Unknown device")?
+                    .clone()
             }
         };
         let now = Instant::now();
@@ -784,7 +788,10 @@ mod tests {
         let (ctrl_r, mut ctrl_w, tunnel_task) =
             spawn_tunnel_via_run(state.clone(), "s1", &shell1.generation, port).await?;
         assert!(
-            state.lock().unwrap().list_previews()
+            state
+                .lock()
+                .unwrap()
+                .list_previews()
                 .contains(&format!("tunnel {port} {owner_id} session=s1\n"))
         );
 

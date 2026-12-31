@@ -459,7 +459,8 @@ mod tests {
     async fn progress_zero_and_tiny_files_emit_initial_and_final_immediately() -> Result<()> {
         let tmp_zero = TempDir::new("zero");
         fs::write(tmp_zero.path().join("source"), b"").await?;
-        let zero_offer = Offer::inspect(&tmp_zero.path().join("source"), "empty.bin".into()).await?;
+        let zero_offer =
+            Offer::inspect(&tmp_zero.path().join("source"), "empty.bin".into()).await?;
         let (start, send_ticks, recv_ticks) =
             exchange_with_progress(tmp_zero.path(), &zero_offer, std::time::Duration::ZERO).await?;
         assert_eq!(start, 0);
@@ -527,7 +528,11 @@ mod tests {
             assert_eq!(ticks.first().copied(), Some(resume_at as u64));
             assert_eq!(ticks.last().copied(), Some(size as u64));
             assert!(ticks.windows(2).all(|w| w[0] < w[1]));
-            assert!(ticks.len() <= 10, "expected <= 10 ticks, got {}", ticks.len());
+            assert!(
+                ticks.len() <= 10,
+                "expected <= 10 ticks, got {}",
+                ticks.len()
+            );
         }
         assert_eq!(fs::read(tmp.path().join("dest")).await?, bytes);
         Ok(())
@@ -542,12 +547,9 @@ mod tests {
         let offer = Offer::inspect(&tmp.path().join("source"), "slow.bin".into()).await?;
 
         // 30ms per write (~60ms per framed DATA chunk header+payload) exceeds the 50ms interval.
-        let (_, send_ticks, recv_ticks) = exchange_with_progress(
-            tmp.path(),
-            &offer,
-            std::time::Duration::from_millis(30),
-        )
-        .await?;
+        let (_, send_ticks, recv_ticks) =
+            exchange_with_progress(tmp.path(), &offer, std::time::Duration::from_millis(30))
+                .await?;
         assert_eq!(send_ticks.first().copied(), Some(0));
         assert_eq!(send_ticks.last().copied(), Some(size as u64));
         assert!(
@@ -593,7 +595,15 @@ mod tests {
             Ok::<_, anyhow::Error>(())
         });
 
-        let send_res = send(&tmp.path().join("source"), &offer, &mut ar, &mut aw, &mut sp_w, || false).await;
+        let send_res = send(
+            &tmp.path().join("source"),
+            &offer,
+            &mut ar,
+            &mut aw,
+            &mut sp_w,
+            || false,
+        )
+        .await;
         drop(sp_w);
         peer.await??;
         assert!(send_res.is_err());

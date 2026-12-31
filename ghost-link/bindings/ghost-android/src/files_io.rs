@@ -10,7 +10,10 @@ const WATCH_PONG_TIMEOUT: Duration = Duration::from_secs(10);
 const MAX_WATCH_OFFER_BYTES: usize = 8192;
 
 async fn write_offer_frame<W: AsyncWrite + Unpin>(out: &mut W, bytes: &[u8]) -> Result<()> {
-    ensure!(bytes.len() <= MAX_WATCH_OFFER_BYTES, "Offer frame too large");
+    ensure!(
+        bytes.len() <= MAX_WATCH_OFFER_BYTES,
+        "Offer frame too large"
+    );
     out.write_all(&(bytes.len() as u32).to_be_bytes()).await?;
     if !bytes.is_empty() {
         out.write_all(bytes).await?;
@@ -47,8 +50,10 @@ async fn watch_stream<D: AsyncWrite + Unpin, C: AsyncRead + Unpin>(
         res = initial => res?,
     }
 
-    let mut heartbeat =
-        tokio::time::interval_at(tokio::time::Instant::now() + WATCH_HEARTBEAT, WATCH_HEARTBEAT);
+    let mut heartbeat = tokio::time::interval_at(
+        tokio::time::Instant::now() + WATCH_HEARTBEAT,
+        WATCH_HEARTBEAT,
+    );
     heartbeat.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     let mut pending_pong: Option<tokio::time::Instant> = None;
     let mut network_open = true;
@@ -235,7 +240,8 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn watch_stream_forwards_updates_handles_network_ping_and_cancels_cleanly() -> Result<()> {
+    async fn watch_stream_forwards_updates_handles_network_ping_and_cancels_cleanly() -> Result<()>
+    {
         let (client_link, server_link) = duplex(8192);
         let (cr, cw) = split(client_link);
         let (sr, sw) = split(server_link);
@@ -287,7 +293,10 @@ mod tests {
     #[tokio::test]
     async fn watch_stream_maps_legacy_and_revoked_errors() -> Result<()> {
         for (msg, expected) in [
-            ("unknown variant `WatchOffers`, expected ...", Code::Unsupported),
+            (
+                "unknown variant `WatchOffers`, expected ...",
+                Code::Unsupported,
+            ),
             ("Device access revoked", Code::Denied),
             ("Device not authorized", Code::Denied),
         ] {

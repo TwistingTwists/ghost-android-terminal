@@ -180,9 +180,6 @@ mod tests {
         let mut mid = Vec::with_capacity(ma.len() + mb.len());
         mid.extend_from_slice(ma);
         mid.extend_from_slice(mb);
-        assert_eq!(
-            mid,
-            &payload[total - WINDOW + 12345..total - 54321]
-        );
+        assert_eq!(mid, &payload[total - WINDOW + 12345..total - 54321]);
     }
 }

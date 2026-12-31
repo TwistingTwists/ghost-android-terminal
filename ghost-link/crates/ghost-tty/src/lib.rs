@@ -134,7 +134,8 @@ where
     let healthy = AtomicBool::new(false);
     let display = async {
         loop {
-            let (kind, b) = match tokio::time::timeout(timing.read_timeout, read(&mut input)).await {
+            let (kind, b) = match tokio::time::timeout(timing.read_timeout, read(&mut input)).await
+            {
                 Ok(Ok(frame)) => frame,
                 Ok(Err(e)) if e.downcast_ref::<std::io::Error>().is_none() => return Err(e),
                 _ => {

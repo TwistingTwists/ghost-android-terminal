@@ -67,10 +67,7 @@ pub async fn offer(peer: String, paths: &[PathBuf]) -> Result<()> {
 
     let queue = {
         let _slot = files::offer_lock(&dir)?;
-        ensure!(
-            home.join("devices").join(&peer).is_file(),
-            "Device revoked"
-        );
+        ensure!(home.join("devices").join(&peer).is_file(), "Device revoked");
         offers::commit_batch_locked(&dir, &staged)?
     };
     drop(cleanup);

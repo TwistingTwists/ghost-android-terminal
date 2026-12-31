@@ -265,10 +265,7 @@ impl Node {
     }
     pub async fn dial_rendezvous_id(&self, endpoint_id: &str) -> Result<Link> {
         let id: iroh::EndpointId = endpoint_id.parse()?;
-        let conn = self
-            .endpoint
-            .connect(id, crate::PAIR_CODE_ALPN)
-            .await?;
+        let conn = self.endpoint.connect(id, crate::PAIR_CODE_ALPN).await?;
         ensure!(conn.remote_id() == id, "host identity changed");
         Ok(Link(conn))
     }

@@ -118,7 +118,11 @@ impl HashCache {
 
     #[cfg(test)]
     fn stats(&self) -> (usize, usize, usize) {
-        (self.entries.len(), self.hashes_computed, self.reuse_fast_path)
+        (
+            self.entries.len(),
+            self.hashes_computed,
+            self.reuse_fast_path,
+        )
     }
 
     fn clear(&mut self) {
@@ -500,7 +504,9 @@ pub async fn watch(
         s.next_watcher_id = s.next_watcher_id.wrapping_add(1);
         let watcher_id = s.next_watcher_id;
         let (cancel_tx, cancel_rx) = oneshot::channel();
-        if let Some((_, old_tx)) = s.offer_watchers.insert(peer.to_owned(), (watcher_id, cancel_tx))
+        if let Some((_, old_tx)) = s
+            .offer_watchers
+            .insert(peer.to_owned(), (watcher_id, cancel_tx))
         {
             let _ = old_tx.send(());
         }
@@ -1565,7 +1571,10 @@ mod tests {
 
         let queue = stage_queued(
             &peer_dir,
-            &[("one.txt", b"shared-content"), ("two.txt", b"shared-content")],
+            &[
+                ("one.txt", b"shared-content"),
+                ("two.txt", b"shared-content"),
+            ],
         )
         .await?;
         assert_eq!(queue.len(), 2);

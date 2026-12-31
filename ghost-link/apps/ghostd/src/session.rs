@@ -43,7 +43,11 @@ enum ScrollRegion {
 impl ScrollRegion {
     fn from_decstbm(top_param: u16, bottom_param: u16, rows: u16) -> Self {
         let top = if top_param == 0 { 1 } else { top_param } - 1;
-        let bottom = if bottom_param == 0 { rows } else { bottom_param } - 1;
+        let bottom = if bottom_param == 0 {
+            rows
+        } else {
+            bottom_param
+        } - 1;
         let bottom = bottom.min(rows.saturating_sub(1));
         if top < bottom && (top != 0 || bottom != rows.saturating_sub(1)) {
             Self::Custom { top, bottom }
@@ -353,13 +357,7 @@ fn find_esc(haystack: &[u8]) -> Option<usize> {
         return None;
     }
     // SAFETY: `haystack[i..]` is valid for `len - i` readable bytes.
-    let ptr = unsafe {
-        libc::memchr(
-            haystack.as_ptr().add(i).cast(),
-            0x1b,
-            len - i,
-        )
-    };
+    let ptr = unsafe { libc::memchr(haystack.as_ptr().add(i).cast(), 0x1b, len - i) };
     if ptr.is_null() {
         None
     } else {
@@ -386,11 +384,7 @@ impl EscapeScanner {
     /// sequence (requiring eager `vt100` catch-up) plus whether any pure SGR
     /// completed in `bytes`. Complete SGR sequences inside `bytes` are validated
     /// in-place in a tight `Ground` loop without per-sequence buffer copies.
-    fn scan(
-        &mut self,
-        bytes: &[u8],
-        mut on_split_sgr: impl FnMut(usize, &[u8]),
-    ) -> ScanSummary {
+    fn scan(&mut self, bytes: &[u8], mut on_split_sgr: impl FnMut(usize, &[u8])) -> ScanSummary {
         let len = bytes.len();
         let mut i = 0;
         let mut non_sgr = false;
@@ -679,12 +673,7 @@ fn find_esc_in_pair(a: &[u8], b: &[u8], start: usize, limit: usize) -> Option<us
 /// Advance `state` across all pure SGR sequences starting in `[0 .. target_rel)`
 /// of `a ++ b` (using bytes up to `a.len() + b.len()` as lookahead for any SGR
 /// straddling `target_rel`). Returns the new relative cursor `>= target_rel`.
-fn advance_sgr_across_pair(
-    a: &[u8],
-    b: &[u8],
-    target_rel: usize,
-    state: &mut SgrState,
-) -> usize {
+fn advance_sgr_across_pair(a: &[u8], b: &[u8], target_rel: usize, state: &mut SgrState) -> usize {
     let total = a.len() + b.len();
     let mut pos = if let Some(reset_end) = rfind_pure_sgr_reset(a, b, target_rel) {
         *state = SgrState::default();
@@ -1537,16 +1526,14 @@ impl Session {
 
                     // Send immediately when idle (>= coalesce_window since previous send or
                     // first frame), when a full DATA_CHUNK is already buffered, or on PTY EOF.
-                    let coalesce_until = if !coalesce_window.is_zero()
-                        && available < DATA_CHUNK as u64
-                        && !ended
-                    {
-                        last_data_send
-                            .map(|last| last + coalesce_window)
-                            .filter(|&deadline| deadline > tokio::time::Instant::now())
-                    } else {
-                        None
-                    };
+                    let coalesce_until =
+                        if !coalesce_window.is_zero() && available < DATA_CHUNK as u64 && !ended {
+                            last_data_send
+                                .map(|last| last + coalesce_window)
+                                .filter(|&deadline| deadline > tokio::time::Instant::now())
+                        } else {
+                            None
+                        };
 
                     if let Some(deadline) = coalesce_until {
                         let sleep = tokio::time::sleep_until(deadline);
@@ -2346,7 +2333,8 @@ mod sync_tests {
         // First output after attach (idle) must send immediately without waiting 500 ms.
         let started = tokio::time::Instant::now();
         inject_pty_bytes(&session, b"a");
-        let (kind, payload) = tokio::time::timeout(Duration::from_millis(100), read(&mut cr)).await??;
+        let (kind, payload) =
+            tokio::time::timeout(Duration::from_millis(100), read(&mut cr)).await??;
         assert_eq!(kind, DATA);
         assert_eq!(payload, b"a");
         assert!(
@@ -2446,7 +2434,8 @@ mod sync_tests {
     }
 
     #[tokio::test]
-    async fn coalesce_wait_interrupted_immediately_by_control_chunk_and_session_end() -> Result<()> {
+    async fn coalesce_wait_interrupted_immediately_by_control_chunk_and_session_end() -> Result<()>
+    {
         let session = sh_session("exec cat >/dev/null")?;
         let (client_io, server_io) = tokio::io::duplex(262144);
         let (mut cr, mut cw) = tokio::io::split(client_io);
@@ -2551,7 +2540,11 @@ mod sync_tests {
             host.initial(&generation, AttachMode::Sync(None, true));
         assert_eq!(init_kind, FULL);
         assert_eq!(init_full[0] & 1, 0, "cold attach must not set cursor_lost");
-        assert_eq!(init_full[0] & 2, 2, "2,000-row cap must set history_truncated");
+        assert_eq!(
+            init_full[0] & 2,
+            2,
+            "2,000-row cap must set history_truncated"
+        );
         assert!(
             init_full.len() > 100_000,
             "expected full 2,000-row scrollback > 100 KiB, got {} B",
@@ -2576,7 +2569,11 @@ mod sync_tests {
             .next_frame(&generation, AttachMode::Sync(None, true), &mut cursor)
             .unwrap();
         assert_eq!(overflow_kind, FULL);
-        assert_eq!(overflow_full[0] & 1, 1, "live overflow must set cursor_lost GAP bit");
+        assert_eq!(
+            overflow_full[0] & 1,
+            1,
+            "live overflow must set cursor_lost GAP bit"
+        );
         assert_eq!(
             overflow_full[0] & (upload::SUPPORTED | upload::RESUMABLE),
             upload::SUPPORTED | upload::RESUMABLE
@@ -2584,8 +2581,14 @@ mod sync_tests {
         let reported_offset = u64::from_be_bytes(overflow_full[1..9].try_into().unwrap());
         assert_eq!(reported_offset, host.journal.head());
         assert_eq!(&overflow_full[9..52], generation.as_bytes());
-        assert_eq!(u16::from_be_bytes([overflow_full[52], overflow_full[53]]), 80);
-        assert_eq!(u16::from_be_bytes([overflow_full[54], overflow_full[55]]), 24);
+        assert_eq!(
+            u16::from_be_bytes([overflow_full[52], overflow_full[53]]),
+            80
+        );
+        assert_eq!(
+            u16::from_be_bytes([overflow_full[54], overflow_full[55]]),
+            24
+        );
         assert!(
             overflow_full.len() * 15 < init_full.len(),
             "expected visible-only overflow FULL ({} B) to be >15x smaller than full history ({} B)",
@@ -2599,7 +2602,12 @@ mod sync_tests {
             overflow_vt.screen().contents(),
             host.parser.screen().contents()
         );
-        assert!(overflow_vt.screen().contents().contains("VISIBLE-TAIL-ONLY"));
+        assert!(
+            overflow_vt
+                .screen()
+                .contents()
+                .contains("VISIBLE-TAIL-ONLY")
+        );
         overflow_vt.screen_mut().set_scrollback(HISTORY);
         assert_eq!(
             overflow_vt.screen().scrollback(),
@@ -2646,7 +2654,8 @@ mod sync_tests {
         // Inject > Journal::WINDOW with >2,000 lines in one shot so the stream overflows immediately.
         inject_pty_bytes(&session, &flood);
         inject_pty_bytes(&session, &flood);
-        let (k_ovf, ovf_payload) = tokio::time::timeout(Duration::from_secs(2), read(&mut cr)).await??;
+        let (k_ovf, ovf_payload) =
+            tokio::time::timeout(Duration::from_secs(2), read(&mut cr)).await??;
         assert_eq!(k_ovf, FULL);
         assert_eq!(ovf_payload[0] & 1, 1);
         assert!(
@@ -2657,10 +2666,19 @@ mod sync_tests {
 
         // Request explicit REFRESH and confirm it restores the full 2,000-row scrollback.
         write(&mut cw, REFRESH, &[]).await?;
-        let (k_ref, ref_payload) = tokio::time::timeout(Duration::from_secs(2), read(&mut cr)).await??;
+        let (k_ref, ref_payload) =
+            tokio::time::timeout(Duration::from_secs(2), read(&mut cr)).await??;
         assert_eq!(k_ref, FULL);
-        assert_eq!(ref_payload[0] & 1, 0, "explicit REFRESH must not set cursor_lost");
-        assert_eq!(ref_payload[0] & 2, 2, "explicit REFRESH must report truncated 2,000-row history");
+        assert_eq!(
+            ref_payload[0] & 1,
+            0,
+            "explicit REFRESH must not set cursor_lost"
+        );
+        assert_eq!(
+            ref_payload[0] & 2,
+            2,
+            "explicit REFRESH must report truncated 2,000-row history"
+        );
         assert!(
             ref_payload.len() > 100_000,
             "expected explicit REFRESH FULL > 100 KiB, got {} B",
@@ -2783,7 +2801,8 @@ mod sync_tests {
 
             // 1. First overflow sends immediately and arms the 400 ms resync pacing window.
             inject_pty_bytes(&session, &flood);
-            let (k1, p1) = tokio::time::timeout(Duration::from_millis(100), read(&mut cr)).await??;
+            let (k1, p1) =
+                tokio::time::timeout(Duration::from_millis(100), read(&mut cr)).await??;
             assert_eq!(k1, FULL);
             assert_eq!(p1[0] & 1, 1);
 
@@ -2826,7 +2845,12 @@ mod sync_tests {
             assert_eq!(p_key[0] & 1, 1);
             let mut key_vt = vt100::Parser::new(24, 80, HISTORY);
             key_vt.process(&p_key[56..]);
-            assert!(key_vt.screen().contents().contains("AFTER-KEYSTROKE-INTERRUPT"));
+            assert!(
+                key_vt
+                    .screen()
+                    .contents()
+                    .contains("AFTER-KEYSTROKE-INTERRUPT")
+            );
 
             // 6. Re-enter the 400 ms pacing window (last_resync was just armed by k_key),
             //    push another overflow, and verify RESIZE interrupts immediately with updated geometry.
@@ -2870,7 +2894,12 @@ mod sync_tests {
                 }
             })
             .await??;
-            assert!(final_vt.screen().contents().contains("EOF-INTERRUPT-MARKER"));
+            assert!(
+                final_vt
+                    .screen()
+                    .contents()
+                    .contains("EOF-INTERRUPT-MARKER")
+            );
             tokio::time::timeout(Duration::from_secs(2), server).await???;
         }
         Ok(())
@@ -2950,10 +2979,7 @@ mod sync_tests {
             // Subsequent normal-screen output is delta-capable and lazy again.
             host.process(b"back-to-shell\r\n");
             assert_eq!(host.vt_cursor, post_exit);
-            assert_eq!(
-                host.journal.delta(post_exit).unwrap(),
-                b"back-to-shell\r\n"
-            );
+            assert_eq!(host.journal.delta(post_exit).unwrap(), b"back-to-shell\r\n");
         }
 
         // Split RIS `\x1bc` across chunk boundary (`\x1b` + `c`).
@@ -3054,10 +3080,7 @@ mod sync_tests {
             host.process(bytes.as_bytes());
             eager.process(bytes.as_bytes());
         }
-        assert_eq!(
-            host.vt_cursor, 0,
-            "expected lazy backlog before resize"
-        );
+        assert_eq!(host.vt_cursor, 0, "expected lazy backlog before resize");
 
         let wide = PtySize {
             rows: 30,
@@ -3100,7 +3123,7 @@ mod sync_tests {
             b"\x1b[?1006h", // SGR mouse encoding
             b"\x1b[?25l",   // hide cursor
             b"\x1b[1;1H=== PINNED STATUS BAR ===",
-            b"\x1b[2;24r",  // DECSTBM scroll region rows 2..24
+            b"\x1b[2;24r", // DECSTBM scroll region rows 2..24
             b"\x1b[2;1H",
         ];
         for chunk in setup_chunks {
@@ -3303,7 +3326,10 @@ mod sync_tests {
                 lazy.process(chunk);
             }
             let lazy_pty = lazy_t0.elapsed();
-            assert_eq!(lazy.vt_cursor, 0, "{label} should remain lazy during PTY drain");
+            assert_eq!(
+                lazy.vt_cursor, 0,
+                "{label} should remain lazy during PTY drain"
+            );
 
             let (kind, full, head) = lazy.sync(&generation, None);
             let lazy_total = lazy_t0.elapsed();
@@ -3413,7 +3439,10 @@ mod sync_tests {
             ("bg-rgb-zero-r", b"\x1b[1;3;48;2;0;128;255m"),
             ("fg-256-idx-zero", b"\x1b[1;4;38;5;0m"),
             ("bg-256-idx-zero", b"\x1b[2;7;48;5;0m"),
-            ("colon-subparams-rgb", b"\x1b[1;3;4;38:2:255:0:0;48:2:0:64:0m"),
+            (
+                "colon-subparams-rgb",
+                b"\x1b[1;3;4;38:2:255:0:0;48:2:0:64:0m",
+            ),
         ];
 
         for &(label, sgr_prefix) in cases {
@@ -3532,10 +3561,7 @@ mod sync_tests {
         assert!(host.parser.screen().underline());
         assert!(host.parser.screen().inverse());
         assert_eq!(host.parser.screen().fgcolor(), vt100::Color::Idx(2));
-        assert_eq!(
-            host.parser.screen().bgcolor(),
-            vt100::Color::Rgb(0, 30, 60)
-        );
+        assert_eq!(host.parser.screen().bgcolor(), vt100::Color::Rgb(0, 30, 60));
         let cell_h = host.parser.screen().cell(0, 0).unwrap();
         let cell_e = eager.screen().cell(0, 0).unwrap();
         assert_eq!(cell_h.bold(), cell_e.bold());
@@ -3695,10 +3721,7 @@ mod sync_tests {
         host.ensure_vt_caught_up();
         assert_eq!(host.parser.screen().contents(), eager.screen().contents());
         assert!(
-            host.parser
-                .screen()
-                .contents()
-                .starts_with("PINNED HEADER"),
+            host.parser.screen().contents().starts_with("PINNED HEADER"),
             "row 0 must still contain PINNED HEADER, got:\n{}",
             host.parser.screen().contents()
         );

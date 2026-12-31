@@ -166,7 +166,12 @@ fn commit_manifests_locked(
 ) -> Result<()> {
     let offers_dir = root.join("offers");
     // Publish the queue before updating the legacy single-offer view.
-    write_atomic(root, ".offers.json.tmp", "offers.json", offers_json.as_bytes())?;
+    write_atomic(
+        root,
+        ".offers.json.tmp",
+        "offers.json",
+        offers_json.as_bytes(),
+    )?;
     link_atomic(
         &offers_dir.join(&offers[0].hash),
         root,
@@ -245,13 +250,18 @@ pub fn commit_batch_locked(root: &Path, staged: &[StagedOffer]) -> Result<Vec<Of
     );
     let mut unique_hashes: HashMap<&str, u64> = HashMap::new();
     for offer in &merged {
-        unique_hashes.entry(offer.hash.as_str()).or_insert(offer.size);
+        unique_hashes
+            .entry(offer.hash.as_str())
+            .or_insert(offer.size);
     }
     let total_bytes: u64 = unique_hashes
         .values()
         .try_fold(0u64, |acc, &sz| acc.checked_add(sz))
         .ok_or_else(|| anyhow::anyhow!("Offer queue exceeds 1 GiB"))?;
-    ensure!(total_bytes <= OFFER_QUEUE_BYTES, "Offer queue exceeds 1 GiB");
+    ensure!(
+        total_bytes <= OFFER_QUEUE_BYTES,
+        "Offer queue exceeds 1 GiB"
+    );
 
     let offers_json = Offer::json_list(&merged)?;
     let head_json = merged[0].json()?;
@@ -362,7 +372,10 @@ mod tests {
         let _lock = files::offer_lock(root)?;
         let q = commit_batch_locked(root, &[a.clone(), b.clone(), a_dup])?;
         assert_eq!(q, vec![a.offer.clone(), b.offer.clone()]);
-        assert_eq!(Offer::parse(&fs::read_to_string(root.join("offer.json"))?)?, a.offer);
+        assert_eq!(
+            Offer::parse(&fs::read_to_string(root.join("offer.json"))?)?,
+            a.offer
+        );
         assert_eq!(fs::read(root.join("outgoing"))?, b"alpha");
 
         // Second invocation [c, alias_of_b] prepends above older; alias_of_b shares b's blob.
@@ -379,7 +392,10 @@ mod tests {
                 b.offer.clone()
             ]
         );
-        assert_eq!(Offer::parse(&fs::read_to_string(root.join("offer.json"))?)?, c.offer);
+        assert_eq!(
+            Offer::parse(&fs::read_to_string(root.join("offer.json"))?)?,
+            c.offer
+        );
         assert_eq!(fs::read(root.join("outgoing"))?, b"gamma");
 
         // Crash orphan inside offers/ gets swept on next commit.
@@ -399,13 +415,19 @@ mod tests {
             ]
         );
         assert!(!orphan.exists(), "orphan blob must be swept");
-        assert_eq!(Offer::parse(&fs::read_to_string(root.join("offer.json"))?)?, b.offer);
+        assert_eq!(
+            Offer::parse(&fs::read_to_string(root.join("offer.json"))?)?,
+            b.offer
+        );
         assert_eq!(fs::read(root.join("outgoing"))?, b"beta");
 
         // Removing b keeps shared blob because b_alias still references b.offer.hash.
         assert!(remove_offer_locked(root, &b.offer)?);
         assert!(root.join("offers").join(&b.offer.hash).exists());
-        assert_eq!(Offer::parse(&fs::read_to_string(root.join("offer.json"))?)?, c.offer);
+        assert_eq!(
+            Offer::parse(&fs::read_to_string(root.join("offer.json"))?)?,
+            c.offer
+        );
         assert_eq!(fs::read(root.join("outgoing"))?, b"gamma");
 
         // Removing b_alias now drops the shared blob.
