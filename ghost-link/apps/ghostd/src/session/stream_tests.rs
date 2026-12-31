@@ -335,8 +335,11 @@ async fn ping_resize_refresh_and_attach_stay_responsive_under_continuous_flood()
         FULL
     );
 
-    // First attach must have exited cleanly on supersede.
-    tokio::time::timeout(Duration::from_secs(2), server).await???;
+    // First attach must report takeover so a client can stop reconnecting.
+    let taken_over = tokio::time::timeout(Duration::from_secs(2), server)
+        .await??
+        .expect_err("superseded attach must fail with takeover");
+    assert_eq!(taken_over.to_string(), "Session taken over");
     reader.abort();
 
     // Clean client DETACH on the superseding connection.

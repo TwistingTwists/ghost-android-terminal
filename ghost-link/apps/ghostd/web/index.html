@@ -1,0 +1,97 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="color-scheme" content="dark">
+  <meta name="referrer" content="no-referrer">
+  <title>Ghost Web</title>
+  <link rel="icon" href="data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7">
+  <link rel="stylesheet" href="/style.css">
+</head>
+<body>
+  <div id="pairing" class="pairing-view" data-view="pairing" hidden>
+    <main class="pair-card" aria-labelledby="pair-title">
+      <p class="eyebrow">Ghost Web</p>
+      <h1 id="pair-title">Pair this browser</h1>
+      <p class="lede">Paste a single-use invitation from <code>ghostctl invite</code> on the host.</p>
+      <form id="pair-form" class="pair-form" novalidate>
+        <label for="invite-input">Invitation</label>
+        <input id="invite-input" name="invite" type="text" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="ghost1..." required>
+        <div class="pair-actions">
+          <button id="pair-submit" type="submit" class="primary">Pair</button>
+          <button id="pair-cancel" type="button" class="secondary" hidden>Cancel</button>
+        </div>
+      </form>
+      <div id="pair-progress" class="pair-progress" hidden aria-live="polite">
+        <div class="peer-row">
+          <span class="label">Browser ID</span>
+          <code id="pair-peer" class="peer-code" data-peer-id></code>
+        </div>
+        <p id="pair-hint" class="hint"></p>
+        <p id="pair-status-line" class="muted">Waiting for approval on the host…</p>
+      </div>
+      <p id="pair-status" class="pair-status muted" role="status" hidden></p>
+      <p id="pair-error" class="error" role="alert" hidden></p>
+      <p class="footnote">The host approves this browser ID with <code>ghostctl approve &lt;browser-id&gt;</code>. Invitations are single use and expire after 120 seconds.</p>
+    </main>
+  </div>
+
+  <div id="app" class="app" data-view="app" data-paired="false" data-connection="idle" data-session="" hidden>
+    <header class="topbar">
+      <div class="brand">
+        <span class="brand-mark" aria-hidden="true"></span>
+        <span>Ghost Web</span>
+      </div>
+      <div class="topbar-meta">
+        <span id="active-session" class="chip" title="Active shell">No shell</span>
+        <span id="connection-status" class="status" data-state="idle" role="status">Idle</span>
+      </div>
+      <div class="topbar-actions">
+        <button id="detach-button" type="button" class="secondary" disabled>Detach</button>
+      </div>
+    </header>
+
+    <div class="workspace">
+      <aside class="sidebar" aria-label="Shells">
+        <div class="sidebar-head">
+          <h2>Shells</h2>
+          <button id="refresh-sessions" type="button" class="ghost" title="Refresh shell list">Refresh</button>
+        </div>
+        <form id="new-shell-form" class="new-shell" novalidate>
+          <label class="sr-only" for="new-shell-name">New shell ID</label>
+          <input id="new-shell-name" name="shell" type="text" maxlength="64" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="web-...">
+          <button id="new-shell-button" type="submit" class="primary">New shell</button>
+        </form>
+        <p id="sidebar-error" class="error sidebar-error" role="alert" hidden></p>
+        <div id="session-list" class="session-list"></div>
+        <p id="session-empty" class="muted empty">No browser shells yet. Create one above.</p>
+        <div class="sidebar-foot">
+          <span class="label">Browser ID</span>
+          <code id="peer-id" class="peer-code" data-peer-id></code>
+        </div>
+      </aside>
+
+      <main class="terminal-pane">
+        <div id="banner" class="banner" role="status" hidden></div>
+        <div id="terminal-wrap" class="terminal-wrap">
+          <div id="terminal" class="terminal" aria-label="Terminal"></div>
+          <div id="terminal-overlay" class="terminal-overlay">
+            <p id="terminal-overlay-title" class="overlay-title">No shell attached</p>
+            <p id="terminal-overlay-text" class="muted">Choose a shell from the sidebar or create a new one.</p>
+            <div id="terminal-overlay-actions" class="overlay-actions" hidden>
+              <button id="reattach-button" type="button" class="primary">Reattach here</button>
+              <button id="back-to-shells-button" type="button" class="secondary">Back to shells</button>
+            </div>
+          </div>
+        </div>
+      </main>
+    </div>
+  </div>
+
+  <noscript>
+    <p class="error noscript-error">Ghost Web needs JavaScript to run the terminal.</p>
+  </noscript>
+  <script type="module" src="/app.js"></script>
+</body>
+</html>

@@ -234,7 +234,7 @@ impl Session {
         *self.active_phone.lock().unwrap() = Some(cancel);
         tokio::select! {
             biased;
-            _ = superseded => Ok(()),
+            _ = superseded => Err(anyhow::anyhow!("Session taken over")),
             result = async {
                 let Ok(_writer) = tokio::time::timeout(Duration::from_secs(2), self.writer_lock.lock()).await else {
                     return write(out, ERROR, b"Session already attached").await;

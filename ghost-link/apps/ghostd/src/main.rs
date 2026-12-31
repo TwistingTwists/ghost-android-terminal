@@ -4,6 +4,7 @@ mod images;
 mod pair_code;
 mod preview;
 mod session;
+mod web;
 use anyhow::{Context, Result, ensure};
 use ghost_link::{
     transport::{Node, Protocol},
@@ -12,7 +13,7 @@ use ghost_link::{
 use session::{AttachMode, Session};
 use std::{
     collections::HashMap,
-    fs,
+    fmt, fs,
     os::unix::fs::{OpenOptionsExt, PermissionsExt},
     path::PathBuf,
     sync::{Arc, Mutex, atomic::Ordering},
@@ -27,6 +28,131 @@ use tokio::{
 
 const MAX_CONCURRENT_HANDSHAKES: usize = 32;
 const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(8);
+const INVITE_TTL: Duration = Duration::from_secs(120);
+pub(crate) const APPROVAL_TTL: Duration = Duration::from_secs(90);
+const USAGE: &str = "Usage: ghostd [--emulator] [--web [--web-host <host[:port]>]] | ghostd upgrade | ghostd images ...";
+
+/// Pairing and browser/phone trust state:
+///
+///   no invitation
+///     -> local Invite / InviteCode (token, 120s TTL, single use)
+///   invitation
+///     -> Request::Pair or POST /api/pair with a valid peer id
+///   pending { peer, started<90s, tx }
+///     -> local Approve(peer): writes devices/<peer>, watch=true
+///   trusted
+///     -> local Revoke(peer): deletes devices/<peer>, drops watch, closes WS
+///
+///   pending -> 90s timeout, dropped receiver, or cancel -> cleared
+///   invitation with a live pending pair -> rejected without consuming the new invite
+struct PendingPairing {
+    peer: String,
+    started: Instant,
+    tx: watch::Sender<bool>,
+}
+
+impl PendingPairing {
+    fn is_live(&self) -> bool {
+        self.tx.receiver_count() > 0 && self.started.elapsed() < APPROVAL_TTL
+    }
+}
+
+/// Why a pairing attempt could not begin. Each variant maps to a distinct
+/// HTTP status on the web adapter while keeping the framed protocol message.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum PairStartError {
+    InvalidPeer,
+    NoInvitation,
+    InvalidInvitation,
+    Busy,
+}
+
+impl fmt::Display for PairStartError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::InvalidPeer => "Invalid peer ID",
+            Self::NoInvitation => "No active invitation",
+            Self::InvalidInvitation => "Invalid or expired invitation",
+            Self::Busy => "Pairing already in progress",
+        })
+    }
+}
+
+impl std::error::Error for PairStartError {}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ApprovalOutcome {
+    Approved,
+    TimedOut,
+    Cancelled,
+}
+
+/// Wait up to `deadline` for explicit local approval. A dropped sender means the
+/// pending attempt was cancelled or replaced, never that the peer was approved.
+pub(crate) async fn await_pairing(
+    mut wait: watch::Receiver<bool>,
+    deadline: Duration,
+) -> ApprovalOutcome {
+    match timeout(deadline, wait.wait_for(|approved| *approved)).await {
+        Ok(Ok(_)) => ApprovalOutcome::Approved,
+        Ok(Err(_)) => ApprovalOutcome::Cancelled,
+        Err(_) => ApprovalOutcome::TimedOut,
+    }
+}
+
+/// Browser and phone device IDs are 64 lowercase hexadecimal characters.
+/// Reject anything else, including uppercase duplicates and path separators,
+/// before a device ID reaches `devices/<id>`.
+pub(crate) fn valid_peer_id(peer: &str) -> bool {
+    peer.len() == 64 && peer.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+}
+
+/// Accept a full `ghost1.<ticket>.<token>` invitation or a bare token.
+pub(crate) fn invitation_token(invite: &str) -> &str {
+    let invite = invite.trim();
+    match invite.strip_prefix("ghost1.") {
+        Some(rest) => rest.rsplit_once('.').map_or("", |(_, token)| token),
+        None => invite,
+    }
+}
+
+#[derive(Debug, Default, PartialEq, Eq)]
+struct DaemonFlags {
+    emulator: bool,
+    web: bool,
+    web_host: Option<String>,
+}
+
+fn parse_daemon_flags(args: &[String]) -> Result<DaemonFlags> {
+    let mut flags = DaemonFlags::default();
+    let mut args = args.iter();
+    while let Some(arg) = args.next() {
+        match arg.as_str() {
+            "--emulator" => flags.emulator = true,
+            "--web" => flags.web = true,
+            "--web-host" => {
+                let value = args
+                    .next()
+                    .context(format!("--web-host requires a value\n{USAGE}"))?;
+                ensure!(
+                    !value.starts_with('-'),
+                    "--web-host requires a value\n{USAGE}"
+                );
+                ensure!(
+                    flags.web_host.is_none(),
+                    "--web-host may be given once\n{USAGE}"
+                );
+                flags.web_host = Some(value.clone());
+            }
+            other => anyhow::bail!("Unknown argument: {other}\n{USAGE}"),
+        }
+    }
+    ensure!(
+        flags.web || flags.web_host.is_none(),
+        "--web-host requires --web\n{USAGE}"
+    );
+    Ok(flags)
+}
 
 struct Access {
     previews: HashMap<u16, preview::Grant>,
@@ -37,7 +163,7 @@ struct Access {
     invite: Option<(String, Instant)>,
     invite_seq: u64,
     rendezvous: Option<pair_code::RendezvousHandle>,
-    pending: Option<(String, Instant, watch::Sender<bool>)>,
+    pending: Option<PendingPairing>,
     sessions: HashMap<String, Arc<Session>>,
     inbox_hashes: HashMap<String, files::HashCache>,
     offer_signals: HashMap<String, watch::Sender<u64>>,
@@ -61,28 +187,108 @@ impl Access {
             .or_insert_with(|| watch::channel(0).0)
             .send_modify(|v| *v = v.wrapping_add(1));
     }
+
+    pub(crate) fn pending_is_live(&self) -> bool {
+        self.pending.as_ref().is_some_and(PendingPairing::is_live)
+    }
+
+    /// Drop a pending attempt whose waiting receiver is already gone. Never
+    /// clears a live attempt because a new one is only installed after the
+    /// liveness check in `begin_pairing`.
+    pub(crate) fn clear_dead_pending(&mut self) {
+        if self
+            .pending
+            .as_ref()
+            .is_some_and(|pending| pending.tx.receiver_count() == 0)
+        {
+            self.pending = None;
+        }
+    }
+
+    /// Check and consume the invitation, clear its rendezvous, and install a
+    /// pending approval that a local `ghostctl approve` must accept.
+    pub(crate) fn begin_pairing(
+        &mut self,
+        peer: &str,
+        invite: &str,
+    ) -> Result<watch::Receiver<bool>, PairStartError> {
+        if !valid_peer_id(peer) {
+            return Err(PairStartError::InvalidPeer);
+        }
+        let token = invitation_token(invite);
+        if token.is_empty() {
+            return Err(PairStartError::InvalidInvitation);
+        }
+        let Some((auth, at)) = self.invite.as_ref() else {
+            return Err(PairStartError::NoInvitation);
+        };
+        if auth != token || at.elapsed() >= INVITE_TTL {
+            return Err(PairStartError::InvalidInvitation);
+        }
+        if self.pending_is_live() {
+            return Err(PairStartError::Busy);
+        }
+        self.pending = None;
+        self.invite = None;
+        self.rendezvous.take();
+        let (tx, rx) = watch::channel(false);
+        self.pending = Some(PendingPairing {
+            peer: peer.to_owned(),
+            started: Instant::now(),
+            tx,
+        });
+        eprintln!(
+            "Compare the device ID before approving. Full shell access as your user.\nghostctl approve {peer}"
+        );
+        Ok(rx)
+    }
+
+    pub(crate) fn trusted_watch(&self, peer: &str) -> Option<watch::Receiver<bool>> {
+        self.trusted.get(peer).map(watch::Sender::subscribe)
+    }
+
+    pub(crate) fn is_trusted(&self, peer: &str) -> bool {
+        self.trusted.contains_key(peer)
+    }
 }
 
 fn local(state: &mut Access, req: &Request, ticket: &str) -> Result<String> {
     match req {
         Request::Invite => {
+            ensure!(!state.pending_is_live(), "Pairing already in progress");
+            state.pending = None;
             state.rendezvous.take();
             state.invite_seq = state.invite_seq.wrapping_add(1);
             let token = nonce()?;
             state.invite = Some((token.clone(), Instant::now()));
-            state.pending = None;
             Ok(format!("ghost1.{ticket}.{token}"))
         }
         Request::Approve(peer) => {
-            let (who, start, tx) = state.pending.as_ref().context("No pending pairing")?;
+            ensure!(valid_peer_id(peer), "Invalid device ID");
+            let pending = state.pending.as_ref().context("No pending pairing")?;
             ensure!(
-                who == peer && start.elapsed() < Duration::from_secs(90) && tx.receiver_count() > 0,
+                pending.peer == *peer && pending.started.elapsed() < APPROVAL_TTL,
                 "Request expired or identity mismatch"
             );
-            fs::write(state.dir.join(peer), b"approved")?;
-            let (_, _, tx) = state.pending.take().unwrap();
+            let device_path = state.dir.join(peer);
+            let prior_device = fs::read(&device_path).ok();
+            fs::write(&device_path, b"approved")?;
+            // Notify the waiter before inserting trust so a dropped receiver
+            // fails without leaving a trusted peer or a new device file behind.
+            if pending.tx.send(true).is_err() {
+                match prior_device {
+                    Some(bytes) => {
+                        let _ = fs::write(&device_path, bytes);
+                    }
+                    None => {
+                        let _ = fs::remove_file(&device_path);
+                    }
+                }
+                state.pending = None;
+                anyhow::bail!("Request expired or identity mismatch");
+            }
+            state.pending = None;
             state.trusted.insert(peer.clone(), watch::channel(true).0);
-            tx.send(true)?;
             Ok("Approved".into())
         }
         Request::Revoke(peer) => {
@@ -111,11 +317,10 @@ fn local(state: &mut Access, req: &Request, ticket: &str) -> Result<String> {
         Request::List => {
             state.prune_ended();
             let mut text = state.list_previews();
-            if let Some((peer, at, tx)) = &state.pending
-                && tx.receiver_count() > 0
-                && at.elapsed() < Duration::from_secs(90)
+            if let Some(pending) = &state.pending
+                && pending.is_live()
             {
-                text += &format!("pending {peer}\n");
+                text += &format!("pending {}\n", pending.peer);
             }
             for peer in state.trusted.keys() {
                 text += &format!("trusted {peer}\n");
@@ -168,24 +373,15 @@ async fn handle(
     let req = timeout(Duration::from_secs(10), receive(input)).await??;
     if let Request::Pair(token) = &req {
         ensure!(peer != "local", "Pair remotely");
-        let mut wait = {
-            let mut s = state.lock().unwrap();
-            let (auth, at) = s.invite.as_ref().context("No active invitation")?;
-            ensure!(
-                auth == token && at.elapsed() < Duration::from_secs(120),
-                "Invalid or expired invitation"
-            );
-            s.invite = None;
-            s.rendezvous.take();
-            let (tx, rx) = watch::channel(false);
-            s.pending = Some((peer.into(), Instant::now(), tx));
-            eprintln!(
-                "Compare the device ID before approving. Full shell access as your user.\nghostctl approve {peer}"
-            );
-            rx
-        };
-        timeout(Duration::from_secs(90), wait.changed()).await??;
-        return write(out, OK, b"paired").await;
+        let wait = state.lock().unwrap().begin_pairing(peer, token)?;
+        match await_pairing(wait, APPROVAL_TTL).await {
+            ApprovalOutcome::Approved => return write(out, OK, b"paired").await,
+            ApprovalOutcome::TimedOut => {
+                state.lock().unwrap().clear_dead_pending();
+                anyhow::bail!("Pairing timed out");
+            }
+            ApprovalOutcome::Cancelled => anyhow::bail!("Pairing cancelled"),
+        }
     }
     if matches!(req, Request::InviteCode) {
         ensure!(peer == "local", "Local control only");
@@ -422,10 +618,7 @@ async fn main() -> Result<()> {
     if args.first().is_some_and(|arg| arg == "images") {
         return images::manage(dir, &args[1..]);
     }
-    ensure!(
-        args.is_empty() || args == ["--emulator"],
-        "Usage: ghostd [upgrade | images | --emulator]"
-    );
+    let flags = parse_daemon_flags(&args)?;
     let lock = fs::OpenOptions::new()
         .write(true)
         .create(true)
@@ -446,7 +639,11 @@ async fn main() -> Result<()> {
     let key = fs::read(secret)?
         .try_into()
         .map_err(|_| anyhow::anyhow!("Invalid identity"))?;
-    let emulator = std::env::args().nth(1).as_deref() == Some("--emulator");
+    let emulator = flags.emulator;
+    let web_config = flags
+        .web
+        .then(|| web::WebConfig::new(flags.web_host.as_deref()))
+        .transpose()?;
     let ep = Node::host(&key, emulator).await?;
     let devices = dir.join("devices");
     fs::create_dir_all(&devices)?;
@@ -480,6 +677,28 @@ async fn main() -> Result<()> {
         "Host {}. Run ghostctl invite to pair.",
         transport::identity(&key)
     );
+    let (web_shutdown, mut web_task) = match web_config {
+        Some(config) => {
+            let listener = tokio::net::TcpListener::bind(web::WEB_BIND)
+                .await
+                .with_context(|| {
+                    format!(
+                        "Ghost Web could not bind {}; another process may be using the port",
+                        web::WEB_BIND
+                    )
+                })?;
+            let (shutdown, rx) = watch::channel(false);
+            let state = state.clone();
+            let task = tokio::spawn(async move {
+                if let Err(error) = web::serve(listener, state, config, rx).await {
+                    eprintln!("Ghost Web stopped: {error:#}");
+                }
+            });
+            eprintln!("Ghost Web listening on http://{}", web::WEB_BIND);
+            (Some(shutdown), Some(task))
+        }
+        None => (None, None),
+    };
     let mut cleanup = tokio::time::interval(Duration::from_secs(15));
     let mut accepting = Box::pin(ep.accept_incoming());
     loop {
@@ -505,6 +724,15 @@ async fn main() -> Result<()> {
                 );
             }
         }
+    }
+    if let Some(shutdown) = web_shutdown {
+        let _ = shutdown.send(true);
+    }
+    if let Some(mut task) = web_task.take()
+        && timeout(Duration::from_secs(2), &mut task).await.is_err()
+    {
+        task.abort();
+        let _ = task.await;
     }
     let rendezvous = state.lock().unwrap().rendezvous.take();
     if let Some(handle) = rendezvous {
@@ -563,7 +791,9 @@ mod tests {
                     .unwrap()
                     .pending
                     .as_ref()
-                    .is_some_and(|(who, _, tx)| who == device && tx.receiver_count() > 0)
+                    .is_some_and(|pending| {
+                        pending.peer == device && pending.tx.receiver_count() > 0
+                    })
                 {
                     return;
                 }
@@ -700,7 +930,10 @@ mod tests {
             .await?;
         assert_eq!(read(&mut reader).await?.0, OK);
         assert_eq!(read(&mut reader).await?.0, SNAPSHOT);
-        timeout(Duration::from_secs(1), task).await???;
+        let taken_over = timeout(Duration::from_secs(1), task)
+            .await??
+            .expect_err("superseded attach must report takeover");
+        assert_eq!(taken_over.to_string(), "Session taken over");
         reserve(
             &mut state.lock().unwrap(),
             "phone",
@@ -1024,6 +1257,118 @@ mod tests {
         assert!(!peer_dir.join("offers").exists());
         assert!(!peer_dir.join("offer.json").exists());
         assert!(!peer_dir.join("outgoing").exists());
+        Ok(())
+    }
+
+    #[test]
+    fn daemon_flags_accept_combinations_and_reject_bad_usage() {
+        let parse = |args: &[&str]| {
+            parse_daemon_flags(&args.iter().map(ToString::to_string).collect::<Vec<_>>())
+        };
+        assert_eq!(parse(&[]).unwrap(), DaemonFlags::default());
+        assert_eq!(
+            parse(&["--emulator"]).unwrap(),
+            DaemonFlags {
+                emulator: true,
+                web: false,
+                web_host: None,
+            }
+        );
+        assert_eq!(
+            parse(&["--web", "--emulator"]).unwrap(),
+            DaemonFlags {
+                emulator: true,
+                web: true,
+                web_host: None,
+            }
+        );
+        assert_eq!(
+            parse(&["--emulator", "--web-host", "box.ts.net:8443", "--web"]).unwrap(),
+            DaemonFlags {
+                emulator: true,
+                web: true,
+                web_host: Some("box.ts.net:8443".into()),
+            }
+        );
+        assert!(
+            parse(&["--unknown"])
+                .unwrap_err()
+                .to_string()
+                .contains("Unknown argument")
+        );
+        assert!(parse(&["--web", "--web-host"]).is_err());
+        assert!(parse(&["--web-host", "box.ts.net"]).is_err());
+        assert!(parse(&["--web", "--web-host", "--emulator"]).is_err());
+        assert!(parse(&["--web", "--web-host", "a", "--web-host", "b"]).is_err());
+    }
+
+    #[test]
+    fn invitation_tokens_accept_full_or_bare() {
+        assert_eq!(invitation_token("ghost1.ticket.token"), "token");
+        assert_eq!(invitation_token("  bare-token  "), "bare-token");
+        assert_eq!(invitation_token("ghost1.only-ticket"), "");
+        assert_eq!(invitation_token(""), "");
+    }
+
+    #[tokio::test]
+    async fn invite_code_rejects_live_pending_without_clobbering() -> Result<()> {
+        let s = test_state();
+        let dir = s.lock().unwrap().dir.clone();
+        fs::create_dir(&dir)?;
+        let device = "f".repeat(64);
+        let token = {
+            let mut access = s.lock().unwrap();
+            local(&mut access, &Request::Invite, "ticket")?;
+            access.invite.as_ref().unwrap().0.clone()
+        };
+        let rx = s.lock().unwrap().begin_pairing(&device, &token)?;
+        let err = attempt(&s, "local", Request::InviteCode)
+            .await
+            .expect_err("InviteCode must not clobber a live pending pair");
+        assert!(
+            err.to_string().contains("Pairing already in progress"),
+            "unexpected error: {err}"
+        );
+        assert!(
+            s.lock()
+                .unwrap()
+                .pending
+                .as_ref()
+                .is_some_and(|pending| pending.peer == device && pending.tx.receiver_count() > 0)
+        );
+        local(
+            &mut s.lock().unwrap(),
+            &Request::Approve(device.clone()),
+            "",
+        )?;
+        assert_eq!(
+            await_pairing(rx, APPROVAL_TTL).await,
+            ApprovalOutcome::Approved
+        );
+        fs::remove_dir_all(dir)?;
+        Ok(())
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn framed_pair_timeout_clears_pending_and_unblocks_new_invite() -> Result<()> {
+        let s = test_state();
+        let dir = s.lock().unwrap().dir.clone();
+        fs::create_dir(&dir)?;
+        let device = "e".repeat(64);
+        let issue = || -> Result<String> {
+            let mut access = s.lock().unwrap();
+            local(&mut access, &Request::Invite, "ticket")?;
+            Ok(access.invite.as_ref().unwrap().0.clone())
+        };
+        let token = issue()?;
+        let mut future = Box::pin(attempt(&s, &device, Request::Pair(token)));
+        wait_for_approval(&s, &device, future.as_mut()).await;
+        tokio::time::advance(APPROVAL_TTL + Duration::from_secs(1)).await;
+        assert!(future.await.is_err());
+        assert!(!s.lock().unwrap().pending_is_live());
+        // A timed-out pending receiver must not block a fresh invitation.
+        assert!(!issue()?.is_empty());
+        fs::remove_dir_all(dir)?;
         Ok(())
     }
 }

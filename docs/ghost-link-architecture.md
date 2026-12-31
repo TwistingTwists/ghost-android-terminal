@@ -98,6 +98,7 @@ Output is journaled and recovered automatically; **input is never journaled, que
 
 ## Related Documentation
 
+- [Ghost Web](ghost-web.md) covers the v1 browser terminal over loopback and Tailscale Serve, using WebSocket and libghostty WASM.
 - [Ghost Link setup, desktop CLI, file transfers & `ghost-rsh`](../ghost-link/README.md)
 - [HTTP & WebSocket port previews on Android (`ghost/forward/1`)](ghost-link-preview.md)
 - [Travel, handoff & connection-recorder regression tests](ghost-link-travel.md)

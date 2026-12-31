@@ -167,6 +167,7 @@ Application / ViewModel owners (survive Activity & Compose recreation)
 | `PreviewState` | `PreviewController` | `app/src/main/java/dev/local/ghostterm/link/tunnels/PreviewRegistry.kt` |
 | `LinkLifetime.Lease` | `LinkLifetime` | `app/src/main/java/dev/local/ghostterm/link/transport/LinkLifetime.kt` |
 | `PairingState` | `Pairing` | `app/src/main/java/dev/local/ghostterm/link/recovery/Pairing.kt` |
+| Ghost Web pairing attempt, browser credential | `Access` / ghostd web adapter (web module) | `ghost-link/apps/ghostd/src/` |
 | `DiscoveryState` | `DiscoveryController` | `app/src/main/java/dev/local/ghostterm/ui/link/Discovery.kt` |
 | `DraftState` | `LinkTools` | `app/src/main/java/dev/local/ghostterm/link/recovery/RecoveryTools.kt` |
 | `RouteChanges.RouteState` | `RouteChanges` | `app/src/main/java/dev/local/ghostterm/link/transport/RouteChanges.kt` |
@@ -195,6 +196,79 @@ Any entry -- stop / forget host / lock --> Closed
 ```
 
 Closing the panel or changing shells leaves the entries alone. Renaming a device updates the open panel draft and active tunnel headers in place without interrupting running tunnels. A host disconnect closes its transport. A phone port conflict fails only the new attempt. The native listener reserves IPv4 and IPv6 together. On updated hosts Android reports the actual port and waits for confirmation before showing the browser address.
+
+## Ghost Web
+
+Ghost Web reuses the Ghost Link pairing slot, trusted-device store, and `Session`
+attachment. The browser identity/pairing adapter is the only new primitive;
+its server attempt and browser credential are separate from the existing
+`Session` lifecycle that owns WebSocket attachment.
+
+```text
+Server pairing attempt (Access)
+  Idle -- POST /api/pair (valid invite) --> Pending(browser-id, deadline, watch)
+  Pending -- ghostctl approve <browser-id> --> Approved
+  Pending -- 90 s deadline --> Expired
+  Pending -- requester cancel or disconnect --> Cancelled
+  Approved | Expired | Cancelled -- terminal (late approvals ignored)
+  Pending -- another valid POST /api/pair --> stays Pending (new attempt rejected)
+
+Invitation (Access.invite)
+  Idle -- ghostctl invite --> Issued(token, 120 s)
+  Issued -- accepted pair request --> Consumed (first accepted attempt only)
+  Issued -- 120 s deadline --> Expired
+  Pending -- ghostctl invite / invite-code --> rejected "Pairing already in progress"
+
+Browser credential
+  Unpaired -- approved (HttpOnly cookie set) --> Paired(cookie)
+  Paired -- revoke / /ws 403 / /api/me paired:false --> Unpaired
+  Paired -- missing or invalid cookie / 401 --> Unpaired
+  Paired -- browser storage cleared --> Unpaired
+
+Browser UI pairing request
+  Idle -- submit invitation --> Requesting
+  Requesting -- accepted by host --> PendingApproval
+  Requesting -- invalid/expired/consumed invite (403), busy (409), error --> Failed
+  PendingApproval -- approval --> Paired
+  PendingApproval -- 90 s timeout or error --> Failed
+  PendingApproval -- cancel or page close --> Cancelled (approval rolled back)
+  Failed | Cancelled -- submit new invitation --> Requesting
+  Paired -- revoke, 403, 401, or storage cleared --> Unpaired
+
+WebSocket attach (Session)
+  Attach -- same-owner newer connection --> superseded: ERROR "Session taken over" sent
+  Superseded socket -- server closes --> old tab stops auto-reconnect (manual "Reattach here")
+  Superseded tab -- "Reattach here" --> new Attach (supersedes the other tab)
+  Attach -- revoke --> closed (next /ws returns 403; /api/me returns paired:false)
+  Attach -- socket close or DETACH --> PTY left alive
+```
+
+The single-use invitation and the one live pending slot are owned by `Access`,
+beside phone pairing. The pending attempt owns its browser id, 90-second
+deadline, and revocation watch sender; the adapter keeps no second copy. A
+dropped waiting request releases the slot, and the watch sender ties approval
+delivery to that attempt. Approved, Expired, and Cancelled stay terminal and
+ignore late approvals or duplicate pair replies. While a pending pairing is
+live, `ghostctl invite` and `ghostctl invite-code` are rejected with "Pairing
+already in progress". A second browser pair request is rejected without
+clobbering the existing pending pairing; because the single-use invitation is
+normally already consumed it returns 403 (invalid or no invitation), and 409
+busy only when a valid unused invitation exists. Pair request bodies have a
+short read timeout and concurrency cap; a failed or aborted approval leaves no trusted
+device state, and a client cancel rolls back an approval in progress.
+
+The browser credential is only the cookie set on approval (Secure and
+`__Host-` when the request arrives over HTTPS). `/api/me` returns 200
+`{"paired":false}` when unpaired or revoked; `/ws` returns 401 only when the
+cookie is missing or invalid and 403 when the identity is revoked. Clearing the
+cookie or revoking the device returns the page to Unpaired. WebSocket attach
+uses the existing `Session` lifecycle: owner filtering, the single-writer rule
+where the same owner's newest connection supersedes the older one, `DELTA`/
+`FULL` sync with no input replay, and `DETACH` leaving the PTY alive. Before
+closing a superseded socket the server sends `ERROR` `Session taken over`;
+that tab stops auto-reconnect, shows a manual "Reattach here" action that
+supersedes the other tab, and does not loop. Revocation closes the live
+WebSocket through the existing watch.
 
 ## Pane selection
 

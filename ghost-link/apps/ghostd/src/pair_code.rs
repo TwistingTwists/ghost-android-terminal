@@ -1,5 +1,5 @@
 use crate::State;
-use anyhow::Result;
+use anyhow::{Result, ensure};
 use ghost_link::{
     nonce, pair_code,
     transport::{self, Node},
@@ -48,9 +48,14 @@ impl Drop for RendezvousHandle {
 }
 
 pub(crate) async fn start_invite_code(state: &State, ticket: &str, local: bool) -> Result<String> {
+    ensure!(
+        !state.lock().unwrap().pending_is_live(),
+        "Pairing already in progress"
+    );
     let host_id = transport::host_id(ticket)?;
     let seq = {
         let mut s = state.lock().unwrap();
+        ensure!(!s.pending_is_live(), "Pairing already in progress");
         s.rendezvous.take();
         s.invite = None;
         s.pending = None;
@@ -68,7 +73,9 @@ pub(crate) async fn start_invite_code(state: &State, ticket: &str, local: bool) 
     let installed = {
         let mut s = state.lock().unwrap();
         if s.invite_seq != seq {
-            false
+            Err("Pairing request superseded")
+        } else if s.pending_is_live() {
+            Err("Pairing already in progress")
         } else {
             s.invite = Some((token, Instant::now()));
             s.pending = None;
@@ -78,12 +85,12 @@ pub(crate) async fn start_invite_code(state: &State, ticket: &str, local: bool) 
                 invitation,
                 CODE_TTL,
             ));
-            true
+            Ok(())
         }
     };
-    if !installed {
+    if let Err(message) = installed {
         ep.close().await;
-        anyhow::bail!("Pairing request superseded");
+        anyhow::bail!("{message}");
     }
 
     Ok(format!("{code}\n{host_id}"))
