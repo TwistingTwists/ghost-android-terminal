@@ -624,55 +624,6 @@ fn rfind_nth_crlf_end(a: &[u8], b: &[u8], target: usize) -> Option<usize> {
     None
 }
 
-/// Find the byte offset within `a ++ b` immediately after the `target`-th `\n`
-/// scanning backwards from the end of `a ++ b`.
-fn rfind_nth_lf_end(a: &[u8], b: &[u8], target: usize) -> Option<usize> {
-    if target == 0 {
-        return Some(a.len() + b.len());
-    }
-    let mut found = 0usize;
-    for (slice_base, slice) in [(a.len(), b), (0, a)] {
-        let mut i = slice.len();
-        while i > 0 {
-            i -= 1;
-            if slice[i] == b'\n' {
-                found += 1;
-                if found == target {
-                    return Some(slice_base + i + 1);
-                }
-            }
-        }
-    }
-    None
-}
-
-/// Advance past any partial SGR tail or UTF-8 continuation bytes at the start
-/// of an expired journal window so `vt100` begins on a clean character boundary.
-fn align_expired_start(a: &[u8], b: &[u8], pending_sgr: bool) -> usize {
-    let total = a.len() + b.len();
-    let mut start = 0usize;
-    if pending_sgr && total > 0 {
-        let first = slice_pair_byte(a, b, 0);
-        if first != 0x1b
-            && (first == b'[' || (0x30..=0x3b).contains(&first) || first == b'm')
-        {
-            let mut k = usize::from(first == b'[');
-            let limit = total.min(MAX_SGR_PARAM_LEN + 2);
-            while k < limit && (0x30..=0x3b).contains(&slice_pair_byte(a, b, k)) {
-                k += 1;
-            }
-            if k < limit && slice_pair_byte(a, b, k) == b'm' {
-                start = k + 1;
-            }
-        }
-    }
-    let utf8_limit = (start + 3).min(total);
-    while start < utf8_limit && (slice_pair_byte(a, b, start) & 0xc0) == 0x80 {
-        start += 1;
-    }
-    start
-}
-
 /// Find the byte offset within `a ++ b` (restricted to `0..limit`) right after
 /// the last pure SGR reset (`\x1b[m` or `\x1b[0...0m` with no `;` or `:` operands).
 fn rfind_pure_sgr_reset(a: &[u8], b: &[u8], limit: usize) -> Option<usize> {
@@ -776,6 +727,8 @@ struct Screen {
     size: PtySize,
     /// Journal byte offset up to which `self.parser` has caught up.
     vt_cursor: u64,
+    /// Latest journal start known to retain a full screen and history of CRLF lines.
+    safe_oldest: u64,
     scanner: EscapeScanner,
     pending_lazy_sgr: bool,
     /// Exact `vt100::Attrs` at journal offset `sgr_cursor` (always `>= journal.oldest()`).
@@ -855,6 +808,7 @@ impl Screen {
             journal: sync::Journal::default(),
             size,
             vt_cursor: 0,
+            safe_oldest: 0,
             scanner: EscapeScanner::default(),
             pending_lazy_sgr: false,
             sgr_state: SgrState::default(),
@@ -956,9 +910,21 @@ impl Screen {
         let prev_partial = self.scanner.partial_len() as u64;
         let esc_start = pre_head.saturating_sub(prev_partial);
 
-        // Preserve exact SGR state for any bytes about to be evicted from `Journal::WINDOW`.
         let post_head = pre_head + bytes.len() as u64;
         let new_oldest = post_head.saturating_sub(sync::WINDOW as u64);
+        if new_oldest > self.vt_cursor.max(self.safe_oldest) {
+            // Long wrapped lines and CR-only progress updates can still depend on
+            // the oldest byte. Parse before losing it unless enough complete lines
+            // remain. Reserve scan headroom to avoid rescanning 1 MiB per small read.
+            let start = new_oldest + (sync::WINDOW / 8) as u64;
+            if !eager_scroll_region && let Some(cut) = self.trim_boundary(start, esc_start) {
+                self.safe_oldest = cut - 2; // Keep the CRLF itself for catch_up_vt.
+            } else {
+                self.ensure_vt_caught_up();
+            }
+        }
+
+        // Preserve exact SGR state for any bytes about to be evicted.
         if new_oldest > self.sgr_cursor {
             self.advance_sgr_to(new_oldest);
         }
@@ -1006,6 +972,17 @@ impl Screen {
         self.catch_up_vt(trim_cap, allow_trim);
     }
 
+    fn trim_boundary(&self, start: u64, end: u64) -> Option<u64> {
+        let history = if self.parser.screen().alternate_screen() {
+            0
+        } else {
+            HISTORY
+        };
+        let (a, b) = self.journal.slices_range(start, end)?;
+        let offset = rfind_nth_crlf_end(a, b, history + usize::from(self.size.rows) + 2)?;
+        Some(start + offset as u64)
+    }
+
     fn catch_up_vt(&mut self, trim_cap: u64, allow_trim: bool) {
         let head = self.journal.head();
         if self.vt_cursor == head {
@@ -1015,43 +992,18 @@ impl Screen {
         let expired = self.vt_cursor < oldest;
         let scan_start = self.vt_cursor.max(oldest);
         let trim_end = trim_cap.clamp(scan_start, head);
-        let target_lines = if self.parser.screen().alternate_screen() {
-            usize::from(self.size.rows) + 2
+        let cut_offset = if allow_trim || expired {
+            self.trim_boundary(scan_start, trim_end)
         } else {
-            HISTORY + usize::from(self.size.rows) + 2
+            None
         };
-
-        let mut cut_offset = None;
-        let mut needs_newline_prefix = false;
-        if (allow_trim || expired)
-            && let Some((a, b)) = self.journal.slices_range(scan_start, trim_end)
-        {
-            if let Some(rel) = rfind_nth_crlf_end(a, b, target_lines) {
-                let candidate = scan_start + rel as u64;
-                if candidate > self.vt_cursor {
-                    cut_offset = Some(candidate);
-                    needs_newline_prefix = true;
-                }
-            } else if expired {
-                if let Some(rel) = rfind_nth_lf_end(a, b, target_lines) {
-                    cut_offset = Some(scan_start + rel as u64);
-                    needs_newline_prefix = true;
-                } else {
-                    let aligned = align_expired_start(a, b, self.pending_lazy_sgr);
-                    cut_offset = Some(scan_start + aligned as u64);
-                }
-            }
-        }
+        debug_assert!(!expired || cut_offset.is_some());
 
         if let Some(mut cut) = cut_offset {
             cut = cut.max(self.sgr_cursor);
             self.advance_sgr_to(cut);
             cut = cut.max(self.sgr_cursor);
-            if needs_newline_prefix {
-                self.parser.process(b"\x18\r\n");
-            } else {
-                self.parser.process(b"\x18");
-            }
+            self.parser.process(b"\x18\r\n");
             let mut sgr_seq = Vec::with_capacity(32);
             self.sgr_state.emit_reset_and_apply(&mut sgr_seq);
             self.parser.process(&sgr_seq);
@@ -1073,6 +1025,7 @@ impl Screen {
         }
 
         self.vt_cursor = head;
+        self.safe_oldest = head;
         self.sgr_cursor = head;
         self.sgr_state = SgrState::from_vt100(self.parser.screen());
         self.pending_lazy_sgr = false;
@@ -3012,6 +2965,26 @@ mod sync_tests {
         assert!(!host.parser.screen().alternate_screen());
         host.ensure_vt_caught_up();
         assert!(host.parser.screen().contents().contains("NORMAL"));
+    }
+
+    #[test]
+    fn journal_eviction_preserves_wrapped_cursor() {
+        let mut host = screen();
+        host.process(&vec![b'x'; sync::WINDOW + 17]);
+        host.ensure_vt_caught_up();
+        assert_eq!(host.parser.screen().cursor_position(), (23, 33));
+    }
+
+    #[test]
+    fn journal_eviction_preserves_output_above_progress() {
+        let mut host = screen();
+        host.process(b"important prior output\r\n");
+        host.process(&b"\rprogress 100%".repeat(90_000));
+        host.ensure_vt_caught_up();
+        assert_eq!(
+            host.parser.screen().contents(),
+            "important prior output\nprogress 100%"
+        );
     }
 
     #[test]
