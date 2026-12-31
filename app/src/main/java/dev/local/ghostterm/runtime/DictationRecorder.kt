@@ -34,6 +34,19 @@ internal class DictationRecorder(
         shouldStop: () -> Boolean,
         onChunk: (PcmChunk) -> Unit,
         onStarted: () -> Unit,
+    ) = capture(shouldStop, onChunk, onStarted, streaming = false)
+
+    override suspend fun recordFrames(
+        shouldStop: () -> Boolean,
+        onFrame: (PcmChunk) -> Unit,
+        onStarted: () -> Unit,
+    ) = capture(shouldStop, onFrame, onStarted, streaming = true)
+
+    private suspend fun capture(
+        shouldStop: () -> Boolean,
+        onChunk: (PcmChunk) -> Unit,
+        onStarted: () -> Unit,
+        streaming: Boolean,
     ): Unit = withContext(io) {
         microphone.withLock {
             val input = checkNotNull(sequenceOf(16_000, 48_000, 44_100).firstNotNullOfOrNull(::open)) {
@@ -43,20 +56,29 @@ internal class DictationRecorder(
                 input.startRecording()
                 check(input.recordingState == AudioRecord.RECORDSTATE_RECORDING) { "The microphone could not start." }
                 withContext(Dispatchers.Main) { onStarted() }
-                val chunks = DictationChunks(input.sampleRate)
-                val buffer = ShortArray(input.sampleRate / 50)
+                val chunks = if (streaming) null else DictationChunks(input.sampleRate)
+                val buffer = ShortArray(if (streaming) input.sampleRate / 10 else input.sampleRate / 50)
+                var buffered = 0
                 val deadline = SystemClock.elapsedRealtime() + MAX_SECONDS * 1_000L
                 while (!shouldStop() && SystemClock.elapsedRealtime() < deadline) {
                     currentCoroutineContext().ensureActive()
-                    val count = input.read(buffer, 0, minOf(buffer.size, chunks.remaining), AudioRecord.READ_NON_BLOCKING)
+                    val room = if (chunks == null) buffer.size - buffered else minOf(buffer.size, chunks.remaining)
+                    val count = input.read(buffer, buffered, room, AudioRecord.READ_NON_BLOCKING)
                     check(count >= 0) { "Microphone capture stopped unexpectedly." }
                     if (count == 0) {
                         delay(10)
-                    } else {
+                    } else if (chunks != null) {
                         chunks.append(buffer, count)?.let { onChunk(PcmChunk(it, input.sampleRate)) }
+                    } else {
+                        buffered += count
+                        if (buffered == buffer.size) {
+                            onChunk(PcmChunk(buffer.copyOf(), input.sampleRate))
+                            buffered = 0
+                        }
                     }
                 }
-                chunks.finish()?.let { onChunk(PcmChunk(it, input.sampleRate)) }
+                if (buffered > 0) onChunk(PcmChunk(buffer.copyOf(buffered), input.sampleRate))
+                chunks?.finish()?.let { onChunk(PcmChunk(it, input.sampleRate)) }
             } finally {
                 try {
                     if (input.recordingState == AudioRecord.RECORDSTATE_RECORDING) input.stop()

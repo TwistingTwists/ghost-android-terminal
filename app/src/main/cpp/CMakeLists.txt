@@ -49,3 +49,13 @@ target_include_directories(ghostterm PRIVATE "${GHOSTTY_HOME}/include")
 target_link_libraries(ghostterm PRIVATE ghostty phonon25 miskal dl log)
 target_link_options(ghostterm PRIVATE -Wl,--exclude-libs,liblct_engine.a)
 target_compile_options(ghostterm PRIVATE -Wall -Wextra)
+
+# Isolate TinyASR's Rust runtime from the one linked into ghostterm for Miskal.
+add_library(tinyasr STATIC IMPORTED)
+set_target_properties(tinyasr PROPERTIES
+    IMPORTED_LOCATION "${TINYASR_HOME}/build/aarch64-linux-android/release/libtinyasr.a"
+    INTERFACE_INCLUDE_DIRECTORIES "${TINYASR_HOME}/include")
+add_library(ghosttinyasr SHARED tinyasr_android.cpp)
+target_link_libraries(ghosttinyasr PRIVATE tinyasr dl log m)
+target_link_options(ghosttinyasr PRIVATE -Wl,--exclude-libs,libtinyasr.a)
+target_compile_options(ghosttinyasr PRIVATE -Wall -Wextra -fvisibility=hidden)

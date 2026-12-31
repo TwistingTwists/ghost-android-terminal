@@ -34,6 +34,8 @@ fun interface Transcriber {
     val engine: DictationEngineTag get() = DictationEngineTag.Default
 
     suspend fun transcribe(pcm: ShortArray, sampleRate: Int): String
+    /** A new, lazy session for this take, or null for independent speech chunks. */
+    fun openStream(): TranscriptionStream? = null
     fun preload() = Unit
 
     /**
@@ -44,10 +46,30 @@ fun interface Transcriber {
     fun release() = Unit
 }
 
+/**
+ * One serial consumer owns a stream and closes it before releasing the engine.
+ *
+ *     Open --[push, including silence]--> Open --[finish]--> Final
+ *       |                                                    |
+ *       +--[cancel or failure]--> Closed <------[close]------+
+ */
+interface TranscriptionStream {
+    /** Whole preview so far, or null when the previous preview is still current. */
+    suspend fun push(pcm: ShortArray, sampleRate: Int): String?
+
+    /** Whole final transcript. Empty text retracts any speculative speech. */
+    suspend fun finish(): String
+    suspend fun close()
+}
+
 data class PcmChunk(val pcm: ShortArray, val sampleRate: Int)
 
 fun interface Recorder {
     suspend fun record(shouldStop: () -> Boolean, onChunk: (PcmChunk) -> Unit, onStarted: () -> Unit)
+
+    /** Stream short, contiguous frames without cutting on pauses or dropping silence. */
+    suspend fun recordFrames(shouldStop: () -> Boolean, onFrame: (PcmChunk) -> Unit, onStarted: () -> Unit) =
+        record(shouldStop, onFrame, onStarted)
 
     /** Opens the archive for one recording. The default keeps no audio. */
     fun audio(recordingId: String, sampleRate: Int): AudioSink = AudioSink.Discard
@@ -134,6 +156,7 @@ private class TakeHandle(
     private val released = AtomicBoolean()
 
     fun preload() = transcriber.preload()
+    fun openStream() = transcriber.openStream()
 
     suspend fun transcribe(pcm: ShortArray, sampleRate: Int): String =
         transcriber.transcribe(pcm, sampleRate)
@@ -347,6 +370,8 @@ class DictationController(
         val archive = TakeArchive { rate -> recorder.audio(handle.id, rate) }
         lateinit var take: RunningTake
         val job = scope.launch(start = CoroutineStart.LAZY) { runTake(take) }
+        // A cancelled lazy job may never enter runTake. A running job must close its stream first.
+        job.invokeOnCompletion { handle.release() }
         take = RunningTake(handle, job, stop, archive)
         val installed = synchronized(lock) {
             if (phase === attempt) {
@@ -360,7 +385,6 @@ class DictationController(
             job.start()
         } else {
             job.cancel()
-            handle.release()
         }
     }
 
@@ -531,7 +555,6 @@ class DictationController(
 
     private fun abortTakeInBackground(take: RunningTake, draft: DictationDraft?) {
         take.work.cancel()
-        take.handle.release()
         scope.launch(start = CoroutineStart.UNDISPATCHED) {
             withContext(NonCancellable) {
                 take.work.join()
@@ -580,8 +603,6 @@ class DictationController(
                     current.value = DictationState.Failure.Transcription(error.message, take.handle.engine)
                 }
             }
-        } finally {
-            take.handle.release()
         }
     }
 
@@ -606,26 +627,36 @@ class DictationController(
 
     private suspend fun transcribeRecording(take: RunningTake) = coroutineScope {
         val chunks = Channel<PcmChunk>(Channel.UNLIMITED)
-        launch { recordIntoChannel(take, chunks) }
+        val stream = take.handle.openStream()
         try {
+            launch { recordIntoChannel(take, chunks, stream != null) }
             for (chunk in chunks) {
                 take.archive.write(chunk.pcm, chunk.sampleRate)
-                if (chunk.pcm.all { it == 0.toShort() }) continue
-                val heard = take.handle.transcribe(chunk.pcm, chunk.sampleRate).trim()
-                if (heard.isBlank()) continue
-                appendChunk(take, heard)
+                if (stream != null) {
+                    stream.push(chunk.pcm, chunk.sampleRate)?.let { replaceTranscript(take, it) }
+                } else if (chunk.pcm.any { it != 0.toShort() }) {
+                    val heard = take.handle.transcribe(chunk.pcm, chunk.sampleRate).trim()
+                    if (heard.isNotBlank()) appendChunk(take, heard)
+                }
             }
+            currentCoroutineContext().ensureActive()
+            if (stream != null) replaceTranscript(take, stream.finish())
         } finally {
-            take.archive.close()
-            take.handle.release()
+            try {
+                if (stream != null) withContext(NonCancellable) { stream.close() }
+            } finally {
+                take.archive.close()
+                take.handle.release()
+            }
         }
     }
 
-    private suspend fun recordIntoChannel(take: RunningTake, chunks: Channel<PcmChunk>) {
+    private suspend fun recordIntoChannel(take: RunningTake, chunks: Channel<PcmChunk>, streaming: Boolean) {
         try {
-            recorder.record({ take.stopRecording.isCompleted }, { chunks.trySend(it).getOrThrow() }) {
-                onRecorderStarted(take)
-            }
+            val stop = { take.stopRecording.isCompleted }
+            val emit = { chunk: PcmChunk -> chunks.trySend(chunk).getOrThrow() }
+            val started = { onRecorderStarted(take) }
+            if (streaming) recorder.recordFrames(stop, emit, started) else recorder.record(stop, emit, started)
             currentCoroutineContext().ensureActive()
             synchronized(lock) {
                 val recording = phase as? ControllerPhase.Recording
@@ -661,6 +692,15 @@ class DictationController(
             val rawHeard = take.heard.toString()
             val shown = normalizeDictation(rawHeard, take.aliases)
             updateTranscriptLocked(take, rawHeard, shown, chunkHeard)
+        }
+    }
+
+    private fun replaceTranscript(take: RunningTake, snapshot: String) {
+        val heard = snapshot.trim()
+        synchronized(lock) {
+            if (phase.runningTake !== take) return
+            take.heard.clear().append(heard)
+            updateTranscriptLocked(take, heard, normalizeDictation(heard, take.aliases), chunkHeard = null)
         }
     }
 

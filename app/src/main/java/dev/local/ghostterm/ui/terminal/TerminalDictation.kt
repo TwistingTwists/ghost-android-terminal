@@ -1558,7 +1558,9 @@ private fun ModelSetupDialog(
                 text = {
                     Column {
                         Text(failure?.message ?: engine.info.setupMessage)
-                        TextButton(onClick = onImport) { Text("Install from file") }
+                        if (engine.info.supportsLocalFile) {
+                            TextButton(onClick = onImport) { Text("Install from file") }
+                        }
                         if (engine.info.optional) {
                             TextButton(onClick = onUseDefault) { Text("Use Phonon 2.5") }
                         }

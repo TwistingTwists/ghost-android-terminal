@@ -292,7 +292,9 @@ private fun EngineOption(
                     )
                     // Stacked so the size stays next to Download on a 320 dp phone.
                     TextButton(enabled = !busy, onClick = onInstall, modifier = Modifier.heightIn(min = 48.dp)) { Text(download) }
-                    TextButton(enabled = !busy, onClick = onImport, modifier = Modifier.heightIn(min = 48.dp)) { Text("Install from file") }
+                    if (engine.info.supportsLocalFile) {
+                        TextButton(enabled = !busy, onClick = onImport, modifier = Modifier.heightIn(min = 48.dp)) { Text("Install from file") }
+                    }
                 }
                 is ModelInstallation.Installing -> Column {
                     Text(installation.stage, style = MaterialTheme.typography.bodySmall, color = titleColor)
@@ -306,7 +308,9 @@ private fun EngineOption(
                         color = MaterialTheme.colorScheme.error,
                     )
                     TextButton(enabled = !busy, onClick = onInstall, modifier = Modifier.heightIn(min = 48.dp)) { Text(retry) }
-                    TextButton(enabled = !busy, onClick = onImport, modifier = Modifier.heightIn(min = 48.dp)) { Text("Install from file") }
+                    if (engine.info.supportsLocalFile) {
+                        TextButton(enabled = !busy, onClick = onImport, modifier = Modifier.heightIn(min = 48.dp)) { Text("Install from file") }
+                    }
                     TextButton(enabled = !busy, onClick = onDismissFailure, modifier = Modifier.heightIn(min = 48.dp)) { Text("Dismiss") }
                 }
             }

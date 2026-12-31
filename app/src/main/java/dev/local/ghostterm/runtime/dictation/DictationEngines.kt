@@ -12,6 +12,8 @@ import dev.local.ghostterm.runtime.DictationModel
 import dev.local.ghostterm.runtime.MiskalModel
 import dev.local.ghostterm.runtime.ModelInstallation
 import dev.local.ghostterm.runtime.PhononModel
+import dev.local.ghostterm.runtime.TinyAsrInstallation
+import dev.local.ghostterm.runtime.TinyAsrModel
 import java.io.File
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
@@ -33,6 +35,7 @@ internal data class DictationEngineInfo(
     val optional: Boolean,
     /** The download size, shown on the action that starts the download. */
     val downloadSize: String? = null,
+    val supportsLocalFile: Boolean = true,
 ) {
     val setupMessage: String get() = "Download $label to transcribe speech on this device."
 
@@ -60,6 +63,16 @@ internal object DictationEngineCatalog {
         summary = "Offline default. English-only or multilingual.",
         optional = false,
         downloadSize = "183 MB",
+    )
+
+    val tinyAsr = DictationEngineInfo(
+        id = "tinyasr-en",
+        label = "TinyASR English",
+        shortLabel = "TinyASR",
+        summary = "English only. Live offline preview with a second pass when you stop.",
+        optional = true,
+        downloadSize = "35.3 MB",
+        supportsLocalFile = false,
     )
 
     val miskal = DictationEngineInfo(
@@ -313,6 +326,7 @@ private class HeldTranscriber(
         model.transcribe(pcm, sampleRate)
 
     override fun preload() = model.preload()
+    override fun openStream() = model.openStream()
 
     override fun release() {
         if (released.compareAndSet(false, true)) onRelease()
@@ -343,10 +357,12 @@ internal fun newDictationEngines(
         ioDispatcher,
         englishOnly = { language.get() == DictationLanguage.English },
     )
+    val tinyAsr = TinyAsrModel(TinyAsrInstallation(context, scope, ioDispatcher), scope, ioDispatcher)
     val engines = DictationEngines(
         engines = listOf(
             DictationEngine(DictationEngineCatalog.phonon, phonon),
             DictationEngine(DictationEngineCatalog.miskal, MiskalModel(scope, ioDispatcher, BundledMiskal(context)::open)),
+            DictationEngine(DictationEngineCatalog.tinyAsr, tinyAsr),
         ),
         scope = scope,
         zigSupported = Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q,

@@ -17,9 +17,6 @@ import org.junit.Assert.fail
 import org.junit.Test
 
 class DictationControllerTest {
-    private suspend fun DictationController.awaitReadyReview(): DictationState.Review =
-        state.filterIsInstance<DictationState.Review>().first { it.tail == ReviewTail.Ready }
-
     @Test(timeout = 5_000)
     fun includesTheFinalChunkAfterStop() = runBlocking {
         val finishRecording = CompletableDeferred<Unit>()
@@ -948,11 +945,6 @@ class DictationControllerTest {
         }
     }
 
-    private val oneChunk = Recorder { _, emit, started ->
-        started()
-        emit(PcmChunk(shortArrayOf(1), 16_000))
-    }
-
     private class TestRecorder(private val archive: AudioArchive?, private vararg val chunks: PcmChunk) : Recorder {
         override suspend fun record(shouldStop: () -> Boolean, onChunk: (PcmChunk) -> Unit, onStarted: () -> Unit) {
             onStarted()
@@ -961,22 +953,5 @@ class DictationControllerTest {
 
         override fun audio(recordingId: String, sampleRate: Int): AudioSink =
             archive?.open(recordingId, sampleRate) ?: AudioSink.Discard
-    }
-
-    private class TestArchive : AudioArchive {
-        var samples = 0
-        var capture: AudioCapture? = null
-
-        override fun open(recordingId: String, sampleRate: Int): AudioSink = object : AudioSink {
-            override fun write(pcm: ShortArray) {
-                samples += pcm.size
-            }
-
-            override fun close(): AudioCapture {
-                val kept = AudioCapture("$recordingId.pcm", sampleRate, samples * 1_000L / sampleRate)
-                capture = kept
-                return kept
-            }
-        }
     }
 }

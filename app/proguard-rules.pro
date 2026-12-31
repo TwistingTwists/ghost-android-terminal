@@ -2,6 +2,9 @@
 -keep class dev.local.ghostterm.runtime.Native {
     native <methods>;
 }
+-keep class dev.local.ghostterm.runtime.TinyAsrNative {
+    native <methods>;
+}
 -keep class dev.local.ghostterm.runtime.MiskalNative {
     native <methods>;
 }

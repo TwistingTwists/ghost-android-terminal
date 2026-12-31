@@ -46,7 +46,7 @@ internal fun AboutScreen(state: WorkspaceState, actions: Workspace, version: Str
             contentColor = MaterialTheme.colorScheme.onSurface,
         ) {
             Text(
-                "Licensed under Apache-2.0. Includes JetBrains Mono, Noto Sans Symbols 2, Ghostty, PRoot, and the Miskal EN-LM model and runtime.",
+                "Licensed under Apache-2.0. Includes JetBrains Mono, Noto Sans Symbols 2, Ghostty, PRoot, Miskal EN-LM and the TinyASR runtime. Optional TinyASR downloads include Silero VAD (MIT).",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 12.dp),

@@ -3,6 +3,7 @@ package dev.local.ghostterm.runtime.dictation
 import android.net.Uri
 import dev.local.ghostterm.core.dictation.DictationEngineTag
 import dev.local.ghostterm.core.dictation.DictationLanguage
+import dev.local.ghostterm.core.dictation.TranscriptionStream
 import dev.local.ghostterm.runtime.DictationModel
 import dev.local.ghostterm.runtime.ModelInstallation
 import java.io.File
@@ -117,6 +118,45 @@ class DictationEnginesTest {
                 otherId,
                 engines.transcriber().transcribe(shortArrayOf(1), 16_000),
             )
+        } finally {
+            job.cancel()
+        }
+    }
+
+    @Test
+    fun tinyAsrRequiresExplicitSelectionAndKeepsItsStreamThroughEngineSwitch() = runBlocking {
+        val info = DictationEngineCatalog.tinyAsr
+        val model = FakeModel(info.id, installed = false)
+        val streaming = object : DictationModel by model {
+            override fun openStream() = object : TranscriptionStream {
+                override suspend fun push(pcm: ShortArray, sampleRate: Int) = model.transcribe(pcm, sampleRate)
+                override suspend fun finish() = if (model.visible) "final" else error("Engine closed too early")
+                override suspend fun close() = Unit
+            }
+        }
+        val job = Job()
+        try {
+            val engines = DictationEngines(
+                listOf(
+                    DictationEngine(DictationEngineCatalog.phonon, FakeModel(phonon, installed = true)),
+                    DictationEngine(info, streaming),
+                ),
+                CoroutineScope(job + Dispatchers.Unconfined),
+            )
+            engines.setVisible(true)
+            assertFalse(engines.select(info.id))
+            model.install()
+            assertEquals(phonon, engines.active.value.info.id)
+            assertTrue(engines.select(info.id))
+            val take = engines.transcriber()
+            val stream = checkNotNull(take.openStream())
+            assertEquals(info.id, stream.push(shortArrayOf(1), 16_000))
+            assertTrue(engines.select(phonon))
+            engines.setVisible(false)
+            assertEquals("final", stream.finish())
+            stream.close()
+            take.release()
+            assertFalse(model.visible)
         } finally {
             job.cancel()
         }

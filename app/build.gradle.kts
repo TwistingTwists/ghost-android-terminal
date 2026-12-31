@@ -30,7 +30,17 @@ val miskalAndroid by tasks.registering(Exec::class) {
     })
     outputs.file(miskalDir.resolve("build/aarch64-linux-android/release/liblct_engine.a"))
 }
-tasks.named("preBuild") { dependsOn(ghostAndroid, phononZig, miskalAndroid) }
+val tinyAsrDir = rootProject.file("vendor/tinyasr")
+val tinyAsrAndroid by tasks.registering(Exec::class) {
+    workingDir(tinyAsrDir)
+    commandLine(
+        "cargo", "build", "--locked", "--release", "--lib", "--features", "c-api",
+        "--target", "aarch64-linux-android", "--target-dir", "build",
+    )
+    inputs.files(fileTree(tinyAsrDir) { include("Cargo.toml", "Cargo.lock", "src/**") })
+    outputs.file(tinyAsrDir.resolve("build/aarch64-linux-android/release/libtinyasr.a"))
+}
+tasks.named("preBuild") { dependsOn(ghostAndroid, phononZig, miskalAndroid, tinyAsrAndroid) }
 
 android {
     namespace = "dev.local.ghostterm"
@@ -47,6 +57,7 @@ android {
         ndk { abiFilters += "arm64-v8a" }
         externalNativeBuild.cmake {
             arguments += "-DMISKAL_HOME=$miskalDir"
+            arguments += "-DTINYASR_HOME=$tinyAsrDir"
             arguments += "-DGHOSTTY_HOME=${rootProject.file("native-deps/ghostty")}"
             arguments += "-DPHONON25_HOME=${rootProject.file("native-deps/phonon25")}"
         }

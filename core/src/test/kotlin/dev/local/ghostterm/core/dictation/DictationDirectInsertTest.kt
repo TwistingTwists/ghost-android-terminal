@@ -16,9 +16,6 @@ import org.junit.Test
  * review step, and every way out of that armed tail keeps the paste-once and keep-the-take rules.
  */
 class DictationDirectInsertTest {
-    private suspend fun DictationController.awaitReadyReview(): DictationState.Review =
-        state.filterIsInstance<DictationState.Review>().first { it.tail == ReviewTail.Ready }
-
     @Test(timeout = 5_000)
     fun confirmWhileRecordingStopsCaptureAndInsertsWithoutReview() = runBlocking {
         val finishRecording = CompletableDeferred<Unit>()
