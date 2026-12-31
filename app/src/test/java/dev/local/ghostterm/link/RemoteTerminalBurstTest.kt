@@ -1388,4 +1388,35 @@ class RemoteTerminalBurstTest {
             }
         }
     }
+
+    @Test fun nonPrintableKeyAbandonsPendingEchoBeforeLaterOutput() {
+        val nowNanos = AtomicLong(1_000_000_000L)
+        val scheduler = FakeScheduler(nowNanos)
+        val recorder = LinkRecorder { 1_000L }
+        recorder.start()
+        val backend = RecordingVtBackend()
+        val transport = FakeTransport()
+        val (terminal, access) = openLiveTerminal(backend, transport, nowNanos, scheduler, recorder = recorder)
+        try {
+            // Pending printable input at column 2 ("$ " cursor).
+            terminal.send("a".encodeToByteArray())
+            terminal.key(TerminalKey.Enter, KeyModifiers())
+            transport.deliver(2, "$ a".encodeToByteArray())
+            assertFalse(
+                "Key must abandon pending echo: ${recorder.report()}",
+                recorder.report().contains("Input to echo"),
+            )
+
+            // A later printable keystroke still records and completes on its changed cell.
+            terminal.send("b".encodeToByteArray())
+            transport.deliver(2, "$ ab".encodeToByteArray())
+            assertTrue(
+                "Real echo after key: ${recorder.report()}",
+                recorder.report().contains("Input to echo (n=1)"),
+            )
+        } finally {
+            terminal.close()
+            access.close()
+        }
+    }
 }

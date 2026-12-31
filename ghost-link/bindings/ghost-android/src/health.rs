@@ -242,6 +242,9 @@ fn observe(probe: &mut Probe, now: Instant, app: u64, udp: u64) -> bool {
 }
 
 // Pure evaluation of one check instant while a probe is outstanding.
+// Worst-case detection is INTERVAL + 2 x deadline: a frame arriving just
+// before the deadline keeps the path SLOW at the deadline, then escalates to
+// STALLED one quiet window (deadline duration) later.
 pub fn evaluate(
     mut probe: Probe,
     now: Instant,
@@ -421,8 +424,13 @@ where
         }
     }
 
+    // Only the adaptive monitor acts on Resume/Suspend. The legacy monitor
+    // consumes the signal without changing its interval timer or health.
     fn handle_resume(&mut self) {
         self.resume.borrow_and_update();
+        if !self.client.adaptive() {
+            return;
+        }
         let now = Instant::now();
         let app = self.inbound.load(Ordering::SeqCst);
         let udp = (self.udp)();
@@ -437,13 +445,7 @@ where
         });
         if anchored {
             self.next_check = None;
-            self.legacy_warned = false;
-            self.legacy_poll = None;
-            if self.client.adaptive() {
-                self.emitter.send_status(ProbeStatus::Cleared);
-            } else {
-                self.emitter.send_legacy_health(0);
-            }
+            self.emitter.send_status(ProbeStatus::Cleared);
         }
     }
 
@@ -456,7 +458,7 @@ where
                 Event::Resume => {}
                 Event::Probe => {
                     let after = *self.rx.borrow_and_update();
-                    if after.map_or(true, |current| current.id != probe.id) {
+                    if after.is_none_or(|current| current.id != probe.id) {
                         self.emitter.send_legacy_health(0);
                         self.legacy_warned = false;
                         self.legacy_poll = None;
@@ -486,7 +488,35 @@ where
         Ok(())
     }
 
+    // Undo an escalation that raced with a suspend: the probe returns to its
+    // un-escalated phase and the monitor pauses on the foreground gate.
+    // Nothing is emitted; Resume re-anchors the window.
+    fn revert_escalation(&mut self, id: u64) {
+        self.pending.send_if_modified(|slot| {
+            let Some(current) = slot.as_mut() else {
+                return false;
+            };
+            if current.id != id || current.phase != Phase::Escalated {
+                return false;
+            }
+            current.phase = if current.sent_at.is_some() {
+                Phase::Sent
+            } else {
+                Phase::Claimed
+            };
+            current.escalated = false;
+            current.status = ProbeStatus::Cleared;
+            true
+        });
+        self.next_check = None;
+    }
+
     async fn evaluate_adaptive(&mut self, probe: Probe) -> Result<()> {
+        // Suspend can land between the run loop's foreground gate and this
+        // call; never evaluate a deadline while backgrounded.
+        if !self.client.foreground() {
+            return Ok(());
+        }
         let now = Instant::now();
         let app = self.inbound.load(Ordering::SeqCst);
         let received = (self.udp)();
@@ -527,33 +557,55 @@ where
                 self.emitter.send_status(evaluated.status);
             }
             Outcome::Escalate { epoch, next } => {
+                // Suspend may have landed since the pre-check above; skip the
+                // forced refresh entirely while backgrounded.
+                if !self.client.foreground() {
+                    self.revert_escalation(evaluated.id);
+                    return Ok(());
+                }
                 self.next_check = Some(next);
                 let refresh = self.client.clone().refresh_for_stall(epoch).await;
-                let status = match refresh {
-                    Refresh::Fired => ProbeStatus::Stalled,
-                    Refresh::Coalesced | Refresh::Unavailable => ProbeStatus::Coalesced,
-                };
-                let mut alive = false;
-                self.pending.send_if_modified(|slot| {
-                    let Some(current) = slot.as_mut() else {
-                        return false;
-                    };
-                    if current.id != evaluated.id || current.phase != Phase::Escalated {
-                        return false;
-                    }
-                    alive = true;
-                    if current.status == status {
-                        return false;
-                    }
-                    current.status = status;
-                    true
-                });
-                if alive {
-                    self.emitter.send_status(status);
-                }
+                self.finish_escalation(&evaluated, refresh);
             }
         }
         Ok(())
+    }
+
+    // Apply the result of a forced stall refresh. Suspend can race while the
+    // refresh await is pending: there is an inherent tiny window where
+    // refresh_for_stall has already claimed the epoch and fired the forced
+    // rebind before foreground turned false, which only advances the epoch
+    // (benign). What must never happen is a warning or a lingering escalated
+    // probe while backgrounded, so if foreground is gone the escalation is
+    // reverted with no emission and the monitor pauses until Resume
+    // re-anchors the window.
+    fn finish_escalation(&mut self, evaluated: &Probe, refresh: Refresh) {
+        if !self.client.foreground() {
+            self.revert_escalation(evaluated.id);
+            return;
+        }
+        let status = match refresh {
+            Refresh::Fired => ProbeStatus::Stalled,
+            Refresh::Coalesced | Refresh::Unavailable => ProbeStatus::Coalesced,
+        };
+        let mut alive = false;
+        self.pending.send_if_modified(|slot| {
+            let Some(current) = slot.as_mut() else {
+                return false;
+            };
+            if current.id != evaluated.id || current.phase != Phase::Escalated {
+                return false;
+            }
+            alive = true;
+            if current.status == status {
+                return false;
+            }
+            current.status = status;
+            true
+        });
+        if alive {
+            self.emitter.send_status(status);
+        }
     }
 
     async fn run(&mut self) -> Result<()> {
@@ -584,6 +636,16 @@ where
                 self.step_legacy(probe).await?;
                 continue;
             }
+            // Background time is never a stalled path. While the app is not
+            // foregrounded, stop evaluating deadlines and wait for Resume (or
+            // a PONG clearing the probe).
+            if !self.client.foreground() {
+                match self.wait(None).await? {
+                    Event::Resume => self.handle_resume(),
+                    Event::Probe | Event::Timer => {}
+                }
+                continue;
+            }
             let quiet = Duration::from_millis(probe.deadline_ms);
             if probe.phase == Phase::Escalated && self.next_check.is_none() {
                 self.next_check = Some(Instant::now() + quiet);
@@ -603,6 +665,10 @@ where
                     }
                     Event::Probe => continue,
                     Event::Timer => {}
+                }
+                // Suspend may arrive while the deadline sleep was pending.
+                if !self.client.foreground() {
+                    continue;
                 }
             }
             self.evaluate_adaptive(probe).await?;
@@ -1012,6 +1078,7 @@ mod tests {
             ProbeStatus::Coalesced
         );
         assert_eq!(client.epoch(), 3);
+        assert_eq!(client.handoff_refreshes(), 1);
         assert_eq!(*client.subscribe_network().borrow(), 3);
         assert_eq!(pings.load(Ordering::SeqCst), 1);
         assert_eq!(ping_frames.load(Ordering::SeqCst), 1);
@@ -1092,10 +1159,12 @@ mod tests {
         let probe = h.arm(Some(40));
         assert!(probe.covered);
         assert_eq!(probe.epoch_at_claim, 1);
+        assert_eq!(client.handoff_refreshes(), 1);
         tokio::time::advance(Duration::from_millis(3_000)).await;
         h.expect(HEALTH, &[1]).await;
         h.expect(PATH, &[PATH_COALESCED]).await;
         assert_eq!(client.epoch(), 1);
+        assert_eq!(client.handoff_refreshes(), 1);
         assert_eq!(*client.subscribe_network().borrow(), 1);
         let stored = h.pending.borrow().expect("probe");
         assert_eq!(stored.status, ProbeStatus::Coalesced);
@@ -1182,6 +1251,109 @@ mod tests {
         h.expect(HEALTH, &[1]).await;
         h.expect(PATH, &[PATH_STALLED]).await;
         assert_eq!(client.epoch(), 1);
+        h.abort();
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn suspend_pauses_deadlines_and_resume_restarts_full_window() {
+        let client = adaptive_client(31).await;
+        let mut h = harness(client.clone());
+        let claimed = h.arm(Some(40));
+        settle().await;
+        client.set_foreground(false);
+        jump(Duration::from_secs(30));
+        settle().await;
+        settle().await;
+        assert!(h.drain().is_empty());
+        assert_eq!(client.epoch(), 0);
+        let stored = h.pending.borrow().expect("probe");
+        assert_eq!(stored.id, claimed.id);
+        assert_eq!(stored.status, ProbeStatus::Cleared);
+        assert_eq!(stored.phase, Phase::Sent);
+        assert_eq!(stored.deadline, claimed.deadline);
+
+        client.set_foreground(true);
+        client.resume();
+        settle().await;
+        let frames = h.drain();
+        assert!(frames.is_empty(), "{frames:?}");
+        assert_eq!(client.epoch(), 0);
+        let stored = h.pending.borrow().expect("probe");
+        assert_eq!(stored.id, claimed.id);
+        assert_eq!(stored.status, ProbeStatus::Cleared);
+        assert_eq!(stored.phase, Phase::Sent);
+        assert!(stored.start > claimed.start);
+        assert_eq!(stored.deadline - stored.start, Duration::from_millis(3_000));
+
+        tokio::time::advance(Duration::from_millis(2_999)).await;
+        settle().await;
+        assert!(h.drain().is_empty());
+        assert_eq!(client.epoch(), 0);
+
+        tokio::time::advance(Duration::from_millis(1)).await;
+        h.expect(HEALTH, &[1]).await;
+        h.expect(PATH, &[PATH_STALLED]).await;
+        assert_eq!(client.epoch(), 1);
+        h.abort();
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn pong_while_suspended_still_clears_warning() {
+        let client = adaptive_client(32).await;
+        let mut h = harness(client.clone());
+        h.arm(Some(40));
+        tokio::time::advance(Duration::from_millis(3_000)).await;
+        h.expect(HEALTH, &[1]).await;
+        h.expect(PATH, &[PATH_STALLED]).await;
+        assert_eq!(client.epoch(), 1);
+
+        client.set_foreground(false);
+        jump(Duration::from_secs(30));
+        settle().await;
+        h.pong();
+        h.expect(HEALTH, &[0]).await;
+        h.expect(PATH, &[PATH_CLEARED]).await;
+        assert!(h.pending.borrow().is_none());
+        assert_eq!(client.epoch(), 1);
+        h.abort();
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn legacy_monitor_ignores_suspend_and_resume() {
+        let client = Client::with_internet(&[33; 32]).await;
+        assert!(!client.adaptive());
+        let mut h = harness(client.clone());
+        h.arm(Some(40));
+        tokio::time::advance(Duration::from_millis(1_000)).await;
+        settle().await;
+        client.set_foreground(false);
+        client.resume();
+        settle().await;
+        assert!(h.drain().is_empty());
+        assert_eq!(client.epoch(), 0);
+
+        tokio::time::advance(Duration::from_millis(2_000)).await;
+        settle().await;
+        settle().await;
+        assert!(h.drain().is_empty());
+        assert_eq!(client.epoch(), 0);
+
+        client.set_foreground(true);
+        client.resume();
+        settle().await;
+        assert!(h.drain().is_empty());
+        assert_eq!(client.epoch(), 0);
+
+        tokio::time::advance(Duration::from_millis(2_000)).await;
+        settle().await;
+        settle().await;
+        assert!(h.drain().is_empty());
+        assert_eq!(client.epoch(), 0);
+
+        tokio::time::advance(Duration::from_millis(1_000)).await;
+        h.expect(HEALTH, &[1]).await;
+        assert!(h.drain().is_empty());
+        assert_eq!(client.epoch(), 0);
         h.abort();
     }
 
@@ -1383,5 +1555,89 @@ mod tests {
         h.expect(PATH, &[PATH_STALLED]).await;
         assert_eq!(client.epoch(), 1);
         h.abort();
+    }
+
+    type Detached = Monitor<fn() -> u64>;
+
+    fn detached_monitor(
+        client: Arc<Client>,
+        pending: &watch::Sender<Option<Probe>>,
+    ) -> (Detached, UnboundedReceiver<Local>) {
+        let (local_tx, local_rx) = tokio::sync::mpsc::unbounded_channel::<Local>();
+        let monitor = Monitor {
+            pending: pending.clone(),
+            rx: pending.subscribe(),
+            resume: client.subscribe_resume(),
+            inbound: Arc::new(AtomicU64::new(0)),
+            udp: (|| 0) as fn() -> u64,
+            client,
+            emitter: Emitter::new(local_tx),
+            timing: Timing::default(),
+            next_check: None,
+            legacy_warned: false,
+            legacy_poll: None,
+        };
+        (monitor, local_rx)
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn backgrounded_evaluation_skips_refresh_and_emission() {
+        let client = adaptive_client(34).await;
+        let (pending, _) = watch::channel::<Option<Probe>>(None);
+        let claim = Claim {
+            rtt_ms: Some(40),
+            app: 0,
+            udp: 0,
+            epoch: client.epoch(),
+            covered: client.handoff_open(),
+        };
+        let claimed = begin(&pending, claim, Timing::default()).expect("claim");
+        let sent = mark_sent(&pending, &claimed, 0, 0).expect("sent");
+        let (mut monitor, mut local) = detached_monitor(client.clone(), &pending);
+        client.set_foreground(false);
+        tokio::time::advance(Duration::from_secs(30)).await;
+        monitor.evaluate_adaptive(sent).await.expect("evaluated");
+        assert!(local.try_recv().is_err());
+        assert_eq!(client.epoch(), 0);
+        let stored = pending.borrow().expect("probe");
+        assert_eq!(stored.id, sent.id);
+        assert_eq!(stored.phase, Phase::Sent);
+        assert!(!stored.escalated);
+        assert_eq!(stored.status, ProbeStatus::Cleared);
+        assert_eq!(stored.deadline, sent.deadline);
+        assert!(monitor.next_check.is_none());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn suspend_while_refresh_pending_reverts_escalation_without_warning() {
+        let client = adaptive_client(35).await;
+        let (pending, _) = watch::channel::<Option<Probe>>(None);
+        let claim = Claim {
+            rtt_ms: Some(40),
+            app: 0,
+            udp: 0,
+            epoch: client.epoch(),
+            covered: client.handoff_open(),
+        };
+        let claimed = begin(&pending, claim, Timing::default()).expect("claim");
+        let sent = mark_sent(&pending, &claimed, 0, 0).expect("sent");
+        let (escalated, outcome) = evaluate(sent, sent.deadline, 0, 0, client.epoch());
+        assert!(matches!(outcome, Outcome::Escalate { .. }));
+        assert_eq!(escalated.phase, Phase::Escalated);
+        assert_eq!(escalated.status, ProbeStatus::Stalled);
+        pending.send_replace(Some(escalated));
+        let (mut monitor, mut local) = detached_monitor(client.clone(), &pending);
+        monitor.next_check = Some(sent.deadline + Duration::from_millis(3_000));
+        client.set_foreground(false);
+        monitor.finish_escalation(&escalated, Refresh::Fired);
+        assert!(local.try_recv().is_err());
+        assert_eq!(client.epoch(), 0);
+        assert!(monitor.next_check.is_none());
+        let stored = pending.borrow().expect("probe");
+        assert_eq!(stored.id, sent.id);
+        assert_eq!(stored.phase, Phase::Sent);
+        assert!(!stored.escalated);
+        assert_eq!(stored.status, ProbeStatus::Cleared);
+        assert_eq!(stored.deadline, sent.deadline);
     }
 }

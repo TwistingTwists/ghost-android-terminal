@@ -1,16 +1,23 @@
 package dev.local.ghostterm.link
 
+import dev.local.ghostterm.link.model.Host
+import dev.local.ghostterm.link.model.Remote
 import dev.local.ghostterm.link.transport.LinkAccess
 import dev.local.ghostterm.link.transport.LinkLifetime
 import dev.local.ghostterm.link.transport.LinkOp
 import dev.local.ghostterm.link.transport.RouteChanges
+import dev.local.ghostterm.ui.terminal.SessionWork
+import java.nio.file.Files
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicReference
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.asCoroutineDispatcher
+import kotlinx.coroutines.cancel
 import org.junit.Assert.*
 import org.junit.Test
 
@@ -234,6 +241,7 @@ class LinkLifetimeTest {
         val openedRecovery = CountDownLatch(1)
         val disabledRecovery = CountDownLatch(1)
         val resumed = CountDownLatch(1)
+        val suspended = CountDownLatch(1)
         val attachEntered = CountDownLatch(1)
         val releaseAttach = CountDownLatch(1)
         val access = LinkAccess(
@@ -257,6 +265,10 @@ class LinkLifetimeTest {
                         resumed.countDown()
                         ""
                     }
+                    LinkOp.Suspend -> {
+                        suspended.countDown()
+                        ""
+                    }
                     else -> ""
                 }
             },
@@ -271,6 +283,7 @@ class LinkLifetimeTest {
             // Before Open, both settings are remembered and local ops are no-ops on the wire.
             access.recovery(true)
             access.resume()
+            access.suspend()
             drain()
             assertTrue("No local op may run before Open: $calls", calls.isEmpty())
 
@@ -292,10 +305,15 @@ class LinkLifetimeTest {
             assertTrue(resumed.await(5, TimeUnit.SECONDS))
             assertTrue(calls.any { it.first == LinkOp.Resume && it.third == 9L })
 
+            access.suspend()
+            assertTrue(suspended.await(5, TimeUnit.SECONDS))
+            assertTrue(calls.any { it.first == LinkOp.Suspend && it.third == 9L })
+
             val beforeClose = calls.size
             access.close()
             access.recovery(true)
             access.resume()
+            access.suspend()
             drain()
             assertEquals(beforeClose + 1, calls.size)
             assertEquals(LinkOp.Close, calls.last().first)
@@ -315,11 +333,14 @@ class LinkLifetimeTest {
         val releaseAttach = CountDownLatch(1)
         val resumeEntered = CountDownLatch(1)
         val releaseResume = CountDownLatch(1)
+        val suspendEntered = CountDownLatch(1)
+        val releaseSuspend = CountDownLatch(1)
         val recoveryEntered = CountDownLatch(1)
         val releaseRecovery = CountDownLatch(1)
         val openedRecovery = CountDownLatch(1)
         val blockNextRecovery = AtomicBoolean(false)
         val resumes = AtomicInteger(0)
+        val suspends = AtomicInteger(0)
         val recoveries = java.util.Collections.synchronizedList(mutableListOf<String>())
         val access = LinkAccess(
             seed = ByteArray(32) { 4 },
@@ -336,6 +357,13 @@ class LinkLifetimeTest {
                         if (resumes.incrementAndGet() == 1) {
                             resumeEntered.countDown()
                             check(releaseResume.await(5, TimeUnit.SECONDS))
+                        }
+                        ""
+                    }
+                    LinkOp.Suspend -> {
+                        if (suspends.incrementAndGet() == 1) {
+                            suspendEntered.countDown()
+                            check(releaseSuspend.await(5, TimeUnit.SECONDS))
                         }
                         ""
                     }
@@ -373,6 +401,14 @@ class LinkLifetimeTest {
             drain()
             assertEquals("Burst resumes must coalesce to first + one trailing", 2, resumes.get())
 
+            // 20 suspends while the first is blocked coalesce into the first and one trailing call.
+            access.suspend()
+            assertTrue(suspendEntered.await(5, TimeUnit.SECONDS))
+            repeat(19) { access.suspend() }
+            releaseSuspend.countDown()
+            drain()
+            assertEquals("Burst suspends must coalesce to first + one trailing", 2, suspends.get())
+
             // Recovery toggles while one is blocked also coalesce, keeping the latest value.
             val before = recoveries.size
             blockNextRecovery.set(true)
@@ -387,10 +423,240 @@ class LinkLifetimeTest {
             assertEquals("0", recoveries.last())
         } finally {
             releaseResume.countDown()
+            releaseSuspend.countDown()
             releaseRecovery.countDown()
             access.close()
             releaseAttach.countDown()
             activeCall.join(5_000)
+            io.close()
+            ioExecutor.shutdownNow()
+        }
+    }
+
+    @Test fun rapidForegroundFlappingDeliversLatestStateAndNeverSticks() {
+        val ioExecutor = Executors.newSingleThreadExecutor { r -> Thread(r, "test-link-foreground").apply { isDaemon = true } }
+        val io = ioExecutor.asCoroutineDispatcher()
+        val attachEntered = CountDownLatch(1)
+        val releaseAttach = CountDownLatch(1)
+        val firstSuspendEntered = CountDownLatch(1)
+        val releaseFirstSuspend = CountDownLatch(1)
+        val resumed = CountDownLatch(1)
+        val suspends = AtomicInteger(0)
+        val ops = java.util.Collections.synchronizedList(mutableListOf<LinkOp>())
+        val access = LinkAccess(
+            seed = ByteArray(32) { 7 },
+            io = io,
+            invokeNative = { _, _, op, _, _, _, _ ->
+                when (op) {
+                    LinkOp.Open -> "51"
+                    LinkOp.Attach -> {
+                        attachEntered.countDown()
+                        check(releaseAttach.await(5, TimeUnit.SECONDS))
+                        ""
+                    }
+                    LinkOp.Suspend -> {
+                        ops += LinkOp.Suspend
+                        if (suspends.incrementAndGet() == 1) {
+                            firstSuspendEntered.countDown()
+                            check(releaseFirstSuspend.await(5, TimeUnit.SECONDS))
+                        }
+                        ""
+                    }
+                    LinkOp.Resume -> {
+                        ops += LinkOp.Resume
+                        resumed.countDown()
+                        ""
+                    }
+                    else -> ""
+                }
+            },
+        )
+        fun drain() {
+            val idle = CountDownLatch(1)
+            ioExecutor.execute { idle.countDown() }
+            assertTrue(idle.await(5, TimeUnit.SECONDS))
+        }
+        val activeCall = Thread {
+            runCatching { access.call("ticket", LinkOp.Attach, "arg") }
+        }.apply { start() }
+        try {
+            assertTrue(attachEntered.await(5, TimeUnit.SECONDS))
+            drain()
+
+            // background -> foreground -> background while the first suspend is still on the wire.
+            access.suspend()
+            assertTrue(firstSuspendEntered.await(5, TimeUnit.SECONDS))
+            access.resume()
+            access.suspend()
+            releaseFirstSuspend.countDown()
+            drain()
+            assertEquals(
+                "Latest background must win over the intermediate resume, with no stuck state",
+                listOf(LinkOp.Suspend, LinkOp.Suspend),
+                ops.toList(),
+            )
+
+            // A later foreground transition still delivers, proving the worker never sticks.
+            access.resume()
+            assertTrue("Foreground after the flap must still reach Rust", resumed.await(5, TimeUnit.SECONDS))
+            drain()
+            assertEquals(listOf(LinkOp.Suspend, LinkOp.Suspend, LinkOp.Resume), ops.toList())
+        } finally {
+            releaseFirstSuspend.countDown()
+            access.close()
+            releaseAttach.countDown()
+            activeCall.join(5_000)
+            io.close()
+            ioExecutor.shutdownNow()
+        }
+    }
+
+    @Test fun freshOpenPushesRecoveryWhenConcurrentRecoveryDispatchIsPendingOrDropped() {
+        val ioExecutor = Executors.newSingleThreadExecutor { r -> Thread(r, "test-link-race").apply { isDaemon = true } }
+        val io = ioExecutor.asCoroutineDispatcher()
+        val recovered = CountDownLatch(1)
+        val attachEntered = CountDownLatch(1)
+        val releaseAttach = CountDownLatch(1)
+        val recoveries = java.util.Collections.synchronizedList(mutableListOf<Pair<String, Long>>())
+        val calls = java.util.Collections.synchronizedList(mutableListOf<Pair<LinkOp, Long>>())
+        lateinit var access: LinkAccess
+        access = LinkAccess(
+            seed = ByteArray(32) { 6 },
+            io = io,
+            invokeNative = { _, _, op, argument, _, _, scope ->
+                calls += op to scope
+                when (op) {
+                    // Flip adaptive recovery exactly as useConnection opens a fresh scope.
+                    LinkOp.Open -> {
+                        access.recovery(true)
+                        "31"
+                    }
+                    LinkOp.Recovery -> {
+                        recoveries += argument to scope
+                        recovered.countDown()
+                        ""
+                    }
+                    LinkOp.Attach -> {
+                        attachEntered.countDown()
+                        check(releaseAttach.await(5, TimeUnit.SECONDS))
+                        ""
+                    }
+                    else -> ""
+                }
+            },
+        )
+        val blockerEntered = CountDownLatch(1)
+        val releaseBlocker = CountDownLatch(1)
+        ioExecutor.execute {
+            blockerEntered.countDown()
+            releaseBlocker.await(5, TimeUnit.SECONDS)
+        }
+        val activeCall = Thread {
+            runCatching { access.call("ticket", LinkOp.Attach, "arg") }
+        }.apply { start() }
+        try {
+            assertTrue(blockerEntered.await(5, TimeUnit.SECONDS))
+            // The coalesced recovery() coroutine cannot run while the serialized local
+            // dispatcher is blocked; the open hook must still deliver the value to the new scope.
+            assertTrue("Fresh scope must receive adaptive recovery=1", recovered.await(5, TimeUnit.SECONDS))
+            assertTrue(attachEntered.await(5, TimeUnit.SECONDS))
+            assertEquals(listOf("1" to 31L), recoveries.toList())
+            assertEquals(
+                listOf(LinkOp.Open to 0L, LinkOp.Recovery to 31L, LinkOp.Attach to 31L),
+                calls.toList(),
+            )
+        } finally {
+            access.close()
+            releaseAttach.countDown()
+            releaseBlocker.countDown()
+            activeCall.join(5_000)
+            io.close()
+            ioExecutor.shutdownNow()
+        }
+    }
+
+    @Test fun linkConnectionVisibleTransitionsResumeAndSuspendOnlyOnChanges() {
+        val ioExecutor = Executors.newSingleThreadExecutor { r -> Thread(r, "test-link-visible").apply { isDaemon = true } }
+        val io = ioExecutor.asCoroutineDispatcher()
+        val ops = java.util.Collections.synchronizedList(mutableListOf<Pair<LinkOp, Long>>())
+        val firstResume = CountDownLatch(1)
+        val secondResume = CountDownLatch(1)
+        val suspended = CountDownLatch(1)
+        val resumeCount = AtomicInteger(0)
+        val attachEntered = CountDownLatch(1)
+        val releaseAttach = CountDownLatch(1)
+        val access = LinkAccess(
+            seed = ByteArray(32) { 8 },
+            io = io,
+            invokeNative = { _, _, op, _, _, _, scope ->
+                when (op) {
+                    LinkOp.Open -> "44"
+                    LinkOp.Attach -> {
+                        attachEntered.countDown()
+                        check(releaseAttach.await(5, TimeUnit.SECONDS))
+                        ""
+                    }
+                    LinkOp.Resume -> {
+                        ops += LinkOp.Resume to scope
+                        if (resumeCount.incrementAndGet() == 1) firstResume.countDown()
+                        else secondResume.countDown()
+                        ""
+                    }
+                    LinkOp.Suspend -> {
+                        ops += LinkOp.Suspend to scope
+                        suspended.countDown()
+                        ""
+                    }
+                    else -> ""
+                }
+            },
+        )
+        fun drain() {
+            val idle = CountDownLatch(1)
+            ioExecutor.execute { idle.countDown() }
+            assertTrue(idle.await(5, TimeUnit.SECONDS))
+        }
+        val tempDir = Files.createTempDirectory("link-visible-test").toFile()
+        val scope = CoroutineScope(SupervisorJob())
+        val host = Host("host-1", "Dev Box", "ticket-1")
+        val remote = Remote("remote-1", "Shell", host.id)
+        // Keep the lifetime lease open on another thread so local ops reach invokeNative.
+        val activeCall = Thread {
+            runCatching { access.call("ticket", LinkOp.Attach, "arg") }
+        }.apply { start() }
+        assertTrue(attachEntered.await(5, TimeUnit.SECONDS))
+        val connection = LinkConnection(
+            scope = scope,
+            access = access,
+            vault = Vault(tempDir),
+            cache = tempDir,
+            initial = Attach(host, remote, create = false, cached = null),
+            work = SessionWork(scope),
+            startTerminal = { _, _, _, _, _ -> },
+        )
+        try {
+            connection.visible(true)
+            assertTrue("ops=$ops", firstResume.await(5, TimeUnit.SECONDS))
+            drain()
+            connection.visible(true)
+            connection.visible(false)
+            assertTrue("ops=$ops", suspended.await(5, TimeUnit.SECONDS))
+            drain()
+            connection.visible(false)
+            connection.visible(true)
+            assertTrue("ops=$ops", secondResume.await(5, TimeUnit.SECONDS))
+            drain()
+            assertEquals(
+                listOf(LinkOp.Resume to 44L, LinkOp.Suspend to 44L, LinkOp.Resume to 44L),
+                ops.toList(),
+            )
+        } finally {
+            connection.close()
+            access.close()
+            releaseAttach.countDown()
+            activeCall.join(5_000)
+            scope.cancel()
+            tempDir.deleteRecursively()
             io.close()
             ioExecutor.shutdownNow()
         }

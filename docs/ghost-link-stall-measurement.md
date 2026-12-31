@@ -60,6 +60,14 @@ least three trials per scenario and variant, and keep outliers.
 | Idle shell (control) | `idle-control` | Leave a healthy remote shell idle for the same window, with the gate on. | No refreshes, no reconnects and no false stall warnings. |
 | Slow healthy link (control) | `slow-healthy-link` | Add latency and loss while traffic continues (for example 100–500 ms and 5–30% loss, as in [the travel checks](ghost-link-travel.md)). Keep typing. | Continued traffic stays SLOW; no forced refresh, reconnect or lost key. |
 
+Detection timing: the probe deadline is `max(3 s, 4 × RTT)` with six seconds for
+unknown RTT, and the heartbeat interval is six seconds. Inbound frames do not
+wake the monitor. A plain silent loss is detected within `INTERVAL + deadline`
+(up to 6 s + deadline). If a slow frame arrives just before the deadline, the
+path reports SLOW at the deadline and escalates to STALLED one quiet window
+later, so slow-then-silent detection can take up to `INTERVAL + 2 × deadline`
+(up to 6 s + 2 × deadline).
+
 ## Capture a trial
 
 1. Open the remote shell and note the PID from `echo $$`.
@@ -70,7 +78,15 @@ least three trials per scenario and variant, and keep outliers.
    note the milliseconds from the disruption to the first echo of that key on
    screen. A screen recording with frame timestamps is more repeatable than
    a stopwatch. For the silent-loss scenario the test key is the one sent
-   after the blackhole starts.
+   after the blackhole starts. Use the screen-recording timing for
+   `disruption-to-echo-ms`. The recorder's `Input to echo` summary is a local
+   heuristic: it matches queued printable keys against changed cells at the
+   expected cursor position and abandons on non-printable keys, but background
+   output writing the same characters into still-blank expected cells at the
+   exact position can still be misattributed. Exact gate evidence is
+   EchoBenchmark's sentinel measurement or manual screen-recording timing
+   where available; the recorder echo summary is approximate and used for
+   trends alongside it.
 4. Confirm the same PID answers, the key appears once, and an explicit detach
    stays detached.
 5. Wait for the connection to be healthy, reopen the recorder, choose **Stop
@@ -126,8 +142,12 @@ The parser records the median p50/p95 and worst max in milliseconds under
 `echo_benchmark`; first-echo lines are accepted but are not part of the
 decision metrics. The existing `compareEcho` fixture in `EchoBenchmark.kt`
 uses the emulator SSH setup in [the travel checks](ghost-link-travel.md); on
-the paired phone, use the recorder report and the manual
-`disruption-to-echo-ms` line.
+the paired phone, use the manual `disruption-to-echo-ms` line from
+screen-recording timing where available. The recorder's `Input to echo` line
+is approximate (local cell-match heuristic, and background output writing the
+same characters into still-blank expected cells at the exact position can still
+be misattributed) and is used for trends alongside it, not as exact gate
+evidence.
 
 ## Run the parser
 

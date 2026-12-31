@@ -4,68 +4,129 @@ import dev.local.ghostterm.core.Frame
 import dev.local.ghostterm.link.transport.LinkRecorder
 
 /**
- * Matches locally typed printable input against the terminal frame so only a real echoed
- * keystroke completes a recorder echo sample. Typed text lives here only in memory until its
- * echo appears or is cleared; it is never logged, persisted or sent to [LinkRecorder].
+ * Heuristically matches locally typed printable input against the terminal frame so only output
+ * that changed the expected cells to the typed characters completes a recorder echo sample.
+ *
+ * The match is heuristic: it compares only the pre-input cell contents with the post-output cell
+ * contents, so background output that writes the same character into an unchanged blank cell at
+ * the exact expected position is indistinguishable from a real echo. Typed text and expected
+ * cells live here only in memory; they are never logged, persisted or sent to [LinkRecorder].
  */
 internal class LinkEchoMatcher(
     private val recorder: () -> LinkRecorder?,
     private val clockNanos: () -> Long = System::nanoTime,
 ) {
-    private class Group(
-        val recorder: LinkRecorder,
+    private class Pending(
+        val ticket: Long,
         val row: Int,
-        var column: Int,
-        val startedAtNanos: Long,
-    ) {
-        val chars = ArrayDeque<Char>()
-        val tickets = ArrayDeque<Long>()
-    }
+        val column: Int,
+        val expected: Char,
+        val before: String,
+    )
 
-    private var group: Group? = null
+    private val pending = ArrayDeque<Pending>()
+    private var owner: LinkRecorder? = null
+    private var row = 0
+    private var nextColumn = 0
+    private var startedAtNanos = 0L
 
-    /** Records the trackable printable input bytes; [frame] is read only when starting a group. */
+    /**
+     * Records the trackable printable input bytes with their expected cells and the cell
+     * contents before the input. Non-printable or control bytes (Enter, Backspace, Tab, escape
+     * sequences, ctrl combinations) abandon any pending group instead of leaving stale cells.
+     */
     fun input(frame: () -> Frame?, bytes: ByteArray) {
-        val activeRecorder = recorder() ?: return
-        val text = bytes.decodeToString().filter { it in ' '..'~' }
-        if (text.isEmpty()) return
-        val current = group ?: run {
-            val (column, row) = frame()?.cursor ?: return
-            Group(activeRecorder, row, column, clockNanos()).also { group = it }
-        }
-        for (character in text) {
-            val ticket = activeRecorder.input() ?: break
-            current.chars.addLast(character)
-            current.tickets.addLast(ticket)
-        }
-        if (current.chars.isEmpty()) group = null
-    }
-
-    /** Completes echo samples for the leading characters now present at the input cursor. */
-    fun observe(frame: () -> Frame?) {
-        val current = group ?: return
-        if (clockNanos() - current.startedAtNanos > ECHO_TIMEOUT_NANOS) {
+        val activeRecorder = recorder()
+        if (activeRecorder == null) {
             clear()
             return
         }
-        val row = frame()?.rows?.getOrNull(current.row) ?: return
-        while (current.chars.isNotEmpty()) {
-            val cell = row.getOrNull(current.column) ?: break
-            if (cell.text.ifEmpty { " " } != current.chars.first().toString()) break
-            current.recorder.echo(current.tickets.removeFirst())
-            current.chars.removeFirst()
-            current.column++
+        if (bytes.isEmpty()) return
+        if (bytes.any { it < PRINTABLE_FIRST || it > PRINTABLE_LAST }) {
+            clear()
+            return
         }
-        if (current.chars.isEmpty()) group = null
+        expireIfStale()
+        if (owner != null && owner !== activeRecorder) clear()
+        val currentFrame = frame()
+        if (currentFrame == null) {
+            clear()
+            return
+        }
+        if (pending.isEmpty()) {
+            val cursor = currentFrame.cursor ?: return
+            row = cursor.second
+            nextColumn = cursor.first
+            startedAtNanos = clockNanos()
+            owner = activeRecorder
+        }
+        val cells = currentFrame.rows.getOrNull(row)
+        if (cells == null) {
+            clear()
+            return
+        }
+        for (byte in bytes) {
+            val cell = cells.getOrNull(nextColumn) ?: break
+            val ticket = activeRecorder.input() ?: break
+            pending.addLast(
+                Pending(
+                    ticket = ticket,
+                    row = row,
+                    column = nextColumn,
+                    expected = byte.toInt().toChar(),
+                    before = cell.text.ifEmpty { " " },
+                ),
+            )
+            nextColumn++
+        }
+        if (pending.isEmpty()) owner = null
     }
 
-    /** Drops any pending input without recording samples (drop, close, retry, snapshot). */
+    /** Completes echo samples for queued characters whose target cells changed to them in order. */
+    fun observe(frame: () -> Frame?) {
+        if (pending.isEmpty()) return
+        if (expireIfStale()) return
+        val currentFrame = frame() ?: return
+        val activeRecorder = owner ?: return
+        while (pending.isNotEmpty()) {
+            val head = pending.first()
+            val cell = currentFrame.rows.getOrNull(head.row)?.getOrNull(head.column)
+            val text = cell?.text?.ifEmpty { " " }
+            val expected = head.expected.toString()
+            // A blank cell renders as a space, so typing a space into one can only be verified
+            // by the expected cell still showing a space; non-space characters require a change.
+            val verified = text == expected && (head.expected == ' ' || text != head.before)
+            if (verified) {
+                activeRecorder.echo(head.ticket)
+                pending.removeFirst()
+                continue
+            }
+            // A cell that still shows the character it already had before input cannot verify
+            // an echo; abandon so a later unrelated change cannot complete a stale ticket.
+            if (text == expected) clear()
+            break
+        }
+        if (pending.isEmpty()) owner = null
+    }
+
+    /** Drops any pending input without recording samples (drop, close, retry, snapshot, key). */
     fun clear() {
-        val current = group ?: return
-        group = null
-        while (current.tickets.isNotEmpty()) current.recorder.abandon(current.tickets.removeFirst())
-        current.chars.clear()
+        val activeRecorder = owner
+        while (pending.isNotEmpty()) {
+            val entry = pending.removeFirst()
+            activeRecorder?.abandon(entry.ticket)
+        }
+        owner = null
+    }
+
+    private fun expireIfStale(): Boolean {
+        if (pending.isEmpty()) return false
+        if (clockNanos() - startedAtNanos <= ECHO_TIMEOUT_NANOS) return false
+        clear()
+        return true
     }
 }
 
+private const val PRINTABLE_FIRST = ' '.code.toByte()
+private const val PRINTABLE_LAST = '~'.code.toByte()
 private const val ECHO_TIMEOUT_NANOS = 10_000_000_000L

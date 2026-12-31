@@ -450,6 +450,9 @@ internal class RemoteTerminal(
     }
     @Synchronized override fun key(key: TerminalKey, modifiers: KeyModifiers) {
         preview.clear()
+        // Every TerminalKey is a non-printable control or escape sequence; abandon pending
+        // printable echo positions so later output cannot match stale cells.
+        echoMatcher.clear()
         val state = liveState() ?: return
         deliver { state.vt.key(key, modifiers) }
     }
@@ -476,6 +479,7 @@ internal class RemoteTerminal(
 
     @Synchronized override fun paste(text: String): Boolean {
         preview.clear()
+        echoMatcher.clear()
         val state = liveState() ?: return false
         deliver { state.vt.send(PtyShell.pastePayload(text, state.vt.bracketedPaste())) }
         return liveState() != null

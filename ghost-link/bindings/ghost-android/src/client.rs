@@ -46,6 +46,12 @@ pub struct Client {
     handoff_open: AtomicBool,
     handoff_dirty: AtomicBool,
     adaptive: AtomicBool,
+    foregrounded: AtomicBool,
+    // Test-only instrumentation counters; never read in production builds.
+    #[cfg(test)]
+    handoff_refreshes: AtomicU64,
+    #[cfg(test)]
+    legacy_notifies: AtomicU64,
     resume: watch::Sender<u64>,
 }
 impl Client {
@@ -61,6 +67,11 @@ impl Client {
             handoff_open: AtomicBool::new(false),
             handoff_dirty: AtomicBool::new(false),
             adaptive: AtomicBool::new(false),
+            foregrounded: AtomicBool::new(true),
+            #[cfg(test)]
+            handoff_refreshes: AtomicU64::new(0),
+            #[cfg(test)]
+            legacy_notifies: AtomicU64::new(0),
             resume: watch::channel(0).0,
         })
     }
@@ -93,6 +104,9 @@ impl Client {
     pub fn subscribe_network(&self) -> watch::Receiver<u64> {
         self.changed.subscribe()
     }
+    pub fn subscribe_closed(&self) -> watch::Receiver<bool> {
+        self.closed.subscribe()
+    }
     pub fn note_input(&self) {
         self.activity.input();
     }
@@ -106,14 +120,34 @@ impl Client {
         self.adaptive.load(Ordering::SeqCst)
     }
     pub fn set_adaptive(&self, on: bool) {
-        if on {
-            self.adaptive.store(true, Ordering::SeqCst);
-        } else {
-            self.adaptive.store(false, Ordering::SeqCst);
+        self.adaptive.store(on, Ordering::SeqCst);
+        if !on {
+            self.handoff_open.store(false, Ordering::SeqCst);
+            self.handoff_dirty.store(false, Ordering::SeqCst);
         }
     }
+    // Foreground visibility gates the adaptive monitor's deadline evaluation.
+    // The legacy monitor ignores it.
+    pub fn foreground(&self) -> bool {
+        self.foregrounded.load(Ordering::SeqCst)
+    }
+    pub fn set_foreground(&self, on: bool) {
+        if self.foregrounded.load(Ordering::SeqCst) != on {
+            self.foregrounded.store(on, Ordering::SeqCst);
+        }
+    }
+    // Resume only signals the adaptive monitor to re-anchor its probe. The
+    // foreground flag is set separately by the JNI resume operation.
     pub fn resume(&self) {
         self.resume.send_modify(|v| *v = v.wrapping_add(1));
+    }
+    #[cfg(test)]
+    pub fn handoff_refreshes(&self) -> u64 {
+        self.handoff_refreshes.load(Ordering::SeqCst)
+    }
+    #[cfg(test)]
+    pub fn legacy_notifies(&self) -> u64 {
+        self.legacy_notifies.load(Ordering::SeqCst)
     }
     pub fn subscribe_resume(&self) -> watch::Receiver<u64> {
         self.resume.subscribe()
@@ -156,6 +190,16 @@ impl Client {
     pub fn network_changed(self: Arc<Self>) {
         self.changed.send_modify(|v| *v = v.wrapping_add(1));
         self.epoch.fetch_add(1, Ordering::SeqCst);
+        if !self.adaptive() {
+            if let Some(node) = self.internet.get().cloned() {
+                #[cfg(test)]
+                self.legacy_notifies.fetch_add(1, Ordering::SeqCst);
+                runtime().spawn(async move {
+                    node.network_change().await;
+                });
+            }
+            return;
+        }
         if self.handoff_open.load(Ordering::SeqCst) {
             self.handoff_dirty.store(true, Ordering::SeqCst);
             return;
@@ -171,20 +215,28 @@ impl Client {
             self.handoff_dirty.store(true, Ordering::SeqCst);
             return;
         }
+        // Adaptive handoffs use the forced rebind because netwatch may see no
+        // interface change in the silent-loss case.
+        #[cfg(test)]
+        self.handoff_refreshes.fetch_add(1, Ordering::SeqCst);
         runtime().spawn(async move {
-            node.network_change().await;
+            node.force_network_change().await;
         });
     }
     pub fn pong_received(self: &Arc<Self>) {
+        if !self.adaptive() {
+            return;
+        }
         if self.handoff_dirty.swap(false, Ordering::SeqCst) {
             self.handoff_open.store(true, Ordering::SeqCst);
             self.epoch.fetch_add(1, Ordering::SeqCst);
-            let node = self.internet.get().cloned();
-            runtime().spawn(async move {
-                if let Some(node) = node {
+            if let Some(node) = self.internet.get().cloned() {
+                #[cfg(test)]
+                self.handoff_refreshes.fetch_add(1, Ordering::SeqCst);
+                runtime().spawn(async move {
                     node.force_network_change().await;
-                }
-            });
+                });
+            }
         } else {
             self.handoff_open.store(false, Ordering::SeqCst);
         }
@@ -274,31 +326,51 @@ mod tests {
     }
 
     #[tokio::test(start_paused = true)]
-    async fn android_network_changed_opens_handoff_once_then_marks_dirty() {
+    async fn adaptive_network_changed_opens_handoff_once_with_forced_refresh() {
         let client = Client::with_internet(&[3; 32]).await;
+        client.set_adaptive(true);
         assert!(!client.handoff_open());
         client.clone().network_changed();
         assert_eq!(client.epoch(), 1);
         assert!(client.handoff_open());
         assert!(!client.handoff_dirty.load(Ordering::SeqCst));
+        assert_eq!(client.handoff_refreshes(), 1);
+        assert_eq!(client.legacy_notifies(), 0);
         client.clone().network_changed();
         client.clone().network_changed();
         assert_eq!(client.epoch(), 3);
         assert!(client.handoff_open());
         assert!(client.handoff_dirty.load(Ordering::SeqCst));
+        assert_eq!(client.handoff_refreshes(), 1);
+        assert_eq!(client.legacy_notifies(), 0);
         assert_eq!(*client.subscribe_network().borrow(), 3);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn adaptive_handoff_without_internet_node_marks_nothing_covered() {
+        let client = Client::new(&[15; 32]);
+        client.set_adaptive(true);
+        client.clone().network_changed();
+        assert_eq!(client.epoch(), 1);
+        assert_eq!(*client.subscribe_network().borrow(), 1);
+        assert!(!client.handoff_open());
+        assert!(!client.handoff_dirty.load(Ordering::SeqCst));
+        assert_eq!(client.handoff_refreshes(), 0);
     }
 
     #[tokio::test(start_paused = true)]
     async fn pong_with_dirty_handoff_forces_one_refresh_and_keeps_handoff_open() {
         let client = Client::with_internet(&[4; 32]).await;
+        client.set_adaptive(true);
         client.clone().network_changed();
         client.clone().network_changed();
         assert_eq!(client.epoch(), 2);
+        assert_eq!(client.handoff_refreshes(), 1);
         client.pong_received();
         assert_eq!(client.epoch(), 3);
         assert!(client.handoff_open());
         assert!(!client.handoff_dirty.load(Ordering::SeqCst));
+        assert_eq!(client.handoff_refreshes(), 2);
         client.pong_received();
         assert_eq!(client.epoch(), 3);
         assert!(!client.handoff_open());
@@ -307,17 +379,21 @@ mod tests {
     #[tokio::test(start_paused = true)]
     async fn pong_without_dirty_closes_handoff() {
         let client = Client::with_internet(&[8; 32]).await;
+        client.set_adaptive(true);
         client.clone().network_changed();
         assert!(client.handoff_open());
         assert_eq!(client.epoch(), 1);
+        assert_eq!(client.handoff_refreshes(), 1);
         client.pong_received();
         assert!(!client.handoff_open());
         assert_eq!(client.epoch(), 1);
+        assert_eq!(client.handoff_refreshes(), 1);
     }
 
     #[tokio::test(start_paused = true)]
     async fn pong_with_dirty_without_internet_node_does_not_panic() {
         let client = Client::new(&[12; 32]);
+        client.set_adaptive(true);
         client.clone().network_changed();
         assert_eq!(client.epoch(), 1);
         assert!(!client.handoff_open());
@@ -329,6 +405,35 @@ mod tests {
         assert_eq!(client.epoch(), 3);
         assert!(client.handoff_open());
         assert!(!client.handoff_dirty.load(Ordering::SeqCst));
+        assert_eq!(client.handoff_refreshes(), 0);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn adaptive_off_network_changed_is_legacy_every_callback() {
+        let client = Client::with_internet(&[13; 32]).await;
+        assert!(!client.adaptive());
+        for n in 1..=3 {
+            client.clone().network_changed();
+            assert_eq!(*client.subscribe_network().borrow(), n);
+            assert_eq!(client.epoch(), n);
+            assert!(!client.handoff_open());
+            assert!(!client.handoff_dirty.load(Ordering::SeqCst));
+            assert_eq!(client.handoff_refreshes(), 0);
+        }
+        assert_eq!(client.legacy_notifies(), 3);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn adaptive_off_pong_is_a_no_op() {
+        let client = Client::with_internet(&[14; 32]).await;
+        assert!(!client.adaptive());
+        client.handoff_open.store(true, Ordering::SeqCst);
+        client.handoff_dirty.store(true, Ordering::SeqCst);
+        client.pong_received();
+        assert_eq!(client.epoch(), 0);
+        assert!(client.handoff_open());
+        assert!(client.handoff_dirty.load(Ordering::SeqCst));
+        assert_eq!(client.handoff_refreshes(), 0);
     }
 
     #[tokio::test(start_paused = true)]
@@ -355,6 +460,26 @@ mod tests {
         assert_eq!(client.epoch(), 0);
         client.resume();
         assert_eq!(*resume.borrow_and_update(), 2);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn foreground_and_resume_are_independent_signals() {
+        let client = Client::with_internet(&[16; 32]).await;
+        let mut resume = client.subscribe_resume();
+        let changed = client.subscribe_network();
+        assert!(client.foreground());
+        client.set_foreground(false);
+        assert!(!client.foreground());
+        assert!(!resume.has_changed().unwrap());
+        client.resume();
+        assert!(resume.has_changed().unwrap());
+        assert_eq!(*resume.borrow_and_update(), 1);
+        assert!(!client.foreground());
+        assert!(!changed.has_changed().unwrap());
+        assert_eq!(client.epoch(), 0);
+        client.set_foreground(true);
+        assert!(client.foreground());
+        assert!(!resume.has_changed().unwrap());
     }
 
     #[tokio::test(start_paused = true)]

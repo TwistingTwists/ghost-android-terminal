@@ -430,8 +430,14 @@ pub extern "system" fn Java_dev_local_ghostterm_link_transport_LinkNative_call(
                 Client::get(scope)?.network_changed();
                 String::new()
             }
+            "suspend" => {
+                Client::get(scope)?.set_foreground(false);
+                String::new()
+            }
             "resume" => {
-                Client::get(scope)?.resume();
+                let client = Client::get(scope)?;
+                client.set_foreground(true);
+                client.resume();
                 String::new()
             }
             "recovery" => {
@@ -444,7 +450,7 @@ pub extern "system" fn Java_dev_local_ghostterm_link_transport_LinkNative_call(
                 } else {
                     Client::get(scope)?
                 };
-                let mut closed = client.closed.subscribe();
+                let mut closed = client.subscribe_closed();
                 ensure!(!*closed.borrow(), "Ghost Link locked");
                 client::runtime().block_on(async {
                     tokio::select! {

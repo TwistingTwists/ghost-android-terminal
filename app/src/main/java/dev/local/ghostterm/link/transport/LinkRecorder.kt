@@ -164,7 +164,8 @@ internal class LinkRecorder(private val clock: () -> Long = { SystemClock.elapse
 
     /**
      * Starts timing one input character and returns its ticket, or null when not recording.
-     * The caller matches the echo locally and calls [echo] only for a verified echo.
+     * The caller heuristically matches the echo locally (see LinkEchoMatcher) and calls [echo]
+     * only when the expected cell changed to the typed character; the sample is a heuristic.
      */
     @Synchronized fun input(): Long? {
         if (phase !is RecorderPhase.Recording) return null

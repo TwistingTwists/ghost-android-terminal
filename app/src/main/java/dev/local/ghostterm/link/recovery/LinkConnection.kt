@@ -185,6 +185,7 @@ internal class LinkConnection(
         val wasVisible = foreground.value
         foreground.value = value
         if (value && !wasVisible) access.resume()
+        if (!value && wasVisible) access.suspend()
         recorder.event(if (value) LinkEvent.Foreground else LinkEvent.Background)
     }
 

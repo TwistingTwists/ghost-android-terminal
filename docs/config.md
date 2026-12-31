@@ -284,9 +284,12 @@ The remote terminal header shows connection details by default. Change the setti
 ```toml
 [link]
 debug = false
+adaptiveRecovery = false
 ```
 
 Tap the strip to expand sync and recovery details. Set `debug = true` or choose **Show connection details** to restore it after hiding. Fullscreen hides the header and its strip.
+
+`adaptiveRecovery` is a boolean key, strict `true` or `false`, that defaults to `false`. It gates the Ghost Link 0.30.5 stall-recovery hardening: forced Iroh transport rebinds on a stalled probe, handoff-epoch coalescing, explicit suspend/resume handling and per-path diagnostics. Leave it off until paired-device measurements pass; see [Ghost Link stall recovery measurement](ghost-link-stall-measurement.md).
 
 ## Local device names
 

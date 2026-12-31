@@ -2,6 +2,7 @@ package dev.local.ghostterm.link.transport
 
 import dev.local.ghostterm.io.AppDispatchers
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicReference
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.SupervisorJob
@@ -21,15 +22,18 @@ internal class LinkAccess(
     private var closed = false
     private val networkScope = CoroutineScope(SupervisorJob() + io.limitedParallelism(1))
     private val networkPending = AtomicBoolean(false)
-    private val resumePending = AtomicBoolean(false)
+    private val foregroundPending = AtomicReference<Boolean?>(null)
+    private val foregroundScheduled = AtomicBoolean(false)
     private val recoveryPending = AtomicBoolean(false)
     @Volatile private var adaptiveRecovery = false
     private val handler by lazy { android.os.Handler(android.os.Looper.getMainLooper()) }
     private val lifetime = LinkLifetime(
         open = {
             val handle = invokeNative(seed, "", LinkOp.Open, "", -1, -1, 0L).toLong()
-            // A fresh scope starts from the current adaptive-recovery setting.
-            requestRecovery()
+            // A fresh scope starts with adaptive recovery off. Push the current setting
+            // directly while the open lease is still held so a concurrently coalesced
+            // recovery() dispatch can neither be lost nor reach the op after the scope defaults.
+            pushRecovery(handle)
             handle
         },
         release = { invokeNative(ByteArray(32), "", LinkOp.Close, "", -1, -1, it) },
@@ -77,10 +81,42 @@ internal class LinkAccess(
 
     /**
      * Tells the transport the link surface became visible again so an outstanding probe restarts
-     * from the resume baseline. Coalesced like [networkChanged] and a no-op before the scope opens.
+     * from the resume baseline. Latest-wins with [suspend] and a no-op before the scope opens.
      */
-    fun resume() = dispatchLocal(resumePending) {
-        lifetime.ifOpen { invokeNative(ByteArray(32), "", LinkOp.Resume, "", -1, -1, it) }
+    fun resume() = requestForeground(true)
+
+    /**
+     * Tells the transport the link surface moved to the background so suspended time and a
+     * later explicit resume never count as a stalled path. Latest-wins with [resume] and a
+     * no-op before the scope opens.
+     */
+    fun suspend() = requestForeground(false)
+
+    /**
+     * Coalesces foreground/background transitions into one ordered worker that always delivers
+     * the latest requested state, so rapid flapping can never leave Rust holding a stale value.
+     */
+    private fun requestForeground(visible: Boolean) {
+        if (synchronized(this) { closed }) return
+        foregroundPending.set(visible)
+        scheduleForeground()
+    }
+
+    private fun scheduleForeground() {
+        if (!foregroundScheduled.compareAndSet(false, true)) return
+        networkScope.launch {
+            while (true) {
+                val visible = foregroundPending.getAndSet(null) ?: break
+                if (synchronized(this@LinkAccess) { closed }) break
+                val op = if (visible) LinkOp.Resume else LinkOp.Suspend
+                lifetime.ifOpen { invokeNative(ByteArray(32), "", op, "", -1, -1, it) }
+            }
+            foregroundScheduled.set(false)
+            // A transition that arrived after the loop's last check must not be lost.
+            if (foregroundPending.get() != null && !synchronized(this@LinkAccess) { closed }) {
+                scheduleForeground()
+            }
+        }
     }
 
     /** Pushes the adaptive stall-recovery switch ("1"/"0") to the active client scope. */
@@ -89,12 +125,14 @@ internal class LinkAccess(
         requestRecovery()
     }
 
+    private fun pushRecovery(handle: Long) {
+        val argument = if (adaptiveRecovery) "1" else "0"
+        invokeNative(ByteArray(32), "", LinkOp.Recovery, argument, -1, -1, handle)
+    }
+
     private fun requestRecovery() {
         dispatchLocal(recoveryPending) {
-            val argument = if (adaptiveRecovery) "1" else "0"
-            lifetime.ifOpen {
-                invokeNative(ByteArray(32), "", LinkOp.Recovery, argument, -1, -1, it)
-            }
+            lifetime.ifOpen { pushRecovery(it) }
         }
     }
 
@@ -112,7 +150,8 @@ internal class LinkAccess(
     @Synchronized override fun close() {
         closed = true
         networkPending.set(false)
-        resumePending.set(false)
+        foregroundPending.set(null)
+        foregroundScheduled.set(false)
         recoveryPending.set(false)
         networkScope.cancel()
         recorder.clear()
