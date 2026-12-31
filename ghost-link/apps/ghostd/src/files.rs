@@ -101,6 +101,26 @@ impl HashCache {
         );
     }
 
+    fn record_hash(&mut self, stamp: FileStamp, hash: blake3::Hash, stable: bool) {
+        #[cfg(test)]
+        {
+            self.hashes_computed += 1;
+        }
+        if stable {
+            self.insert(stamp, hash);
+        }
+    }
+
+    #[cfg(test)]
+    fn record_reuse(&mut self) {
+        self.reuse_fast_path += 1;
+    }
+
+    #[cfg(test)]
+    fn stats(&self) -> (usize, usize, usize) {
+        (self.entries.len(), self.hashes_computed, self.reuse_fast_path)
+    }
+
     fn clear(&mut self) {
         self.entries.clear();
     }
@@ -173,21 +193,15 @@ async fn same_file(
     let hash = digest.finalize();
     let post_meta = file.metadata().await?;
     let post_stamp = FileStamp::from_metadata(&post_meta);
-    {
-        let mut s = state.lock().unwrap();
-        let cache = s.inbox_hashes.entry(peer.to_owned()).or_default();
-        #[cfg(test)]
-        {
-            cache.hashes_computed += 1;
-        }
-        if post_meta.is_file() && post_stamp == pre_stamp {
-            cache.insert(post_stamp, hash);
-        }
-    }
-    Ok(
-        (hash.to_hex().as_str() == offer.hash && post_meta.is_file() && post_stamp == pre_stamp)
-            .then_some(post_stamp),
-    )
+    let stable = post_meta.is_file() && post_stamp == pre_stamp;
+    state
+        .lock()
+        .unwrap()
+        .inbox_hashes
+        .entry(peer.to_owned())
+        .or_default()
+        .record_hash(post_stamp, hash, stable);
+    Ok((stable && hash.to_hex().as_str() == offer.hash).then_some(post_stamp))
 }
 
 async fn check_quota(inbox: &Path, size: u64, exclude: &[&Path]) -> Result<()> {
@@ -231,8 +245,9 @@ async fn resolve(state: &State, peer: &str, inbox: &Path, offer: &Offer) -> Resu
     }
     let mut free = None;
     for index in 0..=INBOX_FILES {
-        let path = inbox.join(candidate_name(&offer.name, index));
-        if !names.contains(path.file_name().unwrap()) {
+        let name = candidate_name(&offer.name, index);
+        let path = inbox.join(&name);
+        if !names.contains(std::ffi::OsStr::new(&name)) {
             // Before reserving a name, also check for case-insensitive filesystem aliases.
             if free.is_some() {
                 continue;
@@ -386,7 +401,7 @@ pub async fn handle(
                                     .inbox_hashes
                                     .entry(peer.to_owned())
                                     .or_default()
-                                    .reuse_fast_path += 1;
+                                    .record_reuse();
                             }
                             files::confirm_existing(&offer, r, w, &mut silent).await?;
                         } else {
@@ -964,9 +979,7 @@ mod tests {
 
     fn cache_stats(state: &State, peer: &str) -> (usize, usize, usize) {
         let s = state.lock().unwrap();
-        s.inbox_hashes.get(peer).map_or((0, 0, 0), |c| {
-            (c.entries.len(), c.hashes_computed, c.reuse_fast_path)
-        })
+        s.inbox_hashes.get(peer).map_or((0, 0, 0), HashCache::stats)
     }
 
     #[tokio::test]
@@ -1034,9 +1047,13 @@ mod tests {
         assert_eq!(cache_stats(&state, "phone").1, 1);
 
         // External in-place mutation of data.bin with same size (changes mtime/ctime).
-        // Bump mtime explicitly too so filesystems with coarse timestamp resolution always differ.
-        std::thread::sleep(Duration::from_millis(20));
+        let previous = fs::metadata(&initial).await?.modified()?;
         fs::write(&initial, b"dddd").await?;
+        // Force a distinct stamp even on filesystems with coarse timestamp resolution.
+        std::fs::File::options()
+            .write(true)
+            .open(&initial)?
+            .set_modified(previous + Duration::from_secs(10))?;
         fs::write(&source, b"dddd").await?;
         let offer_d = Offer::inspect(&source, "data.bin".into()).await?;
         assert_eq!(put(&state, &source, &offer_d).await?, offer_d.size);

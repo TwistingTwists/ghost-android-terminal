@@ -161,7 +161,7 @@ impl Node {
         };
         let ep = builder
             .secret_key(SecretKey::from_bytes(key))
-            .alpns(vec![crate::pair_code::PAIR_CODE_ALPN.to_vec()])
+            .alpns(vec![crate::PAIR_CODE_ALPN.to_vec()])
             .bind()
             .await?;
         let node = Self::new(ep);
@@ -267,13 +267,13 @@ impl Node {
         let id: iroh::EndpointId = endpoint_id.parse()?;
         let conn = self
             .endpoint
-            .connect(id, crate::pair_code::PAIR_CODE_ALPN)
+            .connect(id, crate::PAIR_CODE_ALPN)
             .await?;
         ensure!(conn.remote_id() == id, "host identity changed");
         Ok(Link(conn))
     }
     pub async fn dial_rendezvous_ticket(&self, ticket: &str) -> Result<Link> {
-        self.connect(ticket, crate::pair_code::PAIR_CODE_ALPN).await
+        self.connect(ticket, crate::PAIR_CODE_ALPN).await
     }
     async fn connect(&self, ticket: &str, protocol: &[u8]) -> Result<Link> {
         let addr = decode(ticket)?;
@@ -293,7 +293,7 @@ impl Link {
         self.0.alpn() == crate::exec::ALPN
     }
     pub fn is_pair_code(&self) -> bool {
-        self.0.alpn() == crate::pair_code::PAIR_CODE_ALPN
+        self.0.alpn() == crate::PAIR_CODE_ALPN
     }
     pub fn path_events(&self) -> iroh::endpoint::PathEventStream {
         self.0.path_events()

@@ -16,6 +16,7 @@ use std::{
     time::{Duration, Instant},
 };
 use tokio::{
+    io::AsyncWriteExt,
     net::UnixListener,
     sync::{Semaphore, oneshot, watch},
     time::timeout,
@@ -96,7 +97,7 @@ fn local(state: &mut Access, req: &Request, ticket: &str) -> Result<String> {
             state.notify_offer(peer);
             Ok("Notified".into())
         }
-        Request::Preview { port, peer } => preview::grant(state, *port, peer.as_deref()),
+        Request::Preview { port, peer } => state.grant_preview(*port, peer.as_deref()),
         Request::StopPreview(port) => {
             state
                 .previews
@@ -106,7 +107,7 @@ fn local(state: &mut Access, req: &Request, ticket: &str) -> Result<String> {
         }
         Request::List => {
             state.prune_ended();
-            let mut text = preview::list(state);
+            let mut text = state.list_previews();
             if let Some((peer, at, tx)) = &state.pending
                 && tx.receiver_count() > 0
                 && at.elapsed() < Duration::from_secs(90)
@@ -337,7 +338,6 @@ async fn run(state: State, peer: String, ticket: String, input: Reader, mut out:
         )
         .await;
     }
-    use tokio::io::AsyncWriteExt;
     let _ = out.shutdown().await;
 }
 

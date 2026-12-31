@@ -2,7 +2,7 @@
 use super::{Access, State};
 use anyhow::{Context, Result, ensure};
 use ghost_link::{
-    OK, Reader, Writer, nonce,
+    OK, Reader, Writer, files, nonce,
     upload::{self, Offer},
     write,
 };
@@ -143,7 +143,6 @@ pub(super) async fn resume(
     input: &mut Reader,
     out: &mut Writer,
 ) -> Result<()> {
-    use ghost_link::files;
     file.check()?;
     ensure!(
         file.name == shell.extension && (1..=upload::LIMIT).contains(&file.size),

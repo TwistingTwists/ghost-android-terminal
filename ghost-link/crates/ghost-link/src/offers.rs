@@ -165,18 +165,16 @@ fn commit_manifests_locked(
     head_json: &str,
 ) -> Result<()> {
     let offers_dir = root.join("offers");
-    // Step 2: Atomic write + rename offers.json.
+    // Publish the queue before updating the legacy single-offer view.
     write_atomic(root, ".offers.json.tmp", "offers.json", offers_json.as_bytes())?;
-    // Step 3: Atomic temp hardlink + rename outgoing -> offers/<offers[0].hash>.
     link_atomic(
         &offers_dir.join(&offers[0].hash),
         root,
         ".outgoing.tmp",
         "outgoing",
     )?;
-    // Step 4: Atomic write + rename offer.json -> offers[0].
     write_atomic(root, ".offer.json.tmp", "offer.json", head_json.as_bytes())?;
-    // Step 5: Sweep offers/ and remove any unreferenced blobs or crash orphans.
+    // Both views now reference the new blobs, so crash orphans can be reclaimed.
     let live_hashes: HashSet<&str> = offers.iter().map(|o| o.hash.as_str()).collect();
     sweep_blobs(&offers_dir, &live_hashes)?;
     Ok(())
@@ -261,7 +259,7 @@ pub fn commit_batch_locked(root: &Path, staged: &[StagedOffer]) -> Result<Vec<Of
     let offers_dir = root.join("offers");
     fs::create_dir_all(&offers_dir)?;
 
-    // Step 1: Place all needed offers/<hash> blobs FIRST.
+    // Every blob must exist before a manifest can reference it.
     if let Some(legacy) = &legacy_to_migrate {
         migrate_legacy_blob(&root.join("outgoing"), &offers_dir, legacy)?;
     }
@@ -272,7 +270,6 @@ pub fn commit_batch_locked(root: &Path, staged: &[StagedOffer]) -> Result<Vec<Of
         }
     }
 
-    // Steps 2-5: Atomic manifests, legacy outgoing hardlink, and orphan sweep.
     commit_manifests_locked(root, &merged, &offers_json, &head_json)?;
     Ok(merged)
 }

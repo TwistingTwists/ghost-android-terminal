@@ -48,11 +48,6 @@ impl Grant {
     }
 }
 
-fn next_grant_id(s: &mut Access) -> u64 {
-    s.next_grant_id = s.next_grant_id.wrapping_add(1).max(1);
-    s.next_grant_id
-}
-
 fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
     if a.len() != b.len() {
         return false;
@@ -82,59 +77,66 @@ impl Drop for TunnelGrantGuard<'_> {
     }
 }
 
-pub(super) fn grant(s: &mut Access, port: u16, peer: Option<&str>) -> Result<String> {
-    ensure!(port > 0, "Invalid port");
-    let peer = match peer {
-        Some(id) => {
-            ensure!(s.trusted.contains_key(id), "Unknown device");
-            id.to_owned()
-        }
-        None => {
-            ensure!(
-                s.trusted.len() == 1,
-                "Specify a trusted device from ghostctl list"
-            );
-            s.trusted.keys().next().unwrap().clone()
-        }
-    };
-    let now = Instant::now();
-    s.previews.retain(|_, g| g.is_active(now));
-    ensure!(
-        s.previews.len() < 16 || s.previews.contains_key(&port),
-        "Preview limit reached"
-    );
-    let id = next_grant_id(s);
-    s.previews.insert(
-        port,
-        Grant {
-            id,
-            peer: peer.clone(),
-            kind: GrantKind::Preview {
-                until: now + Duration::from_secs(1800),
-            },
-            stop: watch::channel(()).0,
-        },
-    );
-    Ok(format!(
-        "Allowed 127.0.0.1:{port} for {peer} for 30 minutes. Stop with ghostctl stop-preview {port}"
-    ))
-}
+impl Access {
+    fn next_grant_id(&mut self) -> u64 {
+        self.next_grant_id = self.next_grant_id.wrapping_add(1).max(1);
+        self.next_grant_id
+    }
 
-pub(super) fn list(s: &mut Access) -> String {
-    let now = Instant::now();
-    s.previews.retain(|_, g| g.is_active(now));
-    s.previews
-        .iter()
-        .map(|(port, g)| match &g.kind {
-            GrantKind::Preview { .. } => {
-                format!("preview {port} {} {}s\n", g.peer, g.remaining_secs(now))
+    pub(super) fn grant_preview(&mut self, port: u16, peer: Option<&str>) -> Result<String> {
+        ensure!(port > 0, "Invalid port");
+        let peer = match peer {
+            Some(id) => {
+                ensure!(self.trusted.contains_key(id), "Unknown device");
+                id.to_owned()
             }
-            GrantKind::Tunnel { session, local, .. } => {
-                let suffix = local.map_or_else(String::new, |p| format!(" local={p}"));
-                format!("tunnel {port} {} session={session}{suffix}\n", g.peer)
+            None => {
+                ensure!(
+                    self.trusted.len() == 1,
+                    "Specify a trusted device from ghostctl list"
+                );
+                self.trusted.keys().next().context("Unknown device")?.clone()
             }
-        })
-        .collect()
+        };
+        let now = Instant::now();
+        self.previews.retain(|_, g| g.is_active(now));
+        ensure!(
+            self.previews.len() < 16 || self.previews.contains_key(&port),
+            "Preview limit reached"
+        );
+        let id = self.next_grant_id();
+        self.previews.insert(
+            port,
+            Grant {
+                id,
+                peer: peer.clone(),
+                kind: GrantKind::Preview {
+                    until: now + Duration::from_secs(1800),
+                },
+                stop: watch::channel(()).0,
+            },
+        );
+        Ok(format!(
+            "Allowed 127.0.0.1:{port} for {peer} for 30 minutes. Stop with ghostctl stop-preview {port}"
+        ))
+    }
+
+    pub(super) fn list_previews(&mut self) -> String {
+        let now = Instant::now();
+        self.previews.retain(|_, g| g.is_active(now));
+        self.previews
+            .iter()
+            .map(|(port, g)| match &g.kind {
+                GrantKind::Preview { .. } => {
+                    format!("preview {port} {} {}s\n", g.peer, g.remaining_secs(now))
+                }
+                GrantKind::Tunnel { session, local, .. } => {
+                    let suffix = local.map_or_else(String::new, |p| format!(" local={p}"));
+                    format!("tunnel {port} {} session={session}{suffix}\n", g.peer)
+                }
+            })
+            .collect()
+    }
 }
 
 struct Approval {
@@ -342,7 +344,7 @@ pub(super) async fn serve_tunnel(
         ensure!(s.previews.len() < 16, "Preview limit reached");
         let ended_rx = shell.subscribe_ended();
         ensure!(!*ended_rx.borrow(), "Session ended");
-        let grant_id = next_grant_id(&mut s);
+        let grant_id = s.next_grant_id();
         let (stop_tx, stop_rx) = watch::channel(());
         let owner = shell.owner.clone();
         s.previews.insert(
@@ -609,9 +611,9 @@ mod tests {
         let mac = Node::bind(&[2; 32], true).await?;
         let peer = transport::identity(&[1; 32]);
         s.trusted.insert(peer.clone(), watch::channel(true).0);
-        grant(&mut s, port, None)?;
+        s.grant_preview(port, None)?;
         s.trusted.insert("other".into(), watch::channel(true).0);
-        assert!(grant(&mut s, port, None).is_err());
+        assert!(s.grant_preview(port, None).is_err());
         assert!(authorize(&s, "other", port).is_err());
         assert!(authorize(&s, &peer, port - 1).is_err());
         let state = Arc::new(Mutex::new(s));
@@ -659,7 +661,7 @@ mod tests {
         s.trusted.insert(peer.clone(), watch::channel(true).0);
         let remote = reserve(&mut s, &peer, &Request::Create("work".into()))?.unwrap();
         let local_shell = reserve(&mut s, "local", &Request::Create("local-sh".into()))?.unwrap();
-        grant(&mut s, 6078, Some(&peer))?;
+        s.grant_preview(6078, Some(&peer))?;
         let state = Arc::new(Mutex::new(s));
 
         // Remote peer cannot open a local control tunnel.
@@ -782,7 +784,7 @@ mod tests {
         let (ctrl_r, mut ctrl_w, tunnel_task) =
             spawn_tunnel_via_run(state.clone(), "s1", &shell1.generation, port).await?;
         assert!(
-            list(&mut state.lock().unwrap())
+            state.lock().unwrap().list_previews()
                 .contains(&format!("tunnel {port} {owner_id} session=s1\n"))
         );
 
@@ -919,7 +921,7 @@ mod tests {
         let (ctrl_r, _ctrl_w, tunnel_task) =
             spawn_tunnel_via_run(state.clone(), "s2", &shell2.generation, port).await?;
         let tunnel_grant_id = state.lock().unwrap().previews[&port].id;
-        grant(&mut state.lock().unwrap(), port, Some(&owner_id))?;
+        state.lock().unwrap().grant_preview(port, Some(&owner_id))?;
         let replacement_id = state.lock().unwrap().previews[&port].id;
         assert_ne!(tunnel_grant_id, replacement_id);
         assert_clean_eof(ctrl_r, tunnel_task).await?;

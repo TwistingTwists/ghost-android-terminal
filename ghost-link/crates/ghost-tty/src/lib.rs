@@ -88,11 +88,21 @@ pub async fn attach(input: Reader, out: Writer, resuming: bool) -> Result<Exit> 
         tokio::io::stdout(),
         winch,
         || crossterm::terminal::size().ok(),
-        Duration::from_secs(32),
-        Duration::from_secs(8),
+        LIVE_TIMING,
     )
     .await
 }
+
+#[derive(Clone, Copy)]
+struct SessionTiming {
+    read_timeout: Duration,
+    heartbeat_interval: Duration,
+}
+
+const LIVE_TIMING: SessionTiming = SessionTiming {
+    read_timeout: Duration::from_secs(32),
+    heartbeat_interval: Duration::from_secs(8),
+};
 
 /// Session I/O state machine shared by `ghostctl` and `ghost`:
 ///
@@ -107,7 +117,6 @@ pub async fn attach(input: Reader, out: Writer, resuming: bool) -> Result<Exit> 
 ///     |-- read timeout / I/O error --> Interrupted { healthy }
 ///     |-- ERROR / bad frame ---------> Err(..)
 /// ```
-#[allow(clippy::too_many_arguments)]
 async fn run_session<O, S>(
     input: Reader,
     mut out: Writer,
@@ -115,8 +124,7 @@ async fn run_session<O, S>(
     mut output: O,
     mut winch: Option<tokio::signal::unix::Signal>,
     get_size: S,
-    read_timeout: Duration,
-    heartbeat_interval: Duration,
+    timing: SessionTiming,
 ) -> Result<Exit>
 where
     O: AsyncWrite + Unpin,
@@ -126,7 +134,7 @@ where
     let healthy = AtomicBool::new(false);
     let display = async {
         loop {
-            let (kind, b) = match tokio::time::timeout(read_timeout, read(&mut input)).await {
+            let (kind, b) = match tokio::time::timeout(timing.read_timeout, read(&mut input)).await {
                 Ok(Ok(frame)) => frame,
                 Ok(Err(e)) if e.downcast_ref::<std::io::Error>().is_none() => return Err(e),
                 _ => {
@@ -160,8 +168,8 @@ where
     };
     let keys = async {
         let mut heartbeat = tokio::time::interval_at(
-            tokio::time::Instant::now() + heartbeat_interval,
-            heartbeat_interval,
+            tokio::time::Instant::now() + timing.heartbeat_interval,
+            timing.heartbeat_interval,
         );
         heartbeat.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
         let mut buf = [0; 8192];
@@ -223,6 +231,11 @@ mod tests {
     use super::*;
     use tokio::io::AsyncWriteExt;
 
+    const TEST_TIMING: SessionTiming = SessionTiming {
+        read_timeout: Duration::from_secs(2),
+        heartbeat_interval: Duration::from_secs(30),
+    };
+
     fn duplex_pair() -> (Reader, Writer, Reader, Writer) {
         let (client_io, server_io) = tokio::io::duplex(8192);
         let (cr, cw) = tokio::io::split(client_io);
@@ -259,8 +272,7 @@ mod tests {
             out_w,
             None,
             || Some((80, 24)),
-            Duration::from_secs(2),
-            Duration::from_secs(30),
+            TEST_TIMING,
         )
         .await?;
         assert_eq!(exit, Exit::Finished);
@@ -315,8 +327,7 @@ mod tests {
             out_w,
             None,
             || Some((80, 24)),
-            Duration::from_secs(2),
-            Duration::from_secs(30),
+            TEST_TIMING,
         )
         .await?;
         assert_eq!(exit, Exit::Finished);
@@ -351,8 +362,7 @@ mod tests {
             out_w,
             None,
             || None,
-            Duration::from_secs(2),
-            Duration::from_secs(30),
+            TEST_TIMING,
         )
         .await?;
         assert_eq!(exit, Exit::Finished);
@@ -388,8 +398,7 @@ mod tests {
             out_w,
             None,
             || None,
-            Duration::from_secs(2),
-            Duration::from_secs(30),
+            TEST_TIMING,
         )
         .await?;
         assert_eq!(exit, Exit::Finished);
@@ -415,8 +424,7 @@ mod tests {
             out_w,
             None,
             || None,
-            Duration::from_secs(32),
-            Duration::from_secs(8),
+            LIVE_TIMING,
         )
         .await?;
         assert_eq!(exit, Exit::Interrupted { healthy: false });
@@ -440,8 +448,10 @@ mod tests {
                 out_w,
                 None,
                 || None,
-                Duration::from_secs(32),
-                Duration::from_secs(60),
+                SessionTiming {
+                    read_timeout: Duration::from_secs(32),
+                    heartbeat_interval: Duration::from_secs(60),
+                },
             )
             .await?;
             assert_eq!(exit, Exit::Interrupted { healthy: true });
@@ -465,8 +475,7 @@ mod tests {
             out_w,
             None,
             || None,
-            Duration::from_secs(2),
-            Duration::from_secs(30),
+            TEST_TIMING,
         )
         .await?;
         assert_eq!(exit, Exit::Interrupted { healthy: false });
@@ -486,8 +495,7 @@ mod tests {
             out_w,
             None,
             || None,
-            Duration::from_secs(2),
-            Duration::from_secs(30),
+            TEST_TIMING,
         )
         .await?;
         assert_eq!(exit, Exit::Interrupted { healthy: true });
@@ -508,8 +516,7 @@ mod tests {
             out_w,
             None,
             || None,
-            Duration::from_secs(2),
-            Duration::from_secs(30),
+            TEST_TIMING,
         )
         .await
         .unwrap_err();
@@ -528,8 +535,7 @@ mod tests {
                 out_w,
                 None,
                 || None,
-                Duration::from_secs(2),
-                Duration::from_secs(30),
+                TEST_TIMING,
             )
             .await
             .is_err()
@@ -548,8 +554,7 @@ mod tests {
                 out_w,
                 None,
                 || None,
-                Duration::from_secs(2),
-                Duration::from_secs(30),
+                TEST_TIMING,
             )
             .await
             .is_err()
@@ -569,8 +574,7 @@ mod tests {
                 out_w,
                 None,
                 || None,
-                Duration::from_secs(2),
-                Duration::from_secs(30),
+                TEST_TIMING,
             )
             .await
             .is_err()
@@ -596,8 +600,10 @@ mod tests {
             out_w,
             None,
             || None,
-            Duration::from_secs(30),
-            Duration::from_secs(60),
+            SessionTiming {
+                read_timeout: Duration::from_secs(30),
+                heartbeat_interval: Duration::from_secs(60),
+            },
         )
         .await?;
         assert_eq!(exit, Exit::Finished);
@@ -620,8 +626,10 @@ mod tests {
             out_w,
             None,
             || None,
-            Duration::from_secs(30),
-            Duration::from_secs(60),
+            SessionTiming {
+                read_timeout: Duration::from_secs(30),
+                heartbeat_interval: Duration::from_secs(60),
+            },
         )
         .await?;
         assert_eq!(exit, Exit::Interrupted { healthy: false });
@@ -650,8 +658,10 @@ mod tests {
             out_w,
             None,
             || None,
-            Duration::from_secs(30),
-            Duration::from_secs(60),
+            SessionTiming {
+                read_timeout: Duration::from_secs(30),
+                heartbeat_interval: Duration::from_secs(60),
+            },
         )
         .await?;
         assert_eq!(exit, Exit::Interrupted { healthy: true });
@@ -687,8 +697,7 @@ mod tests {
             out_w,
             None,
             || None,
-            Duration::from_secs(32),
-            Duration::from_secs(8),
+            LIVE_TIMING,
         )
         .await?;
         assert_eq!(exit, Exit::Finished);

@@ -17,7 +17,7 @@ use anyhow::Result;
 use serde::{Deserialize, Serialize};
 use std::time::SystemTime;
 
-pub const PAIR_CODE_ALPN: &[u8] = b"ghost/pair-code/1";
+pub use crate::PAIR_CODE_ALPN;
 pub const BUCKET_SECS: u64 = 300;
 const CLAIM_CONTEXT: &str = "ghost-link/pair-code-claim/v1";
 const RENDEZVOUS_CONTEXT: &str = "ghost-link/pair-code-rendezvous/v1";

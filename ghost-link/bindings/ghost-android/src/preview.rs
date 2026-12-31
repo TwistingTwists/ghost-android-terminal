@@ -1,5 +1,7 @@
 //! Bind one authenticated HTTP origin to one port-approved Iroh connection.
 use anyhow::{Context, Result, ensure};
+use base64::{Engine, engine::general_purpose::STANDARD};
+use futures_util::{StreamExt, stream::FuturesUnordered};
 use ghost_link::{
     response,
     transport::{Link, Node},
@@ -60,7 +62,6 @@ impl Session {
             .map(|b| format!("{b:02x}"))
             .collect::<String>();
         let host = format!("{label}.localhost:{local}");
-        use base64::{Engine, engine::general_purpose::STANDARD};
         let password = format!(
             "{:08}",
             u32::from_be_bytes(ghost_link::random_key()?[..4].try_into()?) % 100_000_000
@@ -292,7 +293,6 @@ pub async fn run(
             .as_bytes(),
         )
         .await?;
-    use futures_util::{StreamExt, stream::FuturesUnordered};
     let mut tasks = FuturesUnordered::new();
     loop {
         tokio::select! {

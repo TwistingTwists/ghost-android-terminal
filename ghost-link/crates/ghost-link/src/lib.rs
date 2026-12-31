@@ -1,5 +1,6 @@
 //! Small, versioned terminal wire format. No PTY, JNI, storage or rendering dependencies.
 use anyhow::{Result, ensure};
+use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
@@ -21,6 +22,7 @@ pub const METRICS: u8 = 13;
 pub const HEAD: u8 = 14;
 
 pub const ALPN: &[u8] = b"ghost/terminal/1";
+pub const PAIR_CODE_ALPN: &[u8] = b"ghost/pair-code/1";
 pub const MAX_FRAME: usize = 2 * 1024 * 1024;
 pub const HELLO: u8 = 1;
 pub const DATA: u8 = 2;
@@ -51,7 +53,6 @@ pub fn random_key() -> Result<[u8; 32]> {
     Ok(key)
 }
 pub fn nonce() -> Result<String> {
-    use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
     Ok(URL_SAFE_NO_PAD.encode(random_key()?))
 }
 #[derive(Serialize, Deserialize, Debug)]

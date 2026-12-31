@@ -6,6 +6,8 @@ use std::{
     io::{self, BufRead, IsTerminal, Write},
     time::Duration,
 };
+#[cfg(unix)]
+use tokio::signal::unix::{SignalKind, signal};
 use tokio::{io::AsyncWriteExt, net::UnixStream};
 
 const ENV_REQUIRED_MSG: &str = "Incomplete Ghost Link shell identity. Specify --session ID";
@@ -82,7 +84,7 @@ fn select_session(
         );
         let mut choices = sessions.keys().copied();
         if sessions.len() == 1 {
-            choices.next().unwrap()
+            choices.next().context(BAD_LIST)?
         } else {
             for (index, (id, (owner, _))) in sessions.iter().enumerate() {
                 writeln!(output, "  {}. {id} (device {owner:.8})", index + 1)?;
@@ -176,7 +178,6 @@ async fn open_tunnel(
 
 #[cfg(unix)]
 async fn shutdown_signal() {
-    use tokio::signal::unix::{SignalKind, signal};
     let mut sigint = signal(SignalKind::interrupt()).ok();
     let mut sigterm = signal(SignalKind::terminate()).ok();
     tokio::select! {
