@@ -6,6 +6,7 @@ IDs, and notes. This file is only the index; write the entry before you release 
 <!-- changelog:index:start -->
 | Version | Released | Code | Notes |
 | --- | --- | --- | --- |
+| [0.30.1](changelog/0.30.1.md) | 2026-12-31 | 110 | Ghost Link keeps active file transfers when a paired host refreshes its ticket. |
 | [0.30.0](changelog/0.30.0.md) | 2026-12-31 | 109 | Major performance wins across rendering, Vault, Ghost Link, and dictation. |
 | [0.29.12](changelog/0.29.12.md) | 2026-12-30 | 108 | Holding Backspace now keeps deleting until you release it. |
 | [0.29.11](changelog/0.29.11.md) | 2026-12-30 | 107 | Yellow, green and other pale text is now readable in Light. |
