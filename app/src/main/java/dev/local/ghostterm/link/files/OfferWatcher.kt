@@ -212,15 +212,17 @@ internal class OfferWatcher(
     private class HostSlot(
         var host: Host,
         var state: HostWatchState = HostWatchState.Stopped(),
-        var hasDelivered: Boolean = false,
-        var lastDelivered: List<FileOffer> = emptyList(),
+        var lastDelivered: List<FileOffer>? = null,
     )
 
     private val lock = Any()
     private val nextAttemptId = AtomicLong(0L)
     private val slots = mutableMapOf<String, HostSlot>()
-    private var visible = false
-    private var closed = false
+    private enum class Lifecycle { Hidden, Visible, Closed }
+
+    private var lifecycle = Lifecycle.Hidden
+    private val visible get() = lifecycle == Lifecycle.Visible
+    private val closed get() = lifecycle == Lifecycle.Closed
 
     internal fun stateOf(hostId: String): HostWatchState? = synchronized(lock) { slots[hostId]?.state }
 
@@ -230,7 +232,7 @@ internal class OfferWatcher(
         val jobsToStart = mutableListOf<Job>()
         synchronized(lock) {
             if (closed || this.visible == visible) return
-            this.visible = visible
+            lifecycle = if (visible) Lifecycle.Visible else Lifecycle.Hidden
             if (!visible) {
                 for (slot in slots.values) {
                     stopSlotLocked(slot, jobsToCancel, timersToClose)
@@ -262,18 +264,16 @@ internal class OfferWatcher(
             }
             for ((id, host) in incoming) {
                 val existing = slots[id]
-                if (existing == null) {
-                    val slot = HostSlot(host)
-                    slots[id] = slot
-                    if (visible) jobsToStart += startSlotLocked(slot, WatchMode.StreamAll, LinkRetry())
-                } else if (existing.host.ticket != host.ticket) {
-                    collectResources(existing.state, jobsToCancel, timersToClose)
+                if (existing != null && existing.host.ticket == host.ticket) {
                     existing.host = host
-                    existing.state = HostWatchState.Stopped(WatchMode.StreamAll)
-                    if (visible) jobsToStart += startSlotLocked(existing, WatchMode.StreamAll, LinkRetry())
-                } else if (existing.host != host) {
-                    existing.host = host
+                    continue
                 }
+                // Each ticket must deliver its first snapshot, even if the previous
+                // ticket queued the same offers just before it was replaced.
+                if (existing != null) collectResources(existing.state, jobsToCancel, timersToClose)
+                val slot = HostSlot(host)
+                slots[id] = slot
+                if (visible) jobsToStart += startSlotLocked(slot, WatchMode.StreamAll, LinkRetry())
             }
         }
         jobsToCancel.forEach { it.cancel() }
@@ -298,8 +298,7 @@ internal class OfferWatcher(
         val timersToClose = mutableListOf<AutoCloseable>()
         synchronized(lock) {
             if (closed) return
-            closed = true
-            visible = false
+            lifecycle = Lifecycle.Closed
             for (slot in slots.values) {
                 collectResources(slot.state, jobsToCancel, timersToClose)
                 slot.state = HostWatchState.Closed
@@ -381,7 +380,7 @@ internal class OfferWatcher(
     }
 
     private fun deliverOffers(hostId: String, attemptId: Long, offers: List<FileOffer>, fromStream: Boolean) {
-        val targetHost = synchronized(lock) {
+        val (targetHost, snapshot) = synchronized(lock) {
             if (closed) return
             val slot = slots[hostId] ?: return
             val current = slot.state
@@ -395,12 +394,12 @@ internal class OfferWatcher(
                 current.retry.healthChanged(clock(), slow = false)
                 slot.state = current.copy(receivedFrame = true)
             }
-            if (slot.hasDelivered && slot.lastDelivered == offers) return
-            slot.hasDelivered = true
-            slot.lastDelivered = offers
-            slot.host
+            if (slot.lastDelivered == offers) return
+            val snapshot = offers.toList()
+            slot.lastDelivered = snapshot
+            slot.host to snapshot
         }
-        onOffers(targetHost, offers)
+        onOffers(targetHost, snapshot)
     }
 
     private fun onStreamEnded(hostId: String, attemptId: Long, error: Exception?) {

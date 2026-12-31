@@ -570,9 +570,8 @@ class PtyPumpTest {
         }
 
         fun nextPollTimeout(): Int {
-            val seen = timeoutsSeen.poll(5, TimeUnit.SECONDS)
-            assertTrue("Timed out waiting for poll()", seen != null)
-            return seen!!
+            return timeoutsSeen.poll(5, TimeUnit.SECONDS)
+                ?: throw AssertionError("Timed out waiting for poll()")
         }
 
         fun awaitPollCount(expected: Int) {

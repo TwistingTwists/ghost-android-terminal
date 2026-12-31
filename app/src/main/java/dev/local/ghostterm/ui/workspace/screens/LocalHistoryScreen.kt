@@ -55,7 +55,7 @@ internal fun HistoryOrTerminal(
     val io = LocalTerminalServices.current.dispatchers.io
     val available = rememberNetworkAvailable()
     val page by history.observe().collectAsStateWithLifecycle()
-    LaunchedEffect(session, available, info.disconnected, io) {
+    LaunchedEffect(session, available, info.connected, io) {
         if (!available && info.connected) withContext(io) {
             if (session.foreground()?.program in setOf("ssh", "rssh", "mosh-client")) history.freeze()
         }
@@ -78,9 +78,9 @@ private fun HistoryPage(
     val saved = remember(page) { SavedPage(info.id.value, info.title, System.currentTimeMillis(), page) }
     var failed by remember(page) { mutableStateOf(false) }
     val status = when {
-        info.exitCode != null -> "Session ended"
+        info.phase is SessionInfo.Phase.Ended -> "Session ended"
         !available -> "Offline"
-        info.disconnected -> "Reconnecting"
+        info.phase is SessionInfo.Phase.Reconnecting -> "Reconnecting"
         failed -> "Waiting for terminal"
         else -> "Local history"
     }

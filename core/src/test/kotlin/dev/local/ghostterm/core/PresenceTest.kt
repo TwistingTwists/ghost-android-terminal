@@ -35,7 +35,7 @@ class PresenceTest {
                 error("Unexpected command")
 
             override fun open(command: SessionCommand, grid: Grid): Shell = error("Unexpected shell")
-        })
+        }, scope = lifetime)
         var starts = 0
         val presence: Presence = ForegroundPresence(lifetime, sessions, distros, control, services, start = { starts++ }) {
             val release = CompletableDeferred<Unit>()

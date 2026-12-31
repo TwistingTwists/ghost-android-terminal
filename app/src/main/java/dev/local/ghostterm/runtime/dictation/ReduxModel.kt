@@ -1,16 +1,15 @@
 package dev.local.ghostterm.runtime
 
 import android.content.Context
+import dev.local.ghostterm.io.releaseOn
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.RandomAccessFile
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
-import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 
@@ -557,7 +556,7 @@ internal class ReduxModel(
     override fun setVisible(visible: Boolean) {
         super.setVisible(visible)
         if (visible) return
-        scope.launch(ioDispatcher + NonCancellable) {
+        scope.releaseOn(ioDispatcher) {
             lock.withLock {
                 if (!this@ReduxModel.visible) closeHandleLocked()
             }

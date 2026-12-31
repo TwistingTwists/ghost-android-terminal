@@ -49,6 +49,7 @@ import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.plus
 
 private interface TerminalGraphOwner {
     val graph: TerminalGraph
@@ -114,8 +115,8 @@ internal class LazyVisibility<T : Any>(
 }
 
 internal class TerminalGraph(context: Context, override val dispatchers: AppDispatchers = AppDispatchers()) : TerminalServices {
-    private val computeDispatcher = Dispatchers.Default
-    private val scope = CoroutineScope(SupervisorJob() + computeDispatcher)
+    private val scope = CoroutineScope(SupervisorJob() + dispatchers.compute)
+    private val ioScope = scope + dispatchers.io
     private val distroDirectory = File(context.filesDir, "distros")
     val phoneStorage = PhoneStorage(context)
 
@@ -153,11 +154,11 @@ internal class TerminalGraph(context: Context, override val dispatchers: AppDisp
         phoneStorage,
         awaitExecSocketReady = { library.socket.awaitReadyBlocking() },
     )
-    private val localDistros = DistroStore(distroDirectory, scope, guestBootstrap(shells), Os::chmod)
+    private val localDistros = DistroStore(distroDirectory, ioScope, guestBootstrap(shells), Os::chmod)
     val distros: Distros = localDistros
     val sessions: Sessions = SessionStore(
         shells,
-        scope = CoroutineScope(SupervisorJob() + dispatchers.io),
+        scope = ioScope,
         onExplicitClose = { id ->
             library.vault.deletePage(id.value)
         },
@@ -190,7 +191,7 @@ internal class TerminalGraph(context: Context, override val dispatchers: AppDisp
             context = context,
             scope = scope,
             ioDispatcher = dispatchers.io,
-            computeDispatcher = computeDispatcher,
+            computeDispatcher = dispatchers.compute,
             readLanguageConfig = { dictationConfig.current().language.configName },
             writeLanguageConfig = { language ->
                 if (dictationConfig.current().language != language) dictationConfig.setLanguage(language)
@@ -201,7 +202,7 @@ internal class TerminalGraph(context: Context, override val dispatchers: AppDisp
     override val dictationEngines: DictationEngines
         get() = dictationEnginesLazy.get()
 
-    override val recorder = DictationRecorder(DictationAudio(dictationAudio))
+    override val recorder = DictationRecorder(DictationAudio(dictationAudio), dispatchers.io)
 
     fun onForegroundResumed() {
         if (backgroundServices.any { it.enabled }) presence.request()

@@ -89,6 +89,7 @@ internal class TouchScroll(private val view: View, private val show: (Frame) -> 
     // Older history is the likelier first drag until the user has dragged once.
     private var toward = ScrollDirection.Older
 
+    val inMotion get() = state is TouchScrollState.Coasting || camera.engaged
     val translationY get() = camera.translationY
     val edge get() = camera.edge
     val preview get() = camera.preview

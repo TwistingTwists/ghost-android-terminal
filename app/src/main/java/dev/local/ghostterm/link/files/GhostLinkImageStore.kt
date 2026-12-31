@@ -19,7 +19,7 @@ internal class GhostLinkImageStore(
     override suspend fun store(image: OpenImage, copied: ImageProgress): ImagePath {
         val ext = image.extension.lowercase().takeIf { it.matches(Regex("[a-z0-9]{1,8}")) } ?: "img"
         if (cache != null) return resumeImage(access, host, "$id:$generation", cache, image, ext, copied)
-        val transfer = TransferChannel { data, cancel ->
+        val transfer = TransferChannel(io = access.io) { data, cancel ->
             access.call(host.ticket, LinkOp.Upload, "$id:$generation:$ext", data, cancel)
         }
         val reply = try {

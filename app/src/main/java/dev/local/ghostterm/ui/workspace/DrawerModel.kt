@@ -6,7 +6,7 @@ import dev.local.ghostterm.ui.components.RowStatus
 
 internal fun SessionInfo.drawerRow(current: SessionId?): DrawerSession {
     val status = when {
-        disconnected -> RowStatus.Reconnecting
+        phase is SessionInfo.Phase.Reconnecting -> RowStatus.Reconnecting
         id == current -> RowStatus.Active
         else -> RowStatus.Running
     }
@@ -20,7 +20,7 @@ internal fun SessionInfo.drawerRow(current: SessionId?): DrawerSession {
 
 /** Reconnecting sessions keep their place while their supervisor retries. */
 internal fun List<SessionInfo>.drawerRunning(current: SessionId?): List<DrawerSession> =
-    filter { it.exitCode == null }.map { it.drawerRow(current) }
+    filterNot { it.phase is SessionInfo.Phase.Ended }.map { it.drawerRow(current) }
 
 internal fun SessionInfo.canCloseDirectly(program: String?): Boolean =
     connected && command?.mode != dev.local.ghostterm.core.SessionMode.Supervised &&

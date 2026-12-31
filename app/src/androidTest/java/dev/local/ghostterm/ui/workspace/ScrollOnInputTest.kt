@@ -144,9 +144,13 @@ internal class ScrollOnInputTest : WorkspaceNavigationFixture() {
         touch(MotionEvent.ACTION_DOWN, 0)
         for (step in 1..rows) touch(MotionEvent.ACTION_MOVE, step)
         touch(MotionEvent.ACTION_UP, rows)
-        // The drag settles on the I/O dispatcher, which Compose does not track.
-        var last = session.frame.value
-        ui.waitUntil(5000) { (session.frame.value === last && ui.runOnUiThread { terminal().frame === last }).also { last = session.frame.value } }
+        // A frame can be stable between two animation ticks while the final row is pending.
+        ui.waitUntil(5000) {
+            ui.runOnUiThread {
+                val view = terminal()
+                !view.historyInMotion && view.frame === session.frame.value
+            }
+        }
         ui.waitForIdle()
     }
 

@@ -36,9 +36,9 @@ class HeaderStatusTest {
     }
 
     @Test
-    fun letsReconnectingWinWhenDisconnectedAlsoHasAnExitCode() {
+    fun finalExitMatchesTheOverlayEvenWithAStaleDisconnect() {
         val local = SessionInfo(id, Environment.Android, "Phone", exitCode = 1, disconnected = true)
-        assertEquals(HeaderStatus.Reconnecting, headerStatus(local))
+        assertEquals(HeaderStatus.Exited, headerStatus(local))
     }
 
     @Test

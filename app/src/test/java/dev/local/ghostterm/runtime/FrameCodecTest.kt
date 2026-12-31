@@ -114,11 +114,12 @@ class FrameCodecTest {
                     putColor(cell.background)
                     put16(cell.style)
                     put16(cell.columns)
-                    val linkId = if (cell.hyperlink == null) 0 else {
-                        linkIds.getOrPut(cell.hyperlink!!) {
+                    val hyperlink = cell.hyperlink
+                    val linkId = if (hyperlink == null) 0 else {
+                        linkIds.getOrPut(hyperlink) {
                             val id = linkIds.size + 1
                             linkTable[0] = id.toChar()
-                            val utf8 = cell.hyperlink!!.encodeToByteArray()
+                            val utf8 = hyperlink.encodeToByteArray()
                             linkTable.add(utf8.size.toChar())
                             for (b in utf8) linkTable.add((b.toInt() and 0xff).toChar())
                             id
@@ -340,7 +341,7 @@ class FrameCodecTest {
             override fun resize(handle: Long, grid: Grid) {}
             override fun scroll(handle: Long, lines: Int) {}
             override fun moveHistory(handle: Long, expected: Frame, lines: Int, commit: Boolean): Frame =
-                expected.copy(scrollBounds = expected.scrollBounds?.copy(offset = expected.scrollBounds!!.offset + lines))
+                expected.copy(scrollBounds = expected.scrollBounds?.let { it.copy(offset = it.offset + lines) })
             override fun scrollInput(handle: Long, lines: Int, x: Float, y: Float): Boolean = false
             override fun tapInput(handle: Long, x: Float, y: Float, modifiers: KeyModifiers): Boolean = false
             override fun selectCell(handle: Long, column: Int, row: Int, edit: SelectionEdit): Boolean = false

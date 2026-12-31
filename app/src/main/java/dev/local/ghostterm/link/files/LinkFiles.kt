@@ -74,7 +74,10 @@ internal fun parseFileOffers(raw: String): List<FileOffer> {
 }
 
 /** Only app-private paths cross JNI. Providers never need to support seek. */
-internal class LinkFiles(private val access: LinkAccess, private val host: Host, home: File) {
+internal class LinkFiles(private val access: LinkAccess, private val currentHost: () -> Host, home: File) {
+    constructor(access: LinkAccess, host: Host, home: File) : this(access, { host }, home)
+
+    private val host: Host get() = currentHost()
     private val dir = File(home, "transfers/${host.id}")
     private val upload = File(dir, "source")
     private val manifest = File(dir, "pending")
@@ -188,7 +191,7 @@ internal const val EXPORT_BUFFER_BYTES = 256 * 1024
 
 internal suspend fun transferBytes(
     access: LinkAccess, host: Host, op: LinkOp, argument: String, progress: (Long) -> Unit,
-): String = TransferChannel { data, cancel ->
+): String = TransferChannel(io = access.io) { data, cancel ->
     access.call(host.ticket, op, argument, data, cancel)
 }.receive { input ->
     while (true) {

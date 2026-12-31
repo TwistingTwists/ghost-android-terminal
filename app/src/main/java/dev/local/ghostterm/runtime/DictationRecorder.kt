@@ -9,6 +9,7 @@ import dev.local.ghostterm.core.dictation.AudioArchive
 import dev.local.ghostterm.core.dictation.AudioSink
 import dev.local.ghostterm.core.dictation.PcmChunk
 import dev.local.ghostterm.core.dictation.Recorder
+import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
@@ -17,7 +18,10 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 
-internal class DictationRecorder(private val archive: AudioArchive) : Recorder {
+internal class DictationRecorder(
+    private val archive: AudioArchive,
+    private val io: CoroutineDispatcher,
+) : Recorder {
     private companion object {
         const val MAX_SECONDS = 120
     }
@@ -30,7 +34,7 @@ internal class DictationRecorder(private val archive: AudioArchive) : Recorder {
         shouldStop: () -> Boolean,
         onChunk: (PcmChunk) -> Unit,
         onStarted: () -> Unit,
-    ): Unit = withContext(Dispatchers.IO) {
+    ): Unit = withContext(io) {
         microphone.withLock {
             val input = checkNotNull(sequenceOf(16_000, 48_000, 44_100).firstNotNullOfOrNull(::open)) {
                 "The microphone could not be opened."

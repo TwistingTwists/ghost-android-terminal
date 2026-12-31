@@ -25,13 +25,10 @@ internal sealed interface SessionOverlay {
 }
 
 /** The overlay a session earns, or null while it is fine and takes input. */
-internal fun sessionOverlay(info: SessionInfo): SessionOverlay? {
-    val exitCode = info.exitCode
-    return when {
-        exitCode != null -> SessionOverlay.Ended(exitCode)
-        info.disconnected -> SessionOverlay.Reconnecting(info.attempt, info.lastError)
-        else -> null
-    }
+internal fun sessionOverlay(info: SessionInfo): SessionOverlay? = when (val phase = info.phase) {
+    is SessionInfo.Phase.Ended -> SessionOverlay.Ended(phase.code)
+    is SessionInfo.Phase.Reconnecting -> SessionOverlay.Reconnecting(phase.attempt, phase.reason)
+    SessionInfo.Phase.Connected -> null
 }
 
 /** The notice's one line: what the user needs to know, in as few words as the app uses anywhere. */

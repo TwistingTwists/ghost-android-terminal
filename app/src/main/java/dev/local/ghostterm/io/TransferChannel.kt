@@ -4,7 +4,7 @@ import java.io.BufferedInputStream
 import java.io.DataInputStream
 import java.io.DataOutputStream
 import java.io.IOException
-import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
@@ -21,6 +21,8 @@ import kotlinx.coroutines.withContext
  * before waiting for blocking I/O to return. The worker alone closes the remote ends.
  */
 internal class TransferChannel<T>(
+    private val io: CoroutineDispatcher = AppDispatchers.blockingIo,
+    private val nativeWorkers: CoroutineDispatcher = AppDispatchers.nativeTransfers,
     private val openPair: () -> SocketPair = ::SocketPair,
     private val worker: (dataFd: Int, cancelFd: Int) -> T,
 ) {
@@ -32,7 +34,7 @@ internal class TransferChannel<T>(
     suspend fun send(write: suspend (DataOutputStream) -> Unit): T =
         exchange { pair -> DataOutputStream(pair.outputStream()).use { write(it) } }
 
-    private suspend fun exchange(local: suspend (SocketPair) -> Unit): T = withContext(Dispatchers.IO) {
+    private suspend fun exchange(local: suspend (SocketPair) -> Unit): T = withContext(io) {
         openPair().use { data ->
             openPair().use { stop ->
                 coroutineScope {
@@ -76,7 +78,3 @@ internal class TransferChannel<T>(
 }
 
 private const val RECEIVE_BUFFER_BYTES = 8 * 1024
-
-// A blocking local read can occupy the last ordinary IO slot. Use an elastic view so
-// the corresponding native worker can always start, even with IO parallelism set to one.
-private val nativeWorkers = Dispatchers.IO.limitedParallelism(16)

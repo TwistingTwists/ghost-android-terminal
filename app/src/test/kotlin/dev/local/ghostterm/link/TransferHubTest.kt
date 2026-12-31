@@ -61,6 +61,61 @@ class TransferHubTest {
         FileOffer("""{"name":"$name","size":128,"hash":"${hashChar.toString().repeat(64)}"}""", sending = false)
 
     @Test
+    fun ticketRefreshRejectsQueuedFramesAndRetainsTheActiveTransfer() {
+        val main = ManualDispatcher()
+        val io = ManualDispatcher()
+        val scope = CoroutineScope(SupervisorJob() + main)
+        val source = FakeOfferSource()
+        val access = LinkAccess(ByteArray(32), io = io)
+        val issued = mutableListOf<() -> Host>()
+        val hub = TransferHub(
+            scope = scope,
+            createTransfer = { _, resolve ->
+                issued.add(resolve)
+                HostTransfer(scope, FakeTransferIo(), io, clock = { 0L }, scheduler = FakeScheduler())
+            },
+            createWatcher = { _, receive ->
+                OfferWatcher(scope, source, io, clock = { 0L }, scheduler = FakeScheduler(), onOffers = receive)
+            },
+        )
+        try {
+            val original = host()
+            val refreshed = original.copy(ticket = "t2")
+            val offers = listOf(offer())
+            hub.setVisible(true)
+            hub.onUnlock(access)
+            hub.setHosts(listOf(original))
+            io.drain()
+
+            // The previous stream already queued a delivery on Main when its ticket changed.
+            source.callbacks.getValue(original.id)(offers)
+            hub.setHosts(listOf(refreshed))
+            main.drain()
+            assertNull(hub.existing(original.id))
+
+            // The replacement stream has the same offers. Its first frame must still be delivered.
+            io.drain()
+            source.callbacks.getValue(original.id)(offers)
+            main.drain()
+            val transfer = checkNotNull(hub.existing(original.id))
+            assertEquals(offers, transfer.incomingOffers)
+            assertEquals(refreshed, issued.single().invoke())
+
+            val latest = refreshed.copy(ticket = "t3")
+            hub.setHosts(listOf(latest))
+            assertSame(transfer, hub.forHost(original))
+            assertEquals(latest, issued.single().invoke())
+            assertFalse(transfer.isClosed)
+        } finally {
+            hub.close()
+            access.close()
+            scope.cancel()
+            io.drain()
+            main.drain()
+        }
+    }
+
+    @Test
     fun lockedHubRejectsForHostAndIgnoresStaleOffersAfterLock() {
         val main = ManualDispatcher()
         val io = ManualDispatcher()

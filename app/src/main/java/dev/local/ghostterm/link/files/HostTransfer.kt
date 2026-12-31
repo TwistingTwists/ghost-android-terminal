@@ -360,7 +360,7 @@ internal class HostTransfer(
         scope: CoroutineScope,
         app: Application,
         access: LinkAccess,
-        host: Host,
+        host: () -> Host,
     ) : this(
         scope = scope,
         io = LinkHostTransferIo(

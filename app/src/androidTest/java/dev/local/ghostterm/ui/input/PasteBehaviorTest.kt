@@ -111,7 +111,7 @@ class PasteBehaviorTest {
         while (images.busy) delay(10)
         assertNull(images.pending)
         assertArrayEquals(expected, File(writes.single()).readBytes())
-        assertFalse(original.file.exists())
+        withTimeout(5_000) { while (original.file.exists()) delay(10) }
     }
 
     @Test fun clipboardPathReachesTheShellWithoutExecutingIt() = scenario {

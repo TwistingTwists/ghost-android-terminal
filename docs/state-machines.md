@@ -11,6 +11,7 @@ in source KDoc.
 Application / ViewModel owners (survive Activity & Compose recreation)
 |
 +-- Local runtime
+|   +-- SessionInfo.Phase     Connected <-> Reconnecting -> Ended (a final exit takes priority)
 |   +-- PtyShell
 |   |   +-- PtyPhase          Created -> Running(wakeFd) -> Exited <-> Spawning -> Destroyed
 |   |   |                     Running(wakeFd) -> Stopping(wakeFd) -> Destroyed  (wakeFd closed once on finish)
@@ -45,6 +46,7 @@ Application / ViewModel owners (survive Activity & Compose recreation)
 |   +-- TransferState         Idle -> Preparing -> Offered(outgoing) -> Copying <-> Paused -> Idle
 |   |                         Idle -> Checking | acceptIncoming(f) | acceptSelectedIncoming(sel) -> Copying(f, k/N)
 |   |                                 -> Verified(f) | Exporting(f, k/N) -> Idle  (orthogonal to incomingOffers & savedFiles)
+|   +-- OfferWatcher          Hidden <-> Visible -> Closed (offer snapshots belong to the current ticket)
 |   +-- HostWatchState        Stopped(mode) -> Streaming(StreamAll) --[Unsupported]--> Streaming(StreamSingle)
 |   |                                       --[Unsupported]--> Polling(PollSingle) <-> Backoff | Unsupported | Revoked | Closed
 |   +-- ExecSocketLifecycle   Stopped -> Starting(generation, signal, job?) -> Running(signal, handle) -> Stopped
@@ -126,6 +128,7 @@ Application / ViewModel owners (survive Activity & Compose recreation)
 | Machine | Owner | File |
 |---|---|---|
 | `PtyPhase`, `FrameGate`, `FramePacer` | `PtyShell` | `app/src/main/java/dev/local/ghostterm/runtime/PtyShell.kt` |
+| `SessionInfo.Phase` | `SessionStore` | `core/src/main/kotlin/dev/local/ghostterm/core/Terminal.kt` |
 | `Supervisor.State` | `Supervisor` | `core/src/main/kotlin/dev/local/ghostterm/core/Supervisor.kt` |
 | `LazyVisibility` | `TerminalGraph` | `app/src/main/java/dev/local/ghostterm/launcher/TerminalApp.kt` |
 | `RemoteTerminal.Lifecycle` | `RemoteTerminal` | `app/src/main/java/dev/local/ghostterm/link/RemoteTerminal.kt` |
@@ -136,7 +139,7 @@ Application / ViewModel owners (survive Activity & Compose recreation)
 | `InputOwner` | `InputFocus` / `SessionWork` | `app/src/main/java/dev/local/ghostterm/ui/terminal/SessionWork.kt` |
 | `TransferHub.HubState` | `TransferHub` | `app/src/main/java/dev/local/ghostterm/link/files/TransferHub.kt` |
 | `TransferState` | `HostTransfer` | `app/src/main/java/dev/local/ghostterm/link/files/HostTransfer.kt` |
-| `HostWatchState` | `OfferWatcher` / `TransferHub` | `app/src/main/java/dev/local/ghostterm/link/files/OfferWatcher.kt` |
+| `OfferWatcher.Lifecycle`, `HostWatchState` | `OfferWatcher` / `TransferHub` | `app/src/main/java/dev/local/ghostterm/link/files/OfferWatcher.kt` |
 | `ExecSocketLifecycle` | `LinkExecSocket` | `app/src/main/java/dev/local/ghostterm/link/files/LinkExecSocket.kt` |
 | `ReaderPrivacy.Mode`, `HistoryCheckpoints` | `Vault` / `HistoryPrivacy` | `app/src/main/java/dev/local/ghostterm/reader/{HistoryStore,HistoryPrivacy,HistoryCheckpoints}.kt` |
 | `ModelInstallation` | `ModelInstaller` | `app/src/main/java/dev/local/ghostterm/runtime/dictation/ModelInstaller.kt` |

@@ -15,7 +15,7 @@ import kotlinx.coroutines.launch
  */
 internal class TransferHub(
     private val scope: CoroutineScope,
-    private val createTransfer: (LinkAccess, Host) -> HostTransfer,
+    private val createTransfer: (LinkAccess, () -> Host) -> HostTransfer,
     private val createWatcher: (LinkAccess, (Host, List<FileOffer>) -> Unit) -> OfferWatcher = { access, onOffers ->
         OfferWatcher(
             scope = scope,
@@ -35,7 +35,7 @@ internal class TransferHub(
         data class Unlocked(
             val access: LinkAccess,
             val watcher: OfferWatcher,
-            var hosts: List<Host> = emptyList(),
+            @Volatile var hosts: Map<String, Host> = emptyMap(),
             val owners: MutableMap<String, HostTransferEntry> = mutableMapOf(),
         ) : HubState
     }
@@ -67,8 +67,8 @@ internal class TransferHub(
 
     fun setHosts(next: List<Host>) {
         val unlocked = state as? HubState.Unlocked ?: return
-        unlocked.hosts = next
         val byId = next.associateBy { it.id }
+        unlocked.hosts = byId
         var changed = false
         for (id in unlocked.owners.keys.toList()) {
             val entry = unlocked.owners[id] ?: continue
@@ -96,8 +96,9 @@ internal class TransferHub(
             ?: throw IllegalStateException("Transfer hub is locked.")
         val current = unlocked.owners[host.id]
         if (current != null && !current.transfer.isClosed) return current.transfer
-        val created = createTransfer(unlocked.access, host)
-        unlocked.owners[host.id] = HostTransferEntry(host, created)
+        // Resolve each new operation against the current ticket without cancelling an active copy.
+        val created = createTransfer(unlocked.access) { unlocked.hosts[host.id] ?: host }
+        unlocked.owners[host.id] = HostTransferEntry(unlocked.hosts[host.id] ?: host, created)
         publish(unlocked)
         return created
     }
@@ -105,7 +106,7 @@ internal class TransferHub(
     suspend fun releaseHost(host: Host) {
         val unlocked = state as? HubState.Unlocked ?: return
         unlocked.watcher.forgetHost(host.id)
-        unlocked.hosts = unlocked.hosts.filterNot { it.id == host.id }
+        unlocked.hosts = unlocked.hosts - host.id
         val removed = unlocked.owners.remove(host.id)
         if (removed != null) {
             publish(unlocked)
@@ -119,9 +120,10 @@ internal class TransferHub(
         scope.launch {
             val unlocked = state as? HubState.Unlocked ?: return@launch
             if (unlocked.watcher !== sourceWatcher) return@launch
-            if (unlocked.hosts.none { it.id == host.id }) return@launch
+            val current = unlocked.hosts[host.id] ?: return@launch
+            if (current.ticket != host.ticket) return@launch
             if (offers.isNotEmpty()) {
-                forHost(host).onRemoteOffers(offers)
+                forHost(current).onRemoteOffers(offers)
             } else {
                 existing(host.id)?.onRemoteOffers(emptyList())
             }

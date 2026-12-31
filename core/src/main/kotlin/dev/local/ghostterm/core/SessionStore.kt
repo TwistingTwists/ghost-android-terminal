@@ -2,11 +2,8 @@ package dev.local.ghostterm.core
 
 import java.util.UUID
 import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
-import kotlinx.coroutines.flow.update
 
 /**
  * The sessions the app has open.
@@ -20,19 +17,20 @@ import kotlinx.coroutines.flow.update
 class SessionStore(
     private val launcher: Shells,
     private val timers: Scheduler = ThreadTimers(),
-    private val scope: CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.IO),
+    private val scope: CoroutineScope,
     private val onExplicitClose: (SessionId) -> Unit = {},
 ) : Sessions {
     /** One open session: the command it runs, the shell behind it, and the gate in front of it. */
     private class Open(
         val shell: Shell,
-        val command: SessionCommand,
-        val gate: InputGate = InputGate(),
-        var supervisor: Supervisor? = null,
+        val gate: InputGate,
+        val supervisor: Supervisor?,
+        var info: SessionInfo,
     )
 
     private val lock = Any()
-    private val sessions = mutableMapOf<SessionId, Open>()
+    // A null slot reserves capacity while the launcher works outside the registry lock.
+    private val sessions = mutableMapOf<SessionId, Open?>()
     private val items = MutableStateFlow<List<SessionInfo>>(emptyList())
     override val list = items.asStateFlow()
 
@@ -43,30 +41,41 @@ class SessionStore(
         grid: Grid,
         command: SessionCommand?,
     ): SessionId {
-        check(synchronized(lock) { sessions.size } < 24) { "Close a session before opening another." }
         val name = title?.let(::sessionTitle) ?: when (mission) {
             Mission.ServeSsh -> "Connect via SSH"
             else -> environment.label
         }
         val chosen = command ?: launcher.command(environment, mission)
         val gate = InputGate()
-        val shell = launcher.open(chosen, grid)
         val id = SessionId(UUID.randomUUID().toString())
-        val session = Open(shell, chosen, gate)
-        session.supervisor = supervised(chosen, shell, gate, id)
-        synchronized(lock) { sessions[id] = session }
-        items.update { list ->
-            val label = if (title != null) name else uniqueTitle(name, list)
-            list + SessionInfo(id, environment, label, command = chosen)
+        synchronized(lock) {
+            check(sessions.size < 24) { "Close a session before opening another." }
+            sessions[id] = null
+        }
+        val shell = try {
+            launcher.open(chosen, grid)
+        } catch (failure: Exception) {
+            synchronized(lock) { sessions.remove(id) }
+            throw failure
+        }
+        val supervisor = supervised(chosen, shell, gate, id)
+        synchronized(lock) {
+            val label = if (title != null) name else uniqueTitle(name, snapshot())
+            val info = SessionInfo(id, environment, label, command = chosen)
+            sessions[id] = Open(shell, gate, supervisor, info)
+            items.value = snapshot()
         }
         try {
-            session.supervisor?.start() ?: shell.start { remove(id) }
+            supervisor?.start() ?: shell.start { remove(id) }
         } catch (failure: Exception) {
             close(id)
             throw failure
         }
         return id
     }
+
+    // The drawer and control API observe a projection of the same entries attach() uses.
+    private fun snapshot() = sessions.values.mapNotNull { it?.info }
 
     /** A supervised command runs under a supervisor; the rest end with their child. */
     private fun supervised(command: SessionCommand, shell: Shell, gate: InputGate, id: SessionId): Supervisor? {
@@ -84,15 +93,14 @@ class SessionStore(
             remove(id)
             return
         }
-        items.update { list ->
-            list.map {
-                if (it.id != id) it
-                else it.copy(
-                    disconnected = state.disconnected,
-                    attempt = state.attempt,
-                    lastError = state.lastError,
-                )
-            }
+        synchronized(lock) {
+            val session = sessions[id] ?: return
+            session.info = session.info.copy(
+                disconnected = state.disconnected,
+                attempt = state.attempt,
+                lastError = state.lastError,
+            )
+            items.value = snapshot()
         }
     }
 
@@ -103,8 +111,11 @@ class SessionStore(
 
     override fun rename(id: SessionId, title: String) {
         val name = sessionTitle(title)
-        synchronized(lock) { check(id in sessions) { "Session not found." } }
-        items.update { list -> list.map { if (it.id == id) it.copy(title = name) else it } }
+        synchronized(lock) {
+            val session = checkNotNull(sessions[id]) { "Session not found." }
+            session.info = session.info.copy(title = name)
+            items.value = snapshot()
+        }
     }
 
     override fun close(id: SessionId) {
@@ -113,8 +124,11 @@ class SessionStore(
 
     // A final exit releases the same resources as Close, but keeps any saved reading copy.
     private fun remove(id: SessionId): Boolean {
-        val session = synchronized(lock) { sessions.remove(id) ?: return false }
-        items.update { list -> list.filterNot { it.id == id } }
+        val session = synchronized(lock) {
+            val removed = sessions.remove(id) ?: return false
+            items.value = snapshot()
+            removed
+        }
         session.supervisor?.stop()
         session.gate.close()
         session.shell.close()

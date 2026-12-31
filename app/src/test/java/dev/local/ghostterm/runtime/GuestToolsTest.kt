@@ -133,7 +133,8 @@ class GuestToolsTest {
         try {
             val skill = File(source, "terminal-config-skill.md").apply { writeText("# one\n") }
             assertTrue("first launch writes the skill", GuestTools.installSkill(root, skill))
-            val installed = File(root, "root/.agents/skills/terminal-config/SKILL.md")
+            val directory = File(root, "root/.agents/skills/terminal-config")
+            val installed = File(directory, "SKILL.md")
             assertEquals("# one\n", installed.readText())
             assertFalse("an unchanged skill is not rewritten", GuestTools.installSkill(root, skill))
 
@@ -145,7 +146,7 @@ class GuestToolsTest {
             skill.writeText("# two\n")
             assertTrue("an upgraded APK replaces the skill", GuestTools.installSkill(root, skill))
             assertEquals("# two\n", installed.readText())
-            assertEquals("no staging file is left behind", 1, installed.parentFile!!.listFiles()!!.size)
+            assertEquals("no staging file is left behind", listOf(installed), directory.listFiles()?.toList())
         } finally {
             root.deleteRecursively()
             source.deleteRecursively()

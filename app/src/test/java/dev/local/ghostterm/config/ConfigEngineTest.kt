@@ -249,7 +249,7 @@ class ConfigEngineTest {
         val failure = assertThrows(IllegalArgumentException::class.java) {
             engine.set("bar.visible", "sometimes")
         }
-        assertTrue(failure.message!!.contains("Line 3"))
+        assertTrue(failure.message.orEmpty().contains("Line 3"))
         assertEquals(before, engine.state())
         assertEquals(custom, file.readText())
         assertEquals(1, history.versions().size)
@@ -332,7 +332,7 @@ class ConfigEngineTest {
             engine.set("terminal.margin_top_dp", "65")
         }
 
-        assertTrue(failure.message!!.contains("0 to 64"))
+        assertTrue(failure.message.orEmpty().contains("0 to 64"))
         assertEquals(before, engine.state())
         assertEquals(custom, file.readText())
         assertEquals(1, history.versions().size)
@@ -349,7 +349,7 @@ class ConfigEngineTest {
             engine.set("terminal.margin_right_dp", "4")
         }
 
-        assertTrue(failure.message!!.contains("cannot write"))
+        assertTrue(failure.message.orEmpty().contains("cannot write"))
         assertEquals(before, engine.state())
         assertEquals(custom, file.readText())
     }

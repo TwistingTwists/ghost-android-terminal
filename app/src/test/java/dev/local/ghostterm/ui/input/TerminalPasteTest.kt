@@ -31,8 +31,9 @@ class TerminalPasteTest {
         val submitted = mutableListOf<String>()
         val store = ImageStore { open, progress ->
             storedExtension = open.extension
-            storedBytes = open.stream.use { it.readBytes() }
-            progress.uploading(storedBytes!!.size.toLong())
+            val bytes = open.stream.use { it.readBytes() }
+            storedBytes = bytes
+            progress.uploading(bytes.size.toLong())
             ImagePath("/tmp/ghost/picked.png")
         }
         PasteController(this, Dispatchers.Unconfined, PasteCapabilities.TextAndImages, store) {

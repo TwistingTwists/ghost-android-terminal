@@ -73,10 +73,10 @@ internal enum class HeaderStatus(val label: String) {
 }
 
 /** Resolves the header state from the local session fields; linked panes with no local session stay connected. */
-internal fun headerStatus(local: SessionInfo?): HeaderStatus = when {
-    local?.disconnected == true -> HeaderStatus.Reconnecting
-    local?.exitCode != null -> HeaderStatus.Exited
-    else -> HeaderStatus.Connected
+internal fun headerStatus(local: SessionInfo?): HeaderStatus = when (local?.phase) {
+    is SessionInfo.Phase.Reconnecting -> HeaderStatus.Reconnecting
+    is SessionInfo.Phase.Ended -> HeaderStatus.Exited
+    SessionInfo.Phase.Connected, null -> HeaderStatus.Connected
 }
 
 /** Only the healthy state is a filled dot; the other states draw a hollow ring so color is never the only cue. */
@@ -227,10 +227,10 @@ internal fun sessionHeaderSubtitle(
     session: TerminalPane,
     context: String?,
     showLocalStatus: Boolean,
-): String? = when {
-    showLocalStatus && session.local?.exitCode != null -> "Exited (${session.local.exitCode})"
-    showLocalStatus && session.local?.disconnected == true -> "Reconnecting"
-    else -> context
+): String? = when (val phase = if (showLocalStatus) session.local?.phase else null) {
+    is SessionInfo.Phase.Ended -> "Exited (${phase.code})"
+    is SessionInfo.Phase.Reconnecting -> "Reconnecting"
+    SessionInfo.Phase.Connected, null -> context
 }
 
 /** Keep the session title and sidebar in the existing header slot. */

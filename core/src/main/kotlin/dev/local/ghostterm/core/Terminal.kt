@@ -270,8 +270,19 @@ data class SessionInfo(
     val disconnected: Boolean = false, val attempt: Int = 0, val lastError: String? = null,
     val command: SessionCommand? = null,
 ) {
-    /** True while there is a child to take input: neither ended nor disconnected. */
-    val connected: Boolean get() = exitCode == null && !disconnected
+    sealed interface Phase {
+        data object Connected : Phase
+        data class Reconnecting(val attempt: Int, val reason: String?) : Phase
+        data class Ended(val code: Int) : Phase
+    }
+
+    // An exit is final even if a snapshot still carries the preceding disconnect.
+    val phase: Phase = when {
+        exitCode != null -> Phase.Ended(exitCode)
+        disconnected -> Phase.Reconnecting(attempt, lastError)
+        else -> Phase.Connected
+    }
+    val connected: Boolean get() = phase == Phase.Connected
 }
 
 enum class TerminalKey {

@@ -26,6 +26,7 @@ import dev.local.ghostterm.async.coroutineNoticeScheduler
 import dev.local.ghostterm.async.monotonicMillis
 import dev.local.ghostterm.core.input.*
 import dev.local.ghostterm.io.appDispatchers
+import dev.local.ghostterm.io.releaseOn
 import dev.local.ghostterm.ui.notices.NoticeCandidate
 import dev.local.ghostterm.ui.notices.NoticeSourceOrder
 import dev.local.ghostterm.ui.notices.NoticeTone
@@ -216,10 +217,14 @@ internal class SharedImages(app: Application) : AndroidViewModel(app) {
         }
     }
 
+    private fun discard(file: File) {
+        viewModelScope.releaseOn(ioDispatcher) { file.delete() }
+    }
+
     private val images = SharedImageState<Attachment>(
         scope = viewModelScope,
         ioDispatcher = ioDispatcher,
-        onDispose = { it.file.delete() },
+        onDispose = { discard(it.file) },
         openStream = { OpenImage(it.file.inputStream(), it.file.extension) },
     )
 
@@ -251,7 +256,7 @@ internal class SharedImages(app: Application) : AndroidViewModel(app) {
                 }
             },
             onStaged = { created.set(null) },
-            cleanup = { created.getAndSet(null)?.delete() },
+            cleanup = { created.getAndSet(null)?.let(::discard) },
         )
     }
 

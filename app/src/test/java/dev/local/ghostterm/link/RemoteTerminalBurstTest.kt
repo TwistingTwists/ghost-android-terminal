@@ -472,7 +472,7 @@ class RemoteTerminalBurstTest {
             assertEquals(LinkStatus.Interrupted, terminal.observe().value)
             assertEquals(5_200L, terminal.observeMetrics().value.local)
             assertEquals(framesBefore + 2, backend.frameCalls.get())
-            assertTrue(terminal.history.observe().value!!.lines.any { it.contains("aaaa") })
+            assertTrue(checkNotNull(terminal.history.observe().value).lines.any { it.contains("aaaa") })
             assertEquals("remote-1:$genA:5200:80:24", resume.request("remote-1"))
 
             // Racing stale timer callback after disconnect must be ignored completely.
@@ -657,11 +657,10 @@ class RemoteTerminalBurstTest {
             // 4. captureHistory (detachCopy) flushes pending screen BEFORE capture AND clears unread.
             nowNanos.addAndGet(1_000_000L)
             transport.deliver(2, "reader-visible".encodeToByteArray())
-            val page = terminal.detachCopy()
-            assertNotNull(page)
+            val page = checkNotNull(terminal.detachCopy())
             assertEquals(132L, terminal.observeMetrics().value.local)
             assertFalse(terminal.observeUnread().value)
-            assertTrue(page!!.lines.any { it.contains("reader-visible") })
+            assertTrue(page.lines.any { it.contains("reader-visible") })
             assertEquals(0, scheduler.activeCount())
 
             // 5. Selection and moveHistory flush pending output so stale frame references are rejected.
@@ -736,9 +735,8 @@ class RemoteTerminalBurstTest {
             // User types 'c' -> tentative paint activates.
             terminal.send("c".encodeToByteArray())
             assertEquals(3, backend.primaryCalls.get())
-            val paint = terminal.typing().observePaint().value
-            assertNotNull(paint)
-            assertEquals("$ ec", paint!!.display.text().trimEnd())
+            val paint = checkNotNull(terminal.typing().observePaint().value)
+            assertEquals("$ ec", paint.display.text().trimEnd())
 
             // Host switches to alternate screen -> publish checks primary() (false), clears preview.
             backend.isPrimary = false

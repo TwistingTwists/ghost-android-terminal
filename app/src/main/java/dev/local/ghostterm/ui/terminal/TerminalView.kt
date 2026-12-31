@@ -235,6 +235,8 @@ internal class TerminalView(context: Context) : View(context) {
         mode.reader?.pan(0f, 0f, width, height) ?: reportGrid()
     }
 
+    val historyInMotion get() = gestures.scroll.inMotion
+
     fun stopScroll() = gestures.scroll.stop()
 
     fun measureGrid(): Grid? = if (width > 0 && height > 0) renderer.gridFor(width, height) else null

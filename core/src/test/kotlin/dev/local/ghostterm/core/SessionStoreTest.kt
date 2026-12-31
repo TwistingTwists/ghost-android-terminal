@@ -24,6 +24,30 @@ class SessionStoreTest {
         assertEquals("Alpine 2", store.list.value.last().title)
     }
 
+    @Test
+    fun inFlightOpenReservesTheLastSlotAndFailureReturnsIt() {
+        var beforeOpen: () -> Unit = {}
+        val launcher = object : Shells by shells {
+            override fun open(command: SessionCommand, grid: Grid): Shell {
+                beforeOpen()
+                return shells.open(command, grid)
+            }
+        }
+        val registry = SessionStore(launcher, timers, CoroutineScope(Dispatchers.Unconfined))
+        fun open() = registry.open(Environment.Alpine, Mission.LoginShell)
+        repeat(23) { open() }
+        beforeOpen = {
+            beforeOpen = {}
+            assertEquals(23, registry.list.value.size)
+            assertThrows(IllegalStateException::class.java) { open() }
+            throw java.io.IOException("launch failed")
+        }
+        assertThrows(java.io.IOException::class.java) { open() }
+        registry.attach(open())
+        assertEquals(24, registry.list.value.size)
+        assertEquals(24, shells.opened.size)
+    }
+
     private class FakeShell : Shell {
         val sent = mutableListOf<String>()
         var closed = false
@@ -287,7 +311,7 @@ class SessionStoreTest {
     @Test
     fun onlyExplicitCloseDiscardsSavedHistoryAndLateExitsAreHarmless() {
         val discarded = mutableListOf<SessionId>()
-        val sessions = SessionStore(shells, onExplicitClose = { discarded.add(it) })
+        val sessions = SessionStore(shells, scope = CoroutineScope(Dispatchers.Unconfined)) { discarded.add(it) }
         val ended = sessions.open(Environment.Alpine, Mission.ServeSsh)
         shells.opened.first().exit(0)
         sessions.close(ended)

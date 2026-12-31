@@ -271,6 +271,7 @@ internal class WorkspaceNavigationBehaviorTest : WorkspaceNavigationFixture() {
     }
 
     @Test fun selectionReservesTheLeftEdgeUntilCleared() {
+        usePhoneWidth()
         local()
         val view = terminal()
         ui.waitUntil(5000) { ui.runOnUiThread { view.frame?.rows?.isNotEmpty() == true } }
@@ -301,6 +302,7 @@ internal class WorkspaceNavigationBehaviorTest : WorkspaceNavigationFixture() {
     }
 
     @Test fun onlyTheLeftEdgeOpensNavigation() {
+        usePhoneWidth()
         local()
         swipe(240f)
         drawer().assertDoesNotExist()
@@ -356,6 +358,7 @@ internal class WorkspaceNavigationBehaviorTest : WorkspaceNavigationFixture() {
     }
 
     @Test fun exitFullscreenRestoresTheSameSession() {
+        usePhoneWidth()
         local()
         val original = terminal()
         button("Fullscreen").performClick()
@@ -398,7 +401,11 @@ internal class WorkspaceNavigationBehaviorTest : WorkspaceNavigationFixture() {
 
         ui.runOnIdle { width.value = 600.dp }
         text("Settings").assertExists()
-        text("Sessions").assertDoesNotExist()
+        // The reader's Sessions button also controls the pinned sidebar on wide screens.
+        text("Sessions").performClick()
+        text("Settings").assertDoesNotExist()
+        text("Sessions").performClick()
+        text("Settings").assertExists()
         ui.runOnIdle { width.value = 599.dp }
         text("Sessions").assertExists()
         assertSame("Changing drawer layout must keep the reader mounted", original, reader())
@@ -765,6 +772,7 @@ internal class WorkspaceNavigationBehaviorTest : WorkspaceNavigationFixture() {
     }
 
     @Test fun readerKeepsPaintedGridWhileOutputAdvancesAndYieldsBackToDrawer() {
+        usePhoneWidth()
         local()
         val view = terminal()
         val shell = localShell()

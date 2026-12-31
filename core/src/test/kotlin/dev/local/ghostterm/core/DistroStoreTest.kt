@@ -9,6 +9,7 @@ import kotlinx.coroutines.asCoroutineDispatcher
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.plus
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -144,8 +145,9 @@ class DistroStoreTest {
         try {
             var ranOn = ""
             val setup = SetupStep { _, _ -> ranOn = Thread.currentThread().name }
-            val distros: Distros = DistroStore(directory.root, this, setup, ::unexpectedChmod,
-                workers.asCoroutineDispatcher())
+            val distros: Distros = DistroStore(
+                directory.root, this + workers.asCoroutineDispatcher(), setup, ::unexpectedChmod,
+            )
 
             assertEquals(DistroState.Ready, distros.ready(Environment.Alpine))
 
