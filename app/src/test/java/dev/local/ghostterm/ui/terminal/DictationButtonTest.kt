@@ -42,21 +42,21 @@ class DictationButtonTest {
     fun setupPromptReducerCoversAllTransitions() {
         val closed = SetupPromptState.Closed
         val offeredPhonon = SetupPromptState.Offered("phonon")
-        val offeredWhistle = SetupPromptState.Offered("whistle")
+        val offeredOther = SetupPromptState.Offered("other")
         val pickingPhonon = SetupPromptState.PickingArchive("phonon")
 
         assertEquals(offeredPhonon, reduceSetupPrompt(closed, SetupPromptEvent.Open("phonon")))
-        assertEquals(offeredWhistle, reduceSetupPrompt(offeredPhonon, SetupPromptEvent.Open("whistle")))
-        assertEquals(pickingPhonon, reduceSetupPrompt(pickingPhonon, SetupPromptEvent.Open("whistle")))
+        assertEquals(offeredOther, reduceSetupPrompt(offeredPhonon, SetupPromptEvent.Open("other")))
+        assertEquals(pickingPhonon, reduceSetupPrompt(pickingPhonon, SetupPromptEvent.Open("other")))
 
         assertEquals(closed, reduceSetupPrompt(closed, SetupPromptEvent.StartImport))
         assertEquals(pickingPhonon, reduceSetupPrompt(offeredPhonon, SetupPromptEvent.StartImport))
         assertEquals(pickingPhonon, reduceSetupPrompt(pickingPhonon, SetupPromptEvent.StartImport))
 
         assertEquals(closed, reduceSetupPrompt(closed, SetupPromptEvent.ArchiveResult("phonon")))
-        assertEquals(offeredPhonon, reduceSetupPrompt(offeredPhonon, SetupPromptEvent.ArchiveResult("whistle")))
+        assertEquals(offeredPhonon, reduceSetupPrompt(offeredPhonon, SetupPromptEvent.ArchiveResult("other")))
         assertEquals(offeredPhonon, reduceSetupPrompt(pickingPhonon, SetupPromptEvent.ArchiveResult("phonon")))
-        assertEquals(closed, reduceSetupPrompt(pickingPhonon, SetupPromptEvent.ArchiveResult("whistle")))
+        assertEquals(closed, reduceSetupPrompt(pickingPhonon, SetupPromptEvent.ArchiveResult("other")))
 
         assertEquals(closed, reduceSetupPrompt(closed, SetupPromptEvent.Dismiss))
         assertEquals(closed, reduceSetupPrompt(offeredPhonon, SetupPromptEvent.Dismiss))
@@ -64,24 +64,24 @@ class DictationButtonTest {
 
         assertEquals(closed, reduceSetupPrompt(closed, SetupPromptEvent.Installed("phonon")))
         assertEquals(closed, reduceSetupPrompt(offeredPhonon, SetupPromptEvent.Installed("phonon")))
-        assertEquals(offeredPhonon, reduceSetupPrompt(offeredPhonon, SetupPromptEvent.Installed("whistle")))
+        assertEquals(offeredPhonon, reduceSetupPrompt(offeredPhonon, SetupPromptEvent.Installed("other")))
         assertEquals(pickingPhonon, reduceSetupPrompt(pickingPhonon, SetupPromptEvent.Installed("phonon")))
 
-        assertEquals(closed, reduceSetupPrompt(closed, SetupPromptEvent.ActiveEngineChanged("whistle")))
+        assertEquals(closed, reduceSetupPrompt(closed, SetupPromptEvent.ActiveEngineChanged("other")))
         assertEquals(offeredPhonon, reduceSetupPrompt(offeredPhonon, SetupPromptEvent.ActiveEngineChanged("phonon")))
-        assertEquals(closed, reduceSetupPrompt(offeredPhonon, SetupPromptEvent.ActiveEngineChanged("whistle")))
-        assertEquals(pickingPhonon, reduceSetupPrompt(pickingPhonon, SetupPromptEvent.ActiveEngineChanged("whistle")))
+        assertEquals(closed, reduceSetupPrompt(offeredPhonon, SetupPromptEvent.ActiveEngineChanged("other")))
+        assertEquals(pickingPhonon, reduceSetupPrompt(pickingPhonon, SetupPromptEvent.ActiveEngineChanged("other")))
     }
 
     @Test
     fun setupPromptEncodingRoundTripsAndRejectsMalformedInput() {
         assertEquals(emptyList<String>(), encodeSetupPrompt(SetupPromptState.Closed))
         assertEquals(listOf("o", "phonon"), encodeSetupPrompt(SetupPromptState.Offered("phonon")))
-        assertEquals(listOf("p", "whistle"), encodeSetupPrompt(SetupPromptState.PickingArchive("whistle")))
+        assertEquals(listOf("p", "other"), encodeSetupPrompt(SetupPromptState.PickingArchive("other")))
 
         assertEquals(SetupPromptState.Closed, decodeSetupPrompt(encodeSetupPrompt(SetupPromptState.Closed)))
         assertEquals(SetupPromptState.Offered("phonon"), decodeSetupPrompt(encodeSetupPrompt(SetupPromptState.Offered("phonon"))))
-        assertEquals(SetupPromptState.PickingArchive("whistle"), decodeSetupPrompt(encodeSetupPrompt(SetupPromptState.PickingArchive("whistle"))))
+        assertEquals(SetupPromptState.PickingArchive("other"), decodeSetupPrompt(encodeSetupPrompt(SetupPromptState.PickingArchive("other"))))
 
         assertEquals(SetupPromptState.Closed, decodeSetupPrompt(emptyList()))
         assertEquals(SetupPromptState.Closed, decodeSetupPrompt(listOf("o")))
@@ -238,23 +238,23 @@ class DictationButtonTest {
 
     @Test
     fun resolveDockEnginePrefersLatchedTagAndFallsBackCleanly() {
-        val whistle = DictationEngineTag(id = "whistle", label = "Whistle", optional = true)
+        val other = DictationEngineTag(id = "other", label = "Other", optional = true)
         val phonon = DictationEngineTag(id = "phonon", label = "Phonon 2.5", optional = false)
 
         // Latched optional engine wins over active fallback, and phononInstalled gates fallback action.
         assertEquals(
-            DockEngineDisplay("Whistle", canFallBackToPhonon = true),
+            DockEngineDisplay("Other", canFallBackToPhonon = true),
             resolveDockEngine(
-                state = DictationState.Failure.NoSpeech(whistle),
+                state = DictationState.Failure.NoSpeech(other),
                 fallbackLabel = "Phonon 2.5",
                 fallbackOptional = false,
                 phononInstalled = true,
             ),
         )
         assertEquals(
-            DockEngineDisplay("Whistle", canFallBackToPhonon = false),
+            DockEngineDisplay("Other", canFallBackToPhonon = false),
             resolveDockEngine(
-                state = DictationState.Failure.NoSpeech(whistle),
+                state = DictationState.Failure.NoSpeech(other),
                 fallbackLabel = "Phonon 2.5",
                 fallbackOptional = false,
                 phononInstalled = false,
@@ -266,7 +266,7 @@ class DictationButtonTest {
             DockEngineDisplay("Phonon 2.5", canFallBackToPhonon = false),
             resolveDockEngine(
                 state = DictationState.Failure.Transcription("err", phonon),
-                fallbackLabel = "Whistle",
+                fallbackLabel = "Other",
                 fallbackOptional = true,
                 phononInstalled = true,
             ),
@@ -274,19 +274,19 @@ class DictationButtonTest {
 
         // Blank default tag falls back to active engine label and optionality.
         assertEquals(
-            DockEngineDisplay("Whistle", canFallBackToPhonon = true),
+            DockEngineDisplay("Other", canFallBackToPhonon = true),
             resolveDockEngine(
                 state = DictationState.Failure.NoSpeech(),
-                fallbackLabel = "Whistle",
+                fallbackLabel = "Other",
                 fallbackOptional = true,
                 phononInstalled = true,
             ),
         )
         assertEquals(
-            DockEngineDisplay("Whistle", canFallBackToPhonon = false),
+            DockEngineDisplay("Other", canFallBackToPhonon = false),
             resolveDockEngine(
                 state = DictationState.Failure.NoSpeech(),
-                fallbackLabel = "Whistle",
+                fallbackLabel = "Other",
                 fallbackOptional = true,
                 phononInstalled = false,
             ),

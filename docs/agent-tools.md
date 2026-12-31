@@ -43,7 +43,7 @@ That example uses Alpine with phone storage granted and mounted (GT-7). Both gue
 The CLI waits by default. Print progress to stderr and one JSON result to stdout. Return nonzero on failure. With `--async`, return a job ID immediately after preflight. Support `ghost-tools status ID` and `ghost-tools cancel ID`. An illustrative completion looks like this.
 
 ```json
-{"state":"succeeded","tool":"audio.transcribe","engine":"whistle","duration_ms":3600000,"output":"/root/project/meeting.txt","bytes":41856,"aliases_applied":true}
+{"state":"succeeded","tool":"audio.transcribe","engine":"phonon","duration_ms":3600000,"output":"/root/project/meeting.txt","bytes":41856,"aliases_applied":true}
 ```
 
 Write the UTF-8 transcript to the requested file. Keep transcript content out of logs, job metadata and model context. Treat it as untrusted text when read. Never insert or execute it.

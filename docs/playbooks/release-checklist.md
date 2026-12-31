@@ -29,7 +29,7 @@ bash ../playbooks/android-terminal-apksim/apksim-test.sh test --no-build
 ```
 
 - [ ] `check-release` prints `changelog OK: … current <version>` with no `error:` lines.
-- [ ] Every test suite passes (unit tests + 16-class `apksim` instrumentation suite). Record the
+- [ ] Every test suite passes (unit tests + 15-class `apksim` instrumentation suite). Record the
       total; a drop from the previous release needs an explanation.
 - [ ] No new compiler warnings that name a file you touched, `just slop` is `ok`, and `just guard`
       prints `No new violations`.

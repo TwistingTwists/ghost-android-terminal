@@ -10,9 +10,7 @@ import dev.local.ghostterm.core.dictation.resolveDictationLanguage
 import dev.local.ghostterm.runtime.DictationModel
 import dev.local.ghostterm.runtime.ModelInstallation
 import dev.local.ghostterm.runtime.PhononModel
-import dev.local.ghostterm.runtime.Native
-import dev.local.ghostterm.runtime.ReduxModel
-import dev.local.ghostterm.runtime.WhistleModel
+import java.io.File
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import java.util.concurrent.atomic.AtomicBoolean
@@ -52,17 +50,6 @@ internal data class DictationEngine(
  */
 internal object DictationEngineCatalog {
     const val PhononId = "phonon"
-    const val WhistleId = "whistle"
-    const val ReduxId = "cohere-nano-redux"
-
-    val redux = DictationEngineInfo(
-        id = ReduxId,
-        label = "Cohere Nano Redux",
-        shortLabel = "Redux",
-        summary = "Experimental. Detects 14 languages and runs offline on the CPU.",
-        optional = true,
-        downloadSize = "175 MB",
-    )
 
     val phonon = DictationEngineInfo(
         id = PhononId,
@@ -71,15 +58,6 @@ internal object DictationEngineCatalog {
         summary = "Offline default. English-only or multilingual.",
         optional = false,
         downloadSize = "183 MB",
-    )
-
-    val whistle = DictationEngineInfo(
-        id = WhistleId,
-        label = "Whistle",
-        shortLabel = "Whistle",
-        summary = "Seven languages, smaller download.",
-        optional = true,
-        downloadSize = "16.9 MB",
     )
 }
 
@@ -276,8 +254,7 @@ internal class DictationEngines(
      * installation update cannot overwrite a newer tap and two visibility passes cannot interleave.
      */
     private fun reconcileLocked() {
-        // A saved optional choice that is no longer ready becomes Phonon for good, so installing
-        // Whistle later still needs the explicit selection in settings.
+        // Reinstalling an optional engine still requires an explicit selection.
         val resolved = effective(activeState.value.info.id)
         if (resolved != activeState.value) {
             activeState.value = resolved
@@ -337,11 +314,11 @@ internal fun newDictationEngines(
     context: Context,
     scope: CoroutineScope,
     ioDispatcher: CoroutineDispatcher,
-    computeDispatcher: CoroutineDispatcher = ioDispatcher,
     readLanguageConfig: (() -> String?)? = null,
     writeLanguageConfig: ((DictationLanguage) -> Unit)? = null,
     observeLanguageConfig: StateFlow<DictationLanguage>? = null,
 ): DictationEngines {
+    scope.launch(ioDispatcher) { removeRetiredDictationWeights(context.noBackupFilesDir) }
     val preferences = context.getSharedPreferences(
         DictationEngines.PREFERENCES,
         Context.MODE_PRIVATE,
@@ -357,13 +334,7 @@ internal fun newDictationEngines(
         englishOnly = { language.get() == DictationLanguage.English },
     )
     val engines = DictationEngines(
-        engines = buildList {
-            add(DictationEngine(DictationEngineCatalog.phonon, phonon))
-            add(DictationEngine(DictationEngineCatalog.whistle, WhistleModel(context, scope, ioDispatcher, computeDispatcher)))
-            if (Native.supportsPhononDotprod()) {
-                add(DictationEngine(DictationEngineCatalog.redux, ReduxModel(context, scope, ioDispatcher, computeDispatcher)))
-            }
-        },
+        engines = listOf(DictationEngine(DictationEngineCatalog.phonon, phonon)),
         scope = scope,
         zigSupported = Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q,
         savedBackend = preferences.all[DictationEngines.PREFERENCE_BACKEND] as? String,
@@ -388,4 +359,15 @@ internal fun newDictationEngines(
         }
     }
     return engines
+}
+
+/** Best-effort upgrade cleanup. Leave unrelated files and user-selected source archives alone. */
+internal fun removeRetiredDictationWeights(root: File) {
+    for ((id, name) in listOf("whistle" to "whistle.cact", "cohere-nano-redux" to "cohere-nano-redux.bin")) {
+        for (directory in listOf(File(root, "$id-v1"), File(root, "$id-download"))) {
+            File(directory, name).delete()
+            directory.delete()
+        }
+        File(root, "$id-download.part").delete()
+    }
 }

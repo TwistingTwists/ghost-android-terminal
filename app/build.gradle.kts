@@ -39,7 +39,6 @@ android {
         externalNativeBuild.cmake {
             arguments += "-DGHOSTTY_HOME=${rootProject.file("native-deps/ghostty")}"
             arguments += "-DPHONON25_HOME=${rootProject.file("native-deps/phonon25")}"
-            arguments += "-DCACTUS_HOME=${rootProject.file("native-deps/cactus")}"
         }
     }
     compileOptions {

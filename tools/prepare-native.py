@@ -13,7 +13,6 @@ libraries = root / "jniLibs" / "arm64-v8a"
 notices = root / "notices"
 distro_assets = root / "distro-assets"
 phonon = root / "phonon25"
-cactus = root / "cactus"
 for folder in (ghostty, libraries, notices, distro_assets):
     folder.mkdir(parents=True, exist_ok=True)
 
@@ -47,21 +46,6 @@ def prepare_phonon():
                 (attribution / path.name).write_bytes(files.extractfile(member).read())
 
 prepare_phonon()
-
-def prepare_cactus():
-    revision = "d5ad8824d2f5305114f9b2eceb1e7c682b4edfc1"
-    base = f"https://huggingface.co/Cactus-Compute/cactus/resolve/{revision}/releases/4.2.2/android-arm64"
-    cactus.mkdir(parents=True, exist_ok=True)
-    for name, digest in (
-        ("cactus.h", "79d1afac0ae2945590b55253de71a69c4e8ac79bd4e7d5d53bafd4ece36bab1b"),
-        ("libcactus.a", "c46f6455475f7af2c03490ad4f2723f5fe928c90096e1b23aaec4b00493b59ea"),
-    ):
-        target = cactus / name
-        if target.is_file() and sha256(target.read_bytes()).hexdigest() == digest:
-            continue
-        target.write_bytes(download(f"{base}/{name}", digest))
-
-prepare_cactus()
 
 def deb_payload(data):
     offset = 8

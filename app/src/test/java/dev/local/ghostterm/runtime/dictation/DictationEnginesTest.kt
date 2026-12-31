@@ -5,6 +5,8 @@ import dev.local.ghostterm.core.dictation.DictationEngineTag
 import dev.local.ghostterm.core.dictation.DictationLanguage
 import dev.local.ghostterm.runtime.DictationModel
 import dev.local.ghostterm.runtime.ModelInstallation
+import java.io.File
+import java.nio.file.Files
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -24,8 +26,9 @@ import org.junit.Test
  */
 class DictationEnginesTest {
     private val phonon = DictationEngineCatalog.PhononId
-    private val whistle = DictationEngineCatalog.WhistleId
-    private val known = setOf(phonon, whistle)
+    private val otherInfo = DictationEngineInfo("other", "Other", "Other", "Test engine", optional = true)
+    private val otherId = otherInfo.id
+    private val known = setOf(phonon, otherId)
 
     @Test
     fun theShippedDefaultIsPhonon() {
@@ -34,13 +37,13 @@ class DictationEnginesTest {
 
     @Test
     fun anUnknownSavedEngineFallsBackToPhonon() {
-        assertEquals(phonon, resolveDictationEngine(preferred = "nope", ready = setOf(whistle), known = known))
+        assertEquals(phonon, resolveDictationEngine(preferred = "nope", ready = setOf(otherId), known = known))
     }
 
     @Test
     fun aSavedOptionalEngineOnlyWinsWhileItIsReady() {
-        assertEquals(phonon, resolveDictationEngine(preferred = whistle, ready = emptySet(), known = known))
-        assertEquals(whistle, resolveDictationEngine(preferred = whistle, ready = setOf(whistle), known = known))
+        assertEquals(phonon, resolveDictationEngine(preferred = otherId, ready = emptySet(), known = known))
+        assertEquals(otherId, resolveDictationEngine(preferred = otherId, ready = setOf(otherId), known = known))
     }
 
     @Test
@@ -51,8 +54,8 @@ class DictationEnginesTest {
 
     @Test
     fun anOptionalEngineCannotBeSelectedBeforeItIsInstalled() {
-        assertFalse(canSelectDictationEngine(DictationEngineCatalog.whistle, installed = false))
-        assertTrue(canSelectDictationEngine(DictationEngineCatalog.whistle, installed = true))
+        assertFalse(canSelectDictationEngine(otherInfo, installed = false))
+        assertTrue(canSelectDictationEngine(otherInfo, installed = true))
     }
 
     @Test
@@ -72,14 +75,14 @@ class DictationEnginesTest {
     @Test
     fun anEngineStaysVisibleWhileItsTakeIsInProgress() = runBlocking {
         val phonon = FakeModel(DictationEngineCatalog.PhononId, installed = true)
-        val whistle = FakeModel(DictationEngineCatalog.WhistleId, installed = false)
+        val otherModel = FakeModel(otherId, installed = false)
         val job = Job()
         val scope = CoroutineScope(job + Dispatchers.Unconfined)
         try {
             val engines = DictationEngines(
                 engines = listOf(
                     DictationEngine(DictationEngineCatalog.phonon, phonon),
-                    DictationEngine(DictationEngineCatalog.whistle, whistle),
+                    DictationEngine(otherInfo, otherModel),
                 ),
                 scope = scope,
                 readPreference = { DictationEngineCatalog.PhononId },
@@ -87,31 +90,31 @@ class DictationEnginesTest {
             )
             engines.setVisible(true)
             assertTrue(phonon.visible)
-            assertFalse(whistle.visible)
+            assertFalse(otherModel.visible)
 
             val take = engines.transcriber()
             assertEquals("phonon", take.transcribe(shortArrayOf(1), 16_000))
 
-            whistle.install()
-            assertTrue(engines.select(DictationEngineCatalog.WhistleId))
-            // Selecting Whistle opens it, but the running take still holds Phonon open.
-            assertTrue(whistle.visible)
+            otherModel.install()
+            assertTrue(engines.select(otherId))
+            // Selecting another engine opens it, but the running take still holds Phonon open.
+            assertTrue(otherModel.visible)
             assertTrue(phonon.visible)
             assertEquals("phonon", take.transcribe(shortArrayOf(1), 16_000))
 
             engines.setVisible(false)
-            assertFalse(whistle.visible)
+            assertFalse(otherModel.visible)
             assertEquals("phonon", take.transcribe(shortArrayOf(1), 16_000))
             take.release()
             take.release()
             assertFalse(phonon.visible)
             engines.setVisible(true)
             assertFalse(phonon.visible)
-            assertTrue(whistle.visible)
+            assertTrue(otherModel.visible)
 
             // The next take latches the newly selected engine.
             assertEquals(
-                "whistle",
+                otherId,
                 engines.transcriber().transcribe(shortArrayOf(1), 16_000),
             )
         } finally {
@@ -120,55 +123,57 @@ class DictationEnginesTest {
     }
 
     @Test
-    fun theWhistleDownloadActionShowsItsSize() {
-        assertEquals("Download 16.9 MB", DictationEngineCatalog.whistle.downloadAction)
-        assertEquals("Retry 16.9 MB", DictationEngineCatalog.whistle.retryAction)
-    }
-
-    @Test
-    fun theOptionalSetupCopyNamesWhistleAndItsSize() {
-        assertTrue(DictationEngineCatalog.whistle.setupMessage.contains("Whistle"))
-        assertEquals("Download 16.9 MB", DictationEngineCatalog.whistle.downloadAction)
-        assertEquals("Set up Whistle", DictationEngineCatalog.whistle.setupTitle)
-        assertEquals("Could not install Whistle", DictationEngineCatalog.whistle.installFailedTitle)
-    }
-
-    @Test
     fun theDefaultEngineIsNotOptional() {
         assertFalse(DictationEngineCatalog.phonon.optional)
-        assertTrue(DictationEngineCatalog.whistle.optional)
+        assertTrue(otherInfo.optional)
     }
 
     @Test
-    fun reduxNeedsAnExplicitChoiceAndFallsBackIfRemoved() {
-        val redux = DictationEngineCatalog.redux
-        val model = FakeModel(redux.id, installed = false)
-        val job = Job()
-        var saved: String? = null
-        fun engines() = DictationEngines(
-            listOf(
-                DictationEngine(DictationEngineCatalog.phonon, FakeModel(phonon, true)),
-                DictationEngine(DictationEngineCatalog.whistle, FakeModel(whistle, false)),
-                DictationEngine(redux, model),
-            ),
-            CoroutineScope(job + Dispatchers.Unconfined),
-            readPreference = { saved },
-            writePreference = { saved = it },
-        )
+    fun retiredEnginePreferencesAreRepairedEvenBeforePhononIsInstalled() {
+        for (retired in listOf("whistle", "cohere-nano-redux")) {
+            var saved = retired
+            val writes = mutableListOf<String>()
+            repeat(2) {
+                val job = Job()
+                try {
+                    val engines = DictationEngines(
+                        listOf(DictationEngine(DictationEngineCatalog.phonon, FakeModel(phonon, false))),
+                        CoroutineScope(job + Dispatchers.Unconfined),
+                        readPreference = { saved },
+                        writePreference = { saved = it; writes.add(it) },
+                    )
+                    assertFalse(engines.select(retired))
+                    assertEquals(phonon, engines.active.value.info.id)
+                    assertEquals(ModelInstallation.Absent, engines.active.value.model.installation.value)
+                    assertEquals(phonon, saved)
+                } finally {
+                    job.cancel()
+                }
+            }
+            assertEquals(listOf(phonon), writes)
+        }
+    }
+
+    @Test
+    fun upgradeRemovesOnlyRetiredWeightsAndPartialDownloads() {
+        val root = Files.createTempDirectory("dictation").toFile()
         try {
-            val original = engines()
-            assertEquals("Download 175 MB", redux.downloadAction)
-            assertFalse(original.select(redux.id))
-            original.install(redux.id)
-            assertEquals(phonon, original.active.value.info.id)
-            assertTrue(original.select(redux.id))
-            val restarted = engines()
-            assertEquals(redux, restarted.active.value.info)
-            model.remove()
-            assertEquals(phonon, restarted.active.value.info.id)
-            assertEquals(phonon, saved)
+            val retired = listOf(
+                "whistle-v1/whistle.cact", "whistle-download.part", "whistle-download/whistle.cact",
+                "cohere-nano-redux-v1/cohere-nano-redux.bin", "cohere-nano-redux-download.part",
+                "cohere-nano-redux-download/cohere-nano-redux.bin",
+            )
+            val kept = listOf("phonon-v1/weights", "whistle-v1/unrelated", "whistle.cact")
+            for (path in retired + kept) {
+                val file = File(root, path)
+                file.parentFile!!.mkdirs()
+                file.writeText("model")
+            }
+            repeat(2) { removeRetiredDictationWeights(root) }
+            for (path in retired) assertFalse(File(root, path).exists())
+            for (path in kept) assertEquals("model", File(root, path).readText())
         } finally {
-            job.cancel()
+            root.deleteRecursively()
         }
     }
 
@@ -219,7 +224,7 @@ class DictationEnginesTest {
             val engines = DictationEngines(
                 listOf(
                     DictationEngine(DictationEngineCatalog.phonon, FakeModel(phonon, true)),
-                    DictationEngine(DictationEngineCatalog.whistle, FakeModel(whistle, true)),
+                    DictationEngine(otherInfo, FakeModel(otherId, true)),
                 ),
                 CoroutineScope(job + Dispatchers.Unconfined),
                 zigSupported = true,
@@ -229,7 +234,7 @@ class DictationEnginesTest {
             val first = engines.transcriber()
             val second = engines.transcriber()
             assertTrue(engines.phononHeld.value)
-            assertTrue(engines.select(whistle))
+            assertTrue(engines.select(otherId))
             val other = engines.transcriber()
             first.release()
             first.release()
@@ -244,7 +249,7 @@ class DictationEnginesTest {
             assertTrue(engines.selectPhononBackend(PhononBackend.Zig))
             assertEquals(listOf("zig"), writes)
             assertEquals(listOf(false, true), applied)
-            assertEquals(whistle, engines.active.value.info.id)
+            assertEquals(otherId, engines.active.value.info.id)
             other.release()
         } finally {
             job.cancel()
@@ -309,17 +314,17 @@ class DictationEnginesTest {
     @Test
     fun heldTranscriberReportsEffectiveEngineTagAtomically() {
         val phononModel = FakeModel(phonon, installed = true)
-        val whistleModel = FakeModel(whistle, installed = false)
+        val otherModel = FakeModel(otherId, installed = false)
         val job = Job()
         val scope = CoroutineScope(job + Dispatchers.Unconfined)
         try {
             val engines = DictationEngines(
                 engines = listOf(
                     DictationEngine(DictationEngineCatalog.phonon, phononModel),
-                    DictationEngine(DictationEngineCatalog.whistle, whistleModel),
+                    DictationEngine(otherInfo, otherModel),
                 ),
                 scope = scope,
-                readPreference = { whistle },
+                readPreference = { otherId },
                 writePreference = {},
             )
 
@@ -330,20 +335,20 @@ class DictationEnginesTest {
                 fallbackTake.engine,
             )
 
-            whistleModel.install()
-            assertTrue(engines.select(whistle))
-            val whistleTake = engines.transcriber()
+            otherModel.install()
+            assertTrue(engines.select(otherId))
+            val otherTake = engines.transcriber()
             assertEquals(
-                DictationEngineTag(whistle, DictationEngineCatalog.whistle.shortLabel, optional = true),
-                whistleTake.engine,
+                DictationEngineTag(otherId, otherInfo.shortLabel, optional = true),
+                otherTake.engine,
             )
 
             // Removing the optional engine while a take is held does not change the latched tag,
             // while the next take falls back to Phonon.
-            whistleModel.remove()
+            otherModel.remove()
             assertEquals(
-                DictationEngineTag(whistle, DictationEngineCatalog.whistle.shortLabel, optional = true),
-                whistleTake.engine,
+                DictationEngineTag(otherId, otherInfo.shortLabel, optional = true),
+                otherTake.engine,
             )
             val afterRemovalTake = engines.transcriber()
             assertEquals(
@@ -352,7 +357,7 @@ class DictationEnginesTest {
             )
 
             fallbackTake.release()
-            whistleTake.release()
+            otherTake.release()
             afterRemovalTake.release()
         } finally {
             job.cancel()

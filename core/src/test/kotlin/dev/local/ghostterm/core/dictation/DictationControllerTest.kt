@@ -677,7 +677,7 @@ class DictationControllerTest {
         dictation.start(granted = true)
         dictation.state.filterIsInstance<DictationState.Recording>().first()
         // Switching engines while the microphone is open must not change this take.
-        current = Transcriber { _, _ -> "whistle text" }
+        current = Transcriber { _, _ -> "other text" }
         dictation.stop()
         finishRecording.complete(Unit)
 
@@ -688,7 +688,7 @@ class DictationControllerTest {
         dictation.cancel()
         dictation.start(granted = true)
         val second = dictation.awaitReadyReview()
-        assertEquals("whistle text", second.draft.heard)
+        assertEquals("other text", second.draft.heard)
     }
 
     @Test(timeout = 5_000)
@@ -718,7 +718,7 @@ class DictationControllerTest {
         val firstReleases = AtomicInteger(0)
         val secondReleases = AtomicInteger(0)
         val firstTag = DictationEngineTag("phonon", "Phonon")
-        val secondTag = DictationEngineTag("whistle", "Whistle", optional = true)
+        val secondTag = DictationEngineTag("other", "Other", optional = true)
         val firstTranscriber = object : Transcriber {
             override val engine = firstTag
             override suspend fun transcribe(pcm: ShortArray, sampleRate: Int): String = "first"
@@ -878,12 +878,12 @@ class DictationControllerTest {
 
     @Test(timeout = 5_000)
     fun failureStatesPreserveLatchedEngineTagAndArchiveDiscardAudioOnCancel() = runBlocking {
-        val whistleTag = DictationEngineTag("whistle", "Whistle", optional = true)
+        val otherTag = DictationEngineTag("other", "Other", optional = true)
         val corrections = TestCorrections()
         val archive = TestArchive()
         var failDecode = false
         val transcriber = object : Transcriber {
-            override val engine = whistleTag
+            override val engine = otherTag
             override suspend fun transcribe(pcm: ShortArray, sampleRate: Int): String {
                 if (failDecode) error("Decode failed.")
                 return "   "
@@ -898,7 +898,7 @@ class DictationControllerTest {
 
         dictation.start(granted = true)
         val noSpeech = dictation.state.filterIsInstance<DictationState.Failure.NoSpeech>().first()
-        assertEquals(whistleTag, noSpeech.engine)
+        assertEquals(otherTag, noSpeech.engine)
         dictation.cancel()
         val noSpeechDiscard = corrections.next()
         assertEquals(DictationAction.Discard, noSpeechDiscard.action)
@@ -909,7 +909,7 @@ class DictationControllerTest {
         dictation.start(granted = true)
         val transcriptionFailure = dictation.state.filterIsInstance<DictationState.Failure.Transcription>().first()
         assertEquals("Decode failed.", transcriptionFailure.message)
-        assertEquals(whistleTag, transcriptionFailure.engine)
+        assertEquals(otherTag, transcriptionFailure.engine)
         dictation.cancel()
         val errorDiscard = corrections.next()
         assertEquals(DictationAction.Discard, errorDiscard.action)
