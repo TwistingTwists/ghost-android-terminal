@@ -35,6 +35,7 @@ sdk := ```
 ```
 
 deslop := env("DESLOP_PLEASE", "deslop-please")
+rust_deslop := env("RUST_DESLOP_PLEASE", "deslop-please")
 
 # The architecture gate, resolved like the JDK and SDK: SEMGUARD, the mise shim (which finds
 # the npm and cargo installs), or the usual binary directories. Never one absolute path.
@@ -61,6 +62,7 @@ doctor:
     @echo "JAVA_HOME    {{ jdk }}"
     @echo "ANDROID_HOME {{ sdk }}"
     @echo "deslop       {{ deslop }}"
+    @echo "Rust deslop  {{ rust_deslop }}"
     @echo "semguard     {{ semguard }}"
     @[ -x "{{ jdk }}/bin/java" ] && "{{ jdk }}/bin/java" -version 2>&1 | head -1 | sed 's/^/             /' || echo "             not found"
     @[ -d "{{ sdk }}/platforms" ] && ls "{{ sdk }}/platforms" | sed 's/^/             /' || echo "             not found"
@@ -105,10 +107,11 @@ sim *args: build
         apksim --window front --device phone --appearance dark --permissions grant "$@" \
         app/build/outputs/apk/debug/app-debug.apk
 
-# Run the architectural linter over both modules. Needs the Kotlin-capable
+# Check Kotlin and the Rust workspace. Needs the Kotlin-capable
 # build of deslop-please; see `just doctor` for the resolved binary.
 slop:
-    {{ deslop }} --lang kotlin
+    "{{ deslop }}" --lang kotlin
+    cd ghost-link && "{{ rust_deslop }}" --lang rust
 
 # Scan each workspace at its own root. Warnings and empty scans fail the gate.
 guard:
@@ -147,7 +150,7 @@ check: _require
     python3 tools/test_native_generation.py
     ./gradlew :core:test :app:testDebugUnitTest --console=plain
     ./gradlew :app:assembleDebugAndroidTest --console=plain
-    {{ deslop }} --lang kotlin
+    @just slop
     @just guard-test
     @just guard
 

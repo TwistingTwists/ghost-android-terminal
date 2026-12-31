@@ -19,6 +19,8 @@ just guard-test
 just guard
 ```
 
+The Rust scan runs from `ghost-link/` with upstream `deslop-please` (tested with 0.3.0). Set `RUST_DESLOP_PLEASE` to override its path. The Kotlin fork based on 0.2.0 omits feature-gated Rust code from the module counts.
+
 The Kotlin build of [deslop-please](https://github.com/deterministic-machines/deslop-please)
 and a build without Kotlin support can both report 0.2.0. Check the language list and
 the executable printed by `just slop`. A rejected language or an empty source scan leaves
@@ -29,7 +31,7 @@ option for other recipes.
 
 | Gate | What counts as success |
 | --- | --- |
-| `just slop` | The configured CLI scans Kotlin, exits successfully and reports no diagnostics. |
+| `just slop` | Kotlin and Rust scans both exit successfully with no diagnostics. |
 | `just guard` | Both Android and Ghost Link report nonempty scans with no new warnings or errors. |
 | `just check` | Release metadata, core tests, app unit tests, instrumentation compilation and both gates succeed. |
 | `just check-device` | Android instrumentation reports `OK`. Check which optional tests actually ran. Use [paired mode](../workspace-navigation.md#device-checks) for the live Iroh test. |

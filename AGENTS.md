@@ -24,7 +24,7 @@ Follow [the release checklist](docs/playbooks/release-checklist.md) and, inside 
 Use `just` recipes from `android-terminal/` rather than ad-hoc Gradle invocations (`just doctor` checks JDK/SDK/`deslop-please`/`semguard`):
 
 - `just test`: `:core:test`, `:app:testDebugUnitTest`, and `tools/test_terminal_config_helper.py`
-- `just slop`: `deslop-please --lang kotlin`
+- `just slop`: Kotlin deslop at the project root and Rust deslop in `ghost-link/`
 - `just guard`: `semguard check --format full` (requires `No new violations from ...`; never expand `.semguard/baseline.json` to hide new findings)
 - `just check`: release metadata, unit tests, `androidTest` compile, `deslop-please`, and `just guard`
 - `just check-device`: run `app/src/androidTest` on a booted device/emulator (`paired` mode tests Ghost Link)
