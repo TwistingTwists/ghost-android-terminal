@@ -1,0 +1,14 @@
+# Run from the Cargo workspace so Semguard resolves the Rust crates.
+[rules]
+packs = ["rust"]
+deny = ["rust/no-thread-sleep", "rust/no-mem-forget", "rust/no-box-leak"]
+# Start with correctness and safety checks. Review existing API conventions,
+# test unwraps and structural debt separately from the blocking gate.
+off = [
+  "rust/deep-nesting",
+  "rust/function-size", "rust/newtype-primitives",
+  "rust/no-anyhow-in-library", "rust/no-bool-params", "rust/no-glob-import",
+  "rust/no-ignored-tests", "rust/no-print-in-library",
+  "rust/no-tuples", "rust/no-unwrap", "rust/no-wildcard-arm",
+  "rust/public-types-are-debug", "rust/too-many-params",
+]

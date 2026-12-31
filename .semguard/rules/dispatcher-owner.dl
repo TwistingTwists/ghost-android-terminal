@@ -1,0 +1,8 @@
+% Inject execution contexts. AppDispatchers owns the process-wide IO and compute budgets.
+boundary("app/src/main/java/dev/local/ghostterm/io/AppDispatchers.kt").
+worker(Id) :- kotlin:text(Id, "IO").
+worker(Id) :- kotlin:text(Id, "Default").
+kotlin:file(File), contains(File, "/src/main/"), !boundary(File),
+kotlin:node(N, "navigation_expression", Line, _, _),
+kotlin:parent(Base, N, _, 0), kotlin:text(Base, "Dispatchers"),
+kotlin:parent(Id, N, _, 1), worker(Id)

@@ -1,0 +1,7 @@
+% Move whole-file reads and writes out of UI callbacks and into an IO service.
+bulk(Id) :- kotlin:text(Id, "readText").
+bulk(Id) :- kotlin:text(Id, "writeText").
+bulk(Id) :- kotlin:text(Id, "readBytes").
+bulk(Id) :- kotlin:text(Id, "writeBytes").
+kotlin:file(File), contains(File, "app/src/main/"), contains(File, "/ghostterm/ui/"),
+kotlin:node(N, "navigation_expression", Line, _, _), kotlin:parent(Id, N, _, 1), bulk(Id)

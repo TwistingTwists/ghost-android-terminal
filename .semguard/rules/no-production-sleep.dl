@@ -1,0 +1,2 @@
+% Use cancellable waits or a scheduler instead of parking a production thread.
+kotlin:call(_, "Thread.sleep", _, File, Line), contains(File, "/src/main/")

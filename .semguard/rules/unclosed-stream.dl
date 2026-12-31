@@ -1,0 +1,14 @@
+% Close newly opened streams with use. Bulk stream operations leave the receiver open.
+source(Id) :- kotlin:text(Id, "inputStream").
+source(Id) :- kotlin:text(Id, "outputStream").
+source(Id) :- kotlin:text(Id, "FileInputStream").
+source(Id) :- kotlin:text(Id, "FileOutputStream").
+factory(Id) :- source(Id).
+factory(N) :- kotlin:node(N, "navigation_expression", _, _, _), kotlin:parent(Id, N, _, 1), source(Id).
+consume(Id) :- kotlin:text(Id, "readBytes").
+consume(Id) :- kotlin:text(Id, "copyTo").
+consume(Id) :- kotlin:text(Id, "write").
+kotlin:file(File), contains(File, "/src/main/"),
+kotlin:node(N, "navigation_expression", Line, _, _), kotlin:parent(Id, N, _, 1), consume(Id),
+kotlin:parent(C, N, _, 0), kotlin:node(C, "call_expression", _, _, _),
+kotlin:parent(F, C, _, 0), factory(F)

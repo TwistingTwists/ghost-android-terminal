@@ -110,24 +110,24 @@ sim *args: build
 slop:
     {{ deslop }} --lang kotlin
 
-# semguard fails on a NEW violation, and the count is what matters, not only the exit
-# code: a warning-severity rule exits 0 while still having found something, so a pass is
-# the "No new violations" line, not a green exit. 33 violations are baselined in
-# .semguard/baseline.json; a new one is fixed, or accepted on purpose, never tacked on.
-
-# Run the semguard gate over the program's graph (semguard.toml) alone.
+# Scan each workspace at its own root. Warnings and empty scans fail the gate.
 guard:
     #!/usr/bin/env bash
     set -euo pipefail
-    command -v "{{ semguard }}" >/dev/null \
-        || { echo "semguard not found; install it or set SEMGUARD (see semguard.toml)"; exit 1; }
-    if ! out="$("{{ semguard }}" check --format full 2>&1)"; then
+    for project in . ghost-link; do
+        echo "Semguard ($project)"
+        if ! out="$(cd "$project" && "{{ semguard }}" check --format full 2>&1)"; then
+            printf '%s\n' "$out"
+            exit 1
+        fi
         printf '%s\n' "$out"
-        exit 1
-    fi
-    printf '%s\n' "$out"
-    grep -Eq '^No (new )?violations from ' <<<"$out" \
-        || { echo "semguard found a new violation: fix it, or baseline it deliberately"; exit 1; }
+        grep -Eq '^No (new )?violations from [1-9][0-9]* rules.*\([1-9][0-9]* files\)' <<<"$out" \
+            || { echo "Review Semguard findings or empty scan in $project"; exit 1; }
+    done
+
+# Exercise design rules against small, isolated examples.
+guard-test:
+    @bash tools/test-semguard "{{ semguard }}"
 
 # Release checks, both test modules, an instrumentation compile, the architectural linter,
 # then the semguard gate (`just guard`) last, so a structural regression cannot ride along
@@ -148,6 +148,7 @@ check: _require
     ./gradlew :core:test :app:testDebugUnitTest --console=plain
     ./gradlew :app:assembleDebugAndroidTest --console=plain
     {{ deslop }} --lang kotlin
+    @just guard-test
     @just guard
 
 # Run the instrumentation suite (app/src/androidTest) on a booted device or emulator.

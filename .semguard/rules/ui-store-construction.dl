@@ -1,0 +1,6 @@
+% Inject persistent stores through the application graph. Screen recreation must not create another owner.
+store(N) :- kotlin:call(_, N, _, _, _), N = "SessionStore".
+store(N) :- kotlin:call(_, N, _, _, _), N = "DistroStore".
+store(N) :- kotlin:call(_, N, _, _, _), N = "ConfigStore".
+store(N) :- kotlin:call(_, N, _, _, _), N = "Vault".
+kotlin:call(_, Name, _, File, Line), store(Name), contains(File, "app/src/main/"), contains(File, "/ghostterm/ui/")

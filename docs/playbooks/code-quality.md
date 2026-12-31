@@ -1,4 +1,4 @@
-# Review Kotlin code quality in Ghost Terminal
+# Review code quality in Ghost Terminal
 
 Run this from the Android Terminal project root. Use it before a feature lands, after a
 refactor, or when comparing releases. Start with the gates, then trace who owns the
@@ -15,6 +15,7 @@ export DESLOP_PLEASE="$(command -v deslop-please-kotlin)"
 semguard --version
 just doctor
 just slop
+just guard-test
 just guard
 ```
 
@@ -29,7 +30,7 @@ option for other recipes.
 | Gate | What counts as success |
 | --- | --- |
 | `just slop` | The configured CLI scans Kotlin, exits successfully and reports no diagnostics. |
-| `just guard` | The command succeeds and prints `No new violations from …`. A new warning fails this recipe even when the raw CLI exits zero. |
+| `just guard` | Both Android and Ghost Link report nonempty scans with no new warnings or errors. |
 | `just check` | Release metadata, core tests, app unit tests, instrumentation compilation and both gates succeed. |
 | `just check-device` | Android instrumentation reports `OK`. Check which optional tests actually ran. Use [paired mode](../workspace-navigation.md#device-checks) for the live Iroh test. |
 
@@ -42,8 +43,48 @@ semguard check --no-server --no-cache --format full
 ```
 
 [semguard.toml](../../semguard.toml) selects Kotlin and structure. Run `semguard rules`
-for the installed severities, including disabled checks. At 0.23.16, Semguard 0.8.0
-runs 39 rules. The following are particularly useful during design review.
+for the installed severities, including disabled checks. Run `(cd ghost-link && semguard rules)`
+for Rust. Enabling Rust at the Android root alone can skip the Cargo workspace.
+Semguard 0.11.0 runs 52 rules at the root and 34 in Ghost Link. See
+`ghost-link/semguard.toml` for Rust conventions still under manual review.
+
+### Turn a design principle into a query
+
+Start with a change that would violate the principle. Inspect its facts, then narrow the
+query until it separates the violation from an accepted implementation. For example,
+list flow creation sites and direct JNI loads from the project root.
+
+```sh
+semguard query 'kotlin:call(_, "MutableStateFlow", _, File, Line), contains(File, "/src/main/")'
+semguard query 'kotlin:call(_, "System.loadLibrary", _, File, Line), contains(File, "/src/main/")'
+semguard facts --file core/src/main/kotlin/dev/local/ghostterm/core/SessionStore.kt
+```
+
+A constructor call alone tells us little about ownership. The mutable flow rule joins
+property, visibility, initializer and scope facts to identify who can write state.
+
+| Design decision | What the local rule rejects |
+| --- | --- |
+| Keep the JVM core portable | `core-platform` rejects Android and AndroidX imports in core production code. |
+| Keep service dependencies pointing inward | `runtime-ui` rejects imports of Compose, launcher and UI packages under runtime and I/O. |
+| Give observers a read-only API | `mutable-flow-api` catches public or internal properties with a mutable flow type, direct factory or inferred sibling alias. Keep the writer private and expose a read-only flow. |
+| Let backends load their libraries | `ui-native-load` flags direct System load calls in UI and launcher sources. |
+| Keep testing tools in tests | `production-test-import` checks direct JUnit, Kotlin test, coroutine test and AndroidX test imports. |
+| Keep waits cancellable | `no-production-sleep` and `rust/no-thread-sleep` catch direct thread sleeps. |
+| Choose workers at the application boundary | `dispatcher-owner` rejects direct Dispatchers.IO and Default references outside AppDispatchers.kt in production. |
+| Preserve structured concurrency | `detached-coroutine` flags passing NonCancellable directly to launch or async, including dispatcher sums. |
+| Give a session one lifecycle | `session-phase` directs UI files importing SessionInfo to consume phase instead of exitCode or disconnected flags. |
+| Keep visibility consistent with shutdown | `split-lifecycle` flags visible and closed boolean variables initialized with literals in the same class. |
+| Share infrastructure | `ui-store-construction` keeps session, distro, configuration and Vault construction out of the UI tree. |
+| Keep file access off the UI path | `ui-blocking-io` flags direct whole-file reads and writes in the UI tree. Review calls through helpers separately. |
+| Give streams an owner | `unclosed-stream` finds direct readBytes, write or copyTo calls on newly opened file streams without use. |
+
+Review indirect wrappers, renamed imports, custom getters and runtime behavior separately.
+For each new rule, add a rejected and accepted example to `tools/test-semguard`.
+Run `just guard-test` for the examples and `just guard` for the checkout.
+Both run in `just check`.
+
+### Other design checks
 
 | Tool and rule | What to inspect |
 | --- | --- |
@@ -54,7 +95,7 @@ runs 39 rules. The following are particularly useful during design review.
 | `structure/large-types`, `wide-modules`, `long-files` | Review types above 40 members, modules above 15 entries and files above 2,000 lines. Identify distinct reasons to change before splitting. |
 | `structure/duplicate-helpers`, `private-module-import`, `utils-dumping-ground` | Find copied decisions, private implementation imports and shared files without a clear owner. |
 | `kotlin/function-size`, `deep-nesting` | Review functions above 150 lines or nesting deeper than four levels. Separate lifecycle decisions from rendering. |
-| `kotlin/no-global-scope`, `no-hardcoded-dispatcher`, `suspend-blocking-call`, `no-run-blocking-outside-main` | Identify the owner of cancellation, the execution context and the operations that can block it. |
+| `kotlin/no-global-scope`, `dispatcher-owner`, `suspend-blocking-call`, `no-run-blocking-outside-main` | Identify the owner of cancellation, the execution context and the operations that can block it. |
 | `kotlin/no-catch-generic`, `no-empty-catch`, `no-not-null-assertion`, `unsafe-cast`, `no-sleep-in-tests` | Verify error paths, nullable state and synchronization. |
 
 Two project overrides need manual checks. For `kotlin/catch-cancellation`, trace

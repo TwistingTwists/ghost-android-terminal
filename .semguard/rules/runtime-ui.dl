@@ -1,0 +1,12 @@
+% Runtime and I/O implement services. Keep UI, Compose and launcher wiring above them.
+service(F) :- kotlin:file(F), contains(F, "/ghostterm/runtime/").
+service(F) :- kotlin:file(F), contains(F, "/ghostterm/io/").
+part(Q, Index, Name) :-
+  kotlin:node(Q, "qualified_identifier", _, _, _),
+  kotlin:parent(Id, Q, _, Index), kotlin:text(Id, Name).
+app_ui(Q) :- part(Q, 3, "ui").
+app_ui(Q) :- part(Q, 3, "launcher").
+presentation(Q) :- part(Q, 0, "dev"), part(Q, 1, "local"), part(Q, 2, "ghostterm"), app_ui(Q).
+presentation(Q) :- part(Q, 0, "androidx"), part(Q, 1, "compose").
+service(File), contains(File, "app/src/main/"),
+kotlin:node(I, "import", Line, _, _), kotlin:parent(Q, I, _, _), presentation(Q)

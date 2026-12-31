@@ -1,0 +1,96 @@
+#!/usr/bin/env bash
+# Run from the checkout root through just guard-test. No project baseline in the fixture.
+set -euo pipefail
+guard=$1
+work=$(mktemp -d)
+trap 'rm -rf "$work"' EXIT
+mkdir -p "$work/.semguard"
+cp -R .semguard/rules "$work/.semguard/"
+cp semguard.toml "$work/"
+cp ghost-link/semguard.toml "$work/rust.toml"
+cd "$work"
+app=app/src/main/java/dev/local/ghostterm
+core=core/src/main/kotlin
+mkdir -p "$app"/{ui,runtime} "$core" app/src/test/java
+cat >"$core/Core.kt" <<'EOF'
+package fixture
+import android.os.Bundle
+import org.junit.Assert
+fun block() = Thread.sleep(10)
+EOF
+cat >"$app/runtime/Controller.kt" <<'EOF'
+package dev.local.ghostterm.runtime
+import dev.local.ghostterm.ui.Screen
+import kotlinx.coroutines.flow.*
+class Controller {
+    private val backing = MutableStateFlow(0)
+    val worker = Dispatchers.IO
+    private var visible = true
+    private var closed = false
+    fun leak() = scope.launch(io + NonCancellable) {}
+    fun load(file: File) = file.inputStream().readBytes()
+    val alias = backing
+    val leaked = MutableStateFlow(0)
+    internal val events: MutableSharedFlow<Int> = MutableSharedFlow()
+}
+EOF
+cat >"$app/ui/Screen.kt" <<'EOF'
+package dev.local.ghostterm.ui
+import dev.local.ghostterm.core.SessionInfo
+class Screen {
+    init { System.loadLibrary("ghostterm") }
+    val store = SessionStore()
+    fun read(file: File) = file.readText()
+    fun status(info: SessionInfo) = info.disconnected
+}
+EOF
+check() { "$guard" check --no-server --no-cache --format full; }
+reject() {
+    if check >report 2>&1; then cat report; exit 1; fi
+    for rule in "$@"; do
+        grep -Fq "error[$rule]" report || { cat report; echo "Missing $rule"; exit 1; }
+    done
+}
+reject core-platform production-test-import no-production-sleep runtime-ui mutable-flow-api ui-native-load \
+    dispatcher-owner split-lifecycle detached-coroutine unclosed-stream ui-store-construction ui-blocking-io session-phase
+test "$(grep -Fc 'error[mutable-flow-api]' report)" = 3
+echo 'import org.junit.Test' > app/src/test/java/Core.kt
+echo 'import example.android.compat.Port' > "$core/Core.kt"
+cat >"$app/runtime/Controller.kt" <<'EOF'
+package dev.local.ghostterm.runtime
+import kotlinx.coroutines.flow.*
+import dev.local.ghostterm.utilities.Helper
+class Controller {
+    private val owned = MutableStateFlow(0)
+    fun load(file: File) = file.inputStream().use { it.readBytes() }
+    fun cleanup() = scope.launch { withContext(NonCancellable) { release() } }
+    val state = owned.asStateFlow()
+    private val visible get() = lifecycle == Lifecycle.Visible
+    private val closed get() = lifecycle == Lifecycle.Closed
+    val observer: StateFlow<Int> = owned
+    val typed: StateFlow<Int> = MutableStateFlow(0)
+    fun local() { val temporary = MutableStateFlow(1) }
+}
+EOF
+cat >"$app/ui/Screen.kt" <<'EOF'
+package dev.local.ghostterm.ui
+import dev.local.ghostterm.runtime.Controller
+import dev.local.ghostterm.core.SessionInfo
+class Screen(val controller: Controller) {
+    fun status(info: SessionInfo) = info.phase
+}
+EOF
+mkdir -p "$app/io"
+cat >"$app/io/AppDispatchers.kt" <<'EOF'
+package dev.local.ghostterm.io
+val io = Dispatchers.IO
+EOF
+check | grep -E "^No violations from [1-9][0-9]* rules"
+mkdir -p host/src
+mv rust.toml host/semguard.toml
+cd host
+printf '[package]\nname="example"\nversion="0.1.0"\nedition="2024"\n' > Cargo.toml
+echo 'fn main() { std::thread::sleep(std::time::Duration::from_secs(1)); }' >src/main.rs
+reject rust/no-thread-sleep
+echo 'fn main() {}' >src/main.rs
+check | grep -E "^No violations from [1-9][0-9]* rules"

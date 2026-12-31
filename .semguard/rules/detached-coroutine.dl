@@ -1,0 +1,11 @@
+% Keep child jobs attached to their parent. Use withContext for non-cancellable finalization.
+builder(Id) :- kotlin:text(Id, "launch").
+builder(Id) :- kotlin:text(Id, "async").
+callee(Id) :- builder(Id).
+callee(N) :- kotlin:node(N, "navigation_expression", _, _, _), kotlin:parent(Id, N, _, 1), builder(Id).
+detached(Id) :- kotlin:text(Id, "NonCancellable").
+detached(E) :- kotlin:node(E, "binary_expression", _, _, _), kotlin:parent(Id, E, _, _), detached(Id).
+kotlin:file(File), contains(File, "/src/main/"),
+kotlin:node(C, "call_expression", Line, _, _), kotlin:parent(F, C, _, 0), callee(F),
+kotlin:parent(Args, C, _, _), kotlin:node(Args, "value_arguments", _, _, _),
+kotlin:parent(Arg, Args, _, _), kotlin:parent(E, Arg, _, _), detached(E)

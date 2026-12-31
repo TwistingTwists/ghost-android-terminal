@@ -1,0 +1,10 @@
+% Keep test frameworks out of production. Use imports to avoid ambiguous method names.
+part(Q, Index, Name) :-
+  kotlin:node(Q, "qualified_identifier", _, _, _),
+  kotlin:parent(Id, Q, _, Index), kotlin:text(Id, Name).
+test_api(Q) :- part(Q, 0, "org"), part(Q, 1, "junit").
+test_api(Q) :- part(Q, 0, "kotlin"), part(Q, 1, "test").
+test_api(Q) :- part(Q, 0, "androidx"), part(Q, 1, "test").
+test_api(Q) :- part(Q, 0, "kotlinx"), part(Q, 1, "coroutines"), part(Q, 2, "test").
+kotlin:file(File), contains(File, "/src/main/"),
+kotlin:node(I, "import", Line, _, _), kotlin:parent(Q, I, _, _), test_api(Q)

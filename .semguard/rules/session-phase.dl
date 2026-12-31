@@ -1,0 +1,7 @@
+% Use SessionInfo.phase in UI code so exit and reconnect precedence stays in core.
+raw(Id) :- kotlin:text(Id, "disconnected").
+raw(Id) :- kotlin:text(Id, "exitCode").
+kotlin:file(File), contains(File, "app/src/main/"), contains(File, "/ghostterm/ui/"),
+kotlin:node(I, "import", _, _, _), kotlin:parent(Q, I, _, _),
+kotlin:parent(Type, Q, _, _), kotlin:text(Type, "SessionInfo"),
+kotlin:node(N, "navigation_expression", Line, _, _), kotlin:parent(Id, N, _, 1), raw(Id)

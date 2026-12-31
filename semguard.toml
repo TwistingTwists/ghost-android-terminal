@@ -16,14 +16,15 @@ packs = ["kotlin", "structure"]
 dir = ".semguard/rules"
 # Rules whose violations are reported but don't fail `semguard check`, rules that fail it,
 # and rules that aren't run. A pack's rule is named `<pack>/<rule>`.
-warn = [
-  # The 6 remaining hits are default-argument factories (`AppDispatchers`, `DistroStore`,
-  # `SessionStore`), `TerminalGraph`'s root compute dispatcher, and blocking I/O boundaries
-  # (`TransferChannel`, `DictationRecorder`).
-  "kotlin/no-hardcoded-dispatcher",
+deny = [
+  "no-package-cycle", "core-platform", "runtime-ui",
+  "production-test-import", "no-production-sleep", "mutable-flow-api", "ui-native-load",
+  "dispatcher-owner", "detached-coroutine", "kotlin/no-not-null-assertion",
+  "split-lifecycle", "session-phase", "ui-store-construction", "unclosed-stream", "ui-blocking-io",
 ]
-deny = ["no-package-cycle"]
 off = [
+  # dispatcher-owner enforces the same boundary with one exact composition file.
+  "kotlin/no-hardcoded-dispatcher",
   # False positive, not a finding: semguard resolves Kotlin method references by name, so a
   # production call also binds to every same-named method in the project, test fakes included
   # (`PtyShell.kt:90 send(...)` -> `TerminalInputTest.RecordingSession.send`). Every one of the

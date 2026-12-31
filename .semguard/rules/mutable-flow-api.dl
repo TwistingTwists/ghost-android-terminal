@@ -1,0 +1,34 @@
+% Keep mutable flows private or protected. Expose StateFlow or SharedFlow to observers.
+flow_name(Id) :- kotlin:text(Id, "MutableStateFlow").
+flow_name(Id) :- kotlin:text(Id, "MutableSharedFlow").
+restricted(D) :-
+  kotlin:parent(M, D, _, _), kotlin:node(M, "modifiers", _, _, _),
+  kotlin:parent(V, M, _, _), kotlin:text(V, "private").
+restricted(D) :-
+  kotlin:parent(M, D, _, _), kotlin:node(M, "modifiers", _, _, _),
+  kotlin:parent(V, M, _, _), kotlin:text(V, "protected").
+owner(N) :- kotlin:node(N, "class_body", _, _, _).
+owner(N) :- kotlin:node(N, "source_file", _, _, _).
+% Only the outer declared type counts. A read-only type can wrap a mutable initializer.
+mutable_property(D) :-
+  kotlin:parent(V, D, _, _), kotlin:node(V, "variable_declaration", _, _, _),
+  kotlin:parent(T, V, _, _), kotlin:node(T, "user_type", _, _, _),
+  kotlin:parent(Id, T, _, _), flow_name(Id).
+% Inferred property with a direct constructor call. Ignore local variables and asStateFlow().
+mutable_property(D) :-
+  kotlin:parent(V, D, _, _), kotlin:node(V, "variable_declaration", _, _, 1),
+  kotlin:parent(C, D, _, _), kotlin:node(C, "call_expression", _, _, _),
+  kotlin:parent(Id, C, _, 0), flow_name(Id).
+% An inferred alias of a sibling backing field also exports its write API.
+exposed(D) :- mutable_property(D).
+exposed(D) :-
+  mutable_property(Source), kotlin:parent(Source, Scope, _, _),
+  kotlin:parent(Decl, Source, _, _), kotlin:node(Decl, "variable_declaration", _, _, _),
+  kotlin:parent(Key, Decl, _, 0), kotlin:text(Key, Name),
+  kotlin:parent(D, Scope, _, _), kotlin:parent(V, D, _, _),
+  kotlin:node(V, "variable_declaration", _, _, 1),
+  kotlin:parent(Value, D, _, _), kotlin:node(Value, "identifier", _, _, _),
+  kotlin:text(Value, Name).
+kotlin:file(File), contains(File, "/src/main/"),
+kotlin:node(D, "property_declaration", Line, _, _), kotlin:parent(D, O, _, _),
+owner(O), exposed(D), !restricted(D)

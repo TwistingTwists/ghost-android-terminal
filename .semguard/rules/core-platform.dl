@@ -1,0 +1,6 @@
+% Keep the JVM core independent of Android and Compose.
+platform_root(Id) :- kotlin:text(Id, "android").
+platform_root(Id) :- kotlin:text(Id, "androidx").
+kotlin:file(File), contains(File, "core/src/main/"),
+kotlin:node(I, "import", Line, _, _), kotlin:parent(Q, I, _, _),
+kotlin:node(Q, "qualified_identifier", _, _, _), kotlin:parent(Id, Q, _, 0), platform_root(Id)

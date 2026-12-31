@@ -1,0 +1,12 @@
+% Make closure terminal. Derive visibility and closure from one lifecycle in the same owner.
+boolean(Id) :- kotlin:text(Id, "true").
+boolean(Id) :- kotlin:text(Id, "false").
+flag(Owner, Name, At) :-
+  kotlin:node(Owner, "class_body", _, _, _), kotlin:parent(D, Owner, _, _),
+  kotlin:node(D, "property_declaration", At, _, _),
+  kotlin:parent(M, D, _, _), kotlin:node(M, "var", _, _, _),
+  kotlin:parent(V, D, _, _), kotlin:node(V, "variable_declaration", _, _, _),
+  kotlin:parent(Id, V, _, 0), kotlin:text(Id, Name),
+  kotlin:parent(Value, D, _, _), boolean(Value).
+kotlin:file(File), contains(File, "/src/main/"),
+flag(Owner, "visible", Line), flag(Owner, "closed", _)

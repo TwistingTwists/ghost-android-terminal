@@ -1,0 +1,6 @@
+% Bind native libraries in their backend so opening the UI cannot trigger direct JNI loads.
+ui_source(F) :- kotlin:file(F), contains(F, "/ghostterm/ui/").
+ui_source(F) :- kotlin:file(F), contains(F, "/ghostterm/launcher/").
+load(N) :- kotlin:call(_, N, _, _, _), N = "System.loadLibrary".
+load(N) :- kotlin:call(_, N, _, _, _), N = "System.load".
+kotlin:call(_, Name, _, File, Line), contains(File, "app/src/main/"), ui_source(File), load(Name)
