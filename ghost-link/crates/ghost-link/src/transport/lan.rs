@@ -102,7 +102,10 @@ mod tests {
         let stale = EndpointAddr::new(id).with_ip_addr("127.0.0.1:1".parse()?);
         let ticket = B64.encode(serde_json::to_vec(&stale)?);
         let (out, incoming) = timeout(Duration::from_secs(8), async {
-            tokio::try_join!(client.dial(&ticket), host.accept())
+            tokio::try_join!(
+                client.connect(&ticket, crate::transport::Protocol::Terminal),
+                host.accept()
+            )
         })
         .await??;
         assert_eq!(out.peer(), id.to_string());

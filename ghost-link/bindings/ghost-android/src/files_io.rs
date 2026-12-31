@@ -113,7 +113,7 @@ pub async fn watch(
     let link = tokio::select! {
         biased;
         _ = cancel.read_u8() => return Ok(String::new()),
-        res = timeout(WATCH_DIAL_TIMEOUT, node.dial(addr)) => res??,
+        res = timeout(WATCH_DIAL_TIMEOUT, node.connect(addr, ghost_link::transport::Protocol::Terminal)) => res??,
     };
     let result = async {
         let (r, w) = tokio::select! {
@@ -169,7 +169,11 @@ pub async fn run(
         Request::Files(action)
     };
     let work = async {
-        let link = timeout(Duration::from_secs(12), node.dial(addr)).await??;
+        let link = timeout(
+            Duration::from_secs(12),
+            node.connect(addr, ghost_link::transport::Protocol::Terminal),
+        )
+        .await??;
         let (mut r, mut w) = link.outgoing().await?;
         request(&mut w, &request_body).await?;
         let mut progress: Writer = if data >= 0 {

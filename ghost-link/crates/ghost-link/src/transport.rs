@@ -16,7 +16,36 @@ pub struct Node {
     endpoint: Endpoint,
     recent: MemoryLookup,
 }
-pub struct Link(Connection);
+pub struct Link(Connection, Protocol);
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Protocol {
+    Terminal,
+    Forward,
+    Exec,
+    PairCode,
+}
+
+impl Protocol {
+    const HOST: [Self; 3] = [Self::Terminal, Self::Forward, Self::Exec];
+    fn alpn(self) -> &'static [u8] {
+        match self {
+            Self::Terminal => ALPN,
+            Self::Forward => FORWARD,
+            Self::Exec => crate::exec::ALPN,
+            Self::PairCode => crate::PAIR_CODE_ALPN,
+        }
+    }
+
+    fn negotiated(bytes: &[u8]) -> Result<Self> {
+        Self::HOST
+            .into_iter()
+            .chain([Self::PairCode])
+            .find(|p| p.alpn() == bytes)
+            .context("unsupported Ghost Link protocol")
+    }
+}
+
 pub struct Incoming(iroh::endpoint::Incoming);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
@@ -72,17 +101,33 @@ pub fn identity(key: &[u8; 32]) -> String {
 pub fn host_id(ticket: &str) -> Result<String> {
     Ok(decode(ticket)?.id.to_string())
 }
+const EMULATOR_HOST: std::net::Ipv4Addr = std::net::Ipv4Addr::new(10, 0, 2, 2);
+
+fn encode(addr: &EndpointAddr) -> Result<String> {
+    Ok(B64.encode(serde_json::to_vec(addr)?))
+}
 fn decode(ticket: &str) -> Result<EndpointAddr> {
     ensure!(ticket.len() <= 4096, "invalid address");
     Ok(serde_json::from_slice(&B64.decode(ticket)?)?)
 }
 pub fn emulator_ticket(ticket: &str) -> Result<bool> {
     let addr = decode(ticket)?;
-    Ok(addr.addrs.len() == 1
-        && addr
-            .ip_addrs()
-            .any(|a| a.ip() == std::net::Ipv4Addr::new(10, 0, 2, 2)))
+    Ok(addr.addrs.len() == 1 && addr.ip_addrs().any(|a| a.ip() == EMULATOR_HOST))
 }
+async fn send_early_discovery(
+    attempt: &iroh::endpoint::OutgoingZeroRttConnection,
+) -> Result<Reader> {
+    let (mut tx, rx) = attempt.open_bi().await?;
+    crate::write(
+        &mut tx,
+        crate::HELLO,
+        &serde_json::to_vec(&crate::Request::Discover)?,
+    )
+    .await?;
+    tx.finish()?;
+    Ok(Box::new(rx))
+}
+
 impl Node {
     fn new(endpoint: Endpoint) -> Self {
         let recent = MemoryLookup::new();
@@ -96,16 +141,20 @@ impl Node {
     // It supplements the saved ticket and lookup services, never replaces them.
     fn verified_link(&self, id: iroh::EndpointId, conn: Connection) -> Result<Link> {
         ensure!(conn.remote_id() == id, "host identity changed");
+        self.remember_direct_path(&conn);
+        Link::negotiated(conn)
+    }
+
+    fn remember_direct_path(&self, conn: &Connection) {
         if let Some(path) = conn.paths().iter().find(|p| p.is_selected())
             && let TransportAddr::Ip(addr) = path.remote_addr()
         {
             self.recent
-                .set_endpoint_info(EndpointAddr::new(id).with_ip_addr(*addr));
+                .set_endpoint_info(EndpointAddr::new(conn.remote_id()).with_ip_addr(*addr));
         }
-        Ok(Link(conn))
     }
 
-    pub async fn online(&self) {
+    async fn online(&self) {
         let _ = tokio::time::timeout(Duration::from_secs(5), self.endpoint.online()).await;
     }
     pub async fn network_change(&self) {
@@ -126,32 +175,20 @@ impl Node {
         Self::bind_endpoint(key, local, false).await
     }
     pub async fn host(key: &[u8; 32], emulator: bool) -> Result<Self> {
-        Self::bind_endpoint(key, emulator, true).await
+        let node = Self::bind_endpoint(key, emulator, true).await?;
+        if !emulator {
+            node.online().await;
+        }
+        Ok(node)
     }
     async fn bind_endpoint(key: &[u8; 32], local: bool, advertise: bool) -> Result<Self> {
-        let builder = if local {
-            Endpoint::builder(presets::Minimal)
-                .clear_ip_transports()
-                .bind_addr("127.0.0.1:0")?
-        } else {
-            Endpoint::builder(presets::N0)
-        };
-        let ep = builder
-            .secret_key(SecretKey::from_bytes(key))
-            .alpns(vec![
-                ALPN.to_vec(),
-                FORWARD.to_vec(),
-                crate::exec::ALPN.to_vec(),
-            ])
-            .bind()
-            .await?;
-        let node = Self::new(ep);
+        let node = Self::listen(key, local, &Protocol::HOST).await?;
         if !local && let Err(err) = node.enable_lan(advertise) {
             eprintln!("Local discovery unavailable: {err}");
         }
         Ok(node)
     }
-    pub async fn bind_rendezvous(key: &[u8; 32], local: bool) -> Result<Self> {
+    async fn listen(key: &[u8; 32], local: bool, protocols: &[Protocol]) -> Result<Self> {
         let builder = if local {
             Endpoint::builder(presets::Minimal)
                 .clear_ip_transports()
@@ -161,47 +198,42 @@ impl Node {
         };
         let ep = builder
             .secret_key(SecretKey::from_bytes(key))
-            .alpns(vec![crate::PAIR_CODE_ALPN.to_vec()])
+            .alpns(protocols.iter().map(|p| p.alpn().to_vec()).collect())
             .bind()
             .await?;
-        let node = Self::new(ep);
+        Ok(Self::new(ep))
+    }
+    pub async fn bind_rendezvous(key: &[u8; 32], local: bool) -> Result<Self> {
+        let node = Self::listen(key, local, &[Protocol::PairCode]).await?;
         if !local {
             node.online().await;
         }
         Ok(node)
     }
-    pub fn loopback_ticket(&self) -> Result<String> {
-        let port = self
+    fn ipv4_ticket(&self, ip: std::net::Ipv4Addr) -> Result<String> {
+        let socket = self
             .endpoint
             .bound_sockets()
             .into_iter()
-            .find(|a| a.is_ipv4() && a.ip().is_loopback())
-            .context("No loopback listener")?
-            .port();
-        let addr =
-            EndpointAddr::new(self.endpoint.id()).with_ip_addr(([127, 0, 0, 1], port).into());
-        Ok(B64.encode(serde_json::to_vec(&addr)?))
+            .find(|a| a.is_ipv4() && (!ip.is_loopback() || a.ip().is_loopback()))
+            .context("No matching IPv4 listener")?;
+        encode(&EndpointAddr::new(self.endpoint.id()).with_ip_addr((ip, socket.port()).into()))
+    }
+    pub fn loopback_ticket(&self) -> Result<String> {
+        self.ipv4_ticket(std::net::Ipv4Addr::LOCALHOST)
     }
     pub fn ticket(&self, emulator: bool) -> Result<String> {
-        let addr = if emulator {
-            let port = self
-                .endpoint
-                .bound_sockets()
-                .into_iter()
-                .find(|a| a.is_ipv4())
-                .context("no IPv4")?
-                .port();
-            EndpointAddr::new(self.endpoint.id()).with_ip_addr(([10, 0, 2, 2], port).into())
+        if emulator {
+            self.ipv4_ticket(EMULATOR_HOST)
         } else {
-            self.endpoint.addr()
-        };
-        Ok(B64.encode(serde_json::to_vec(&addr)?))
+            encode(&self.endpoint.addr())
+        }
     }
     pub async fn accept_incoming(&self) -> Option<Incoming> {
         self.endpoint.accept().await.map(Incoming)
     }
     pub async fn finish_incoming(incoming: Incoming) -> Result<Link> {
-        Ok(Link(incoming.0.into_future().await?))
+        Link::negotiated(incoming.0.into_future().await?)
     }
     pub async fn accept(&self) -> Result<Link> {
         let incoming = self.accept_incoming().await.context("listener closed")?;
@@ -210,36 +242,9 @@ impl Node {
     /// The only early data allowed is a fixed, read-only discovery request.
     /// Never accept a caller-supplied request here. Attach transfers a writer.
     pub async fn discover(&self, ticket: &str) -> Result<String> {
-        let addr = decode(ticket)?;
-        let id = addr.id;
-        let dial = self
-            .endpoint
-            .connect_with_opts(addr, ALPN, Default::default())
-            .await?;
-        let (conn, early) = match dial.into_0rtt() {
-            Err(normal) => (normal.await?, None),
-            Ok(attempt) => {
-                let sent = async {
-                    let (mut tx, rx) = attempt.open_bi().await?;
-                    crate::write(
-                        &mut tx,
-                        crate::HELLO,
-                        &serde_json::to_vec(&crate::Request::Discover)?,
-                    )
-                    .await?;
-                    tx.finish()?;
-                    Ok::<_, anyhow::Error>(rx)
-                }
-                .await;
-                match attempt.handshake_completed().await? {
-                    ZeroRttStatus::Accepted(conn) => (conn, Some(sent?)),
-                    ZeroRttStatus::Rejected(conn) => (conn, None),
-                }
-            }
-        };
-        let link = self.verified_link(id, conn)?;
+        let (link, early) = self.open_discovery(ticket).await?;
         let mut input: Reader = match early {
-            Some(rx) => Box::new(rx),
+            Some(rx) => rx,
             None => {
                 let (rx, mut tx) = link.outgoing().await?;
                 crate::request(&mut tx, &crate::Request::Discover).await?;
@@ -251,31 +256,36 @@ impl Node {
         result
     }
 
-    pub async fn dial(&self, ticket: &str) -> Result<Link> {
-        self.connect(ticket, ALPN).await
+    async fn open_discovery(&self, ticket: &str) -> Result<(Link, Option<Reader>)> {
+        let addr = decode(ticket)?;
+        let id = addr.id;
+        let dial = self
+            .endpoint
+            .connect_with_opts(addr, ALPN, Default::default())
+            .await?;
+        let (conn, early) = match dial.into_0rtt() {
+            Err(normal) => (normal.await?, None),
+            Ok(attempt) => {
+                let sent = send_early_discovery(&attempt).await;
+                match attempt.handshake_completed().await? {
+                    ZeroRttStatus::Accepted(conn) => (conn, Some(sent?)),
+                    ZeroRttStatus::Rejected(conn) => (conn, None),
+                }
+            }
+        };
+        let link = self.verified_link(id, conn)?;
+        Ok((link, early))
     }
-    pub async fn preview(&self, ticket: &str) -> Result<Link> {
-        self.connect(ticket, FORWARD).await
-    }
-    pub async fn forward(&self, ticket: &str) -> Result<Link> {
-        self.connect(ticket, FORWARD).await
-    }
-    pub async fn exec(&self, ticket: &str) -> Result<Link> {
-        self.connect(ticket, crate::exec::ALPN).await
-    }
-    pub async fn dial_rendezvous_id(&self, endpoint_id: &str) -> Result<Link> {
+    pub(crate) async fn dial_rendezvous_id(&self, endpoint_id: &str) -> Result<Link> {
         let id: iroh::EndpointId = endpoint_id.parse()?;
         let conn = self.endpoint.connect(id, crate::PAIR_CODE_ALPN).await?;
         ensure!(conn.remote_id() == id, "host identity changed");
-        Ok(Link(conn))
+        Link::negotiated(conn)
     }
-    pub async fn dial_rendezvous_ticket(&self, ticket: &str) -> Result<Link> {
-        self.connect(ticket, crate::PAIR_CODE_ALPN).await
-    }
-    async fn connect(&self, ticket: &str, protocol: &[u8]) -> Result<Link> {
+    pub async fn connect(&self, ticket: &str, protocol: Protocol) -> Result<Link> {
         let addr = decode(ticket)?;
         let id = addr.id;
-        let conn = self.endpoint.connect(addr, protocol).await?;
+        let conn = self.endpoint.connect(addr, protocol.alpn()).await?;
         self.verified_link(id, conn)
     }
     pub async fn close(&self) {
@@ -283,20 +293,23 @@ impl Node {
     }
 }
 impl Link {
-    pub fn is_preview(&self) -> bool {
-        self.0.alpn() == FORWARD
+    fn negotiated(conn: Connection) -> Result<Self> {
+        let protocol = Protocol::negotiated(conn.alpn())?;
+        Ok(Self(conn, protocol))
     }
-    pub fn is_exec(&self) -> bool {
-        self.0.alpn() == crate::exec::ALPN
-    }
-    pub fn is_pair_code(&self) -> bool {
-        self.0.alpn() == crate::PAIR_CODE_ALPN
+    pub fn protocol(&self) -> Protocol {
+        self.1
     }
     pub fn path_events(&self) -> iroh::endpoint::PathEventStream {
         self.0.path_events()
     }
     pub fn path_summary(&self) -> PathSummary {
-        let paths = self.0.paths();
+        PathSummary::snapshot(&self.0)
+    }
+}
+impl PathSummary {
+    fn snapshot(connection: &Connection) -> Self {
+        let paths = connection.paths();
         let direct_paths = paths
             .iter()
             .filter(|p| p.is_ip())
@@ -325,6 +338,8 @@ impl Link {
             relay_paths,
         }
     }
+}
+impl Link {
     pub fn metrics(&self) -> (PathSummary, u64, u64, u64, u64) {
         let stats = self.0.stats();
         (
@@ -387,5 +402,14 @@ mod tests {
         assert_eq!(RouteKind::Direct.as_str(), "direct");
         assert_eq!(RouteKind::Relayed.as_str(), "relayed");
         assert_eq!(RouteKind::Unknown.as_str(), "unknown");
+    }
+
+    #[test]
+    fn host_protocols_are_distinct_from_pairing_and_unknown_services() {
+        for protocol in Protocol::HOST.into_iter().chain([Protocol::PairCode]) {
+            assert_eq!(Protocol::negotiated(protocol.alpn()).unwrap(), protocol);
+        }
+        assert!(!Protocol::HOST.contains(&Protocol::PairCode));
+        assert!(Protocol::negotiated(b"ghost/unknown/1").is_err());
     }
 }

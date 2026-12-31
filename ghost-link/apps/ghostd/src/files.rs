@@ -349,8 +349,8 @@ pub async fn handle(
         match action {
             Action::List => {
                 let text = {
-                    let _offer_slot = files::offer_lock(&root)?;
-                    match offers::load_locked(&root)?.into_vec().into_iter().next() {
+                    let queue = offers::Queue::lock(&root)?;
+                    match queue.list()?.into_iter().next() {
                         Some(offer) => offer.json()?,
                         None => String::new(),
                     }
@@ -359,16 +359,16 @@ pub async fn handle(
             }
             Action::ListAll => {
                 let text = {
-                    let _offer_slot = files::offer_lock(&root)?;
-                    Offer::json_list(&offers::load_locked(&root)?.into_vec())?
+                    let queue = offers::Queue::lock(&root)?;
+                    Offer::json_list(&queue.list()?)?
                 };
                 write(w, OK, text.as_bytes()).await?;
             }
             Action::Get(offer) => {
                 let _slot = files::lock(&root)?;
                 let file = {
-                    let _offer_slot = files::offer_lock(&root)?;
-                    offers::open_offer_locked(&root, &offer)?
+                    let queue = offers::Queue::lock(&root)?;
+                    queue.open(&offer)?
                 };
                 let file = fs::File::from_std(file);
                 files::send_file(file, &offer, r, w, &mut silent, || {
@@ -422,8 +422,8 @@ pub async fn handle(
             }
             Action::Decline(offer) => {
                 let removed = {
-                    let _offer_slot = files::offer_lock(&root)?;
-                    offers::remove_offer_locked(&root, &offer)?
+                    let queue = offers::Queue::lock(&root)?;
+                    queue.remove(&offer)?
                 };
                 if removed {
                     state.lock().unwrap().notify_offer(peer);
@@ -1390,8 +1390,7 @@ mod tests {
             let offer = Offer::inspect(&temp, name.into()).await?;
             staged.push(offers::StagedOffer { offer, temp });
         }
-        let _lock = files::offer_lock(dir)?;
-        offers::commit_batch_locked(dir, &staged)
+        offers::Queue::lock(dir)?.commit(&staged)
     }
 
     async fn call_action(state: &State, action: Action) -> Result<Vec<u8>> {

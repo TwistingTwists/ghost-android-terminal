@@ -63,10 +63,13 @@ pub(crate) async fn pair(
         .map_err(|err| sanitize_error("Could not start network client", &err, &secrets))?;
 
     let result = async {
-        let link = timeout(DIAL_TIMEOUT, node.dial(parsed.ticket))
-            .await
-            .map_err(|_| anyhow::anyhow!("Timed out connecting to host"))?
-            .map_err(|err| sanitize_error("Could not connect to host", &err, &secrets))?;
+        let link = timeout(
+            DIAL_TIMEOUT,
+            node.connect(parsed.ticket, ghost_link::transport::Protocol::Terminal),
+        )
+        .await
+        .map_err(|_| anyhow::anyhow!("Timed out connecting to host"))?
+        .map_err(|err| sanitize_error("Could not connect to host", &err, &secrets))?;
         let outcome = async {
             ensure!(link.peer() == parsed.host_id, "Host identity mismatch");
             let (mut input, mut out) = timeout(IO_TIMEOUT, link.outgoing())

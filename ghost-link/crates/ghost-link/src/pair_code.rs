@@ -133,58 +133,42 @@ pub fn generate() -> Result<String> {
     Ok(format!("{}-{}", WORDS[i1], WORDS[i2]))
 }
 
-fn clean_pair_input(input: &str) -> Option<&str> {
-    let trimmed = input.trim();
-    if trimmed.is_empty()
-        || !trimmed.is_ascii()
-        || trimmed
+fn pair_words(input: &str) -> Option<(&str, &str)> {
+    let mut words = input
+        .trim()
+        .split([' ', '\t', '-'])
+        .filter(|part| !part.is_empty());
+    let (first, second) = (words.next()?, words.next()?);
+    if words.next().is_some()
+        || !first
             .bytes()
-            .any(|b| b.is_ascii_control() && !matches!(b, b' ' | b'\t'))
+            .chain(second.bytes())
+            .all(|b| b.is_ascii_alphabetic())
     {
         return None;
     }
-    Some(trimmed)
+    Some((first, second))
+}
+
+fn canonical_word(raw: &str) -> Result<&'static str> {
+    WORDS
+        .binary_search(&raw.to_ascii_lowercase().as_str())
+        .map(|i| WORDS[i])
+        .map_err(|_| anyhow::anyhow!("Invalid pairing code"))
 }
 
 pub fn normalize(input: &str) -> Result<String> {
-    let trimmed = clean_pair_input(input).ok_or_else(|| anyhow::anyhow!("Invalid pairing code"))?;
-    let mut parts = trimmed
-        .split(|c: char| c.is_ascii_whitespace() || c == '-')
-        .filter(|s| !s.is_empty());
-    let (Some(raw1), Some(raw2), None) = (parts.next(), parts.next(), parts.next()) else {
-        anyhow::bail!("Invalid pairing code");
-    };
-    let w1 = raw1.to_ascii_lowercase();
-    let w2 = raw2.to_ascii_lowercase();
-    let i1 = WORDS
-        .binary_search(&w1.as_str())
-        .map_err(|_| anyhow::anyhow!("Invalid pairing code"))?;
-    let i2 = WORDS
-        .binary_search(&w2.as_str())
-        .map_err(|_| anyhow::anyhow!("Invalid pairing code"))?;
-    Ok(format!("{}-{}", WORDS[i1], WORDS[i2]))
+    let (first, second) =
+        pair_words(input).ok_or_else(|| anyhow::anyhow!("Invalid pairing code"))?;
+    Ok(format!(
+        "{}-{}",
+        canonical_word(first)?,
+        canonical_word(second)?
+    ))
 }
 
 pub fn is_pair_code_shape(input: &str) -> bool {
-    let Some(trimmed) = clean_pair_input(input) else {
-        return false;
-    };
-    if trimmed
-        .get(..7)
-        .is_some_and(|prefix| prefix.eq_ignore_ascii_case("ghost1."))
-    {
-        return false;
-    }
-    let mut parts = trimmed
-        .split(|c: char| c.is_ascii_whitespace() || c == '-')
-        .filter(|s| !s.is_empty());
-    let (Some(w1), Some(w2), None) = (parts.next(), parts.next(), parts.next()) else {
-        return false;
-    };
-    !w1.is_empty()
-        && !w2.is_empty()
-        && w1.bytes().all(|b| b.is_ascii_alphabetic())
-        && w2.bytes().all(|b| b.is_ascii_alphabetic())
+    pair_words(input).is_some()
 }
 
 pub fn code_hash(normalized: &str) -> blake3::Hash {
@@ -212,30 +196,18 @@ mod iroh_support {
     use super::*;
     use crate::transport::{self, Link, Node};
     use anyhow::ensure;
-    use std::{
-        sync::{
-            Arc,
-            atomic::{AtomicBool, AtomicUsize, Ordering},
-        },
-        time::Duration,
-    };
-    use tokio::{
-        io::AsyncWriteExt,
-        sync::{Semaphore, watch},
-        task::JoinSet,
-    };
+    use std::time::Duration;
+    use tokio::{io::AsyncWriteExt, sync::watch, task::JoinSet, time::Instant};
 
     const MAX_CONCURRENT_CLAIMS: usize = 8;
     const MAX_MISMATCH_ATTEMPTS: usize = 8;
     const CONN_IO_TIMEOUT: Duration = Duration::from_secs(5);
 
-    struct CloseLink(Option<Link>);
+    struct CloseLink(Link);
 
     impl Drop for CloseLink {
         fn drop(&mut self) {
-            if let Some(link) = self.0.take() {
-                link.close();
-            }
+            self.0.close();
         }
     }
 
@@ -244,8 +216,8 @@ mod iroh_support {
     }
 
     async fn claim_over_link(link: Link, hash: [u8; 32], wait: Duration) -> Result<String> {
-        let guard = CloseLink(Some(link));
-        let link_ref = guard.0.as_ref().expect("link present");
+        let guard = CloseLink(link);
+        let link_ref = &guard.0;
         let outcome = tokio::time::timeout(wait, async {
             let (mut input, mut out) = link_ref.outgoing().await?;
             let req = ClaimRequest { code_hash: hash };
@@ -265,18 +237,25 @@ mod iroh_support {
         }
     }
 
-    pub async fn claim_by_code(node: &Node, normalized: &str, wait: Duration) -> Result<String> {
-        let bucket = current_bucket();
-        let mut buckets = Vec::with_capacity(3);
-        for b in [bucket, bucket.saturating_sub(1), bucket.saturating_add(1)] {
-            if !buckets.contains(&b) {
-                buckets.push(b);
-            }
-        }
+    // Allow a clock skew of one bucket in either direction. At the epoch
+    // boundary, skip nonexistent neighbours instead of dialing twice.
+    fn search_buckets(bucket: u64) -> impl Iterator<Item = u64> {
+        [Some(bucket), bucket.checked_sub(1), bucket.checked_add(1)]
+            .into_iter()
+            .flatten()
+    }
 
+    #[test]
+    fn search_never_repeats_a_bucket() {
+        assert!(search_buckets(0).eq([0, 1]));
+        assert!(search_buckets(1).eq([1, 0, 2]));
+        assert!(search_buckets(u64::MAX).eq([u64::MAX, u64::MAX - 1]));
+    }
+
+    pub async fn claim_by_code(node: &Node, normalized: &str, wait: Duration) -> Result<String> {
         let hash = *code_hash(normalized).as_bytes();
         let mut set = JoinSet::new();
-        for b in buckets {
+        for b in search_buckets(current_bucket()) {
             let node = node.clone();
             let id = rendezvous_id(normalized, b);
             set.spawn(async move {
@@ -312,101 +291,95 @@ mod iroh_support {
     ) -> Result<String> {
         let hash = *code_hash(normalized).as_bytes();
         tokio::time::timeout(wait, async {
-            let link = node.dial_rendezvous_ticket(ticket).await?;
+            let link = node
+                .connect(ticket, crate::transport::Protocol::PairCode)
+                .await?;
             claim_over_link(link, hash, wait).await
         })
         .await
         .map_err(|_| anyhow::anyhow!("Timed out claiming pairing code"))?
     }
 
-    async fn finish_error(mut out: crate::Writer, link_ref: &Link, msg: &[u8]) {
-        if crate::write(&mut out, crate::ERROR, msg).await.is_ok() {
-            let _ = out.shutdown().await;
-            let _ = tokio::time::timeout(Duration::from_millis(200), link_ref.closed()).await;
+    struct PendingClaim {
+        link: CloseLink,
+        out: crate::Writer,
+        request: Option<ClaimRequest>,
+    }
+
+    impl PendingClaim {
+        async fn read(incoming: transport::Incoming) -> Result<Self> {
+            let link = CloseLink(Node::finish_incoming(incoming).await?);
+            let (mut input, out) = link.0.incoming().await?;
+            let (kind, bytes) = crate::read(&mut input).await?;
+            let request = if kind == crate::HELLO {
+                serde_json::from_slice(&bytes).ok()
+            } else {
+                None
+            };
+            Ok(Self { link, out, request })
+        }
+
+        fn validate(&self, expected: blake3::Hash) -> Result<(), &'static [u8]> {
+            match &self.request {
+                Some(req) if blake3::Hash::from(req.code_hash) == expected => Ok(()),
+                Some(_) => Err(b"Invalid pairing code"),
+                None => Err(b"Invalid pairing request"),
+            }
+        }
+
+        async fn reply(mut self, kind: u8, msg: &[u8], wait: Duration) {
+            let _ = tokio::time::timeout(wait, async {
+                if crate::write(&mut self.out, kind, msg).await.is_ok() {
+                    let _ = self.out.shutdown().await;
+                    self.link.0.closed().await;
+                }
+            })
+            .await;
         }
     }
 
-    async fn serve_connection(
-        incoming: crate::transport::Incoming,
-        expected_hash: blake3::Hash,
-        expires_at: tokio::time::Instant,
-        claimed: Arc<AtomicBool>,
-        mismatches: Arc<AtomicUsize>,
-        done_tx: watch::Sender<bool>,
-        invitation: String,
-    ) {
-        let deadline = tokio::time::Instant::now() + CONN_IO_TIMEOUT;
-        let Ok(Ok(link)) = tokio::time::timeout_at(deadline, Node::finish_incoming(incoming)).await
-        else {
-            return;
-        };
-        let guard = CloseLink(Some(link));
-        let link_ref = guard.0.as_ref().expect("link present");
-
-        let read_res = tokio::time::timeout_at(deadline, async {
-            let (mut input, out) = link_ref.incoming().await?;
-            let (kind, bytes) = crate::read(&mut input).await?;
-            Ok::<_, anyhow::Error>((kind, bytes, out))
-        })
-        .await;
-
-        let Ok(Ok((kind, bytes, mut out))) = read_res else {
-            return;
-        };
-
-        let parsed = if kind == crate::HELLO {
-            serde_json::from_slice::<ClaimRequest>(&bytes).ok()
-        } else {
-            None
-        };
-        let Some(req) = parsed else {
-            let hit_cap = mismatches.fetch_add(1, Ordering::AcqRel) + 1 >= MAX_MISMATCH_ATTEMPTS;
-            finish_error(out, link_ref, b"Invalid pairing request").await;
-            if hit_cap {
-                let _ = done_tx.send(true);
+    // Only this loop spends attempts and hands out the invitation. Untrusted
+    // handshakes and error responses run concurrently, bounded by the same limit.
+    async fn run_offer(ep: &Node, expected: blake3::Hash, invitation: &str, expires_at: Instant) {
+        let mut remaining = MAX_MISMATCH_ATTEMPTS;
+        let mut connections = JoinSet::<Option<PendingClaim>>::new();
+        loop {
+            tokio::select! {
+                biased;
+                _ = tokio::time::sleep_until(expires_at) => return,
+                result = connections.join_next(), if !connections.is_empty() => {
+                    let Some(Ok(Some(claim))) = result else { continue };
+                    if Instant::now() >= expires_at {
+                        return;
+                    }
+                    let Err(error) = claim.validate(expected) else {
+                        connections.abort_all();
+                        claim.reply(crate::OK, invitation.as_bytes(), Duration::from_secs(2)).await;
+                        return;
+                    };
+                    remaining -= 1;
+                    let reject = claim.reply(crate::ERROR, error, Duration::from_millis(200));
+                    if remaining == 0 {
+                        connections.abort_all();
+                        reject.await;
+                        return;
+                    }
+                    connections.spawn(async move {
+                        reject.await;
+                        None
+                    });
+                }
+                incoming = ep.accept_incoming() => {
+                    let Some(incoming) = incoming else { return };
+                    if connections.len() < MAX_CONCURRENT_CLAIMS {
+                        connections.spawn(async move {
+                            tokio::time::timeout(CONN_IO_TIMEOUT, PendingClaim::read(incoming))
+                                .await.ok()?.ok()
+                        });
+                    }
+                }
             }
-            return;
-        };
-
-        if mismatches.load(Ordering::Acquire) >= MAX_MISMATCH_ATTEMPTS {
-            finish_error(out, link_ref, b"Too many attempts").await;
-            let _ = done_tx.send(true);
-            return;
         }
-
-        if tokio::time::Instant::now() >= expires_at {
-            finish_error(out, link_ref, b"Pairing code expired").await;
-            let _ = done_tx.send(true);
-            return;
-        }
-
-        // Verify hash and expiry BEFORE atomically transitioning Active -> Claimed.
-        if blake3::Hash::from(req.code_hash) != expected_hash {
-            let hit_cap = mismatches.fetch_add(1, Ordering::AcqRel) + 1 >= MAX_MISMATCH_ATTEMPTS;
-            finish_error(out, link_ref, b"Invalid pairing code").await;
-            if hit_cap {
-                let _ = done_tx.send(true);
-            }
-            return;
-        }
-
-        if claimed
-            .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
-            .is_err()
-        {
-            finish_error(out, link_ref, b"Pairing code already claimed").await;
-            return;
-        }
-
-        if crate::write(&mut out, crate::OK, invitation.as_bytes())
-            .await
-            .is_ok()
-        {
-            let _ = out.shutdown().await;
-            let _ = tokio::time::timeout(Duration::from_secs(2), link_ref.closed()).await;
-        }
-        drop(guard);
-        let _ = done_tx.send(true);
     }
 
     pub async fn serve_offer(
@@ -416,66 +389,12 @@ mod iroh_support {
         ttl: Duration,
         mut cancel: watch::Receiver<bool>,
     ) {
-        if *cancel.borrow() {
-            ep.close().await;
-            return;
+        let expires_at = Instant::now() + ttl;
+        tokio::select! {
+            biased;
+            _ = cancel.wait_for(|cancelled| *cancelled) => {}
+            _ = run_offer(&ep, code_hash, &invitation, expires_at) => {}
         }
-
-        let expires_at = tokio::time::Instant::now() + ttl;
-        let permits = Arc::new(Semaphore::new(MAX_CONCURRENT_CLAIMS));
-        let claimed = Arc::new(AtomicBool::new(false));
-        let mismatches = Arc::new(AtomicUsize::new(0));
-        let (done_tx, mut done_rx) = watch::channel(false);
-        let expiry = tokio::time::sleep_until(expires_at);
-        tokio::pin!(expiry);
-
-        loop {
-            tokio::select! {
-                biased;
-                changed = cancel.changed() => {
-                    if changed.is_err() || *cancel.borrow() {
-                        break;
-                    }
-                }
-                _ = done_rx.changed() => {
-                    if *done_rx.borrow() {
-                        break;
-                    }
-                }
-                _ = &mut expiry => break,
-                incoming = ep.accept_incoming() => {
-                    let Some(incoming) = incoming else { break; };
-                    if claimed.load(Ordering::Acquire)
-                        || mismatches.load(Ordering::Acquire) >= MAX_MISMATCH_ATTEMPTS
-                    {
-                        drop(incoming);
-                        break;
-                    }
-                    let Ok(permit) = permits.clone().try_acquire_owned() else {
-                        drop(incoming);
-                        continue;
-                    };
-                    let claimed = claimed.clone();
-                    let mismatches = mismatches.clone();
-                    let done_tx = done_tx.clone();
-                    let invitation = invitation.clone();
-                    tokio::spawn(async move {
-                        let _permit = permit;
-                        serve_connection(
-                            incoming,
-                            code_hash,
-                            expires_at,
-                            claimed,
-                            mismatches,
-                            done_tx,
-                            invitation,
-                        )
-                        .await;
-                    });
-                }
-            }
-        }
-
         ep.close().await;
     }
 }
@@ -633,6 +552,27 @@ mod tests {
         }
 
         #[tokio::test]
+        async fn concurrent_claims_deliver_exactly_one_invitation() -> Result<()> {
+            let code = generate()?;
+            let invitation = "ghost1.ticket123.token456";
+            let (ticket, _cancel, task) =
+                spawn_offer(&code, invitation, Duration::from_secs(30)).await?;
+            let first = Node::bind(&crate::random_key()?, true).await?;
+            let second = Node::bind(&crate::random_key()?, true).await?;
+            let wait = Duration::from_secs(5);
+            let (a, b) = tokio::join!(
+                claim_from_ticket(&first, &ticket, &code, wait),
+                claim_from_ticket(&second, &ticket, &code, wait),
+            );
+            let winners: Vec<_> = [a, b].into_iter().flatten().collect();
+            assert_eq!(winners, [invitation]);
+            tokio::time::timeout(Duration::from_secs(2), task).await??;
+            first.close().await;
+            second.close().await;
+            Ok(())
+        }
+
+        #[tokio::test]
         async fn wrong_code_rejected_keeps_alive_until_cap_then_closes() -> Result<()> {
             let code = format!("{}-{}", WORDS[10], WORDS[20]);
             let wrong = format!("{}-{}", WORDS[11], WORDS[21]);
@@ -679,7 +619,6 @@ mod tests {
             let code = generate()?;
             let (ticket, _cancel, task) =
                 spawn_offer(&code, "ghost1.t.k", Duration::from_millis(40)).await?;
-            tokio::time::sleep(Duration::from_millis(80)).await;
             tokio::time::timeout(Duration::from_secs(2), task).await??;
 
             let client = Node::bind(&crate::random_key()?, true).await?;

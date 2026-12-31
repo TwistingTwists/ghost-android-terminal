@@ -26,7 +26,11 @@ pub async fn run(
         !command.is_empty() && command.len() <= ghost_link::exec::MAX_CMD,
         "Invalid command"
     );
-    let link = timeout(Duration::from_secs(12), node.exec(addr)).await??;
+    let link = timeout(
+        Duration::from_secs(12),
+        node.connect(addr, ghost_link::transport::Protocol::Exec),
+    )
+    .await??;
     let (remote_r, mut remote_w) = link.outgoing().await?;
     let mut remote_r = BufReader::with_capacity(16 * 1024, remote_r);
     write_frame(&mut remote_w, CMD, command.as_bytes()).await?;

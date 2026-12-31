@@ -59,7 +59,12 @@ impl Host {
     }
     // Single-attempt dial: reconnect retries and backoff belong solely to `run_reconnect_loop`.
     async fn dial(&self) -> std::result::Result<Link, OpenError> {
-        let dial = timeout(Duration::from_secs(12), self.node.dial(&self.ticket)).await;
+        let dial = timeout(
+            Duration::from_secs(12),
+            self.node
+                .connect(&self.ticket, ghost_link::transport::Protocol::Terminal),
+        )
+        .await;
         dial.context("Host timed out")
             .and_then(|r| r)
             .map_err(|e| OpenError::Transient(e.context("Cannot reach host")))
@@ -118,7 +123,7 @@ pub async fn forward(alias: &str, spec: PortForwardSpec) -> Result<()> {
             biased;
             _ = startup_cancel.changed() => anyhow::bail!("Forward cancelled"),
             res = async {
-                let link = timeout(Duration::from_secs(12), node.forward(&ticket))
+                let link = timeout(Duration::from_secs(12), node.connect(&ticket, ghost_link::transport::Protocol::Forward))
                     .await
                     .map_err(|_| anyhow::anyhow!("Timed out connecting to host"))?
                     .map_err(|err| {

@@ -20,3 +20,6 @@ getrandom = "0.3"
 
 [features]
 iroh = ["dep:iroh", "dep:iroh-mdns-address-lookup", "dep:n0-future"]
+
+[dev-dependencies]
+tokio = { workspace = true, features = ["test-util"] }

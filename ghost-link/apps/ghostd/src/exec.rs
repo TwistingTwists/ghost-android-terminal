@@ -257,12 +257,15 @@ mod tests {
         let (host, ticket, phone, _id, state, _tx) = setup_pair().await;
         let server = tokio::spawn(async move {
             let link = host.accept().await.unwrap();
-            assert!(link.is_exec());
+            assert!(link.protocol() == ghost_link::transport::Protocol::Exec);
             serve(&state, &link).await.unwrap();
             host.close().await;
         });
 
-        let link = phone.exec(&ticket).await.unwrap();
+        let link = phone
+            .connect(&ticket, ghost_link::transport::Protocol::Exec)
+            .await
+            .unwrap();
         let (mut r, mut w) = link.outgoing().await.unwrap();
         let payload: Vec<u8> = (0u8..=255).collect();
         write_frame(&mut w, CMD, b"cat; echo err-line >&2; exit 42")
@@ -300,7 +303,10 @@ mod tests {
             host.close().await;
         });
 
-        let link = phone.exec(&ticket).await.unwrap();
+        let link = phone
+            .connect(&ticket, ghost_link::transport::Protocol::Exec)
+            .await
+            .unwrap();
         let (mut r, mut w) = link.outgoing().await.unwrap();
         write_frame(&mut w, CMD, b"echo nope").await.unwrap();
         let (kind, data) = read_frame(&mut r).await.unwrap();
@@ -340,7 +346,10 @@ mod tests {
             host.close().await;
         });
 
-        let link = phone.exec(&ticket).await.unwrap();
+        let link = phone
+            .connect(&ticket, ghost_link::transport::Protocol::Exec)
+            .await
+            .unwrap();
         let (mut r, mut w) = link.outgoing().await.unwrap();
         write_frame(&mut w, CMD, b"sleep 60 & echo $!; wait")
             .await
@@ -375,7 +384,10 @@ mod tests {
             host.close().await;
         });
 
-        let link = phone.exec(&ticket).await.unwrap();
+        let link = phone
+            .connect(&ticket, ghost_link::transport::Protocol::Exec)
+            .await
+            .unwrap();
         let (mut r, mut w) = link.outgoing().await.unwrap();
         write_frame(&mut w, CMD, b"yes hello-from-exec")
             .await
@@ -404,7 +416,10 @@ mod tests {
             host.close().await;
         });
 
-        let link = phone.exec(&ticket).await.unwrap();
+        let link = phone
+            .connect(&ticket, ghost_link::transport::Protocol::Exec)
+            .await
+            .unwrap();
         let (mut r, mut w) = link.outgoing().await.unwrap();
         write_frame(&mut w, CMD, b"sleep 60 & echo $!; wait")
             .await
@@ -435,7 +450,10 @@ mod tests {
             host.close().await;
         });
 
-        let link = phone.exec(&ticket).await.unwrap();
+        let link = phone
+            .connect(&ticket, ghost_link::transport::Protocol::Exec)
+            .await
+            .unwrap();
         let (mut r, mut w) = link.outgoing().await.unwrap();
         write_frame(&mut w, CMD, b"printf done").await.unwrap();
         let (k1, d1) = timeout(Duration::from_secs(3), read_frame(&mut r))

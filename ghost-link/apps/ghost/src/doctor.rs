@@ -279,7 +279,11 @@ impl HostProbe for LiveHostProbe {
             }
         };
 
-        let dial = timeout(HOST_DIAL_TIMEOUT, node.dial(&ticket)).await;
+        let dial = timeout(
+            HOST_DIAL_TIMEOUT,
+            node.connect(&ticket, ghost_link::transport::Protocol::Terminal),
+        )
+        .await;
         let link = match dial {
             Ok(Ok(link)) => link,
             Ok(Err(err)) => {

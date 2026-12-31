@@ -513,7 +513,9 @@ mod tests {
                     link.close();
                     result
                 });
-                let link = phone.preview(&ticket).await?;
+                let link = phone
+                    .connect(&ticket, ghost_link::transport::Protocol::Forward)
+                    .await?;
                 let (r, mut w) = link.outgoing().await?;
                 if v2 {
                     w.write_u16(0).await?;
@@ -625,11 +627,13 @@ mod tests {
         let ticket = mac.loopback_ticket()?;
         let worker = tokio::spawn(async move {
             let link = mac.accept().await?;
-            ensure!(link.is_preview());
+            ensure!(link.protocol() == ghost_link::transport::Protocol::Forward);
             serve(&serving, &link).await
         });
         timeout(Duration::from_secs(10), async {
-            let link = phone.preview(&ticket).await?;
+            let link = phone
+                .connect(&ticket, ghost_link::transport::Protocol::Forward)
+                .await?;
             let (mut r, mut w) = link.outgoing().await?;
             w.write_u16(port).await?;
             response(&mut r).await?;
@@ -806,7 +810,9 @@ mod tests {
                 Ok::<_, anyhow::Error>(())
             }
         });
-        let other_link = other_node.forward(&ticket).await?;
+        let other_link = other_node
+            .connect(&ticket, ghost_link::transport::Protocol::Forward)
+            .await?;
         assert!(ForwardSession::open(other_link, port).await.is_err());
         reject_accept.await??;
 
@@ -821,7 +827,9 @@ mod tests {
                 Ok::<_, anyhow::Error>(())
             }
         });
-        let owner_link = owner_node.forward(&ticket).await?;
+        let owner_link = owner_node
+            .connect(&ticket, ghost_link::transport::Protocol::Forward)
+            .await?;
         let fwd_sess = ForwardSession::open(owner_link, port).await?;
         assert_eq!(fwd_sess.ttl_secs(), 1800);
         let active = fwd_sess.bind_loopback(0).await?;
@@ -864,7 +872,9 @@ mod tests {
                 Ok::<_, anyhow::Error>(())
             }
         });
-        let owner_link = owner_node.forward(&ticket).await?;
+        let owner_link = owner_node
+            .connect(&ticket, ghost_link::transport::Protocol::Forward)
+            .await?;
         let active = ForwardSession::open(owner_link, port)
             .await?
             .bind_loopback(0)
@@ -897,7 +907,9 @@ mod tests {
                 Ok::<_, anyhow::Error>(())
             }
         });
-        let owner_link = owner_node.forward(&ticket).await?;
+        let owner_link = owner_node
+            .connect(&ticket, ghost_link::transport::Protocol::Forward)
+            .await?;
         let active = ForwardSession::open(owner_link, port)
             .await?
             .bind_loopback(0)
@@ -951,7 +963,9 @@ mod tests {
                 Ok::<_, anyhow::Error>(())
             }
         });
-        let owner_link = owner_node.forward(&ticket).await?;
+        let owner_link = owner_node
+            .connect(&ticket, ghost_link::transport::Protocol::Forward)
+            .await?;
         let active = ForwardSession::open(owner_link, port)
             .await?
             .bind_loopback(0)

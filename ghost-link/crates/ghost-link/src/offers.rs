@@ -5,7 +5,7 @@
 //! - `offers.json`: JSON array of `Offer`, newest-first (`offers[0]` is newest)
 //! - `offers/<hash>`: content-addressed snapshot blob shared across identical digests
 //! - `offer.json` + `outgoing`: legacy compatibility view of `offers[0]`
-use crate::files::{self, OFFER_QUEUE_BYTES, OFFER_QUEUE_LIMIT, Offer};
+use crate::files::{OFFER_QUEUE_BYTES, OFFER_QUEUE_LIMIT, Offer};
 use anyhow::{Result, ensure};
 use std::{
     collections::{HashMap, HashSet},
@@ -20,14 +20,14 @@ pub struct StagedOffer {
 }
 
 #[derive(Debug, PartialEq)]
-pub enum Loaded {
+enum Loaded {
     Empty,
     Legacy(Offer),
     Queue(Vec<Offer>),
 }
 
 impl Loaded {
-    pub fn into_vec(self) -> Vec<Offer> {
+    fn into_vec(self) -> Vec<Offer> {
         match self {
             Self::Empty => Vec::new(),
             Self::Legacy(offer) => vec![offer],
@@ -53,7 +53,7 @@ pub async fn read_unlocked(root: &Path) -> Result<Vec<Offer>> {
 }
 
 /// Read the current offer queue while holding `offers.lock`.
-pub fn load_locked(root: &Path) -> Result<Loaded> {
+fn load_locked(root: &Path) -> Result<Loaded> {
     match fs::read_to_string(root.join("offers.json")) {
         Ok(raw) => Ok(Loaded::Queue(Offer::parse_list(&raw)?)),
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
@@ -67,24 +67,44 @@ pub fn load_locked(root: &Path) -> Result<Loaded> {
     }
 }
 
-/// Verify `offer` is currently queued and open its snapshot file while holding `offers.lock`.
-/// Callers should drop `offers.lock` immediately after opening and stream from the open FD.
-pub fn open_offer_locked(root: &Path, offer: &Offer) -> Result<fs::File> {
-    offer.check()?;
-    let path = match load_locked(root)? {
-        Loaded::Queue(offers) => {
-            ensure!(offers.contains(offer), "Offer changed");
-            root.join("offers").join(&offer.hash)
-        }
-        Loaded::Legacy(legacy) => {
-            ensure!(&legacy == offer, "Offer changed");
-            root.join("outgoing")
-        }
-        Loaded::Empty => anyhow::bail!("Offer changed"),
-    };
-    Ok(fs::File::open(path)?)
+/// The metadata lock and its directory travel together. Drop before streaming.
+pub struct Queue<'a> {
+    root: &'a Path,
+    _lock: fs::File,
 }
+impl<'a> Queue<'a> {
+    pub fn lock(root: &'a Path) -> Result<Self> {
+        let lock = std::fs::File::options()
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .open(root.join("offers.lock"))?;
+        lock.lock()?;
+        Ok(Self { root, _lock: lock })
+    }
 
+    pub fn list(&self) -> Result<Vec<Offer>> {
+        Ok(load_locked(self.root)?.into_vec())
+    }
+    /// Verify `offer` is currently queued and open its snapshot file while holding `offers.lock`.
+    /// Callers should drop `offers.lock` immediately after opening and stream from the open FD.
+    pub fn open(&self, offer: &Offer) -> Result<fs::File> {
+        let root = self.root;
+        offer.check()?;
+        let path = match load_locked(root)? {
+            Loaded::Queue(offers) => {
+                ensure!(offers.contains(offer), "Offer changed");
+                root.join("offers").join(&offer.hash)
+            }
+            Loaded::Legacy(legacy) => {
+                ensure!(&legacy == offer, "Offer changed");
+                root.join("outgoing")
+            }
+            Loaded::Empty => anyhow::bail!("Offer changed"),
+        };
+        Ok(fs::File::open(path)?)
+    }
+}
 fn remove_if_exists(path: &Path) -> Result<()> {
     match fs::remove_file(path) {
         Ok(()) => Ok(()),
@@ -208,19 +228,8 @@ fn clear_files_locked(root: &Path, remove_offers_dir: bool) -> Result<()> {
     Ok(())
 }
 
-/// Merge a batch of staged offers into the peer's queue while holding `offers.lock`.
-///
-/// Preserves batch order (`[a, b, c, ...older]`), deduplicates identical `(name, size, hash)`
-/// tuples (refreshing re-offered items to the front without counting them twice against quotas),
-/// migrates any legacy `offer.json` + `outgoing`, enforces all quotas before mutating disk,
-/// and commits atomically.
-pub fn commit_batch_locked(root: &Path, staged: &[StagedOffer]) -> Result<Vec<Offer>> {
-    ensure!(!staged.is_empty(), "Missing file");
-    for item in staged {
-        item.offer.check()?;
-    }
-
-    let (existing, legacy_to_migrate) = match load_locked(root)? {
+fn existing_offers(root: &Path) -> Result<(Vec<Offer>, Option<Offer>)> {
+    Ok(match load_locked(root)? {
         Loaded::Queue(list) => (list, None),
         Loaded::Legacy(legacy) => {
             if blob_matches(&root.join("outgoing"), legacy.size) {
@@ -230,8 +239,9 @@ pub fn commit_batch_locked(root: &Path, staged: &[StagedOffer]) -> Result<Vec<Of
             }
         }
         Loaded::Empty => (Vec::new(), None),
-    };
-
+    })
+}
+fn merge(staged: &[StagedOffer], existing: Vec<Offer>) -> Vec<Offer> {
     let mut merged: Vec<Offer> = Vec::with_capacity(staged.len() + existing.len());
     for item in staged {
         if !merged.contains(&item.offer) {
@@ -244,12 +254,15 @@ pub fn commit_batch_locked(root: &Path, staged: &[StagedOffer]) -> Result<Vec<Of
         }
     }
 
+    merged
+}
+fn check_quota(merged: &[Offer]) -> Result<()> {
     ensure!(
         merged.len() <= OFFER_QUEUE_LIMIT,
         "Offer queue full (max {OFFER_QUEUE_LIMIT} files)"
     );
     let mut unique_hashes: HashMap<&str, u64> = HashMap::new();
-    for offer in &merged {
+    for offer in merged {
         unique_hashes
             .entry(offer.hash.as_str())
             .or_insert(offer.size);
@@ -263,9 +276,13 @@ pub fn commit_batch_locked(root: &Path, staged: &[StagedOffer]) -> Result<Vec<Of
         "Offer queue exceeds 1 GiB"
     );
 
-    let offers_json = Offer::json_list(&merged)?;
-    let head_json = merged[0].json()?;
-
+    Ok(())
+}
+fn publish_blobs(
+    root: &Path,
+    staged: &[StagedOffer],
+    legacy_to_migrate: Option<Offer>,
+) -> Result<()> {
     let offers_dir = root.join("offers");
     fs::create_dir_all(&offers_dir)?;
 
@@ -280,55 +297,81 @@ pub fn commit_batch_locked(root: &Path, staged: &[StagedOffer]) -> Result<Vec<Of
         }
     }
 
-    commit_manifests_locked(root, &merged, &offers_json, &head_json)?;
-    Ok(merged)
+    Ok(())
 }
 
-/// Remove a matching offer from the queue while holding `offers.lock`.
-///
-/// Returns `Ok(true)` if an offer was removed, or `Ok(false)` if it was already absent
-/// (leaving all other queued offers untouched).
-pub fn remove_offer_locked(root: &Path, offer: &Offer) -> Result<bool> {
-    offer.check()?;
-    match load_locked(root)? {
-        Loaded::Empty => Ok(false),
-        Loaded::Legacy(legacy) => {
-            if &legacy != offer {
-                return Ok(false);
-            }
-            clear_files_locked(root, false)?;
-            Ok(true)
+impl Queue<'_> {
+    /// Merge a batch of staged offers into the peer's queue while holding `offers.lock`.
+    ///
+    /// Preserves batch order (`[a, b, c, ...older]`), deduplicates identical `(name, size, hash)`
+    /// tuples (refreshing re-offered items to the front without counting them twice against quotas),
+    /// migrates any legacy `offer.json` + `outgoing`, enforces all quotas before mutating disk,
+    /// and commits atomically.
+    pub fn commit(&self, staged: &[StagedOffer]) -> Result<Vec<Offer>> {
+        let root = self.root;
+        ensure!(!staged.is_empty(), "Missing file");
+        for item in staged {
+            item.offer.check()?;
         }
-        Loaded::Queue(mut offers) => {
-            let Some(pos) = offers.iter().position(|o| o == offer) else {
-                return Ok(false);
-            };
-            offers.remove(pos);
-            if offers.is_empty() {
+
+        let (existing, legacy) = existing_offers(root)?;
+        let merged = merge(staged, existing);
+        check_quota(&merged)?;
+        let offers_json = Offer::json_list(&merged)?;
+        let head_json = merged[0].json()?;
+
+        publish_blobs(root, staged, legacy)?;
+        commit_manifests_locked(root, &merged, &offers_json, &head_json)?;
+        Ok(merged)
+    }
+
+    /// Remove a matching offer from the queue while holding `offers.lock`.
+    ///
+    /// Returns `Ok(true)` if an offer was removed, or `Ok(false)` if it was already absent
+    /// (leaving all other queued offers untouched).
+    pub fn remove(&self, offer: &Offer) -> Result<bool> {
+        let root = self.root;
+        offer.check()?;
+        match load_locked(root)? {
+            Loaded::Empty => Ok(false),
+            Loaded::Legacy(legacy) => {
+                if &legacy != offer {
+                    return Ok(false);
+                }
                 clear_files_locked(root, false)?;
-            } else {
-                let offers_json = Offer::json_list(&offers)?;
-                let head_json = offers[0].json()?;
-                commit_manifests_locked(root, &offers, &offers_json, &head_json)?;
+                Ok(true)
             }
-            Ok(true)
+            Loaded::Queue(mut offers) => {
+                let Some(pos) = offers.iter().position(|o| o == offer) else {
+                    return Ok(false);
+                };
+                offers.remove(pos);
+                if offers.is_empty() {
+                    clear_files_locked(root, false)?;
+                } else {
+                    let offers_json = Offer::json_list(&offers)?;
+                    let head_json = offers[0].json()?;
+                    commit_manifests_locked(root, &offers, &offers_json, &head_json)?;
+                }
+                Ok(true)
+            }
         }
     }
 }
-
 /// Clear all queued offers and blobs for a peer (used on revocation).
 /// Acquires `offers.lock` if `root` exists; does not create `root` if absent.
 pub fn clear_all(root: &Path) -> Result<()> {
     if !root.exists() {
         return Ok(());
     }
-    let _slot = files::offer_lock(root)?;
+    let _slot = Queue::lock(root)?;
     clear_files_locked(root, true)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::files;
     use std::sync::atomic::{AtomicU64, Ordering};
 
     struct TempDir(PathBuf);
@@ -369,8 +412,8 @@ mod tests {
         let a = stage(root, "a.txt", b"alpha").await?;
         let b = stage(root, "b.txt", b"beta").await?;
         let a_dup = stage(root, "a.txt", b"alpha").await?;
-        let _lock = files::offer_lock(root)?;
-        let q = commit_batch_locked(root, &[a.clone(), b.clone(), a_dup])?;
+        let queue = Queue::lock(root)?;
+        let q = queue.commit(&[a.clone(), b.clone(), a_dup])?;
         assert_eq!(q, vec![a.offer.clone(), b.offer.clone()]);
         assert_eq!(
             Offer::parse(&fs::read_to_string(root.join("offer.json"))?)?,
@@ -382,7 +425,7 @@ mod tests {
         let c = stage(root, "c.txt", b"gamma").await?;
         let b_alias = stage(root, "b_copy.txt", b"beta").await?;
         assert_eq!(b_alias.offer.hash, b.offer.hash);
-        let q = commit_batch_locked(root, &[c.clone(), b_alias.clone()])?;
+        let q = queue.commit(&[c.clone(), b_alias.clone()])?;
         assert_eq!(
             q,
             vec![
@@ -404,7 +447,7 @@ mod tests {
 
         // Re-offering b refreshes it to index 0 without duplicating.
         let b_refresh = stage(root, "b.txt", b"beta").await?;
-        let q = commit_batch_locked(root, &[b_refresh])?;
+        let q = queue.commit(&[b_refresh])?;
         assert_eq!(
             q,
             vec![
@@ -422,7 +465,7 @@ mod tests {
         assert_eq!(fs::read(root.join("outgoing"))?, b"beta");
 
         // Removing b keeps shared blob because b_alias still references b.offer.hash.
-        assert!(remove_offer_locked(root, &b.offer)?);
+        assert!(queue.remove(&b.offer)?);
         assert!(root.join("offers").join(&b.offer.hash).exists());
         assert_eq!(
             Offer::parse(&fs::read_to_string(root.join("offer.json"))?)?,
@@ -431,12 +474,12 @@ mod tests {
         assert_eq!(fs::read(root.join("outgoing"))?, b"gamma");
 
         // Removing b_alias now drops the shared blob.
-        assert!(remove_offer_locked(root, &b_alias.offer)?);
+        assert!(queue.remove(&b_alias.offer)?);
         assert!(!root.join("offers").join(&b.offer.hash).exists());
 
         // Removing remaining offers empties manifests, outgoing, and blobs cleanly.
-        assert!(remove_offer_locked(root, &c.offer)?);
-        assert!(remove_offer_locked(root, &a.offer)?);
+        assert!(queue.remove(&c.offer)?);
+        assert!(queue.remove(&a.offer)?);
         assert!(!root.join("offers.json").exists());
         assert!(!root.join("offer.json").exists());
         assert!(!root.join("outgoing").exists());
@@ -456,8 +499,8 @@ mod tests {
         assert_eq!(read_unlocked(root).await?, vec![legacy.clone()]);
 
         let new_item = stage(root, "new.txt", b"fresh-payload").await?;
-        let _lock = files::offer_lock(root)?;
-        let q = commit_batch_locked(root, std::slice::from_ref(&new_item))?;
+        let queue = Queue::lock(root)?;
+        let q = queue.commit(std::slice::from_ref(&new_item))?;
         assert_eq!(q, vec![new_item.offer.clone(), legacy.clone()]);
         assert_eq!(
             fs::read(root.join("offers").join(&legacy.hash))?,
@@ -479,20 +522,20 @@ mod tests {
     async fn quota_enforces_count_and_unique_bytes_while_allowing_refresh() -> Result<()> {
         let tmp = TempDir::new("quota");
         let root = tmp.path();
-        let _lock = files::offer_lock(root)?;
+        let queue = Queue::lock(root)?;
 
         // Fill queue to exact OFFER_QUEUE_LIMIT (24).
         let mut batch = Vec::new();
         for i in 0..OFFER_QUEUE_LIMIT {
             batch.push(stage(root, &format!("f{i:02}.bin"), &i.to_be_bytes()).await?);
         }
-        let q = commit_batch_locked(root, &batch)?;
+        let q = queue.commit(&batch)?;
         assert_eq!(q.len(), OFFER_QUEUE_LIMIT);
 
         // Adding a 25th distinct offer fails without touching existing queue.
         let extra = stage(root, "f24.bin", b"overflow").await?;
-        assert!(commit_batch_locked(root, &[extra]).is_err());
-        assert_eq!(load_locked(root)?.into_vec().len(), OFFER_QUEUE_LIMIT);
+        assert!(queue.commit(&[extra]).is_err());
+        assert_eq!(queue.list()?.len(), OFFER_QUEUE_LIMIT);
 
         // Re-offering an already-queued offer at cap succeeds and moves it to index 0!
         let refresh = stage(
@@ -501,7 +544,7 @@ mod tests {
             &(OFFER_QUEUE_LIMIT - 1).to_be_bytes(),
         )
         .await?;
-        let q = commit_batch_locked(root, std::slice::from_ref(&refresh))?;
+        let q = queue.commit(std::slice::from_ref(&refresh))?;
         assert_eq!(q.len(), OFFER_QUEUE_LIMIT);
         assert_eq!(q[0], refresh.offer);
 
@@ -525,7 +568,7 @@ mod tests {
 
         // 1 extra unique byte exceeds 1 GiB.
         let one_more = stage(broot, "tiny.bin", b"x").await?;
-        let err = commit_batch_locked(broot, &[one_more]).unwrap_err();
+        let err = Queue::lock(broot)?.commit(&[one_more]).unwrap_err();
         assert!(err.to_string().contains("1 GiB"));
 
         // Alias with same hash as big0.bin adds 0 unique bytes -> allowed!
@@ -537,7 +580,7 @@ mod tests {
             },
             temp: broot.join(".unused"),
         };
-        let q = commit_batch_locked(broot, std::slice::from_ref(&alias))?;
+        let q = Queue::lock(broot)?.commit(std::slice::from_ref(&alias))?;
         assert_eq!(q.len(), 5);
         assert_eq!(q[0], alias.offer);
         Ok(())

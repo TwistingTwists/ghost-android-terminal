@@ -216,7 +216,11 @@ fn legacy_reply(message: &str) -> bool {
 
 async fn negotiate(node: &Node, addr: &str, port: u16) -> Result<Preview> {
     for legacy in [false, true] {
-        let link = Arc::new(node.preview(addr).await.context("Cannot connect to host")?);
+        let link = Arc::new(
+            node.connect(addr, ghost_link::transport::Protocol::Forward)
+                .await
+                .context("Cannot connect to host")?,
+        );
         let (mut control, mut tx) = link.outgoing().await?;
         if !legacy {
             tx.write_u16(0).await?;
@@ -527,7 +531,11 @@ mod tests {
             Ok::<_, anyhow::Error>(())
         };
         let client = async {
-            let link = Arc::new(phone.preview(&ticket).await?);
+            let link = Arc::new(
+                phone
+                    .connect(&ticket, ghost_link::transport::Protocol::Forward)
+                    .await?,
+            );
             let (v4, _v6) = listeners(0, 0).await?;
             let addr = v4.local_addr()?;
             let s = Arc::new(Session::new(addr.port(), 6078, "/")?);

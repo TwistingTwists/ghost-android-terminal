@@ -352,7 +352,7 @@ mod tests {
             mut stop: watch::Receiver<bool>,
         ) -> Result<()> {
             let link = host.accept().await?;
-            ensure!(link.is_preview());
+            ensure!(link.protocol() == crate::transport::Protocol::Forward);
             let (mut ctrl_r, mut ctrl_w) = link.incoming().await?;
             let requested_port = ctrl_r.read_u16().await?;
 
@@ -442,7 +442,9 @@ mod tests {
                 stop_rx,
             ));
 
-            let link = client.forward(&ticket).await?;
+            let link = client
+                .connect(&ticket, crate::transport::Protocol::Forward)
+                .await?;
             let session = ForwardSession::open(link, remote_port).await?;
             assert_eq!(session.ttl_secs(), 1800);
             let active = session.bind_loopback(0).await?;
@@ -502,7 +504,9 @@ mod tests {
                 remote_port,
                 stop_rx,
             ));
-            let link = client.forward(&ticket).await?;
+            let link = client
+                .connect(&ticket, crate::transport::Protocol::Forward)
+                .await?;
             let err = ForwardSession::open(link, remote_port)
                 .await
                 .err()
@@ -526,7 +530,9 @@ mod tests {
             } else {
                 remote_port + 1
             };
-            let link = client.forward(&ticket).await?;
+            let link = client
+                .connect(&ticket, crate::transport::Protocol::Forward)
+                .await?;
             let err = ForwardSession::open(link, unapproved_port)
                 .await
                 .err()
@@ -545,7 +551,9 @@ mod tests {
             let (_stop_tx, stop_rx) = watch::channel(false);
             let host_task =
                 tokio::spawn(serve_mock_host(host.clone(), client_id, dead_port, stop_rx));
-            let link = client.forward(&ticket).await?;
+            let link = client
+                .connect(&ticket, crate::transport::Protocol::Forward)
+                .await?;
             let err = ForwardSession::open(link, dead_port)
                 .await
                 .err()
@@ -570,7 +578,9 @@ mod tests {
                 stop_rx,
             ));
 
-            let link = client.forward(&ticket).await?;
+            let link = client
+                .connect(&ticket, crate::transport::Protocol::Forward)
+                .await?;
             let session = ForwardSession::open(link, remote_port).await?;
             let active = session.bind_loopback(0).await?;
             let local_addr = active.local_addr()?;
@@ -607,7 +617,9 @@ mod tests {
                 remote_port,
                 stop_rx2,
             ));
-            let link2 = client.forward(&ticket).await?;
+            let link2 = client
+                .connect(&ticket, crate::transport::Protocol::Forward)
+                .await?;
             let session2 = ForwardSession::open(link2, remote_port).await?;
             assert!(session2.bind_loopback(occupied_port).await.is_err());
             timeout(Duration::from_secs(5), host_task2).await???;

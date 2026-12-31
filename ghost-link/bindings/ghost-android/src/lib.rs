@@ -257,7 +257,11 @@ async fn run(
         let mut source = socket(data)?;
         let mut cancel = socket(ctrl)?;
         let transfer = async {
-            let link = timeout(Duration::from_secs(12), node.dial(addr)).await??;
+            let link = timeout(
+                Duration::from_secs(12),
+                node.connect(addr, ghost_link::transport::Protocol::Terminal),
+            )
+            .await??;
             let (mut r, mut w) = link.outgoing().await?;
             let result = upload::send(&mut source, &mut r, &mut w, offer).await;
             link.close();
@@ -287,9 +291,12 @@ async fn run(
     };
     let connecting = async {
         loop {
-            let link = timeout(Duration::from_secs(10), node.dial(addr))
-                .await
-                .context("Host unreachable")??;
+            let link = timeout(
+                Duration::from_secs(10),
+                node.connect(addr, ghost_link::transport::Protocol::Terminal),
+            )
+            .await
+            .context("Host unreachable")??;
             let (mut r, mut w) = link.outgoing().await?;
             request(&mut w, &req).await?;
             let wait = if op == "pair" { 95 } else { 6 };

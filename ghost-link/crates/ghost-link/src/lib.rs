@@ -108,6 +108,40 @@ pub fn valid_id(s: &str) -> bool {
 const STACK_COALESCE_LIMIT: usize = 512;
 const HEAP_COALESCE_LIMIT: usize = 16 * 1024;
 
+async fn write_vectored_frame<W: AsyncWrite + Unpin>(
+    out: &mut W,
+    header: &[u8; 5],
+    bytes: &[u8],
+) -> std::io::Result<()> {
+    let mut h_off = 0usize;
+    let mut b_off = 0usize;
+    while h_off < header.len() || b_off < bytes.len() {
+        let n = if h_off < header.len() {
+            let slices = [
+                std::io::IoSlice::new(&header[h_off..]),
+                std::io::IoSlice::new(&bytes[b_off..]),
+            ];
+            out.write_vectored(&slices).await?
+        } else {
+            out.write(&bytes[b_off..]).await?
+        };
+        if n == 0 {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::WriteZero,
+                "write zero byte into writer",
+            ));
+        }
+        let h_rem = header.len() - h_off;
+        if n < h_rem {
+            h_off += n;
+        } else {
+            h_off = header.len();
+            b_off += (n - h_rem).min(bytes.len() - b_off);
+        }
+    }
+    Ok(())
+}
+
 pub(crate) async fn write_framed<W: AsyncWrite + Unpin>(
     out: &mut W,
     header: [u8; 5],
@@ -118,32 +152,7 @@ pub(crate) async fn write_framed<W: AsyncWrite + Unpin>(
         return out.flush().await;
     }
     if out.is_write_vectored() {
-        let mut h_off = 0usize;
-        let mut b_off = 0usize;
-        while h_off < header.len() || b_off < bytes.len() {
-            let n = if h_off < header.len() {
-                let slices = [
-                    std::io::IoSlice::new(&header[h_off..]),
-                    std::io::IoSlice::new(&bytes[b_off..]),
-                ];
-                out.write_vectored(&slices).await?
-            } else {
-                out.write(&bytes[b_off..]).await?
-            };
-            if n == 0 {
-                return Err(std::io::Error::new(
-                    std::io::ErrorKind::WriteZero,
-                    "write zero byte into writer",
-                ));
-            }
-            let h_rem = header.len() - h_off;
-            if n < h_rem {
-                h_off += n;
-            } else {
-                h_off = header.len();
-                b_off += (n - h_rem).min(bytes.len() - b_off);
-            }
-        }
+        write_vectored_frame(out, &header, bytes).await?;
         return out.flush().await;
     }
     if bytes.len() <= STACK_COALESCE_LIMIT {

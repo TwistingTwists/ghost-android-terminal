@@ -19,16 +19,6 @@ pub fn lock(root: &Path) -> Result<std::fs::File> {
     Ok(lock)
 }
 
-pub fn offer_lock(root: &Path) -> Result<std::fs::File> {
-    let lock = std::fs::File::options()
-        .write(true)
-        .create(true)
-        .truncate(false)
-        .open(root.join("offers.lock"))?;
-    lock.lock()?;
-    Ok(lock)
-}
-
 pub const LIMIT: u64 = 256 * 1024 * 1024;
 pub const OFFER_QUEUE_LIMIT: usize = 24;
 pub const OFFER_QUEUE_BYTES: u64 = 4 * LIMIT;
@@ -39,7 +29,7 @@ const PROGRESS_BYTES: u64 = 2 * 1024 * 1024;
 struct ProgressThrottle {
     total: u64,
     last_bytes: u64,
-    last_at: std::time::Instant,
+    last_at: tokio::time::Instant,
 }
 
 impl ProgressThrottle {
@@ -48,7 +38,7 @@ impl ProgressThrottle {
         Ok(Self {
             total,
             last_bytes: pos,
-            last_at: std::time::Instant::now(),
+            last_at: tokio::time::Instant::now(),
         })
     }
 
@@ -58,7 +48,7 @@ impl ProgressThrottle {
         if final_byte || enough_bytes || self.last_at.elapsed() >= PROGRESS_INTERVAL {
             progress.write_u64(pos).await?;
             self.last_bytes = pos;
-            self.last_at = std::time::Instant::now();
+            self.last_at = tokio::time::Instant::now();
         }
         Ok(())
     }
@@ -185,6 +175,26 @@ pub async fn send(
     send_file(File::open(path).await?, offer, r, w, progress, interactive).await
 }
 
+async fn resume_source(
+    file: &mut File,
+    offer: &Offer,
+    r: &mut Reader,
+) -> Result<(u64, blake3::Hasher)> {
+    let checkpoint = response(r).await?;
+    let (offset, hash) = checkpoint
+        .split_once(':')
+        .ok_or_else(|| anyhow::anyhow!("Missing checkpoint"))?;
+    let start: u64 = offset.parse()?;
+    ensure!(start <= offer.size);
+    ensure!(file.metadata().await?.len() == offer.size, "Source changed");
+    let digest = prefix(file, start).await?;
+    ensure!(
+        digest.finalize().to_string() == hash,
+        "Partial file changed"
+    );
+    Ok((start, digest))
+}
+
 pub async fn send_file(
     mut file: File,
     offer: &Offer,
@@ -194,18 +204,7 @@ pub async fn send_file(
     interactive: impl Fn() -> bool,
 ) -> Result<u64> {
     offer.check()?;
-    let checkpoint = response(r).await?;
-    let (offset, hash) = checkpoint
-        .split_once(':')
-        .ok_or_else(|| anyhow::anyhow!("Missing checkpoint"))?;
-    let start: u64 = offset.parse()?;
-    ensure!(start <= offer.size);
-    ensure!(file.metadata().await?.len() == offer.size, "Source changed");
-    let mut digest = prefix(&mut file, start).await?;
-    ensure!(
-        digest.finalize().to_string() == hash,
-        "Partial file changed"
-    );
+    let (start, mut digest) = resume_source(&mut file, offer, r).await?;
     let mut buf = vec![0; 65536];
     let mut pos = start;
     let mut throttle = ProgressThrottle::start(progress, pos, offer.size).await?;
@@ -239,11 +238,7 @@ pub async fn receive_partial(
     progress: &mut Writer,
 ) -> Result<()> {
     offer.check()?;
-    match fs::symlink_metadata(part).await {
-        Ok(meta) => ensure!(meta.is_file(), "Invalid destination"),
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => (),
-        Err(error) => return Err(error.into()),
-    }
+    destination_exists(part).await?;
     let mut file = File::options()
         .read(true)
         .append(true)
@@ -289,6 +284,50 @@ pub async fn confirm_existing(
     Ok(())
 }
 
+async fn destination_exists(path: &Path) -> Result<bool> {
+    match fs::symlink_metadata(path).await {
+        Ok(meta) => {
+            ensure!(meta.is_file(), "Invalid destination");
+            Ok(true)
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(false),
+        Err(error) => Err(error.into()),
+    }
+}
+
+async fn verify_destination(
+    dest: &Path,
+    offer: &Offer,
+    r: &mut Reader,
+    w: &mut Writer,
+    progress: &mut Writer,
+) -> Result<()> {
+    let mut file = File::open(dest).await?;
+    let pos = file.metadata().await?.len();
+    ensure!(pos == offer.size, "Destination exists");
+    let digest = prefix(&mut file, pos).await?;
+    write(w, OK, format!("{pos}:{}", digest.finalize()).as_bytes()).await?;
+    progress.write_u64(pos).await?;
+    ensure!(
+        response(r).await? == offer.hash && digest.finalize().to_string() == offer.hash,
+        "File verification failed"
+    );
+    Ok(())
+}
+
+async fn publish_partial(part: &Path, dest: &Path) -> Result<()> {
+    // SELinux denies hard links on Android. Its destination is a private
+    // staging slot, never the user-selected document.
+    #[cfg(target_os = "android")]
+    fs::rename(part, dest).await?;
+    #[cfg(not(target_os = "android"))]
+    {
+        fs::hard_link(part, dest).await?;
+        fs::remove_file(part).await?;
+    }
+    Ok(())
+}
+
 pub async fn receive(
     part: &Path,
     dest: &Path,
@@ -298,36 +337,12 @@ pub async fn receive(
     progress: &mut Writer,
 ) -> Result<()> {
     offer.check()?;
-    for path in [part, dest] {
-        match fs::symlink_metadata(path).await {
-            Ok(meta) => ensure!(meta.is_file(), "Invalid destination"),
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => (),
-            Err(error) => return Err(error.into()),
-        }
-    }
-    let done = fs::try_exists(dest).await?;
-    if done {
-        let mut file = File::open(dest).await?;
-        let pos = file.metadata().await?.len();
-        ensure!(pos == offer.size, "Destination exists");
-        let digest = prefix(&mut file, pos).await?;
-        write(w, OK, format!("{pos}:{}", digest.finalize()).as_bytes()).await?;
-        progress.write_u64(pos).await?;
-        ensure!(
-            response(r).await? == offer.hash && digest.finalize().to_string() == offer.hash,
-            "File verification failed"
-        );
+    if destination_exists(dest).await? {
+        destination_exists(part).await?;
+        verify_destination(dest, offer, r, w, progress).await?;
     } else {
         receive_partial(part, offer, r, w, progress).await?;
-        // SELinux denies hard links on Android. Its destination is a private
-        // staging slot, never the user-selected document.
-        #[cfg(target_os = "android")]
-        fs::rename(part, dest).await?;
-        #[cfg(not(target_os = "android"))]
-        {
-            fs::hard_link(part, dest).await?;
-            fs::remove_file(part).await?;
-        }
+        publish_partial(part, dest).await?;
     }
     write(w, OK, offer.hash.as_bytes()).await?;
     Ok(())
@@ -337,10 +352,8 @@ pub async fn receive(
 mod tests {
     use super::*;
     use std::path::PathBuf;
-    use std::pin::Pin;
     use std::sync::atomic::{AtomicU64, Ordering};
-    use std::task::{Context, Poll};
-    use tokio::io::{AsyncReadExt, AsyncWrite, duplex, split};
+    use tokio::io::{AsyncReadExt, duplex, split};
 
     struct TempDir(PathBuf);
     impl TempDir {
@@ -364,40 +377,6 @@ mod tests {
         }
     }
 
-    struct SlowWriter<W> {
-        inner: W,
-        delay: std::time::Duration,
-        sleep: Option<Pin<Box<tokio::time::Sleep>>>,
-    }
-
-    impl<W: AsyncWrite + Unpin> AsyncWrite for SlowWriter<W> {
-        fn poll_write(
-            mut self: Pin<&mut Self>,
-            cx: &mut Context<'_>,
-            buf: &[u8],
-        ) -> Poll<std::io::Result<usize>> {
-            if self.sleep.is_none() && !self.delay.is_zero() {
-                self.sleep = Some(Box::pin(tokio::time::sleep(self.delay)));
-            }
-            if let Some(sleep) = self.sleep.as_mut() {
-                match sleep.as_mut().poll(cx) {
-                    Poll::Pending => return Poll::Pending,
-                    Poll::Ready(()) => self.sleep = None,
-                }
-            }
-            Pin::new(&mut self.inner).poll_write(cx, buf)
-        }
-        fn poll_flush(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<std::io::Result<()>> {
-            Pin::new(&mut self.inner).poll_flush(cx)
-        }
-        fn poll_shutdown(
-            mut self: Pin<&mut Self>,
-            cx: &mut Context<'_>,
-        ) -> Poll<std::io::Result<()>> {
-            Pin::new(&mut self.inner).poll_shutdown(cx)
-        }
-    }
-
     async fn read_all_u64(mut rx: tokio::io::DuplexStream) -> Vec<u64> {
         let mut out = Vec::new();
         while let Ok(v) = rx.read_u64().await {
@@ -409,21 +388,13 @@ mod tests {
     async fn exchange_with_progress(
         root: &Path,
         offer: &Offer,
-        chunk_delay: std::time::Duration,
+        interactive: bool,
     ) -> Result<(u64, Vec<u64>, Vec<u64>)> {
         let (a, b) = duplex(128 * 1024);
         let (ar, aw) = split(a);
         let (br, bw) = split(b);
         let mut ar: Reader = Box::new(ar);
-        let mut aw: Writer = if chunk_delay.is_zero() {
-            Box::new(aw)
-        } else {
-            Box::new(SlowWriter {
-                inner: aw,
-                delay: chunk_delay,
-                sleep: None,
-            })
-        };
+        let mut aw: Writer = Box::new(aw);
         let mut br: Reader = Box::new(br);
         let mut bw: Writer = Box::new(bw);
 
@@ -440,7 +411,7 @@ mod tests {
         let dest = root.join("dest");
 
         let send_fut = async {
-            let res = send(&src, offer, &mut ar, &mut aw, &mut sp_w, || false).await;
+            let res = send(&src, offer, &mut ar, &mut aw, &mut sp_w, || interactive).await;
             drop(sp_w);
             res
         };
@@ -455,14 +426,14 @@ mod tests {
         Ok((start, send_ticks, recv_ticks))
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn progress_zero_and_tiny_files_emit_initial_and_final_immediately() -> Result<()> {
         let tmp_zero = TempDir::new("zero");
         fs::write(tmp_zero.path().join("source"), b"").await?;
         let zero_offer =
             Offer::inspect(&tmp_zero.path().join("source"), "empty.bin".into()).await?;
         let (start, send_ticks, recv_ticks) =
-            exchange_with_progress(tmp_zero.path(), &zero_offer, std::time::Duration::ZERO).await?;
+            exchange_with_progress(tmp_zero.path(), &zero_offer, false).await?;
         assert_eq!(start, 0);
         assert_eq!(send_ticks, vec![0]);
         assert_eq!(recv_ticks, vec![0]);
@@ -472,7 +443,7 @@ mod tests {
         fs::write(tmp_tiny.path().join("source"), &tiny).await?;
         let tiny_offer = Offer::inspect(&tmp_tiny.path().join("source"), "tiny.bin".into()).await?;
         let (start, send_ticks, recv_ticks) =
-            exchange_with_progress(tmp_tiny.path(), &tiny_offer, std::time::Duration::ZERO).await?;
+            exchange_with_progress(tmp_tiny.path(), &tiny_offer, false).await?;
         assert_eq!(start, 0);
         assert_eq!(send_ticks, vec![0, 1000]);
         assert_eq!(recv_ticks, vec![0, 1000]);
@@ -480,7 +451,7 @@ mod tests {
         Ok(())
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn progress_large_transfer_throttles_and_guarantees_bounds() -> Result<()> {
         let tmp = TempDir::new("large");
         let size = 16 * 1024 * 1024;
@@ -489,7 +460,7 @@ mod tests {
         let offer = Offer::inspect(&tmp.path().join("source"), "large.bin".into()).await?;
 
         let (start, send_ticks, recv_ticks) =
-            exchange_with_progress(tmp.path(), &offer, std::time::Duration::ZERO).await?;
+            exchange_with_progress(tmp.path(), &offer, false).await?;
         assert_eq!(start, 0);
         for ticks in [&send_ticks, &recv_ticks] {
             assert_eq!(ticks.first().copied(), Some(0));
@@ -504,14 +475,14 @@ mod tests {
 
         // Repeating when dest already exists emits a single completion offset.
         let (repeat_start, repeat_send, repeat_recv) =
-            exchange_with_progress(tmp.path(), &offer, std::time::Duration::ZERO).await?;
+            exchange_with_progress(tmp.path(), &offer, false).await?;
         assert_eq!(repeat_start, size as u64);
         assert_eq!(repeat_send, vec![size as u64]);
         assert_eq!(repeat_recv, vec![size as u64]);
         Ok(())
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn progress_resumed_transfer_emits_resumed_offset_and_final() -> Result<()> {
         let tmp = TempDir::new("resume");
         let size = 5 * 1024 * 1024;
@@ -522,7 +493,7 @@ mod tests {
         let offer = Offer::inspect(&tmp.path().join("source"), "resume.bin".into()).await?;
 
         let (start, send_ticks, recv_ticks) =
-            exchange_with_progress(tmp.path(), &offer, std::time::Duration::ZERO).await?;
+            exchange_with_progress(tmp.path(), &offer, false).await?;
         assert_eq!(start, resume_at as u64);
         for ticks in [&send_ticks, &recv_ticks] {
             assert_eq!(ticks.first().copied(), Some(resume_at as u64));
@@ -538,18 +509,19 @@ mod tests {
         Ok(())
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn progress_slow_trickling_transfer_emits_time_throttled_ticks() -> Result<()> {
         let tmp = TempDir::new("slow");
-        let size = 256 * 1024; // 4 x 64 KiB chunks (< 2 MiB byte threshold)
+        // The interactive sender yields 12 ms per chunk. With the clock paused, Tokio
+        // advances each yield without waiting on the machine. The transfer stays below
+        // the byte threshold so only elapsed time can produce an intermediate tick.
+        let size = 12 * 65536;
+        assert!((size as u64) < PROGRESS_BYTES);
         let bytes = vec![7u8; size];
         fs::write(tmp.path().join("source"), &bytes).await?;
         let offer = Offer::inspect(&tmp.path().join("source"), "slow.bin".into()).await?;
 
-        // 30ms per write (~60ms per framed DATA chunk header+payload) exceeds the 50ms interval.
-        let (_, send_ticks, recv_ticks) =
-            exchange_with_progress(tmp.path(), &offer, std::time::Duration::from_millis(30))
-                .await?;
+        let (_, send_ticks, recv_ticks) = exchange_with_progress(tmp.path(), &offer, true).await?;
         assert_eq!(send_ticks.first().copied(), Some(0));
         assert_eq!(send_ticks.last().copied(), Some(size as u64));
         assert!(
@@ -565,7 +537,7 @@ mod tests {
         Ok(())
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn progress_mid_transfer_drop_does_not_emit_final() -> Result<()> {
         let tmp = TempDir::new("drop");
         let size = 5 * 1024 * 1024;

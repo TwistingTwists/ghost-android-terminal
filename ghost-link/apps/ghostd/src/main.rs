@@ -5,7 +5,10 @@ mod pair_code;
 mod preview;
 mod session;
 use anyhow::{Context, Result, ensure};
-use ghost_link::{transport::Node, *};
+use ghost_link::{
+    transport::{Node, Protocol},
+    *,
+};
 use session::{AttachMode, Session};
 use std::{
     collections::HashMap,
@@ -366,25 +369,30 @@ fn spawn_incoming(
             }
         };
         drop(handshake_permit);
-        let pool = if link.is_preview() { &previews } else { &cap };
-        let Ok(permit) = pool.clone().try_acquire_owned() else {
+        let pool = if link.protocol() == Protocol::Forward {
+            previews
+        } else {
+            cap
+        };
+        let Ok(_permit) = pool.try_acquire_owned() else {
             link.close();
             return;
         };
-        let _permit = permit;
-        if link.is_preview() {
-            let _ = preview::serve(&state, &link).await;
-            link.close();
-            return;
-        }
-        if link.is_exec() {
-            let _ = exec::serve(&state, &link).await;
-            link.close();
-            return;
-        }
-        if let Ok(Ok((r, w))) = timeout(Duration::from_secs(8), link.incoming()).await {
-            run(state, link.peer(), String::new(), r, w).await;
-            let _ = timeout(Duration::from_secs(2), link.closed()).await;
+        match link.protocol() {
+            Protocol::Forward => {
+                let _ = preview::serve(&state, &link).await;
+            }
+            Protocol::Exec => {
+                let _ = exec::serve(&state, &link).await;
+            }
+            Protocol::Terminal => {
+                if let Ok(Ok((r, w))) = timeout(Duration::from_secs(8), link.incoming()).await {
+                    run(state, link.peer(), String::new(), r, w).await;
+                    let _ = timeout(Duration::from_secs(2), link.closed()).await;
+                }
+            }
+            // Pairing is served exclusively by the rendezvous endpoint.
+            Protocol::PairCode => {}
         }
         link.close();
     });
@@ -440,9 +448,6 @@ async fn main() -> Result<()> {
         .map_err(|_| anyhow::anyhow!("Invalid identity"))?;
     let emulator = std::env::args().nth(1).as_deref() == Some("--emulator");
     let ep = Node::host(&key, emulator).await?;
-    if !emulator {
-        ep.online().await;
-    }
     let devices = dir.join("devices");
     fs::create_dir_all(&devices)?;
     let mut trusted = HashMap::new();
@@ -816,27 +821,23 @@ mod tests {
 
     /// Forward only the first QUIC Initial datagram from a client to `host_port`,
     /// then blackhole all subsequent packets so the host's `Incoming` stalls in TLS/QUIC handshake.
-    async fn spawn_blackhole_dial(host_ticket: &str) -> Result<tokio::task::JoinHandle<()>> {
+    async fn stall_handshake(host_ticket: &str) -> Result<(Node, tokio::net::UdpSocket)> {
         let proxy = tokio::net::UdpSocket::bind("127.0.0.1:0").await?;
         let proxy_port = proxy.local_addr()?.port();
         let (proxy_ticket, host_port) = ticket_with_port(host_ticket, proxy_port);
         let client_key = random_key()?;
         let client = Node::bind(&client_key, true).await?;
 
-        let proxy_task = tokio::spawn(async move {
-            let mut buf = [0u8; 4096];
-            if let Ok((n, _from)) = proxy.recv_from(&mut buf).await {
-                let _ = proxy.send_to(&buf[..n], ("127.0.0.1", host_port)).await;
-            }
-            // Drop all further packets to keep the server handshake stalled until timeout.
-            tokio::time::sleep(Duration::from_secs(10)).await;
-        });
-        let dial_task = tokio::spawn(async move {
-            let _ = timeout(Duration::from_secs(10), client.dial(&proxy_ticket)).await;
-            client.close().await;
-            proxy_task.abort();
-        });
-        Ok(dial_task)
+        let mut buf = [0u8; 4096];
+        let (n, _) = tokio::select! {
+            result = client.connect(&proxy_ticket, ghost_link::transport::Protocol::Terminal) => anyhow::bail!(
+                "dial ended before sending a QUIC Initial: {:?}", result.err()
+            ),
+            datagram = proxy.recv_from(&mut buf) => datagram?,
+        };
+        proxy.send_to(&buf[..n], ("127.0.0.1", host_port)).await?;
+        // Keep the socket bound for the stall. No task can forward the server's reply.
+        Ok((client, proxy))
     }
 
     #[tokio::test]
@@ -860,7 +861,7 @@ mod tests {
         let handshakes = Arc::new(Semaphore::new(2));
         let cap = Arc::new(Semaphore::new(8));
         let previews = Arc::new(Semaphore::new(2));
-        let rejected = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let (admitted, mut admissions) = tokio::sync::mpsc::unbounded_channel();
         let handshake_timeout = Duration::from_millis(1200);
 
         let host_loop = host.clone();
@@ -868,79 +869,61 @@ mod tests {
         let hs_loop = handshakes.clone();
         let cap_loop = cap.clone();
         let prev_loop = previews.clone();
-        let rej_loop = rejected.clone();
         let server = tokio::spawn(async move {
             while let Some(incoming) = host_loop.accept_incoming().await {
-                if !spawn_incoming(
+                let accepted = spawn_incoming(
                     incoming,
                     state_loop.clone(),
                     hs_loop.clone(),
                     cap_loop.clone(),
                     prev_loop.clone(),
                     handshake_timeout,
-                ) {
-                    rej_loop.fetch_add(1, Ordering::AcqRel);
+                );
+                if admitted.send(accepted).is_err() {
+                    break;
                 }
             }
         });
 
-        // 1. Stall one handshake (1 of 2 permits). Wait until the host accepts the Incoming.
-        let stall1 = spawn_blackhole_dial(&ticket).await?;
-        timeout(Duration::from_secs(2), async {
-            while handshakes.available_permits() == 2 {
-                tokio::time::sleep(Duration::from_millis(5)).await;
-            }
-        })
-        .await
-        .expect("stalled handshake never reached server");
+        // The server reports the result of each admission before accepting another.
+        let _first = timeout(Duration::from_secs(2), stall_handshake(&ticket)).await??;
+        assert_eq!(
+            timeout(Duration::from_secs(2), admissions.recv()).await?,
+            Some(true)
+        );
+        assert_eq!(handshakes.available_permits(), 1);
 
-        // 2. A healthy client must complete end-to-end far faster than the 1.2s handshake timeout.
-        let start = Instant::now();
-        let sessions = timeout(Duration::from_millis(600), healthy_client.discover(&ticket))
+        // The healthy request must finish within half the handshake deadline, while
+        // the stalled request still occupies its slot.
+        let sessions = timeout(handshake_timeout / 2, healthy_client.discover(&ticket))
             .await
             .expect("healthy client was head-of-line blocked by stalled handshake")?;
         assert!(sessions.is_empty());
-        assert!(
-            start.elapsed() < Duration::from_millis(600),
-            "unexpectedly slow healthy connect: {:?}",
-            start.elapsed()
+        assert!(admissions.try_recv()?);
+        assert_eq!(handshakes.available_permits(), 1);
+
+        let _second = timeout(Duration::from_secs(2), stall_handshake(&ticket)).await??;
+        assert_eq!(
+            timeout(Duration::from_secs(2), admissions.recv()).await?,
+            Some(true)
+        );
+        assert_eq!(handshakes.available_permits(), 0);
+
+        let _excess = timeout(Duration::from_secs(2), stall_handshake(&ticket)).await??;
+        assert_eq!(
+            timeout(Duration::from_secs(2), admissions.recv()).await?,
+            Some(false)
         );
 
-        // 3. Saturate remaining handshake permit (2 of 2 permits held by stalled handshakes).
-        let stall2 = spawn_blackhole_dial(&ticket).await?;
-        timeout(Duration::from_secs(2), async {
-            while handshakes.available_permits() > 0 {
-                tokio::time::sleep(Duration::from_millis(5)).await;
-            }
-        })
-        .await
-        .expect("second stalled handshake never saturated semaphore");
-
-        // 4. A 3rd incoming connection while saturated must be dropped cleanly (bounded).
-        let stall3 = spawn_blackhole_dial(&ticket).await?;
-        timeout(Duration::from_secs(2), async {
-            while rejected.load(Ordering::Acquire) == 0 {
-                tokio::time::sleep(Duration::from_millis(5)).await;
-            }
-        })
-        .await
-        .expect("saturated handshake semaphore did not reject excess incoming");
-
-        // 5. After stalled handshakes time out, permits recover and healthy clients connect again.
-        timeout(Duration::from_secs(3), async {
-            while handshakes.available_permits() < 2 {
-                tokio::time::sleep(Duration::from_millis(10)).await;
-            }
-        })
-        .await
-        .expect("handshake permits did not recover after timeout");
+        // Acquiring both slots waits for both timeout paths to release their permits.
+        let recovered = timeout(Duration::from_secs(3), handshakes.acquire_many(2))
+            .await
+            .expect("handshake permits did not recover after timeout")?;
+        drop(recovered);
 
         let sessions = timeout(Duration::from_secs(2), healthy_client.discover(&ticket)).await??;
         assert!(sessions.is_empty());
 
-        stall1.abort();
-        stall2.abort();
-        stall3.abort();
         healthy_client.close().await;
         host.close().await;
         let _ = timeout(Duration::from_secs(2), server).await;
@@ -1022,14 +1005,12 @@ mod tests {
         fs::write(&staged_tmp, b"queued")?;
         let queued = ghost_link::files::Offer::inspect(&staged_tmp, "queued.bin".into()).await?;
         {
-            let _slot = ghost_link::files::offer_lock(&peer_dir)?;
-            ghost_link::offers::commit_batch_locked(
-                &peer_dir,
-                &[ghost_link::offers::StagedOffer {
+            ghost_link::offers::Queue::lock(&peer_dir)?.commit(&[
+                ghost_link::offers::StagedOffer {
                     offer: queued.clone(),
                     temp: staged_tmp,
-                }],
-            )?;
+                },
+            ])?;
         }
         assert!(peer_dir.join("offers.json").exists());
         assert!(peer_dir.join("offers").join(&queued.hash).exists());
