@@ -1389,6 +1389,58 @@ class RemoteTerminalBurstTest {
         }
     }
 
+    @Test fun recorderStopRestartDropsStaleEchoBeforeNextKey() {
+        val nowNanos = AtomicLong(1_000_000_000L)
+        val scheduler = FakeScheduler(nowNanos)
+        val recorderMs = AtomicLong(1_000L)
+        val recorder = LinkRecorder { recorderMs.get() }
+        recorder.start()
+        val backend = RecordingVtBackend()
+        val transport = FakeTransport()
+        val (terminal, access) = openLiveTerminal(backend, transport, nowNanos, scheduler, recorder = recorder)
+        try {
+            terminal.send("a".encodeToByteArray())
+            recorder.stop()
+            recorder.start()
+            recorderMs.set(1_010L)
+            terminal.send("b".encodeToByteArray())
+            recorderMs.set(1_030L)
+            transport.deliver(2, "$ b".encodeToByteArray())
+            val report = recorder.report()
+            assertTrue("Expected only the new echo sample, got:\n$report", report.contains("Input to echo (n=1) p50=20ms"))
+            assertFalse("Stopped session's pending echo must not record, got:\n$report", report.contains("n=2)"))
+        } finally {
+            terminal.close()
+            access.close()
+        }
+    }
+
+    @Test fun recorderClearRestartDropsStaleEchoBeforeNextKey() {
+        val nowNanos = AtomicLong(1_000_000_000L)
+        val scheduler = FakeScheduler(nowNanos)
+        val recorderMs = AtomicLong(1_000L)
+        val recorder = LinkRecorder { recorderMs.get() }
+        recorder.start()
+        val backend = RecordingVtBackend()
+        val transport = FakeTransport()
+        val (terminal, access) = openLiveTerminal(backend, transport, nowNanos, scheduler, recorder = recorder)
+        try {
+            terminal.send("a".encodeToByteArray())
+            recorder.clear()
+            recorder.start()
+            recorderMs.set(1_010L)
+            terminal.send("b".encodeToByteArray())
+            recorderMs.set(1_030L)
+            transport.deliver(2, "$ b".encodeToByteArray())
+            val report = recorder.report()
+            assertTrue("Expected only the new echo sample, got:\n$report", report.contains("Input to echo (n=1) p50=20ms"))
+            assertFalse("Cleared session's pending echo must not record, got:\n$report", report.contains("n=2)"))
+        } finally {
+            terminal.close()
+            access.close()
+        }
+    }
+
     @Test fun nonPrintableKeyAbandonsPendingEchoBeforeLaterOutput() {
         val nowNanos = AtomicLong(1_000_000_000L)
         val scheduler = FakeScheduler(nowNanos)

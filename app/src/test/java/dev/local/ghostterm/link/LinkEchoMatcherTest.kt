@@ -134,6 +134,64 @@ class LinkEchoMatcherTest {
         assertFalse(freshRecorder.report().contains("Input to echo"))
     }
 
+    @Test fun stopThenRestartDropsPendingEchoBeforeNewInput() {
+        start()
+        type(frame("$ ", 2), "a".encodeToByteArray())
+        recorder.stop()
+        recorder.start()
+
+        // Cursor moved to column 5; stale column 2/3 expectations must not swallow the new key.
+        now = 5L
+        type(frame("$    ", 5), "b".encodeToByteArray())
+        now = 25L
+        matcher.observe { frame("$    b", 6) }
+        val report = recorder.report()
+        assertTrue("Restarted recording should measure new echo: $report", report.contains("Input to echo (n=1) p50=20ms"))
+        assertFalse("Stale ticket must not record: $report", report.contains("n=2)"))
+    }
+
+    @Test fun clearThenRestartDropsPendingEchoBeforeNewInput() {
+        start()
+        type(frame("$ ", 2), "a".encodeToByteArray())
+        recorder.clear()
+        recorder.start()
+
+        now = 5L
+        type(frame("$    ", 5), "b".encodeToByteArray())
+        now = 25L
+        matcher.observe { frame("$    b", 6) }
+        val report = recorder.report()
+        assertTrue("Restarted recording should measure new echo: $report", report.contains("Input to echo (n=1) p50=20ms"))
+        assertFalse("Stale ticket must not record: $report", report.contains("n=2)"))
+    }
+
+    @Test fun inputWhileStoppedClearsPendingAndNeverMatchesLaterOutput() {
+        start()
+        type(frame("$ ", 2), "a".encodeToByteArray())
+        recorder.stop()
+        matcher.input({ frame("$ ", 2) }, "b".encodeToByteArray())
+        matcher.observe { frame("$ b", 3) }
+        assertFalse(recorder.report().contains("Input to echo"))
+
+        recorder.start()
+        now = 5L
+        type(frame("$ ", 2), "c".encodeToByteArray())
+        now = 9L
+        matcher.observe { frame("$ c", 3) }
+        assertTrue(recorder.report().contains("Input to echo (n=1) p50=4ms"))
+    }
+
+    @Test fun replacedRecorderDropsPendingEchoBeforeNewOutput() {
+        var current = recorder
+        val replaced = LinkEchoMatcher({ current }, { now })
+        start()
+        replaced.input({ frame("$ ", 2) }, "a".encodeToByteArray())
+        current = LinkRecorder { now }.also { it.start() }
+        replaced.observe { frame("$ a", 3) }
+        assertFalse(recorder.report().contains("Input to echo"))
+        assertFalse(current.report().contains("Input to echo"))
+    }
+
     @Test fun typedCharacterIntoDifferentPreExistingCellCountsAsChange() {
         start()
         type(frame("$ x", 2), "a".encodeToByteArray())

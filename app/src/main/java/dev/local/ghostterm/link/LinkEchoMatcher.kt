@@ -26,6 +26,7 @@ internal class LinkEchoMatcher(
 
     private val pending = ArrayDeque<Pending>()
     private var owner: LinkRecorder? = null
+    private var ownerEpoch = 0L
     private var row = 0
     private var nextColumn = 0
     private var startedAtNanos = 0L
@@ -37,7 +38,7 @@ internal class LinkEchoMatcher(
      */
     fun input(frame: () -> Frame?, bytes: ByteArray) {
         val activeRecorder = recorder()
-        if (activeRecorder == null) {
+        if (activeRecorder == null || !activeRecorder.recording) {
             clear()
             return
         }
@@ -47,7 +48,7 @@ internal class LinkEchoMatcher(
             return
         }
         expireIfStale()
-        if (owner != null && owner !== activeRecorder) clear()
+        if (pending.isNotEmpty() && !ownedBy(activeRecorder)) clear()
         val currentFrame = frame()
         if (currentFrame == null) {
             clear()
@@ -59,6 +60,7 @@ internal class LinkEchoMatcher(
             nextColumn = cursor.first
             startedAtNanos = clockNanos()
             owner = activeRecorder
+            ownerEpoch = activeRecorder.epoch
         }
         val cells = currentFrame.rows.getOrNull(row)
         if (cells == null) {
@@ -85,9 +87,13 @@ internal class LinkEchoMatcher(
     /** Completes echo samples for queued characters whose target cells changed to them in order. */
     fun observe(frame: () -> Frame?) {
         if (pending.isEmpty()) return
+        val activeRecorder = recorder()
+        if (activeRecorder == null || !activeRecorder.recording || !ownedBy(activeRecorder)) {
+            clear()
+            return
+        }
         if (expireIfStale()) return
         val currentFrame = frame() ?: return
-        val activeRecorder = owner ?: return
         while (pending.isNotEmpty()) {
             val head = pending.first()
             val cell = currentFrame.rows.getOrNull(head.row)?.getOrNull(head.column)
@@ -117,7 +123,11 @@ internal class LinkEchoMatcher(
             activeRecorder?.abandon(entry.ticket)
         }
         owner = null
+        ownerEpoch = 0L
     }
+
+    private fun ownedBy(activeRecorder: LinkRecorder): Boolean =
+        owner === activeRecorder && ownerEpoch == activeRecorder.epoch
 
     private fun expireIfStale(): Boolean {
         if (pending.isEmpty()) return false

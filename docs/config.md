@@ -289,7 +289,7 @@ adaptiveRecovery = false
 
 Tap the strip to expand sync and recovery details. Set `debug = true` or choose **Show connection details** to restore it after hiding. Fullscreen hides the header and its strip.
 
-`adaptiveRecovery` is a boolean key, strict `true` or `false`, that defaults to `false`. It gates the Ghost Link 0.30.5 stall-recovery hardening: forced Iroh transport rebinds on a stalled probe, handoff-epoch coalescing, explicit suspend/resume handling and per-path diagnostics. Leave it off until paired-device measurements pass; see [Ghost Link stall recovery measurement](ghost-link-stall-measurement.md).
+`adaptiveRecovery` is a boolean key, strict `true` or `false`, that defaults to `false`. It selects the Ghost Link stall-recovery transport path. Both settings run the same hardened watchdog: the `max(3 s, 4 × RTT)` probe deadline (six seconds for unknown RTT), `PATH` slow/stalled/cleared diagnostics, continuous reevaluation, liveness from both UDP and application inbound counters (pong/`HEAD` frames excluded), and explicit suspend/resume pause and re-anchor. With `false`, a stall sends the legacy non-forced Iroh `network_change()` on the internet node at most once per escalated probe (reported as coalesced only when no internet node is available), which keeps 0.30.4's visible stall warning and refresh without forcing a rebind. With `true`, every Android network change and every stall refresh forces an Iroh transport rebind (fresh UDP socket plus QUIC `LocalAddressChanged`) on the internet node, coalesced per handoff epoch. Leave it off until paired-device measurements pass; see [Ghost Link stall recovery measurement](ghost-link-stall-measurement.md).
 
 ## Local device names
 

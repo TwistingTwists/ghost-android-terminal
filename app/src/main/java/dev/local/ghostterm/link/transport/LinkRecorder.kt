@@ -44,6 +44,9 @@ private sealed interface RecorderPhase {
 internal class LinkRecorder(private val clock: () -> Long = { SystemClock.elapsedRealtime() }) {
     @Volatile private var phase: RecorderPhase = RecorderPhase.Idle
     val recording: Boolean get() = phase is RecorderPhase.Recording
+    /** Changes whenever recording starts, stops or clears so echo state can drop stale batches. */
+    @Volatile var epoch: Long = 0L
+        private set
     private val events = ArrayDeque<String>()
     private var omitted = 0
     private var network = NetworkKind.Unknown
@@ -79,10 +82,12 @@ internal class LinkRecorder(private val clock: () -> Long = { SystemClock.elapse
         val current = phase as? RecorderPhase.Recording ?: return
         append(current, "Stopped")
         pending.clear()
+        epoch++
         phase = RecorderPhase.Stopped
     }
 
     @Synchronized fun clear() {
+        epoch++
         phase = RecorderPhase.Idle
         events.clear()
         omitted = 0
